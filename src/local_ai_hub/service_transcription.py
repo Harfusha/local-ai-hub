@@ -1,4 +1,4 @@
-"""Audio transcription service via local Whisper CLI."""
+"""Qualified bounded Whisper transcription and a portable CLI fixture adapter."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from typing import Any
 from . import process_utils
 from .repository_scope import reject_retired_tenancy_fields
 from .whisper_policy import prepare_whisper_model
+from .execution_admission import installed_policy, request_budgeted
 
 
 def _get_shutil(services: Any) -> Any:
@@ -24,13 +25,14 @@ def _get_shutil(services: Any) -> Any:
     return getattr(services, "shutil", shutil)
 
 
+@request_budgeted
 def transcribe(
     services: Any,
     args: dict[str, Any],
     *,
     cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
-    """Transcribe audio to text through the local Whisper CLI."""
+    """Transcribe bounded audio with the installed worker or portable CLI adapter."""
     if not isinstance(args, dict):
         return {
             "success": False,
@@ -110,6 +112,11 @@ def transcribe(
             "reason": "audio_not_regular_file",
             "error": "Audio path does not refer to a regular file.",
         }
+
+    if installed_policy(services.config):
+        from .whisper_execution import transcribe_bounded
+
+        return transcribe_bounded(services, args, p, model, language, cancel_event)
 
     whisper_cmd = _get_shutil(services).which("whisper")
     if not whisper_cmd:

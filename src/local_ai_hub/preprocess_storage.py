@@ -599,6 +599,7 @@ class PreprocessStorageMixin:
     ) -> dict[str, Any]:
         """Return tiny precomputed context without scanning hundreds of cards in Python."""
         from . import preprocess as services_module
+        from .preprocess_card_store import path_file_card_identity_matches
         resolved = self._root(root)
         terms = set(self.repo_tools._terms(query))
         deadline = deadline if deadline is not None else services_module.time.monotonic() + 1.0
@@ -625,15 +626,18 @@ class PreprocessStorageMixin:
                     params.extend([needle, needle])
                 params.append(max(40, min(160, int(self.cfg.get("lookup_candidate_cards", 120)))))
                 file_rows = con.execute(
-                    "SELECT f.path,c.card_json,c.card_key FROM file_refs f JOIN content_cards c ON c.card_key=f.card_key WHERE f.root=? AND (" + " OR ".join(clauses) + ") ORDER BY f.last_accessed_at DESC,f.updated_at DESC LIMIT ?",
+                    "SELECT f.path,f.content_hash,c.card_json,c.card_key,c.model,c.analyzer_version FROM file_refs f JOIN content_cards c ON c.card_key=f.card_key WHERE f.root=? AND (" + " OR ".join(clauses) + ") ORDER BY f.last_accessed_at DESC,f.updated_at DESC LIMIT ?",
                     tuple(params),
                 ).fetchall()
             else:
                 file_rows = con.execute(
-                    "SELECT f.path,c.card_json,c.card_key FROM file_refs f JOIN content_cards c ON c.card_key=f.card_key WHERE f.root=? ORDER BY f.last_accessed_at DESC,f.updated_at DESC LIMIT ?",
+                    "SELECT f.path,f.content_hash,c.card_json,c.card_key,c.model,c.analyzer_version FROM file_refs f JOIN content_cards c ON c.card_key=f.card_key WHERE f.root=? ORDER BY f.last_accessed_at DESC,f.updated_at DESC LIMIT ?",
                     (resolved, max(20, min(80, int(self.cfg.get("lookup_candidate_cards", 80))))),
                 ).fetchall()
             capsule_rows = con.execute("SELECT query,capsule_json FROM task_capsules WHERE root=? ORDER BY updated_at DESC LIMIT 32", (resolved,)).fetchall()
+        file_rows = [r for r in file_rows if path_file_card_identity_matches(
+            str(r["card_key"]), str(r["content_hash"]), str(r["model"]), resolved, str(r["path"]),
+        )]
 
         project: dict[str, Any] = {}
         if project_row:
@@ -687,6 +691,9 @@ class PreprocessStorageMixin:
                     type(card).__name__,
                 )
                 continue
+            if (row["model"] == "deterministic-stub"
+                    and row["analyzer_version"] != services_module.PREPROCESS_ANALYZER_VERSION):
+                card["epistemic_class"] = "unknown"
             blob = (str(row["path"]) + " " + services_module.json_dumps(card, ensure_ascii=False)).lower()
             score = sum(3 for t in terms if t in str(row["path"]).lower()) + sum(1 for t in terms if t in blob)
             if score or not terms:

@@ -188,7 +188,8 @@ _VALIDATOR: Draft202012Validator | None = None
 def get_plan_validator() -> Draft202012Validator:
     global _LOADED_SCHEMA, _VALIDATOR
     if _VALIDATOR is None:
-        # Installer state migration shares the parser but runs before dependencies are installed.
+        # Setup and installer migration share parsing before dependencies exist.
+        # Load the schema engine only when validation is needed; fail if absent.
         from jsonschema.validators import Draft202012Validator
 
         if not SCHEMA_PATH.exists():

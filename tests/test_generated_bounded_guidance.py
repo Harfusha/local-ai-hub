@@ -1,12 +1,5 @@
 from local_ai_hub.generator import generate_skill_markdown, generate_skill_references
-
-
-def qualified_work_config():
-    return {
-        "ollama": {"enabled": True},
-        "hardware": {"profile": "high"},
-        "features": {"bounded_local_work": True},
-    }
+from work_qualification_support import qualified_work_config
 
 
 def test_generated_workflow_explains_missing_receipt():
@@ -23,7 +16,7 @@ def test_generated_guidance_preserves_qualified_bounded_handoff():
     tools = generate_skill_references(cfg)["tools.md"]
     for guidance in (skill, workflow):
         assert "high/max profile" in guidance or "profile `high`" in guidance
-        assert "task/model quality" in guidance
+        assert "current qualified bounded-work route" in guidance
         assert "primary agent" in guidance
         assert "bounded patch parent directories must already exist" in guidance
         assert "mixed LF and CRLF within a single file" in guidance

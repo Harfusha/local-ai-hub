@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 
 class _Scheduler:
     def __init__(self, active_model: str):
@@ -45,7 +47,7 @@ def test_resident_router_keeps_requested_fast_model_until_calibrated():
     assert "resident_optimization" not in route
 
 
-def test_resident_router_reuses_quality_equivalent_model_after_calibration():
+def test_resident_router_reuses_model_with_declared_task_scope_after_timing_calibration():
     route = _service(_Tuner(ready=True, prefer_resident=True))._resident_optimize(_fast_route(), "auto", "auto")
 
     assert route["model"] == "qwen3.5:9b"
@@ -74,6 +76,94 @@ def test_auto_reasoning_may_reuse_resident_fast_model_with_fast_execution_role()
     assert route["model"] == "qwen2.5-coder:7b"
     assert route["resident_optimization"] == "resident-fast-reasoning-fallback"
     assert route["resident_execution_role"] == "fast_code"
+
+
+@pytest.mark.parametrize("task_type", ["code", "review", "reasoning"])
+def test_residency_never_changes_explicit_heavy_route(task_type):
+    service = _service(_Tuner(ready=True, prefer_resident=True))
+    service.config["routing"]["reasoning_resident_fallback"] = True
+    service.scheduler = _Scheduler("qwen2.5-coder:7b")
+    original = {"task_type": task_type, "complexity_score": 3, "model": "qwen3.5:9b"}
+
+    result = service._resident_optimize(original, "auto", "heavy")
+
+    assert result is original
+    assert "resident_optimization" not in result
+
+
+def test_residency_preserves_an_explicit_model_override():
+    service = _service(_Tuner(ready=True, prefer_resident=True))
+    original = {**_fast_route(), "model_override": True}
+
+    assert service._resident_optimize(original, "auto", "auto") is original
+
+
+@pytest.mark.parametrize("task_type", ["code", "review", "reasoning"])
+@pytest.mark.parametrize("resident_model", [
+    "qwen2.5-coder:0.5b", "qwen2.5-coder:3b", "qwen2.5-coder-prep-v4:3b",
+    "unknown:14b", "qwen3-vl:4b",
+])
+def test_residency_cannot_downgrade_task_scope_using_a_fast_role_label(task_type, resident_model):
+    service = _service(_Tuner(ready=True, prefer_resident=True))
+    service.config["routing"]["reasoning_resident_fallback"] = True
+    service.config["models"]["fast_code"] = resident_model
+    service.scheduler = _Scheduler(resident_model)
+    original = {"task_type": task_type, "complexity_score": 3, "model": "qwen3.5:9b"}
+
+    assert service._resident_optimize(original, "auto", "auto") is original
+
+
+@pytest.mark.parametrize("unknown_model", ["unknown:7b", "custom-vl:14b", "qwen2.5-coder:7b-finetuned"])
+def test_residency_does_not_infer_original_scope_from_an_unknown_model(unknown_model):
+    service = _service(_Tuner(ready=True, prefer_resident=True))
+    service.config["models"]["fast_code"] = unknown_model
+    original = {**_fast_route(), "model": unknown_model}
+
+    assert service._resident_optimize(original, "auto", "auto") is original
+
+
+def test_residency_cannot_promote_unknown_model_with_a_heavy_role_label():
+    service = _service(_Tuner(ready=True, prefer_resident=True))
+    service.config["models"]["heavy_code"] = "custom:70b"
+    service.scheduler = _Scheduler("custom:70b")
+    original = _fast_route()
+
+    assert service._resident_optimize(original, "auto", "auto") is original
+
+
+def test_residency_can_reuse_a_declared_patch_model_for_simple_patch_scope():
+    service = _service(_Tuner(ready=True, prefer_resident=True))
+    service.config["models"]["fast_code"] = "qwen2.5-coder:3b"
+    original = {**_fast_route(), "model": "qwen2.5-coder:3b"}
+
+    result = service._resident_optimize(original, "auto", "auto")
+
+    assert result["model"] == "qwen3.5:9b"
+    assert result["original_model"] == original["model"]
+    assert original["model"] == "qwen2.5-coder:3b"
+
+
+def test_reasoning_substitution_ignores_unrelated_vision_scope_and_keeps_variant_identity():
+    service = _service(_Tuner(ready=False, prefer_resident=True))
+    service.config["routing"]["reasoning_resident_fallback"] = True
+    service.config["models"]["fast_code"] = "qwen2.5-coder:7b-instruct-q4_K_M"
+    service.scheduler = _Scheduler("qwen2.5-coder:7b-instruct-q4_K_M")
+    original = {"task_type": "reasoning", "complexity_score": 4, "model": "qwen3.5:9b-nvfp4"}
+
+    result = service._resident_optimize(original, "auto", "auto")
+
+    assert result["model"] == "qwen2.5-coder:7b-instruct-q4_K_M"
+    assert result["original_model"] == "qwen3.5:9b-nvfp4"
+    assert result["resident_execution_role"] == "fast_code"
+
+
+def test_explicit_reasoning_task_does_not_enable_resident_fallback():
+    service = _service(_Tuner(ready=False, prefer_resident=True))
+    service.config["routing"]["reasoning_resident_fallback"] = True
+    service.scheduler = _Scheduler("qwen2.5-coder:7b")
+    original = {"task_type": "reasoning", "complexity_score": 4, "model": "qwen3.5:9b"}
+
+    assert service._resident_optimize(original, "reasoning", "auto") is original
 
 
 def test_generate_accepts_route_with_resident_execution_role():

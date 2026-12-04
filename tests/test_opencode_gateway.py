@@ -326,7 +326,6 @@ def test_proxy_request_cancellation_bypasses_cache_and_interrupts_scheduled_runt
 
     model = "gemma4:12b-128k"
     cancel_event = threading.Event()
-    cancel_event.set()
     observed = {}
 
     class Cache:
@@ -334,6 +333,7 @@ def test_proxy_request_cancellation_bypasses_cache_and_interrupts_scheduled_runt
             raise AssertionError("cancelled requests must not enter shared generation cache")
 
     def interruptible(endpoint, payload, should_stop, *, timeout):
+        cancel_event.set()
         observed["runtime_cancelled"] = should_stop()
         return {"error": "cancelled", "preempted": True}
 
@@ -363,6 +363,25 @@ def test_proxy_request_cancellation_bypasses_cache_and_interrupts_scheduled_runt
         "runtime_cancelled": True,
     }
     assert result["preempted"] is True
+
+
+def test_proxy_request_pre_cancel_does_not_dispatch():
+    from local_ai_hub.services import LocalAIServices
+
+    service = LocalAIServices.__new__(LocalAIServices)
+    service.config = {"server": {"request_timeout_seconds": 60}}
+    cancel_event = threading.Event()
+    cancel_event.set()
+
+    result = service.proxy_request(
+        "/api/chat", {"model": "gemma4:12b-128k", "messages": []},
+        source="proxy:opencode", cancel_event=cancel_event,
+    )
+
+    assert result == {
+        "success": False, "cancelled": True, "terminal": True,
+        "retryable": False, "operation_not_started": True,
+    }
 
 
 def test_opencode_proxy_bypasses_semantic_and_generation_caches_for_live_tool_requests():

@@ -13,6 +13,7 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from .reviewer_signatures import authenticate_reviewer_signature
 from .verified_execution import _canonical
 
 PROBLEM_STATE_KEY = "_verified_execution_problems"
@@ -202,37 +203,24 @@ def authenticate_problem_disposition(
     if type(decision) is not dict or type(reviewer_public_keys) is not dict:
         raise ValueError("reviewer authentication is required")
     reviewer_id = _canonical(decision.get("reviewer_id"), "reviewer id", 128)
-    key_text = reviewer_public_keys.get(reviewer_id)
-    signature_text = decision.get("signature")
-    if type(key_text) is not str or type(signature_text) is not str:
-        raise ValueError("reviewer authentication is unavailable")
-    from cryptography.exceptions import InvalidSignature
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-
     try:
-        public_key = base64.b64decode(key_text, validate=True)
-        signature = base64.b64decode(signature_text, validate=True)
         payload = disposition_signing_payload(
             task_id=task_id, repository_id=repository_id,
             decision={key: decision[key] for key in (
                 "id", "decision_id", "action", "reason", "reviewer_id",
             )},
         )
-        if len(public_key) != 32 or len(signature) != 64:
-            raise ValueError("invalid Ed25519 key or signature size")
-        Ed25519PublicKey.from_public_bytes(public_key).verify(signature, payload)
-    except (KeyError, TypeError, ValueError, InvalidSignature) as exc:
+    except (KeyError, TypeError, ValueError) as exc:
         raise ValueError("reviewer authentication failed") from exc
+    authentication = authenticate_reviewer_signature(
+        payload=payload, reviewer_id=reviewer_id,
+        signature_text=decision.get("signature"), reviewer_public_keys=reviewer_public_keys,
+    )
     return {
-        "scheme": "ed25519", "reviewer_id": reviewer_id,
+        **authentication,
         "task_id": _canonical(task_id, "task id", 200),
         "repository_id": (_canonical(repository_id, "repository id", 200)
                           if repository_id else ""),
-        "public_key": key_text,
-        "public_key_sha256": hashlib.sha256(public_key).hexdigest(),
-        "payload_sha256": hashlib.sha256(payload).hexdigest(),
-        "signature_sha256": hashlib.sha256(signature).hexdigest(),
-        "signature": signature_text,
     }
 
 

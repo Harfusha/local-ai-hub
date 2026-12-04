@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import os
@@ -9,7 +10,7 @@ import sys
 import threading
 import time as _real_time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -34,6 +35,15 @@ from .work_contracts import (
     _JournalEntry,
     _WORK_CANCEL_EVENT,
     _WORK_DEADLINE,
+    _WORK_DEADLINE_EPOCH_KEY,
+    _WORK_MODEL_CALLS_KEY,
+    _WORK_MODEL_ATTEMPT,
+    WorkModelCallBudget,
+    effective_work_deadline,
+    finish_work_model_attempt,
+    monotonic_deadline_from_epoch,
+    release_unclaimed_work_model_candidate_attempts,
+    release_unclaimed_work_model_first_attempts,
     _bounded_tool_qualification,
     _broker_receipt_from_result,
     _certain_work_model_response,
@@ -89,14 +99,31 @@ class WorkExecutorMixin:
             self._recovery_retry_requested = True
             self._schedule_recovery_retry()
             return
+        deadline_at = None
+        if payload.get("mode") in {"bounded", "execute", "plan", "plan_only", "dry_run"}:
+            try:
+                deadline_epoch = self._ensure_work_deadline_epoch(
+                    work_id, budget_seconds, attempt=attempt,
+                )
+                deadline_at = monotonic_deadline_from_epoch(
+                    deadline_epoch, wall_time=time.time(), monotonic_time=time.monotonic(),
+                )
+            except Exception:
+                try:
+                    self.fencing_store.release_attempt(attempt)
+                except Exception:
+                    pass
+                self._recovery_retry_requested = True
+                self._schedule_recovery_retry()
+                return
         deadline_timer = None
         context_token = None
         deadline_token = None
         monitor_stop = None
         cancellation_monitor = None
-        if payload.get("mode") == "bounded":
+        if payload.get("mode") in {"bounded", "execute", "plan", "plan_only", "dry_run"}:
             cancel_event = threading.Event()
-            deadline_at = time.monotonic() + budget_seconds
+            assert deadline_at is not None
             with self._lock:
                 self._active_cancellations[work_id] = cancel_event
                 self._active_deadlines[work_id] = deadline_at
@@ -164,12 +191,25 @@ class WorkExecutorMixin:
                 self.fencing_store.release_attempt(attempt)
             except Exception:
                 pass
+            with self._lock:
+                recover_terminal = work_id in self._pending_terminal_recoveries
+                self._pending_terminal_recoveries.discard(work_id)
+            if recover_terminal:
+                try:
+                    # One bounded reconciliation after releasing this attempt; no work is replayed.
+                    retry_needed = self._report_terminal_task_barriers(work_ids={work_id})
+                    if retry_needed:
+                        self._schedule_terminal_task_recovery_retry_once(work_id)
+                except Exception:
+                    pass
 
     def _execute_fenced(
         self, row: sqlite3.Row, attempt: WorkAttemptFence, attempt_ttl: int
     ) -> None:
         work_id, root_s, task = str(row["work_id"]), str(row["root"]), str(row["task"])
         root=Path(root_s); payload=json.loads(str(row["payload_json"] or "{}")); started=time.monotonic()
+        persisted_model_calls = payload.pop(_WORK_MODEL_CALLS_KEY, 0)
+        payload.pop(_WORK_DEADLINE_EPOCH_KEY, None)
         permissions = payload.get("permissions")
         mode = payload.get("mode")
         if (not isinstance(permissions, dict) or set(permissions) != _WORK_PERMISSION_FIELDS
@@ -186,12 +226,21 @@ class WorkExecutorMixin:
             allowed_paths, approved_commands = _bounded_work_scope(root, payload.get("allowed_paths"), payload.get("approved_commands"))
         else:
             allowed_paths, approved_commands = None, []
-        budget=payload["budget"]; llm_calls=0; replans=0; commands_run=0; journal: list[_JournalEntry]=[]; lease_ids=[]; changed=[]; step_results=[]; validation=[]
+        budget=payload["budget"]
+        model_calls=WorkModelCallBudget(
+            int(budget["max_llm_calls"]), initial_used=persisted_model_calls,
+            reserve_callback=lambda count: self._reserve_work_model_calls(
+                work_id, int(budget["max_llm_calls"]), count, attempt=attempt,
+            ),
+            release_callback=lambda count: self._release_work_model_calls(
+                work_id, count, attempt=attempt,
+            ),
+        )
+        replans=0; commands_run=0; journal: list[_JournalEntry]=[]; lease_ids=[]; changed=[]; step_results=[]; validation=[]
         applied_patches: list[dict[str, Any]] = []
-        deadline_at = _WORK_DEADLINE.get() if mode == "bounded" else None
-        if deadline_at is None:
-            deadline_at = started + int(budget["max_seconds"])
-        elif mode == "bounded":
+        inherited_deadline = _WORK_DEADLINE.get()
+        deadline_at = effective_work_deadline(started, int(budget["max_seconds"]), inherited_deadline)
+        if inherited_deadline is not None and mode == "bounded":
             started = deadline_at - int(budget["max_seconds"])
         criteria = payload.get("acceptance_criteria") or []
         verification_receipts: list[Any] = []
@@ -247,14 +296,58 @@ class WorkExecutorMixin:
             except Exception:
                 return None
         def budget_ok() -> bool:
-            return time.monotonic() < deadline_at and llm_calls<int(budget["max_llm_calls"])
+            return time.monotonic() < deadline_at and model_calls.used<int(budget["max_llm_calls"])
+        def call_model(fn: Any, *args: Any, **kwargs: Any) -> Any:
+            if not model_calls.reserve():
+                raise RuntimeError("work model-call budget exhausted")
+            token = _WORK_MODEL_ATTEMPT.set({"budget": model_calls, "base_pending": True, "lock": threading.Lock()})
+            result = None
+            returned = False
+            try:
+                result = fn(*args, **kwargs)
+                returned = True
+                return result
+            finally:
+                finish_work_model_attempt(
+                    token,
+                    lambda: release_unclaimed_work_model_candidate_attempts(result) if returned else None,
+                )
         def assert_active() -> None:
-            if mode != "bounded":
-                return
-            if self._cancelled(work_id):
-                raise InterruptedError("work order cancelled")
             if time.monotonic() >= deadline_at:
                 raise TimeoutError("work time budget exhausted")
+            cancel_event = _WORK_CANCEL_EVENT.get()
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("work order cancelled")
+            if self._cancelled(work_id):
+                raise InterruptedError("work order cancelled")
+        def wait_budgeted(future: Any) -> Any:
+            while True:
+                assert_active()
+                remaining = deadline_at - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("work time budget exhausted waiting for nested work")
+                try:
+                    return future.result(timeout=min(0.1, remaining))
+                except FutureTimeoutError:
+                    if future.done():
+                        return future.result()
+                    continue
+        def run_budgeted(fn: Any, *args: Any, **kwargs: Any) -> Any:
+            assert_active()
+            pool = None
+            if self.execution_pool is None:
+                pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="work-context")
+                future = pool.submit(contextvars.copy_context().run, fn, *args, **kwargs)
+            else:
+                future = self.execution_pool.submit("cpu", contextvars.copy_context().run, fn, *args, **kwargs)
+            try:
+                return wait_budgeted(future)
+            except BaseException:
+                future.cancel()
+                raise
+            finally:
+                if pool is not None:
+                    pool.shutdown(wait=False, cancel_futures=True)
         def validation_commands() -> list[str]:
             if mode == "bounded":
                 return approved_commands
@@ -390,22 +483,22 @@ class WorkExecutorMixin:
                         validation_entry.setdefault("receipt_ids", []).append(receipt.receipt_id)
             validated_generation = mutation_generation
         def repair(reason: str) -> bool:
-            nonlocal attempt, llm_calls, replans, mutation_generation
+            nonlocal attempt, replans, mutation_generation
             # A repair consumes one model call and must leave capacity for a fresh
             # verifier call; never "repair" into an unverifiable budget state.
             if (replans >= self.max_replans or not budget_ok()
-                    or llm_calls + 1 >= int(budget["max_llm_calls"])
+                    or model_calls.used + 1 >= int(budget["max_llm_calls"])
                     or (mode == "bounded" and mutation_generation >= int(budget.get("max_edits", budget["max_steps"])))
                     or not bool(payload.get("permissions", {}).get("edit", True))):
                 return False
-            current=self.services.repo_diff(root_s,"HEAD",False,6500)
+            current=run_budgeted(self.services.repo_diff, root_s,"HEAD",False,6500)
             req=("REPLAN/REPAIR this whole-task implementation after new verification evidence. Return ONLY one unified git diff, no prose. "
                  "Make the smallest corrective change; preserve already-correct work and public APIs.\n"
                  f"ORIGINAL TASK:\n{task}\nACCEPTANCE:\n{json_dumps(payload.get('acceptance_criteria',[]),ensure_ascii=False)}\n"
                  f"NEW EVIDENCE / FAILURE:\n{reason[:4000]}")
-            res=self._ask(root_s,req,json_dumps(current,ensure_ascii=False)[:18000],1800); llm_calls+=1; replans+=1
+            res=call_model(self._ask,root_s,req,json_dumps(current,ensure_ascii=False)[:18000],1800); replans+=1
             assert_active()
-            if mode == "bounded" and not _certain_work_model_response(res):
+            if not _certain_work_model_response(res):
                 raise RuntimeError(_work_model_response_error(res, "repair"))
             patch=_diff_from_text(str(res.get("text","")))
             if not patch:
@@ -426,13 +519,17 @@ class WorkExecutorMixin:
             return
         self._set_state(work_id,"planning",{"summary":"collecting context and planning","progress":{"phase":"planning","completed":0}},attempt=attempt)
         try:
-            context={"profile":self.services.repo_profile(root_s),"map":self.services.repo_map(root_s,80),"tests":self.services.test_matrix(root_s)}
-            plan=self._plan(root_s,task,payload,context); llm_calls+=1
+            context={
+                "profile": run_budgeted(self.services.repo_profile, root_s),
+                "map": run_budgeted(self.services.repo_map, root_s, 80),
+                "tests": run_budgeted(self.services.test_matrix, root_s),
+            }
+            plan=call_model(self._plan,root_s,task,payload,context)
             assert_active()
         except Exception as exc:
             # Planning precedes mutation. Only finalize directly when durable
             # state also confirms there is no journal or unresolved task barrier.
-            cancelled = mode == "bounded" and self._cancelled(work_id)
+            cancelled = self._cancelled(work_id)
             if (cancelled
                     and self._load_journal(work_id) == [] and not unresolved_task_barrier()):
                 if not self._set_terminal_if_active(work_id, "cancelled", {"summary": "cancelled during planning"}, attempt=attempt):
@@ -496,19 +593,35 @@ class WorkExecutorMixin:
                 kind=step["kind"]; outcome={"id":step["id"],"kind":kind,"task":step["task"],"success":True}
                 active_outcome = outcome
                 if kind == "inspect":
-                    if self.parallel_deterministic > 1:
-                        if self.execution_pool is None:
-                            with ThreadPoolExecutor(max_workers=min(2, self.parallel_deterministic), thread_name_prefix="work-inspect") as pool:
-                                det_future = pool.submit(self.services.deterministic_query, root_s, step["task"], 24)
-                                code_future = pool.submit(self.services.code_query, root_s, step["task"], 20)
-                                det, code = det_future.result(), code_future.result()
-                        else:
-                            det_future = self.execution_pool.submit("cpu", self.services.deterministic_query, root_s, step["task"], 24)
-                            code_future = self.execution_pool.submit("cpu", self.services.code_query, root_s, step["task"], 20)
-                            det, code = det_future.result(), code_future.result()
+                    pool = None
+                    if self.execution_pool is None:
+                        pool = ThreadPoolExecutor(
+                            max_workers=min(2, self.parallel_deterministic),
+                            thread_name_prefix="work-inspect",
+                        )
+                        submit_query = lambda fn, *args: pool.submit(contextvars.copy_context().run, fn, *args)
                     else:
-                        det = self.services.deterministic_query(root_s, step["task"], 24)
-                        code = self.services.code_query(root_s, step["task"], 20)
+                        submit_query = lambda fn, *args: self.execution_pool.submit(
+                            "cpu", contextvars.copy_context().run, fn, *args
+                        )
+                    det_future = code_future = None
+                    try:
+                        det_future = submit_query(self.services.deterministic_query, root_s, step["task"], 24)
+                        if self.parallel_deterministic > 1:
+                            code_future = submit_query(self.services.code_query, root_s, step["task"], 20)
+                        det = wait_budgeted(det_future)
+                        if code_future is None:
+                            code_future = submit_query(self.services.code_query, root_s, step["task"], 20)
+                        code = wait_budgeted(code_future)
+                    except BaseException:
+                        if det_future is not None:
+                            det_future.cancel()
+                        if code_future is not None:
+                            code_future.cancel()
+                        raise
+                    finally:
+                        if pool is not None:
+                            pool.shutdown(wait=False, cancel_futures=True)
                     outcome["evidence"] = {"deterministic": det, "code": code}
                     outcome["generation"] = mutation_generation
                     if mode == "bounded":
@@ -520,7 +633,7 @@ class WorkExecutorMixin:
                                 1 for later in plan["steps"][idx + 1:]
                                 if later.get("kind") in {"edit", "review", "integrate"}
                             )
-                            remaining_calls = int(budget["max_llm_calls"]) - llm_calls - future_calls
+                            remaining_calls = int(budget["max_llm_calls"]) - model_calls.used - future_calls
                             agent_limit = getattr(agent, "max_steps", 0)
                             agent_steps = min(3, remaining_calls, agent_limit) if type(agent_limit) is int and agent_limit > 0 else 0
                             qualification = {"qualified": False}
@@ -545,7 +658,14 @@ class WorkExecutorMixin:
                                     outcome["local_exploration"] = {"status": "skipped", "reason": "tool_capability_unavailable"}
                                 else:
                                     # Reserve the worst case before dispatch; the loop may use fewer calls.
-                                    llm_calls += agent_steps
+                                    if not model_calls.reserve(agent_steps):
+                                        raise RuntimeError("work model-call budget exhausted")
+                                    agent_budget_token = _WORK_MODEL_ATTEMPT.set({
+                                        "budget": model_calls, "base_pending": False,
+                                        "first_attempt_pending": agent_steps,
+                                        "reserve_floor": future_calls, "lock": threading.Lock(),
+                                    })
+                                    agent_returned = False
                                     try:
                                         explored = agent.run(
                                             qualification["model"], "worker", step["task"], root_s,
@@ -555,8 +675,28 @@ class WorkExecutorMixin:
                                             cancel_event=_WORK_CANCEL_EVENT.get(), max_model_steps=agent_steps,
                                             allowed_tool_names=["repo_search", "code_index", "file_slice", "evidence_get"],
                                         )
+                                        agent_returned = True
                                     except Exception:
                                         explored = {"success": False, "error": "local exploration unavailable"}
+                                    finally:
+                                        agent_meta = explored.get("tool_agent") if isinstance(explored, dict) else None
+                                        agent_counts = agent_meta.get("tool_evidence") if isinstance(agent_meta, dict) else None
+                                        certain_agent_completion = (
+                                            agent_returned and _certain_work_model_response(explored)
+                                            and isinstance(agent_counts, dict)
+                                            and type(agent_counts.get("attempted")) is int
+                                            and type(agent_counts.get("completed")) is int
+                                            and agent_counts.get("attempted") == agent_counts.get("completed")
+                                            and type(agent_counts.get("failed")) is int
+                                            and agent_counts.get("failed") == 0
+                                            and type(agent_counts.get("unknown")) is int
+                                            and agent_counts.get("unknown") == 0
+                                        )
+                                        finish_work_model_attempt(
+                                            agent_budget_token,
+                                            release_unclaimed_work_model_first_attempts
+                                            if certain_agent_completion else None,
+                                        )
                                     assert_active()
                                     meta = explored.get("tool_agent") if isinstance(explored, dict) else None
                                     counts = meta.get("tool_evidence") if isinstance(meta, dict) else None
@@ -591,7 +731,7 @@ class WorkExecutorMixin:
                     if mode == "bounded" and mutation_generation >= int(budget.get("max_edits", budget["max_steps"])):
                         raise RuntimeError("bounded work edit budget exhausted")
                     from .agent_context import ContextRequest
-                    fast=self.services.fast_context(ContextRequest(
+                    fast=run_budgeted(self.services.fast_context, ContextRequest(
                         task_id=step["task"], root=root_s, token_budget=2200, phase="fast",
                     ))
                     last_error = ""
@@ -608,11 +748,12 @@ class WorkExecutorMixin:
                         if mode == "bounded":
                             req += f"\nALLOWED FILES (do not edit any others):\n{json_dumps(allowed_paths)}"
                         patch_complexity = "auto" if retry_index == 0 else "heavy"
-                        res=self._ask(root_s,req,_work_edit_context(fast, step_results, mutation_generation),1800,complexity=patch_complexity,task_type="code"); llm_calls+=1
+                        assert_active()
+                        res=call_model(self._ask,root_s,req,_work_edit_context(fast, step_results, mutation_generation),1800,complexity=patch_complexity,task_type="code")
                         if mode == "bounded":
                             outcome.setdefault("model_observations", []).append(_work_model_observation(res))
                         assert_active()
-                        if mode == "bounded" and not _certain_work_model_response(res):
+                        if not _certain_work_model_response(res):
                             raise RuntimeError(_work_model_response_error(res, "local worker"))
                         patch=_diff_from_text(str(res.get("text","")))
                         if not patch:
@@ -649,19 +790,19 @@ class WorkExecutorMixin:
                         run_validations(step["task"] + " after repair")
                 elif kind in {"review","integrate"}:
                     while True:
-                        diff=self.services.repo_diff(root_s,"HEAD",False,5000)
+                        diff=run_budgeted(self.services.repo_diff, root_s,"HEAD",False,5000)
                         q=("Verify this integrated change against the ORIGINAL TASK and acceptance criteria. Return STRICT JSON only: "
                            '{"passed":true,"summary":"...","criteria":[{"criterion":"...","passed":true}],"risks":[],"needs_agent":false,"question":""}. '
                            "Fail closed on missing validation, semantic mismatch, regression or unsupported assumption.\n"
                            f"ORIGINAL TASK:\n{task}\nACCEPTANCE:\n{json_dumps(payload.get('acceptance_criteria',[]),ensure_ascii=False)}")
-                        vr=self._ask(root_s,q,json_dumps(diff,ensure_ascii=False)[:18000],1200,review=True); llm_calls+=1
+                        vr=call_model(self._ask,root_s,q,json_dumps(diff,ensure_ascii=False)[:18000],1200,review=True)
                         assert_active()
-                        if mode == "bounded" and not _certain_work_model_response(vr):
+                        if not _certain_work_model_response(vr):
                             raise RuntimeError(_work_model_response_error(vr, "review"))
                         parsed=_json_object(str(vr.get("text",""))) or {"passed":False,"summary":"verifier returned invalid result","risks":["invalid verifier response"]}
-                        if mode == "bounded" and (type(parsed.get("passed")) is not bool
-                                                  or ("needs_agent" in parsed and type(parsed["needs_agent"]) is not bool)):
-                            raise RuntimeError("bounded review returned invalid boolean result")
+                        if (type(parsed.get("passed")) is not bool
+                                or ("needs_agent" in parsed and type(parsed["needs_agent"]) is not bool)):
+                            raise RuntimeError("work review returned invalid boolean result")
                         outcome["verification"]=parsed
                         if parsed.get("needs_agent"):
                             rolled = self._rollback_transaction(work_id, root, journal, keep=False, attempt=attempt,
@@ -699,24 +840,24 @@ class WorkExecutorMixin:
             while True:
                 if not budget_ok():
                     raise RuntimeError("LLM/time budget exhausted before final whole-task verification")
-                diff=self.services.repo_diff(root_s,"HEAD",False,6500)
+                diff=run_budgeted(self.services.repo_diff, root_s,"HEAD",False,6500)
                 final_q=("FINAL WHOLE-TASK VERIFIER. Judge only against ORIGINAL TASK and explicit acceptance criteria. Return STRICT JSON only: "
                          '{"passed":true,"summary":"...","criteria":[{"criterion":"...","passed":true}],"risks":[]}. '
                          "A mutating task cannot pass without successful validation evidence from the current mutation generation.\n"
                          f"ORIGINAL TASK:\n{task}\nACCEPTANCE:\n{json_dumps(criteria,ensure_ascii=False)}\n"
                          f"VALIDATION:\n{json_dumps(validation,ensure_ascii=False)}")
-                final=self._ask(root_s,final_q,json_dumps(diff,ensure_ascii=False)[:22000],1200,review=True); llm_calls+=1
+                final=call_model(self._ask,root_s,final_q,json_dumps(diff,ensure_ascii=False)[:22000],1200,review=True)
                 assert_active()
-                if mode == "bounded" and not _certain_work_model_response(final):
+                if not _certain_work_model_response(final):
                     raise RuntimeError(_work_model_response_error(final, "final verifier"))
                 verification=_json_object(str(final.get("text",""))) or {"passed":False,"summary":"invalid final verifier response","risks":["invalid verifier response"]}
-                if mode == "bounded" and type(verification.get("passed")) is not bool:
-                    raise RuntimeError("bounded verifier returned an invalid passed flag")
-                if mode == "bounded" and (not isinstance(verification.get("criteria"), list) or any(
+                if type(verification.get("passed")) is not bool:
+                    raise RuntimeError("work verifier returned an invalid passed flag")
+                if (not isinstance(verification.get("criteria"), list) or any(
                     not isinstance(item, dict) or not isinstance(item.get("criterion"), str) or not item["criterion"].strip()
                     or type(item.get("passed")) is not bool for item in verification["criteria"]
                 )):
-                    raise RuntimeError("bounded verifier returned invalid criterion results")
+                    raise RuntimeError("work verifier returned invalid criterion results")
                 if changed and validated_generation != mutation_generation:
                     verification["passed"]=False
                 if criteria:
@@ -763,7 +904,6 @@ class WorkExecutorMixin:
                             ) if task_record is not None else {}
                         )
                         scoped_proofs: dict[str, tuple[dict[str, str], str, dict[str, Any]]] = {}
-                        unscoped_criteria: list[str] = []
                         for review_criterion in review_criteria:
                             review_paths = criterion_review_paths(
                                 execution_config, review_criterion, root_s,
@@ -772,7 +912,6 @@ class WorkExecutorMixin:
                                 criterion_input_sha256(root_s, review_paths) if review_paths else None
                             )
                             if not review_paths or before_hashes is None:
-                                unscoped_criteria.append(review_criterion)
                                 continue
                             context_files = []
                             scope_ready = True
@@ -796,8 +935,8 @@ class WorkExecutorMixin:
                                     }},
                                     requested_root=root_s, trusted_root=root_s,
                                 )
-                                source_diff = self.services.repo_diff(
-                                    root_s, "HEAD", False, 1200, path=source_path,
+                                source_diff = run_budgeted(
+                                    self.services.repo_diff, root_s, "HEAD", False, 1200, path=source_path,
                                 )
                                 if (source_context is None or source_context.get("success") is not True
                                         or source_context.get("truncated") is True
@@ -815,11 +954,9 @@ class WorkExecutorMixin:
                                     "diff": source_diff.get("diff", ""),
                                 })
                             if not scope_ready or not context_files:
-                                unscoped_criteria.append(review_criterion)
                                 continue
                             scoped_context = json_dumps(context_files, ensure_ascii=False)
                             if len(scoped_context) > 24_000:
-                                unscoped_criteria.append(review_criterion)
                                 continue
                             if not budget_ok():
                                 verification["passed"] = False
@@ -832,11 +969,10 @@ class WorkExecutorMixin:
                                 f"Mutation generation: {mutation_generation}\n"
                                 "Do not infer evidence for other criteria."
                             )
-                            scoped_response = self._ask(
+                            scoped_response = call_model(self._ask,
                                 root_s, review_prompt, scoped_context,
                                 800, review=True,
                             )
-                            llm_calls += 1
                             assert_active()
                             scoped_result = _json_object(str(scoped_response.get("text", "")))
                             if (not _certain_work_model_response(scoped_response)
@@ -869,7 +1005,9 @@ class WorkExecutorMixin:
                                 review_proof = {
                                     "kind": "work_source_review", "passed": True, "task_id": task_id,
                                     "owner": task_owner, "criteria": [review_criterion],
-                                    "verification": scoped_result, "repository_revision": handoff_revision,
+                                    "criterion_scoped": True,
+                                    "model_review": {"criterion": review_criterion, "passed": True},
+                                    "repository_revision": handoff_revision,
                                     "mutation_generation": mutation_generation, "diff": scoped_diff,
                                     "criterion_input_sha256": {review_criterion: input_hashes},
                                 }
@@ -884,31 +1022,6 @@ class WorkExecutorMixin:
                                     repository_revision=handoff_revision,
                                     mutation_generation=mutation_generation, evidence_type="source_review",
                                     details={"summary": str(scoped_result.get("summary", ""))},
-                                )
-                                with self._state_attempt_guard(work_id, attempt):
-                                    if self.verification_store is not None:
-                                        self.verification_store.record(receipt, update_task=False)
-                                    verification_receipts.append(receipt)
-
-                        if verification.get("passed") and unscoped_criteria:
-                            review_proof = {
-                                "kind": "work_source_review", "passed": True, "task_id": task_id,
-                                "owner": task_owner, "criteria": unscoped_criteria,
-                                "verification": verification, "repository_revision": handoff_revision,
-                                "mutation_generation": mutation_generation, "diff": diff,
-                            }
-                            review_evidence = self.artifacts.put(
-                                json_dumps(review_proof, ensure_ascii=False), kind="source_review"
-                            )
-                            if not review_evidence:
-                                raise RuntimeError("verification receipt gate failed: source review evidence was not persisted")
-                            for review_criterion in unscoped_criteria:
-                                receipt = VerificationReceipt.create(
-                                    task_id=task_id, criterion=review_criterion, passed=True,
-                                    owner=task_owner, evidence_id=str(review_evidence),
-                                    repository_revision=handoff_revision,
-                                    mutation_generation=mutation_generation, evidence_type="source_review",
-                                    details={"summary": str(verification.get("summary", ""))},
                                 )
                                 with self._state_attempt_guard(work_id, attempt):
                                     if self.verification_store is not None:
@@ -984,7 +1097,7 @@ class WorkExecutorMixin:
                 run_validations("replanned repair after final verification")
             if mode != "bounded":
                 changed = [str(x) for x in diff.get("changed_files", changed)] if isinstance(diff, dict) else changed
-            report={"original_task":task,"plan":plan,"steps":step_results,"changed_files":changed,"diff":diff,"validation":validation,"verification":verification,"verification_receipts":[receipt.to_dict() for receipt in verification_receipts],"llm_calls":llm_calls,"replans":replans,"elapsed_seconds":round(time.monotonic()-started,2)}
+            report={"original_task":task,"plan":plan,"steps":step_results,"changed_files":changed,"diff":diff,"validation":validation,"verification":verification,"verification_receipts":[receipt.to_dict() for receipt in verification_receipts],"llm_calls":model_calls.used,"replans":replans,"elapsed_seconds":round(time.monotonic()-started,2)}
             artifact=self.artifacts.put(json_dumps(report,ensure_ascii=False,indent=2),kind="work-handoff")
             if mode == "bounded" and not _usable_work_artifact_id(artifact):
                 raise RuntimeError("bounded handoff artifact unavailable")
@@ -1022,29 +1135,71 @@ class WorkExecutorMixin:
                     root_s, f"handoff:{work_id}:{uuid.uuid4().hex}", final_paths, ttl_seconds=attempt_ttl,
                     attempt=attempt, coordination_id=self._coordination_id(root),
                 )
+            timeout_handoff = {
+                **handoff,
+                "summary": "Work timed out before final handoff was committed",
+                "error": "work time budget exhausted during final handoff synthesis",
+                "timed_out": True,
+                "validation": {**handoff["validation"], "passed": False},
+            }
+            if task_guard is not None and journal:
                 try:
                     def publish_handoff() -> None:
                         nonlocal handoff_committed
                         self._verify_handoff_postimages(root, handoff["_task_handoff_manifest"], allowed_paths)
-                        if not self._set_terminal_if_not_cancelled(work_id, "needs_agent", handoff):
+                        if not self._set_terminal_if_not_cancelled(
+                            work_id, "needs_agent", handoff, deadline_at=deadline_at,
+                            timeout_result=timeout_handoff, defer_notification=True,
+                        ):
                             raise InterruptedError("work order cancelled before completion")
                         handoff_committed = True
-                        self._clear_journal(work_id)
                     guard_store, guard_task_id, guard_owner = task_guard
-                    guard_store._finish_fenced_work_mutation(
-                        guard_task_id, root=root_s, owner=guard_owner, fencing_store=self.fencing_store,
-                        lease=final_fence, attempt=attempt, paths=list(final_paths), rollback=False, finalize=publish_handoff,
-                    )
+                    try:
+                        guard_store._finish_fenced_work_mutation(
+                            guard_task_id, root=root_s, owner=guard_owner, fencing_store=self.fencing_store,
+                            lease=final_fence, attempt=attempt, paths=list(final_paths), rollback=False, finalize=publish_handoff,
+                        )
+                    except Exception:
+                        if handoff_committed:
+                            # The work state is durable; wake waiters with the explicit pending-barrier result.
+                            self._notify_terminal(work_id)
+                        raise
                 finally:
                     self.fencing_store.release(final_fence)
                 handoff["task_barrier_status"] = "released"
+                timeout_handoff["task_barrier_status"] = "released"
                 with self._state_attempt_guard(work_id, attempt):
                     with closing(self._connect()) as con:
-                        con.execute("UPDATE work_orders SET result_json=?,updated_at=? WHERE work_id=? AND state='needs_agent'",
-                                    (json_dumps(handoff, ensure_ascii=False, separators=(",", ":")), time.time(), work_id))
+                        current = con.execute(
+                            "SELECT state FROM work_orders WHERE work_id=?", (work_id,),
+                        ).fetchone()
+                        if current is not None and str(current["state"]) == "needs_agent":
+                            final_result = handoff
+                        elif current is not None and str(current["state"]) == "failed" and timeout_handoff.get("timed_out"):
+                            final_result = timeout_handoff
+                        else:
+                            final_result = None
+                        if final_result is not None:
+                            con.execute("UPDATE work_orders SET result_json=?,updated_at=? WHERE work_id=? AND state=?",
+                                        (json_dumps(final_result, ensure_ascii=False, separators=(",", ":")),
+                                         time.time(), work_id, str(current["state"])))
+                try:
+                    self._clear_journal(work_id, attempt=attempt)
+                except OSError:
+                    with self._lock:
+                        self._pending_terminal_recoveries.add(work_id)
+                self._notify_terminal(work_id)
             else:
-                completed = (self._set_terminal_if_not_cancelled(work_id, "needs_agent", handoff, attempt=attempt)
-                             if mode == "bounded" or receipt_handoff_required else self._complete_if_not_cancelled(work_id, handoff, attempt=attempt))
+                completed = (
+                    self._set_terminal_if_not_cancelled(
+                        work_id, "needs_agent", handoff, attempt=attempt,
+                        deadline_at=deadline_at, timeout_result=timeout_handoff,
+                    ) if mode == "bounded" or receipt_handoff_required else
+                    self._complete_if_not_cancelled(
+                        work_id, handoff, attempt=attempt,
+                        deadline_at=deadline_at, timeout_result=timeout_handoff,
+                    )
+                )
                 if not completed:
                     raise InterruptedError("work order cancelled before completion")
                 try:
@@ -1054,6 +1209,8 @@ class WorkExecutorMixin:
                     pass
         except InterruptedError:
             if handoff_committed:
+                with self._lock:
+                    self._pending_terminal_recoveries.add(work_id)
                 return
             rollback_error = None
             try:
@@ -1123,6 +1280,8 @@ class WorkExecutorMixin:
             self._set_terminal_if_active(work_id,"cancelled",cancellation,attempt=attempt)
         except Exception as exc:
             if handoff_committed:
+                with self._lock:
+                    self._pending_terminal_recoveries.add(work_id)
                 return
             rolled=False
             rollback_error = None
@@ -1152,7 +1311,7 @@ class WorkExecutorMixin:
                 serialized_receipts = []
             if uncertain_receipts:
                 serialized_receipts = []
-            report={"original_task":task,"plan":plan,"steps":step_results,"changed_files":changed,"diff":failure_diff,"validation":validation,"verification":verification,"verification_receipts":serialized_receipts,"error":str(exc),"rolled_back":rolled,"llm_calls":llm_calls,"replans":replans}
+            report={"original_task":task,"plan":plan,"steps":step_results,"changed_files":changed,"diff":failure_diff,"validation":validation,"verification":verification,"verification_receipts":serialized_receipts,"error":str(exc),"rolled_back":rolled,"llm_calls":model_calls.used,"replans":replans}
             if stale_receipts:
                 report["stale_verification_receipts"] = stale_receipts
             if uncertain_receipts:

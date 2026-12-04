@@ -79,7 +79,7 @@ class DummyHandler:
     def end_headers(self):
         pass
 
-    def _finish_stream_request(self, success, error=""):
+    def _finish_stream_request(self, success, error="", *, status_code=200):
         self.finished_stream_request = (success, error)
         self.stream_finishes.append(success)
 

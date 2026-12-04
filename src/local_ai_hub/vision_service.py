@@ -4,8 +4,14 @@ from __future__ import annotations
 
 import base64
 import threading
+from collections.abc import Mapping
 from dataclasses import asdict
 from typing import Any
+from .execution_admission import (admit_generation, generation_boundary, installed_policy,
+                                 capability_rejection, measured_usage, model_input_tokens,
+                                 qualified_generation_routes, request_budgeted)
+from .request_budget import BudgetExceededError, current_execution_budget
+from .scheduler import QueueFullError, SchedulerCancelledError
 
 from .frontend_review import build_coder_context, compare_screens
 from .vision_contracts import (
@@ -31,12 +37,14 @@ class VisionService:
         model_policy: Any,
         repo_tools: Any,
         max_output_tokens: int,
+        scheduler: Any = None,
     ) -> None:
         self.config = config if isinstance(config, dict) else {}
         self.runtime = runtime
         self.artifacts = artifacts
         self.model_policy = model_policy
         self.repo_tools = repo_tools
+        self.scheduler = scheduler
         if isinstance(max_output_tokens, bool) or not isinstance(max_output_tokens, (int, float)):
             tokens = 1200
         else:
@@ -196,6 +204,7 @@ class VisionService:
 
         return compare_screens(screenshots[0], screenshots[1], review=review)
 
+    @request_budgeted
     def run(
         self,
         args: dict[str, Any],
@@ -264,6 +273,8 @@ class VisionService:
         )
         if isinstance(prepared_inputs, dict):
             return prepared_inputs
+        if is_cancelled():
+            return self.cancelled_result(model)
         images = prepared_inputs.images
         image_artifact_id = prepared_inputs.image_artifact_id
         bundle_artifact_id = prepared_inputs.bundle_artifact_id
@@ -290,6 +301,65 @@ class VisionService:
         prompt_context = request_plan.prompt_context
         schema = request_plan.schema
         timeout = vision_request_timeout(self.config)
+        budget = current_execution_budget()
+        deadline_options: dict[str, Any] = {}
+        if budget is not None:
+            budget.check("vision preparation")
+            timeout = min(timeout, budget.deadline.remaining_seconds)
+            deadline_options["deadline"] = budget.deadline.deadline
+            remaining_output = int(budget.limits["max_output_tokens"]) - budget.snapshot()["usage"]["output_tokens"]
+            if remaining_output < 1:
+                return BudgetExceededError("max_output_tokens", budget).result()
+            payload["options"]["num_predict"] = min(payload["options"]["num_predict"], remaining_output)
+        route = {"image_count": len(payload.get("images", [])),
+                 "language": str(args.get("language") or "en"), "modality": "vision"}
+        qualification = None
+        if installed_policy(self.config):
+            # Only resource settings of this already selected model may vary.
+            # Images, prompt, schema and complete-input limits stay unchanged.
+            variants: list[dict[str, Any]] = [{}]
+            for candidate in qualified_generation_routes(
+                self.config, system=str(payload.get("system", "")), source="vision", route=route,
+            ):
+                if candidate.get("model") != model or candidate.get("device_kind") != "cpu":
+                    continue
+                parameters = candidate.get("execution_parameters", {})
+                options = parameters.get("options", {}) if isinstance(parameters, Mapping) else {}
+                if not isinstance(options, Mapping):
+                    continue
+                threads = options.get("num_thread", 1)
+                if type(threads) is not int or not 1 <= threads <= 128:
+                    continue
+                resources = {"num_gpu": 0, "num_thread": threads}
+                if options.get("native_backend_settings_hash"):
+                    resources["native_backend_settings_hash"] = options["native_backend_settings_hash"]
+                if resources not in variants:
+                    variants.append(resources)
+                if len(variants) >= 4:
+                    break
+            admitted = capability_rejection("No qualified vision execution fits the complete input.")
+            for resources in variants:
+                candidate_payload = {**payload, "options": {**payload.get("options", {}), **resources}}
+                admitted = admit_generation(
+                    self.config, self.runtime, model=model,
+                    prompt=str(candidate_payload.get("prompt", "")), system=str(candidate_payload.get("system", "")),
+                    max_tokens=int(candidate_payload.get("options", {}).get("num_predict", self.max_output_tokens)),
+                    source="vision", payload=candidate_payload, route=route,
+                )
+                if not admitted.get("success"):
+                    continue
+                selected = admitted["qualification"]
+                if (selected.get("device_kind") == "cpu"
+                        and (type(candidate_payload["options"].get("num_gpu")) is not int
+                             or candidate_payload["options"]["num_gpu"] != 0
+                             or type(candidate_payload["options"].get("num_thread")) is not int
+                             or not 1 <= candidate_payload["options"]["num_thread"] <= 128)):
+                    admitted = capability_rejection("CPU vision needs separately qualified device and thread controls.")
+                    continue
+                payload, qualification = candidate_payload, selected
+                break
+            if qualification is None:
+                return admitted
         try:
             if is_cancelled():
                 return self.cancelled_result(model)
@@ -303,18 +373,73 @@ class VisionService:
                 return self.cancelled_result(model)
             if capability_error:
                 return capability_error
-            if cancel_event is not None:
-                has_interruptible = callable(getattr(type(self.runtime), "request_interruptible", None))
-                if not has_interruptible:
-                    # A runtime without interrupt support can still honor
-                    # cancellation after generation by discarding its result.
-                    res = self.runtime.request("/api/generate", payload, timeout=timeout)
-                else:
-                    interruptible = self.runtime.request_interruptible
-                    res = interruptible("/api/generate", payload, should_stop=cancel_event.is_set, timeout=timeout)
+            def generate() -> dict[str, Any]:
+                remaining_timeout = min(timeout, budget.deadline.remaining_seconds) if budget is not None else timeout
+                if installed_policy(self.config):
+                    current = admit_generation(
+                        self.config, self.runtime, model=model, prompt=str(payload.get("prompt", "")),
+                        system=str(payload.get("system", "")), max_tokens=payload["options"]["num_predict"],
+                        source="vision", payload=payload, check_backend=True,
+                        route=route,
+                    )
+                    if not current.get("success"):
+                        return current
+                ticket = None
+                if budget is not None:
+                    try:
+                        ticket = budget.reserve(model, model_input_tokens(payload),
+                                                int(payload.get("options", {}).get("num_predict", self.max_output_tokens)),
+                                                kind="vision")
+                    except BudgetExceededError as error:
+                        return error.result()
+                with generation_boundary(self.config, "vision", route):
+                    if cancel_event is not None:
+                        has_interruptible = callable(getattr(type(self.runtime), "request_interruptible", None))
+                        if not has_interruptible:
+                            # A runtime without interrupt support can still honor
+                            # cancellation after generation by discarding its result.
+                            res = self.runtime.request("/api/generate", payload, timeout=remaining_timeout, **deadline_options)
+                        else:
+                            interruptible = self.runtime.request_interruptible
+                            res = interruptible("/api/generate", payload, should_stop=cancel_event.is_set, timeout=remaining_timeout, **deadline_options)
+                    else:
+                        res = self.runtime.request("/api/generate", payload, timeout=remaining_timeout, **deadline_options)
+                if ticket is not None:
+                    ticket.complete(input_tokens=measured_usage(res, "prompt_eval_count"),
+                                    output_tokens=measured_usage(res, "eval_count"),
+                                    confirmed=res.get("done") is True and not res.get("_lah_retry_count") and not any(res.get(key) for key in
+                                        ("outcome_unknown", "cleanup_unconfirmed", "in_progress")))
+                return res
+
+            if self.scheduler is not None:
+                scheduler_options = {}
+                if qualification is not None and qualification.get("device_kind") == "cpu":
+                    performance = qualification.get("performance", {})
+                    scheduler_options["execution_resource"] = {
+                        **{key: qualification[key] for key in (
+                            "device_kind", "provider", "model", "qualification_id", "model_digest", "device",
+                            "runtime_version", "execution_settings_hash",
+                        )},
+                        "required_memory_bytes": performance.get("peak_ram_bytes") or performance.get("peak_memory_bytes"),
+                        "cpu_threads": payload["options"]["num_thread"], "payload": payload,
+                    }
+                res = self.scheduler.submit(model, source="vision", execute=generate, priority=5,
+                                            wait_timeout=timeout, cancel_event=cancel_event, **scheduler_options)
+            elif installed_policy(self.config):
+                return {"success": False, "operation_not_started": True, "terminal": True, "retryable": False,
+                        "error_code": "vision_resource_admission_unavailable",
+                        "error": "Vision requires the shared resource scheduler."}
             else:
-                res = self.runtime.request("/api/generate", payload, timeout=timeout)
-            if is_cancelled():
+                res = generate()
+            if res.get("error_code") in {"execution_budget_exceeded", "model_task_not_qualified"}:
+                return res
+            if any(res.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress", "_lah_partial_response")):
+                return {"success": False, "complete": False, "model": model,
+                        "error": str(res.get("error") or "Vision worker cleanup is unconfirmed.")[:2000],
+                        "terminal": res.get("terminal") is True, "retryable": False,
+                        **{key: res[key] for key in ("error_code", "job_id", "scheduler_job_id", "scheduler_state", "admission",
+                            "outcome_unknown", "cleanup_unconfirmed", "in_progress", "_lah_partial_response", "timed_out") if key in res}}
+            if is_cancelled() and not any(res.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress")):
                 return self.cancelled_result(model)
             generation_error = vision_generation_error(res, model)
             if generation_error:
@@ -427,7 +552,22 @@ class VisionService:
                     }
                 result["coder_context"] = coder_context
             return result
+        except BudgetExceededError as exc:
+            return exc.result()
+        except QueueFullError as exc:
+            return {"success": False, "model": model, "operation_not_started": True,
+                    "terminal": exc.terminal, "retryable": exc.retryable, "error_code": exc.reason,
+                    "admission": dict(exc.admission), "error": str(exc)}
+        except SchedulerCancelledError as exc:
+            done = exc.job.done.is_set()
+            return {"success": False, "cancelled": True, "terminal": done, "retryable": False,
+                    "in_progress": not done, "outcome_unknown": not done, "cleanup_unconfirmed": not done,
+                    "scheduler_job_id": exc.job_id, "scheduler_state": exc.state, "error": str(exc)}
         except Exception as exc:
+            if isinstance(exc, TimeoutError) and getattr(exc, "job_id", None) is not None:
+                return {"success": False, "timed_out": True, "terminal": False, "retryable": False,
+                        "in_progress": True, "outcome_unknown": True, "error": str(exc),
+                        "scheduler_job_id": exc.job_id, "scheduler_state": getattr(exc, "state", "unknown")}
             if is_cancelled():
                 return self.cancelled_result(model)
             detail = str(exc).lower()

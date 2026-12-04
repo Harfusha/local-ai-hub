@@ -97,7 +97,10 @@ def test_scheduler_status_reads_external_state_outside_condition_lock(tmp_path):
     scheduler = AffinityScheduler(object(), {"server": {"state_dir": str(tmp_path)}})
     scheduler.close()
     scheduler._pending.append(
-        Job(id=1, model="model", source="test", priority=1, execute=lambda: {})
+        Job(
+            id=1, model="model", source="test", priority=1, execute=lambda: {},
+            capacity_estimate_required=True,
+        )
     )
     calls = {}
     try:
@@ -119,6 +122,7 @@ def test_scheduler_status_reads_external_state_outside_condition_lock(tmp_path):
         state = scheduler.status()
 
         assert state["queued"] == 1
+        assert state["capacity_sharing_active"] is False
         assert state["pending_jobs"][0]["wait_reason"] == "model-affinity"
         assert calls == {
             "_external_gpu_reserved": 1,

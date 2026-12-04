@@ -115,6 +115,7 @@ from local_ai_hub.operation_contracts import (
     operation_contract,
     operation_actions,
     operation_enabled as operation_enabled,
+    operation_parameters_schema,
     operation_tool_output_schema,
     operation_tool_input_schema,
     validate_operation_arguments,  # noqa: F401
@@ -314,6 +315,7 @@ mcp = FastMCP("Local AI Hub (compact)") if FastMCP is not None else _MissingMCP(
 from local_ai_hub.mcp_repo_input import (
     _bounded_search_summary_input as _bounded_search_summary_input,  # noqa: F401
     _normalize_repo_search_path_hints as _normalize_repo_search_path_hints,  # noqa: F401
+    _repository_search_assist_input as _repository_search_assist_input,  # noqa: F401
     _validate_search_summary_citations as _validate_search_summary_citations,  # noqa: F401
 )
 
@@ -353,6 +355,69 @@ def _desc_task() -> str:
         mcp_lifecycle_contracts.semantic_handoff_contract,
         _specialized_note,
     )
+
+
+def _refresh_assist_capability_projection() -> bool:
+    """Refresh live MCP task contracts when reviewed evidence changes.
+
+    FastMCP captures schemas at registration time, while the bounded-assist
+    service checks current evidence on each request. Keep the published schema
+    and call validation aligned with that same generation.
+    """
+    global FEATURES
+    try:
+        from .config import refresh_mcp_host_snapshot
+
+        refresh_mcp_host_snapshot(CFG)
+    except Exception:
+        # Host identity is optional for the MCP process; unavailable evidence
+        # remains grey and deterministic tools retain their existing contract.
+        pass
+    old_manifest = getattr(FEATURES, "assist_manifest", None)
+    if not isinstance(old_manifest, dict):
+        return False
+    fresh = FeatureSet.from_config(CFG)
+    new_manifest = getattr(fresh, "assist_manifest", None)
+    if not isinstance(new_manifest, dict):
+        return False
+    if old_manifest.get("generation_id") == new_manifest.get("generation_id"):
+        # Refresh request-time route rankings without republishing unchanged schemas.
+        FEATURES = fresh
+        return False
+
+    FEATURES = fresh
+    for tool_name in ("local_ai_task", "local_ai_repo"):
+        registered = _ALL_REGISTERED_TOOLS.get(tool_name)
+        if registered is None or not hasattr(registered, "parameters"):
+            continue
+        schema = operation_tool_input_schema(
+            tool_name, FEATURES,
+            compact=_client_adapter.capabilities.compact_mcp_schemas,
+        )
+        if tool_name == "local_ai_task":
+            actions = operation_actions(tool_name, FEATURES)
+            schema.setdefault("properties", {})["request_id"] = {
+                "type": "string", "default": "",
+                "description": "Stable async-job idempotency key and request correlation ID.",
+            }
+            non_async_actions = sorted(set(actions) - {"submit", "status", "wait", "result", "cancel"})
+            if non_async_actions:
+                schema.setdefault("if", {})
+                schema.setdefault("then", {}).setdefault("allOf", []).append({
+                    "if": {"properties": {"action": {"enum": non_async_actions}}, "required": ["action"]},
+                    "then": {"not": {"required": ["request_id"]}},
+                })
+        registered.parameters = schema
+        if tool_name == "local_ai_repo":
+            _project_repo_batch_schema(mcp, local_ai_repo)
+        output_schema = operation_tool_output_schema(tool_name, FEATURES)
+        metadata = getattr(registered, "fn_metadata", None)
+        if hasattr(metadata, "output_schema"):
+            metadata.output_schema = output_schema
+            getattr(registered, "__dict__", {}).pop("output_schema", None)
+        description = _desc_task() if tool_name == "local_ai_task" else _desc_repo()
+        registered.description = _client_adapter.mutate_tool_description(tool_name, description)
+    return True
 
 def _tier_repo_description(description: str) -> str:
     repo_actions = set(FEATURES.supported_repo_actions())
@@ -1109,6 +1174,38 @@ if hasattr(mcp, "_tool_manager") and hasattr(mcp, "_mcp_server") and mcp_types i
     mcp.call_tool = _compact_mcp_call_tool
     mcp._mcp_server.call_tool(validate_input=False)(_compact_mcp_call_tool)
 
+    # Refresh task capability evidence before FastMCP serializes its captured
+    # tool schemas, so connected clients see generation changes without restart.
+    _list_tools_handler = mcp._mcp_server.request_handlers.get(mcp_types.ListToolsRequest)
+    if _list_tools_handler is not None and not getattr(_list_tools_handler, "_assist_refresh_wrapped", False):
+        def _refresh_before_tools_list(handler: Any) -> Any:
+            @functools.wraps(handler)
+            async def _wrapped(request: Any) -> Any:
+                _refresh_assist_capability_projection()
+                return await handler(request)
+            _wrapped._assist_refresh_wrapped = True
+            return _wrapped
+
+        mcp._mcp_server.request_handlers[mcp_types.ListToolsRequest] = _refresh_before_tools_list(_list_tools_handler)
+
+    # FastMCP's default stdio/http startup advertises listChanged=False. Preserve
+    # caller options while enabling the notification needed for runtime schemas.
+    _create_initialization_options = mcp._mcp_server.create_initialization_options
+    if not getattr(_create_initialization_options, "_assist_tools_changed_enabled", False):
+        def _with_tools_changed_capability(notification_options: Any = None, experimental_capabilities: Any = None) -> Any:
+            from mcp.server.lowlevel.server import NotificationOptions
+
+            options = notification_options or NotificationOptions()
+            enabled = NotificationOptions(
+                prompts_changed=bool(getattr(options, "prompts_changed", False)),
+                resources_changed=bool(getattr(options, "resources_changed", False)),
+                tools_changed=True,
+            )
+            return _create_initialization_options(enabled, experimental_capabilities)
+
+        _with_tools_changed_capability._assist_tools_changed_enabled = True
+        mcp._mcp_server.create_initialization_options = _with_tools_changed_capability
+
 
 def main() -> None:
     """Run MCP stdio; HubClient starts the HTTP daemon when a tool needs it."""
@@ -1182,6 +1279,7 @@ __all__ = [
     '_batch_items_retained',
     '_bound_context_json',
     '_bounded_search_summary_input',
+    '_repository_search_assist_input',
     '_budget_rejection',
     '_build_mcp_budget_payload',
     '_build_mcp_client',
@@ -1319,6 +1417,7 @@ __all__ = [
     'operation_actions',
     'operation_contract',
     'operation_enabled',
+    'operation_parameters_schema',
     'operation_tool_input_schema',
     'operation_tool_output_schema',
     'operational_mode_gate_error',

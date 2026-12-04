@@ -36,6 +36,8 @@ def _post(url: str, payload: dict, *, origin: str = "chrome-extension://fixture"
 
 
 def test_browser_capability_capture_and_review_routes_are_explicit_and_origin_scoped(tmp_path: Path) -> None:
+    from tools import desktop
+
     state_dir = tmp_path / "state"
     config_path = tmp_path / "config.toml"
     config_path.write_text(
@@ -65,6 +67,10 @@ def test_browser_capability_capture_and_review_routes_are_explicit_and_origin_sc
     thread.start()
     try:
         base = f"http://127.0.0.1:{server.server_address[1]}"
+        config_path.write_text(
+            config_path.read_text(encoding="utf-8").replace("port = 11498", f"port = {server.server_address[1]}"),
+            encoding="utf-8",
+        )
         capability = _post(
             f"{base}/api/browser/capability",
             {"origin": "chrome-extension://fixture", "tab_id": 7, "window_id": 3},
@@ -206,6 +212,19 @@ def test_browser_capability_capture_and_review_routes_are_explicit_and_origin_sc
         assert malformed_capture["error_code"] == "target_origin_mismatch"
         assert {item["artifact_id"] for item in app.artifacts.list(limit=100)} == artifacts_before_bad_provenance
 
+        control = desktop.HubControl(str(config_path))
+        catalog = desktop.dispatch(control, {"op": "vision_artifact_list"})
+        assert catalog["success"] is True
+        assert catalog["next_cursor"] is None
+        [selected] = catalog["artifacts"]
+        assert selected["artifact_id"] == captured["bundle_artifact_id"]
+        assert selected["title"] == "Signed-in checkout"
+        assert selected["review_ready"] is True
+        assert set(selected) == {
+            "artifact_id", "kind", "size_bytes", "created_at", "mime_type",
+            "title", "captured_at", "review_ready", "review_completeness", "privacy_mode",
+        }
+
         original_vision = app.services.vision
         app.services.vision = lambda payload: {
             "success": True,
@@ -217,6 +236,10 @@ def test_browser_capability_capture_and_review_routes_are_explicit_and_origin_sc
                 {"bundle_artifact_id": captured["bundle_artifact_id"], "prompt": "Review checkout"},
                 request_id="t17-vision-review-route",
             )
+            native_review = desktop.dispatch(control, {"op": "vision_bundle_review", "args": {
+                "artifact_id": selected["artifact_id"], "kind": selected["kind"],
+                "review_ready": selected["review_ready"], "prompt": "Review checkout", "confirmed": True,
+            }})
         finally:
             app.services.vision = original_vision
         assert review == {
@@ -224,11 +247,105 @@ def test_browser_capability_capture_and_review_routes_are_explicit_and_origin_sc
             "bundle_artifact_id": captured["bundle_artifact_id"],
             "request_id": "t17-vision-review-route",
         }
+        assert native_review["success"] is True
+        assert native_review["bundle_artifact_id"] == captured["bundle_artifact_id"]
     finally:
         server.shutdown()
         server.server_close()
         http_server.APP = previous_app
         app.close()
+
+
+@pytest.mark.parametrize(("image_format", "mime"), [("PNG", "image/png"), ("WEBP", "image/webp")])
+def test_native_vision_upload_dispatch_reaches_live_task_vision_route(
+    tmp_path: Path, image_format: str, mime: str,
+) -> None:
+    import hashlib
+    import io
+
+    from PIL import Image
+
+    from tools import desktop
+
+    state_dir = tmp_path / "state"
+    config_path = tmp_path / "config.toml"
+
+    def config(port: int) -> str:
+        return (
+            "[local_ai_hub]\nconfig_schema_version = 1\n\n"
+            "[server]\nbind = \"127.0.0.1\"\n"
+            f"port = {port}\nstate_dir = \"{state_dir.as_posix()}\"\n"
+            "[security]\n"
+        )
+
+    config_path.write_text(config(11498), encoding="utf-8")
+    app = LocalAIApp(str(config_path))
+    app.config["features"]["local_vision"] = True
+    app.config["hardware"]["profile"] = "balanced"
+    app.config["_hardware"]["profile"] = "balanced"
+    received = []
+    original_vision = app.services.vision
+
+    def capture_request(payload: dict) -> dict:
+        received.append(payload)
+        return {
+            "success": True,
+            "source": payload.get("source"),
+            "prompt": payload.get("prompt"),
+        }
+
+    app.services.vision = capture_request
+    previous_app = http_server.APP
+    http_server.APP = app
+    server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        config_path.write_text(config(server.server_address[1]), encoding="utf-8")
+        image_bytes = io.BytesIO()
+        Image.new("RGB", (2, 2), (255, 0, 0)).save(image_bytes, format=image_format)
+        raw = image_bytes.getvalue()
+        digest = hashlib.sha256(raw).hexdigest()
+        image = tmp_path / f"vision.{image_format.lower()}"
+        image.write_bytes(raw)
+
+        result = desktop.dispatch(
+            desktop.HubControl(str(config_path)),
+            {"op": "vision_review", "args": {
+                "file": str(image), "prompt": "Describe", "image_sha256": digest,
+                "confirmed": True,
+            }},
+        )
+
+        assert result["success"] is True
+        assert result["source"] == "upload"
+        assert "prompt" not in result
+        assert received == [{
+            "prompt": "Describe",
+            "source": "upload",
+            "image": f"data:{mime};base64," + base64.b64encode(raw).decode("ascii"),
+        }]
+    finally:
+        app.services.vision = original_vision
+        server.shutdown()
+        server.server_close()
+        http_server.APP = previous_app
+        app.close()
+
+
+def test_native_vision_rejects_animated_webp() -> None:
+    import io
+
+    from PIL import Image
+
+    from tools import desktop
+
+    raw = io.BytesIO()
+    first = Image.new("RGB", (2, 2), "red")
+    second = Image.new("RGB", (2, 2), "blue")
+    first.save(raw, format="WEBP", save_all=True, append_images=[second], duration=100)
+    with pytest.raises(ValueError, match="still WebP"):
+        desktop.validate_vision_image(raw.getvalue())
 
 
 def test_browser_stage_commit_and_abandon_http_lifecycle(tmp_path: Path, monkeypatch) -> None:

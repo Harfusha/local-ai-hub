@@ -51,6 +51,29 @@ fn plan_binding_request(
     )
 }
 
+fn vision_artifact_list_request(cursor: Option<Value>) -> Value {
+    let mut args = json!({});
+    if let Some(cursor) = cursor {
+        args["cursor"] = cursor;
+    }
+    request("vision_artifact_list", args)
+}
+
+fn review_bundle_id(value: &Value) -> Option<&str> {
+    let id = value["artifact_id"].as_str()?;
+    (value["kind"] == "frontend-review-bundle"
+        && id.len() == 28
+        && id.starts_with("art_")
+        && id[4..]
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
+    .then_some(id)
+}
+
+fn review_bundle_ready(value: &Value) -> bool {
+    value["review_ready"] == true && review_bundle_id(value).is_some()
+}
+
 fn event_trace_id(event: &Value) -> Option<&str> {
     linked_trace(event).or_else(|| event.get("payload").and_then(linked_trace))
 }
@@ -894,7 +917,7 @@ impl Desktop {
             .auto_shrink([false, false])
             .show(ui, |ui| match kind {
                 TaskResultKind::Contract => {
-                    Self::render_task_contract_result(ui, &snapshot["task"])
+                    Self::render_task_contract_result(ui, &snapshot["task"], &self.entity)
                 }
                 TaskResultKind::Events => self.render_run_events(ui, ctx),
                 TaskResultKind::Verification => self.render_completion_gate(ui, ctx),
@@ -902,11 +925,16 @@ impl Desktop {
         true
     }
 
-    fn render_task_contract_result(ui: &mut egui::Ui, task: &Value) {
+    fn render_task_contract_result(ui: &mut egui::Ui, task: &Value, task_id: &str) {
         let task = inspector::sanitized_record(task);
         theme::card(ui).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(theme::title("Next step", 17.0));
+            ui.horizontal(|ui| {
+                ui.label(theme::title("Next step", 17.0));
+                if ui.small_button("Copy task ID").clicked() {
+                    ui.ctx().copy_text(task_id.to_owned());
+                }
+            });
             ui.add(
                 egui::Label::new(
                     task_text(&task["checkpoint"]["next_action"], 4_000)
@@ -1783,70 +1811,195 @@ impl Desktop {
 
     pub(super) fn tasks(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.current() == "Vision review" {
-            ui.small("Raster images are not semantically indexed. Review is opt-in and sends the selected PNG/JPEG to the configured vision route.");
-            ui.horizontal(|ui| {
-                let label = ui.label("Image file (PNG or JPEG, maximum 8 MiB)");
-                ui.text_edit_singleline(&mut self.vision_path)
-                    .labelled_by(label.id);
-                if ui.button("Browse…").clicked() {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("Images", &["png", "jpg", "jpeg"])
-                        .pick_file()
-                    {
-                        self.vision_path = path.to_string_lossy().into_owned();
-                        self.clear_response();
-                    }
+            ui.small("Review a saved Browser Bridge capture or choose a local image. Listing never starts a capture or review.");
+            ui.heading("Saved Browser Bridge captures");
+            if ui.button("Refresh saved captures").clicked() {
+                self.vision_page_cursor = None;
+                self.vision_cursor_back.clear();
+                self.clear_response();
+                self.snapshot_view = "Vision captures".into();
+                self.submit(
+                    ctx,
+                    "Vision captures".into(),
+                    vision_artifact_list_request(None),
+                );
+            }
+            let page = self
+                .snapshot
+                .as_ref()
+                .filter(|value| self.snapshot_view == "Vision captures" && value["success"] == true)
+                .cloned();
+            if let Some(page) = page {
+                let artifacts = page["artifacts"].as_array().cloned().unwrap_or_default();
+                if artifacts.is_empty() {
+                    ui.label("No saved captures on this page.");
                 }
-            });
+                for artifact in artifacts {
+                    let id = review_bundle_id(&artifact).map(str::to_owned);
+                    let ready = review_bundle_ready(&artifact);
+                    let title = artifact["title"]
+                        .as_str()
+                        .filter(|title| !title.trim().is_empty())
+                        .unwrap_or("Untitled capture");
+                    ui.horizontal_wrapped(|ui| {
+                        let label = format!(
+                            "{title} · {}",
+                            id.as_deref().unwrap_or("invalid artifact ID")
+                        );
+                        let selected = id.as_deref().is_some_and(|id| {
+                            self.vision_selected_bundle
+                                .as_ref()
+                                .and_then(review_bundle_id)
+                                == Some(id)
+                        });
+                        if ui
+                            .add_enabled_ui(ready, |ui| ui.selectable_label(selected, label))
+                            .inner
+                            .clicked()
+                        {
+                            self.vision_selected_bundle = Some(artifact.clone());
+                        }
+                        ui.label(if ready { "Ready" } else { "Not ready" });
+                        ui.label(format!("Captured: {}", artifact["captured_at"]));
+                        ui.label(format!("Completeness: {}", artifact["review_completeness"]));
+                        ui.label(format!("Privacy: {}", artifact["privacy_mode"]));
+                        ui.label(format!(
+                            "{} bytes · {}",
+                            artifact["size_bytes"], artifact["mime_type"]
+                        ));
+                    });
+                }
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            !self.vision_cursor_back.is_empty(),
+                            egui::Button::new("Previous page"),
+                        )
+                        .clicked()
+                    {
+                        self.vision_page_cursor = self.vision_cursor_back.pop().flatten();
+                        self.clear_response();
+                        self.snapshot_view = "Vision captures".into();
+                        self.submit(
+                            ctx,
+                            "Vision captures".into(),
+                            vision_artifact_list_request(self.vision_page_cursor.clone()),
+                        );
+                    }
+                    if let Some(cursor) = page
+                        .get("next_cursor")
+                        .filter(|cursor| !cursor.is_null())
+                        .cloned()
+                    {
+                        if ui.button("Next page").clicked() {
+                            self.vision_cursor_back
+                                .push(self.vision_page_cursor.clone());
+                            self.vision_page_cursor = Some(cursor);
+                            self.clear_response();
+                            self.snapshot_view = "Vision captures".into();
+                            self.submit(
+                                ctx,
+                                "Vision captures".into(),
+                                vision_artifact_list_request(self.vision_page_cursor.clone()),
+                            );
+                        }
+                    }
+                });
+            }
+            if let Some(bundle) = self
+                .vision_selected_bundle
+                .as_ref()
+                .filter(|bundle| review_bundle_ready(bundle))
+            {
+                let id = review_bundle_id(bundle).expect("ready review bundle has a valid ID");
+                let title = bundle["title"]
+                    .as_str()
+                    .filter(|title| !title.trim().is_empty())
+                    .unwrap_or("Untitled capture");
+                ui.label(format!("Selected saved capture: {title} ({id})"));
+            } else {
+                ui.label("Select a server-listed capture marked Ready.");
+            }
             let label = ui.label("Review prompt");
             ui.text_edit_multiline(&mut self.prompt)
                 .labelled_by(label.id);
+            let selected_bundle = self
+                .vision_selected_bundle
+                .clone()
+                .filter(review_bundle_ready);
             if ui
                 .add_enabled(
-                    !self.vision_path.trim().is_empty(),
-                    egui::Button::new("Inspect image locally"),
+                    selected_bundle.is_some() && !self.prompt.trim().is_empty(),
+                    egui::Button::new("Review saved capture"),
                 )
                 .clicked()
             {
-                self.clear_response();
-                self.submit(
-                    ctx,
-                    "Image inspection".into(),
-                    request("vision_inspect", json!({"file": self.vision_path})),
-                );
-            }
-            let digest = self
-                .snapshot
-                .as_ref()
-                .filter(|v| {
-                    self.snapshot_view == "Image inspection"
-                        && v["success"] == true
-                        && v["file"].as_str() == Some(self.vision_path.trim())
-                })
-                .and_then(|v| v["image_sha256"].as_str())
-                .filter(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()))
-                .map(str::to_owned);
-            if let Some(ref value) = digest {
-                ui.small(format!("Reviewed SHA-256: {value}"));
-            } else {
-                ui.small("Inspect the selected file before authorizing transmission.");
-            }
-            if ui
-                .add_enabled(
-                    digest.is_some() && !self.prompt.trim().is_empty(),
-                    egui::Button::new("Run vision review"),
-                )
-                .clicked()
-            {
-                if let Some(digest) = digest {
+                if let Some(bundle) = selected_bundle {
+                    let id = review_bundle_id(&bundle).expect("ready review bundle has a valid ID");
+                    let title = bundle["title"]
+                        .as_str()
+                        .filter(|title| !title.trim().is_empty())
+                        .unwrap_or("Untitled capture");
                     self.confirm(
-                        "Send inspected image to configured vision route",
-                        request(
-                            "vision_review",
-                            json!({"file": self.vision_path, "image_sha256": digest,
-                            "prompt": self.prompt, "confirmed": true}),
-                        ),
+                        &format!("Send saved capture {title} ({id}) with prompt:\n{}", self.prompt),
+                        request("vision_bundle_review", json!({
+                            "artifact_id": id, "kind": "frontend-review-bundle", "review_ready": true,
+                            "prompt": self.prompt, "confirmed": true,
+                        })),
                     );
+                }
+            }
+            ui.separator();
+            egui::CollapsingHeader::new("Use a local PNG/JPEG/WebP").show(ui, |ui| {
+                ui.small("Local image upload sends the inspected image bytes to the configured vision route.");
+                ui.horizontal(|ui| {
+                    let label = ui.label("Image file (PNG, JPEG or WebP, maximum 8 MiB)");
+                    ui.text_edit_singleline(&mut self.vision_path).labelled_by(label.id);
+                    if ui.button("Browse…").clicked() {
+                        if let Some(path) = rfd::FileDialog::new().add_filter("Images", &["png", "jpg", "jpeg", "webp"]).pick_file() {
+                            self.vision_path = path.to_string_lossy().into_owned();
+                            self.clear_response();
+                        }
+                    }
+                });
+                if ui.add_enabled(!self.vision_path.trim().is_empty(), egui::Button::new("Inspect local image")).clicked() {
+                    self.clear_response();
+                    self.submit(ctx, "Image inspection".into(), request("vision_inspect", json!({"file": self.vision_path})));
+                }
+                let digest = self.snapshot.as_ref().filter(|value| self.snapshot_view == "Image inspection"
+                    && value["success"] == true && value["file"].as_str() == Some(self.vision_path.trim()))
+                    .and_then(|value| value["image_sha256"].as_str())
+                    .filter(|digest| digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
+                    .map(str::to_owned);
+                if let Some(digest) = digest {
+                    ui.small(format!("Inspected SHA-256: {digest}"));
+                    if ui.add_enabled(!self.prompt.trim().is_empty(), egui::Button::new("Review local image")).clicked() {
+                        self.confirm("Send inspected local image with prompt", request("vision_review", json!({
+                            "file": self.vision_path, "image_sha256": digest, "prompt": self.prompt, "confirmed": true,
+                        })));
+                    }
+                } else {
+                    ui.small("Inspect local image before authorizing upload.");
+                }
+            });
+            if self.snapshot_view == "Vision review" {
+                if let Some(result) = self.snapshot.as_ref() {
+                    ui.separator();
+                    ui.heading("Vision review outcome");
+                    for field in [
+                        "success",
+                        "request_id",
+                        "model",
+                        "review",
+                        "result",
+                        "output",
+                        "text",
+                        "answer",
+                    ] {
+                        if let Some(value) = result.get(field).filter(|value| !value.is_null()) {
+                            ui.label(format!("{field}: {value}"));
+                        }
+                    }
                 }
             }
             let request_id = self
@@ -3085,6 +3238,7 @@ mod tests {
         for required in [
             "Finish the project workspace",
             "Reported status: completed",
+            "Copy task ID",
             "Next step",
             "Review the current evidence",
             "Missing installation evidence",
@@ -4218,5 +4372,47 @@ mod tests {
         );
         assert!(!labels.contains(&"Search tasks"));
         assert!(!labels.contains(&"Create a task"));
+    }
+
+    #[test]
+    fn saved_vision_review_requires_positive_server_readiness_and_exact_bundle_kind() {
+        let ready = json!({"artifact_id":"art_aaaaaaaaaaaaaaaaaaaaaaaa",
+            "kind":"frontend-review-bundle","review_ready":true});
+        assert!(super::review_bundle_ready(&ready));
+        for invalid in [
+            json!({"artifact_id":"art_aaaaaaaaaaaaaaaaaaaaaaaa","kind":"frontend-review-bundle"}),
+            json!({"artifact_id":"art_aaaaaaaaaaaaaaaaaaaaaaaa","kind":"other","review_ready":true}),
+            json!({"artifact_id":"arbitrary","kind":"frontend-review-bundle","review_ready":true}),
+            json!({"artifact_id":"art_AAAAAAAAAAAAAAAAAAAAAAAA","kind":"frontend-review-bundle","review_ready":true}),
+        ] {
+            assert!(!super::review_bundle_ready(&invalid));
+        }
+    }
+
+    #[test]
+    fn saved_vision_review_uses_only_the_server_next_cursor() {
+        let cursor = json!({"created_at":1234,"artifact_id":"art_aaaaaaaaaaaaaaaaaaaaaaaa"});
+        let first = super::vision_artifact_list_request(None);
+        assert_eq!(first["op"], "vision_artifact_list");
+        assert!(first["args"].get("cursor").is_none());
+        let next = super::vision_artifact_list_request(Some(cursor.clone()));
+        assert_eq!(next["args"]["cursor"], cursor);
+    }
+
+    #[test]
+    fn saved_vision_listing_is_read_only_and_result_labels_match_the_view() {
+        let listing = crate::request(
+            "vision_artifact_list",
+            json!({"kind":"frontend-review-bundle"}),
+        );
+        assert!(!crate::request_operation_key(&listing).1);
+        assert_eq!(
+            crate::operation_result_label(Some("vision_artifact_list"), "Vision review".into()),
+            "Vision captures"
+        );
+        assert_eq!(
+            crate::operation_result_label(Some("vision_bundle_review"), "Send bundle".into()),
+            "Vision review"
+        );
     }
 }

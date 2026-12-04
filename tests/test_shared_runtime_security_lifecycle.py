@@ -1611,10 +1611,12 @@ def test_task_list_accepts_loopback_and_explicit_root(tmp_path, monkeypatch):
     count_calls = []
 
     def list_tasks(*, status, limit, offset, include_stale, query, repo_root, include_counts, observed_scope):
+        assert observed_scope.root == canonical_root
         list_calls.append({
             "status": status, "limit": limit, "offset": offset,
             "include_stale": include_stale, "query": query,
-            "repo_root": repo_root, "include_counts": include_counts, "observed_scope": observed_scope,
+            "repo_root": repo_root, "include_counts": include_counts,
+            "observed_scope": observed_scope, "scope_root": observed_scope.root,
         })
         return http_server.TaskPage(total_count=0, active_count=0)
 
@@ -1644,13 +1646,13 @@ def test_task_list_accepts_loopback_and_explicit_root(tmp_path, monkeypatch):
         authenticate=True,
     )
 
-    assert responses[0][0] == 200, responses[0]
+    assert responses[0][0] == 200, responses
     assert responses[0][1]["tasks"] == []
     assert list_calls == [{
         "status": None, "limit": 8, "offset": 3,
         "include_stale": True, "query": "security",
         "repo_root": canonical_root, "include_counts": True,
-        "observed_scope": TaskScopeSnapshot.capture(canonical_root),
+        "observed_scope": TaskScopeSnapshot.capture(canonical_root), "scope_root": canonical_root,
     }]
     assert count_calls == [
         None,
@@ -2942,14 +2944,19 @@ def test_native_stop_windows_fallback_requires_verified_registration(
     monkeypatch.setattr(service, "kill_hub", lambda: True)
     monkeypatch.setattr(service, "find_listening_pid", lambda _port: None)
     monkeypatch.setattr(service, "stop_managed_ollama", lambda: True)
+    monkeypatch.setattr(
+        service, "run",
+        lambda *_args, **_kwargs: pytest.fail("unverified registration must not invoke service manager"),
+    )
     probes = []
 
-    def manager_run(argv, **_kwargs):
-        assert argv[:4] == ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]
-        probes.append(argv)
-        return subprocess.CompletedProcess(argv, probe_returncode)
+    def manager_probe(powershell, script):
+        assert powershell == "powershell.exe"
+        assert "LocalAIHubSupervisor" in script
+        probes.append((powershell, script))
+        return subprocess.CompletedProcess([powershell], probe_returncode, stdout=b"")
 
-    monkeypatch.setattr(service, "run", manager_run)
+    monkeypatch.setattr(service, "_run_windows_service_probe", manager_probe)
     result = service.native_stop()
 
     assert len(probes) == 1

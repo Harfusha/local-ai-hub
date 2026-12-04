@@ -138,10 +138,19 @@ def test_hubctl_clean_dispatch_forwards_full_clean_flag(monkeypatch, capsys):
 def test_hubctl_generate_dispatch_calls_generator_and_install(monkeypatch, capsys):
     generated = []
     configured = []
+    profile_checks = []
     generator_module = types.ModuleType("local_ai_hub.generator")
-    generator_module.write_all_generated = lambda config, root, python_bin: generated.append(
-        (config, root, python_bin)
-    ) or {"files": ["generated"]}
+
+    def should_include_profiled_plugin_assets(config, target, *, source_root):
+        profile_checks.append((config, target, source_root))
+        return Path(config["setup"]["install_dir"]).resolve() == Path(source_root).resolve()
+
+    def write_all_generated(config, root, python_bin, *, include_profiled_plugin_assets=True):
+        generated.append((config, root, python_bin, include_profiled_plugin_assets))
+        return {"files": ["generated"]}
+
+    generator_module.should_include_profiled_plugin_assets = should_include_profiled_plugin_assets
+    generator_module.write_all_generated = write_all_generated
     setup_module = types.ModuleType("tools.setup")
     setup_module.venv_python = lambda _root: Path(sys.executable)
     setup_module.expand = lambda _path: hubctl.ROOT
@@ -164,6 +173,12 @@ def test_hubctl_generate_dispatch_calls_generator_and_install(monkeypatch, capsy
     assert len(generated) == 1
     assert generated[0][1] == hubctl.ROOT
     assert generated[0][2] == Path(sys.executable)
+    assert generated[0][3] is True
+    assert profile_checks == [(
+        {"setup": {"install_dir": str(hubctl.ROOT), "install_agent_configs": False}},
+        hubctl.ROOT,
+        hubctl.ROOT,
+    )]
     assert len(configured) == 1
     assert '"success": true' in capsys.readouterr().out
 

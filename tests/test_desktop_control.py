@@ -476,7 +476,7 @@ def test_vision_rejects_non_image_before_transport(tmp_path):
     image = tmp_path / "not-image.png"
     image.write_bytes(b"not an image")
     control = MagicMock()
-    with pytest.raises(ValueError, match="valid PNG or JPEG"):
+    with pytest.raises(ValueError, match="valid PNG, JPEG or WebP"):
         desktop.dispatch(control, {"op": "vision_review", "args": {
             "file": str(image), "prompt": "Describe", "confirmed": True}})
     control._client.assert_not_called()
@@ -1215,7 +1215,7 @@ def test_semaphore_release_uses_owner_and_checks_release():
                 "name": "gpu", "id": "lease_a", "owner": "worker", "confirmed": True,
             }})
         post.assert_called_once_with(control, "/api/coord/semaphore_release",
-                                     {"name": "gpu", "lease_id": "lease_a", "owner": "worker"})
+                                     {"name": "gpu", "lease_id": "lease_a", "owner": "worker"}, timeout=120.0)
 
 
 def test_semaphore_acquire_preserves_ttl_and_wait_timeout():
@@ -1228,7 +1228,7 @@ def test_semaphore_acquire_preserves_ttl_and_wait_timeout():
         post.assert_called_once_with(control, "/api/coord/semaphore_acquire", {
             "name": "gpu", "owner": "worker", "capacity": 3,
             "ttl_seconds": 45, "timeout": 12,
-        })
+        }, timeout=120.0)
 
 
 @pytest.mark.parametrize(
@@ -1281,6 +1281,50 @@ def test_plan_list_rejects_unbounded_limits(tmp_path, limit):
     with patch.object(desktop, "checked_post") as post:
         with pytest.raises(ValueError, match="limit"):
             desktop.dispatch(MagicMock(), {"op": "plans", "args": {"root": str(tmp_path), "limit": limit}})
+        post.assert_not_called()
+
+
+def test_plan_list_forwards_offset_and_preserves_continuation_metadata(tmp_path):
+    control = MagicMock()
+    response = {
+        "success": True, "plans": [{"id": "plan_1"}], "count": 1,
+        "offset": 13, "limit": 25, "has_more": True, "next_offset": 14,
+        "partial": True, "complete": False, "truncated": False,
+    }
+    with patch.object(desktop, "checked_post", return_value=response) as post:
+        result = desktop.dispatch(control, {"op": "plans", "args": {
+            "root": str(tmp_path), "query": "desktop", "lifecycle": "active",
+            "limit": 25, "offset": 13,
+        }})
+
+    post.assert_called_once_with(control, "/api/coord/plan_list", {
+        "root": str(tmp_path), "query": "desktop", "limit": 25,
+        "lifecycle": "active", "offset": 13,
+    })
+    assert {key: result[key] for key in ("offset", "next_offset", "has_more")} == {
+        "offset": 13, "next_offset": 14, "has_more": True,
+    }
+
+
+def test_plan_list_without_offset_keeps_first_page_default(tmp_path):
+    control = MagicMock()
+    with patch.object(desktop, "checked_post", return_value={"success": True}) as post:
+        desktop.dispatch(control, {"op": "plans", "args": {
+            "root": str(tmp_path), "limit": 25,
+        }})
+
+    post.assert_called_once_with(control, "/api/coord/plan_list", {
+        "root": str(tmp_path), "query": "", "limit": 25, "offset": 0,
+    })
+
+
+@pytest.mark.parametrize("offset", [True, -1, 1800, 2048, "13", None])
+def test_plan_list_rejects_invalid_offset_before_post(tmp_path, offset):
+    with patch.object(desktop, "checked_post") as post:
+        with pytest.raises(ValueError, match="offset"):
+            desktop.dispatch(MagicMock(), {"op": "plans", "args": {
+                "root": str(tmp_path), "limit": 250, "offset": offset,
+            }})
         post.assert_not_called()
 
 
@@ -1524,6 +1568,7 @@ def test_export_requires_complete_valid_archive(tmp_path, valid):
     target = tmp_path / "export.zip"
     control = MagicMock()
     control._client.return_value._online.return_value = True
+    control._client.return_value.config = {}
     connection = MagicMock()
     response = connection.getresponse.return_value
     response.status = 200
@@ -2411,9 +2456,49 @@ def test_vision_inspection_is_local_and_binds_exact_uploaded_bytes(tmp_path):
         image.write_bytes(raw)
         desktop.dispatch(control, {"op": "vision_review", "args": {
             **args, "image_sha256": receipt["image_sha256"], "confirmed": True}})
-        post.assert_called_once_with(control, "/api/vision/review", {
+        post.assert_called_once_with(control, "/api/task/vision", {
             "prompt": "Describe", "source": "upload",
             "image": "data:image/png;base64," + base64.b64encode(raw).decode("ascii")}, timeout=360.0)
+
+
+def test_vision_capture_list_uses_authenticated_bounded_server_cursor():
+    cursor = {"created_at": 1234, "artifact_id": "art_" + "a" * 24}
+    control = MagicMock()
+    with patch.object(desktop, "checked_post", return_value={"success": True, "artifacts": [],
+                                                               "next_cursor": None}) as post:
+        result = desktop.dispatch(control, {"op": "vision_artifact_list", "args": {"cursor": cursor}})
+    assert result["success"] is True
+    post.assert_called_once_with(control, "/api/artifact/list", {
+        "kind": "frontend-review-bundle", "limit": 20, "cursor": cursor})
+
+
+@pytest.mark.parametrize("cursor", [
+    {"created_at": True, "artifact_id": "art_" + "a" * 24},
+    {"created_at": 1, "artifact_id": "arbitrary"},
+    {"created_at": 1, "artifact_id": "art_" + "A" * 24},
+    {"created_at": 1, "artifact_id": "art_" + "a" * 24, "extra": 1},
+])
+def test_vision_capture_list_rejects_malformed_server_cursor(cursor):
+    with patch.object(desktop, "checked_post") as post:
+        with pytest.raises(ValueError, match="cursor"):
+            desktop.dispatch(MagicMock(), {"op": "vision_artifact_list", "args": {"cursor": cursor}})
+        post.assert_not_called()
+
+
+def test_vision_bundle_review_requires_ready_exact_artifact_and_confirmation():
+    control = MagicMock()
+    args = {"artifact_id": "art_" + "b" * 24, "kind": "frontend-review-bundle",
+            "review_ready": True, "prompt": "Review selected page", "confirmed": True}
+    with patch.object(desktop, "checked_post", return_value={"success": True}) as post:
+        assert desktop.dispatch(control, {"op": "vision_bundle_review", "args": args}) == {"success": True}
+    post.assert_called_once_with(control, "/api/task/vision", {
+        "bundle_artifact_id": args["artifact_id"], "prompt": args["prompt"]}, timeout=360.0)
+    for changed in ({"confirmed": False}, {"review_ready": False}, {"kind": "other"},
+                    {"artifact_id": "user-input"}):
+        with patch.object(desktop, "checked_post") as post:
+            with pytest.raises(ValueError):
+                desktop.dispatch(control, {"op": "vision_bundle_review", "args": {**args, **changed}})
+            post.assert_not_called()
 
 
 def test_vision_inspection_rejects_empty_unsupported_and_magic_only_images(tmp_path):
@@ -2426,7 +2511,7 @@ def test_vision_inspection_rejects_empty_unsupported_and_magic_only_images(tmp_p
         for name, raw in invalid_images.items():
             image = tmp_path / name
             image.write_bytes(raw)
-            with pytest.raises(ValueError, match="valid PNG or JPEG"):
+            with pytest.raises(ValueError, match="valid PNG, JPEG or WebP"):
                 desktop.dispatch(MagicMock(), {"op": "vision_inspect", "args": {"file": str(image)}})
         post.assert_not_called()
 

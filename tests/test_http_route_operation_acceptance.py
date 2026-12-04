@@ -127,8 +127,10 @@ def test_http_get_agent_state_blackboard_forwards_scoped_board_and_section(
     assert request.get_method() == "GET"
     assert url == f"{base_url}/api/agent-state/blackboard?board_id=task-31&task_id=task-31&section=plan&root={quote(str(tmp_path))}"
     assert status == 200
-    assert calls == [(scoped_board_id("task", tmp_path, "task-31"), "plan")]
+    expected_board_id = scoped_board_id("task", tmp_path, "task-31")
+    assert calls == [(expected_board_id, "plan")]
     assert result["success"] is True
+    assert result["board_id"] == "task-31"
     assert result["content"] == "value"
 
 
@@ -445,8 +447,15 @@ def test_http_rag_search_applies_deadline_and_reranker_capability_gate(
     )
 
 
-def test_http_rag_search_falls_back_to_lexical_when_embedding_backend_unavailable(
-    running_http_hub, monkeypatch, tmp_path
+@pytest.mark.parametrize(("fallback", "reason", "reindex_required"), [
+    ("embedding_backend", "GPU admission is unavailable", False),
+    ("embedding_qualification_unavailable",
+     "query embedding lacks task, language, model, backend, and host qualification", False),
+    ("document_embedding_qualification_unavailable",
+     "no indexed document route remains qualified for this query space", True),
+])
+def test_http_rag_search_falls_back_to_lexical_when_embedding_unavailable(
+    running_http_hub, monkeypatch, tmp_path, fallback, reason, reindex_required
 ):
     base_url, app = running_http_hub
     calls = []
@@ -457,9 +466,10 @@ def test_http_rag_search_falls_back_to_lexical_when_embedding_backend_unavailabl
             return {
                 "success": True,
                 "degraded": True,
-                "fallback": "embedding_backend",
-                "reason": "GPU admission is unavailable",
+                "fallback": fallback,
+                "reason": reason,
                 "results": [],
+                **({"reindex_required": True} if reindex_required else {}),
             }
         return {
             "success": True,
@@ -472,7 +482,7 @@ def test_http_rag_search_falls_back_to_lexical_when_embedding_backend_unavailabl
 
     monkeypatch.setattr(app.rag, "require_workspace_root", lambda **_kwargs: None)
     monkeypatch.setattr(app.rag, "search", search)
-    monkeypatch.setattr(app.services, "recommend_direct_rag_strategy", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(app.services, "recommend_direct_rag_strategy", lambda *_args, **_kwargs: "dense_rag")
     request = urllib_request.Request(
         f"{base_url}/api/rag/search",
         data=json.dumps({
@@ -493,9 +503,56 @@ def test_http_rag_search_falls_back_to_lexical_when_embedding_backend_unavailabl
     assert result["success"] is True
     assert result["degraded"] is True
     assert result["semantic_fallback_used"] is True
-    assert result["semantic_fallback_reason"] == "GPU admission is unavailable"
+    assert result["semantic_fallback"] == fallback
+    assert result["laya_retrieval_fallback"] == fallback
+    assert result["semantic_fallback_reason"] == reason
+    assert result.get("reindex_required") is (True if reindex_required else None)
+    if fallback == "embedding_backend":
+        assert result["fallback"] == "bm25_fts"
     assert result["retrieval_mode"] == "lexical_fallback"
     assert result["results"][0]["path"] == "src/auth.py"
+
+
+@pytest.mark.parametrize("semantic_result", [
+    {"success": True, "degraded": True, "fallback": "source_read_uncertain", "results": []},
+    {"success": False, "cancelled": True, "terminal": True, "retryable": False,
+     "error": "search cancelled", "results": []},
+])
+def test_http_rag_search_does_not_retry_unrelated_fallbacks_or_refusals(
+    running_http_hub, monkeypatch, tmp_path, semantic_result
+):
+    base_url, app = running_http_hub
+    calls = []
+
+    def search(query, **kwargs):
+        calls.append((query, kwargs))
+        return semantic_result
+
+    monkeypatch.setattr(app.rag, "require_workspace_root", lambda **_kwargs: None)
+    monkeypatch.setattr(app.rag, "search", search)
+    monkeypatch.setattr(app.services, "recommend_direct_rag_strategy", lambda *_args, **_kwargs: None)
+    request = urllib_request.Request(
+        f"{base_url}/api/rag/search",
+        data=json.dumps({
+            "root": str(tmp_path.resolve()), "workspace": "project:test",
+            "query": "authenticate", "top_k": 3,
+        }).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+
+    if semantic_result["success"]:
+        response = _urlopen_with_error_body(request)
+    else:
+        with pytest.raises(HTTPError) as error:
+            urllib_request.urlopen(request)
+        response = error.value
+    with response:
+        result = json.loads(response.read().decode("utf-8"))
+
+    assert len(calls) == 1
+    assert {key: result[key] for key in semantic_result} == semantic_result
+    assert "semantic_fallback_used" not in result
 
 
 def test_http_rag_search_applies_laya_lexical_strategy_and_semantic_fallback(
@@ -1862,17 +1919,26 @@ def test_http_post_complete_acceptance(running_http_hub, monkeypatch, tmp_path):
 
 def test_http_code_completion_keeps_model_output_and_response_separate(running_http_hub, monkeypatch, tmp_path):
     base_url, app = running_http_hub
-    monkeypatch.setitem(app.config, "_hardware", {"profile": "medium"})
+    from capability_evidence_support import config as evidence_config
+    monkeypatch.setitem(app.config, "_hardware", evidence_config()["_hardware"] | {"profile": "medium"})
     monkeypatch.setitem(app.config.setdefault("features", {}), "local_code_generation", True)
+    from tests.code_completion_test_support import qualify_http_completion
 
-    def fake_generation(endpoint, payload, *, timeout):
+    qualified_identity = qualify_http_completion(
+        app, prefix="# trace-default-disabled\ndef answer():"
+    )
+
+    def fake_generation(endpoint, payload, *, timeout, should_stop, deadline):
         assert endpoint == "/api/generate"
         assert payload["raw"] is True
-        return {"response": "return 42"}
+        assert timeout > 0 and not should_stop() and deadline > 0
+        return {"response": "return 42", "done": True}
 
     runtime = SimpleNamespace(
-        loaded_models=lambda: [], prepare_model=lambda _model, **kwargs: [], request=fake_generation,
+        loaded_models=lambda: [], prepare_model=lambda _model, **kwargs: [], request_interruptible=fake_generation,
         resource_status=fresh_gpu_resource,
+        execution_identity=lambda _model, **_kwargs: {**qualified_identity, "device_kind": "cpu"},
+        model_digest=lambda _model: qualified_identity["model_digest"],
     )
     monkeypatch.setattr(app.services, "runtime", runtime)
 
@@ -1882,13 +1948,14 @@ def test_http_code_completion_keeps_model_output_and_response_separate(running_h
             data=json.dumps({"prefix": f"# {request_id}\ndef answer():", "root": str(tmp_path)}).encode(),
             headers={"Content-Type": "application/json", "X-LocalAI-Request-ID": request_id},
         )
-        with urllib_request.urlopen(request, timeout=15) as response:
+        with _urlopen_with_error_body(request) as response:
             result = json.load(response)
         assert result["success"] is True
         assert result["completion"] == "return 42"
         return result
 
     with closing(AffinityScheduler(runtime, {"scheduler": {"max_caller_wait_timeout_seconds": 5}})) as scheduler:
+        monkeypatch.setattr(scheduler, "submit", lambda _model, **kwargs: kwargs["execute"]())
         monkeypatch.setattr(app.services, "scheduler", scheduler)
         assert app.debug_traces.enabled is False
         complete("trace-default-disabled")

@@ -99,6 +99,51 @@ fn click(
 }
 
 #[test]
+fn trace_index_opens_vision_review_in_the_current_project() {
+    let ctx = egui::Context::default();
+    theme::install(&ctx);
+    ctx.enable_accesskit();
+    let mut app = Desktop::new();
+    app.auto_probe = false;
+    app.install.root = PathBuf::from("/nonexistent-trace-vision-test-installation");
+    app.repo = "/example-project".into();
+    (app.page, app.view) = view_destination("Trace index").unwrap();
+    let render = |app: &mut Desktop, events| {
+        crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1024.0, 720.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        )
+    };
+    render(&mut app, Vec::new());
+    let output = render(&mut app, Vec::new());
+    let position = button(&output, "Vision review").center();
+    for pressed in [true, false] {
+        render(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(position),
+                egui::Event::PointerButton {
+                    pos: position,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    assert_eq!(app.current(), "Vision review");
+    assert_eq!(app.repo, "/example-project");
+}
+
+#[test]
 fn retained_unicode_windows_cover_the_server_page_without_skips_or_extra_reads() {
     let text = "č秘密😀\n".repeat(10_000);
     let total = text.chars().count() as u64 + 300;
@@ -519,6 +564,122 @@ fn full_input_and_thinking_event_reads_are_discoverable_and_exact() {
             "An auxiliary read must not own the primary trace response"
         );
     }
+}
+
+#[test]
+fn structured_trace_metadata_and_event_copy_redact_credentials_without_losing_identity() {
+    let size = egui::vec2(1000.0, 1000.0);
+    let mut app = app_with_content("First page", 10);
+    let snapshot = app.snapshot.as_mut().unwrap();
+    snapshot["session"]["request_id"] = json!("request-exact");
+    snapshot["session"]["owner"] = json!("agent-exact");
+    snapshot["session"]["clientSecret"] = json!("metadata-secret");
+    let event_payload = json!({
+        "event_id": "event-exact",
+        "message": "Safe event detail",
+        "x-api-key": "event-secret"
+    });
+    snapshot["events"][0]["payload"] = event_payload.clone();
+    app.trace_workspace.events[0]["payload"] = event_payload;
+
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    app.trace_workspace.close_content();
+    app.trace_workspace.tab = Tab::Raw;
+    frame(&ctx, &mut app, vec![], size);
+    let raw = frame(&ctx, &mut app, vec![], size);
+    let labels: Vec<_> = raw
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+        .collect();
+    let rendered = labels.join("\n");
+    assert!(rendered.contains("trace_exact"));
+    assert!(rendered.contains("request-exact"));
+    assert!(rendered.contains("agent-exact"));
+    assert!(rendered.contains("[redacted]"));
+    assert!(!rendered.contains("metadata-secret"));
+    assert!(!rendered.contains("event-secret"));
+
+    let position = button(&raw, "Copy Recorded response").center();
+    let copied_raw = frame(
+        &ctx,
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(position),
+            egui::Event::PointerButton {
+                pos: position,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: position,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+        size,
+    );
+    assert!(copied_raw.platform_output.commands.iter().any(|command| {
+        matches!(command, egui::OutputCommand::CopyText(value)
+            if value.contains("trace_exact")
+                && value.contains("request-exact")
+                && value.contains("[redacted]")
+                && !value.contains("metadata-secret")
+                && !value.contains("event-secret"))
+    }));
+
+    app.trace_workspace.tab = Tab::Events;
+    frame(&ctx, &mut app, vec![], size);
+    let events = frame(&ctx, &mut app, vec![], size);
+    let labels: Vec<_> = events
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+        .collect();
+    let rendered = labels.join("\n");
+    assert!(rendered.contains("event-exact"));
+    assert!(rendered.contains("Safe event detail"));
+    assert!(rendered.contains("[redacted]"));
+    assert!(!rendered.contains("event-secret"));
+
+    let position = button(&events, "Copy event").center();
+    let copied = frame(
+        &ctx,
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(position),
+            egui::Event::PointerButton {
+                pos: position,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: position,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+        size,
+    );
+    assert!(copied.platform_output.commands.iter().any(|command| {
+        matches!(command, egui::OutputCommand::CopyText(value)
+            if value.contains("event-exact")
+                && value.contains("[redacted]")
+                && !value.contains("event-secret"))
+    }));
 }
 
 #[test]

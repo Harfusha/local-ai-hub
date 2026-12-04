@@ -12,7 +12,10 @@ import time
 import uuid
 from concurrent.futures import Future
 from contextvars import ContextVar
-from contextlib import closing, contextmanager
+from .request_budget import (
+    BudgetExceededError, ExecutionBudget, current_execution_budget, execution_budget_scope,
+)
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
@@ -20,11 +23,16 @@ from .cache import stable_hash
 from .sqlite_support import connect_sqlite, initialize_wal, retry_busy, write_transaction
 from .process_utils import terminate_tree
 from .scheduler import QueueFullError
+from .request_budget import (
+    RequestBudget, bind_request_budget, current_request_budget,
+    reserve_child_request_budget, synchronize_request_budget,
+)
 
 
 _JOB_PROGRESS: ContextVar[Callable[[float, str], bool] | None] = ContextVar("async_job_progress", default=None)
 _JOB_CANCELLED: ContextVar[Callable[[], bool] | None] = ContextVar("async_job_cancelled", default=None)
 _JOB_ATTEMPT: ContextVar[tuple[str, int] | None] = ContextVar("async_job_attempt", default=None)
+_ASYNC_JOB_MIGRATION_NOTE = "setup/update migrations do not convert async job data; database preserved"
 
 
 def current_job_should_stop() -> bool:
@@ -43,6 +51,10 @@ def report_job_progress(progress_percent: float, current_stage: str) -> bool:
     return callback(progress_percent, current_stage) if callback is not None else False
 
 
+class _NestedRequestBudgetRejected(RuntimeError):
+    """Reject admission while rolling back both budget reservations."""
+
+
 class AsyncJobManager:
     """Durable single-owner orchestration whose model calls use the scheduler."""
 
@@ -56,6 +68,9 @@ class AsyncJobManager:
     INFERENCE_ADMISSION_ACTIONS = INFERENCE_ACTIONS | DIRECT_INFERENCE_ACTIONS
     TERMINAL_STATES = frozenset({"done", "failed", "cancelled", "expired", "outcome_unknown"})
     REQUEST_ID_SUPPLIED_MARKER = "_async_request_id_supplied"
+    EXECUTION_BUDGET_STATE = "_execution_budget_state"
+    PARENT_BUDGET_ID = "_parent_execution_budget_id"
+    REQUEST_BUDGET_FIELD = "_async_request_budget"
     RETIRED_TENANT_FIELDS = frozenset({"tenant", "tenant_id", "tenant_key", "tenant_scope"})
     TASK_VALIDATION_MAX_DEPTH = 16
     TASK_VALIDATION_MAX_ITEMS = 4096
@@ -72,6 +87,7 @@ class AsyncJobManager:
         telemetry: Any | None = None,
         execution_pool: Any | None = None,
     ):
+        self.config = config
         cfg = config.get("async_jobs", {})
         self.enabled = bool(cfg.get("enabled", True))
         self.max_pending = max(1, int(cfg.get("max_pending", 64)))
@@ -173,12 +189,12 @@ class AsyncJobManager:
                     if "async_jobs" in existing:
                         actual_columns = [str(row[1]) for row in con.execute("PRAGMA table_info(async_jobs)")]
                         if actual_columns != expected_columns:
-                            raise RuntimeError("unsupported async_jobs schema; offline conversion required; database preserved")
+                            raise RuntimeError(f"unsupported async_jobs schema; {_ASYNC_JOB_MIGRATION_NOTE}")
                         self._validate_persisted_contracts(con)
                     if "async_job_progress" in existing:
                         actual_progress_columns = [str(row[1]) for row in con.execute("PRAGMA table_info(async_job_progress)")]
                         if actual_progress_columns != expected_progress_columns:
-                            raise RuntimeError("unsupported async_job_progress schema; offline conversion required; database preserved")
+                            raise RuntimeError(f"unsupported async_job_progress schema; {_ASYNC_JOB_MIGRATION_NOTE}")
                     initialize_wal(con)
                     with write_transaction(
                         con,
@@ -189,11 +205,11 @@ class AsyncJobManager:
                         if "async_jobs" in existing:
                             actual_columns = [str(row[1]) for row in con.execute("PRAGMA table_info(async_jobs)")]
                             if actual_columns != expected_columns:
-                                raise RuntimeError("unsupported async_jobs schema; offline conversion required; database preserved")
+                                raise RuntimeError(f"unsupported async_jobs schema; {_ASYNC_JOB_MIGRATION_NOTE}")
                         if "async_job_progress" in existing:
                             actual_progress_columns = [str(row[1]) for row in con.execute("PRAGMA table_info(async_job_progress)")]
                             if actual_progress_columns != expected_progress_columns:
-                                raise RuntimeError("unsupported async_job_progress schema; offline conversion required; database preserved")
+                                raise RuntimeError(f"unsupported async_job_progress schema; {_ASYNC_JOB_MIGRATION_NOTE}")
                         con.execute("""CREATE TABLE IF NOT EXISTS async_jobs (
                             job_id TEXT PRIMARY KEY, action TEXT NOT NULL, request_hash TEXT NOT NULL,
                             payload_json TEXT NOT NULL, state TEXT NOT NULL, result_json TEXT NOT NULL DEFAULT '',
@@ -240,7 +256,7 @@ class AsyncJobManager:
             "task", "context", "candidate", "complexity", "max_tokens", "tasks", "task_id", "root", "cwd", "paths", "command",
             "repository_id", "session_id", "clone_id", "worktree_id", "branch",
             "instructions", "base", "staged", "mode", "diff", "diff_tokens", "consensus", "_async_job", "request_id",
-            "workspace",
+            "workspace", "execution_budget", "phase", "focus", "preload_profile", "changed_paths", "repository_revision",
         }
         return {key: payload[key] for key in allowed if key in payload}
 
@@ -294,7 +310,7 @@ class AsyncJobManager:
             return
         present = cls.RETIRED_TENANT_FIELDS.intersection(value)
         if present:
-            raise RuntimeError("retired tenant field in async job payload; offline conversion required; database preserved")
+            raise RuntimeError(f"retired tenant field in async job payload; {_ASYNC_JOB_MIGRATION_NOTE}")
         cls._validate_task_lists(value)
 
     @classmethod
@@ -310,7 +326,7 @@ class AsyncJobManager:
             envelope = pending.pop()
             present = cls.RETIRED_TENANT_FIELDS.intersection(envelope)
             if present:
-                raise RuntimeError("retired tenant field in async result envelope; offline conversion required; database preserved")
+                raise RuntimeError(f"retired tenant field in async result envelope; {_ASYNC_JOB_MIGRATION_NOTE}")
             if any(not isinstance(name, str) or len(name) > 4096 for name in envelope):
                 raise RuntimeError("async result envelope contains unsupported field key")
             inspected += len(envelope)
@@ -351,12 +367,22 @@ class AsyncJobManager:
                 return False
             root = decoded.get("root")
             workspace = decoded.get("workspace")
+            try:
+                previous_budget = ExecutionBudget.from_snapshot(
+                    decoded.get(AsyncJobManager.EXECUTION_BUDGET_STATE),
+                )
+                no_provider_usage = previous_budget is not None and not any(
+                    previous_budget.snapshot()["usage"].values()
+                )
+            except (TypeError, ValueError, OverflowError):
+                no_provider_usage = False
             return (
                 isinstance(root, str)
                 and bool(root.strip())
                 and os.path.isabs(root)
                 and isinstance(workspace, str)
                 and bool(workspace.strip())
+                and no_provider_usage
                 and 0 < attempt_count < self.max_attempts
             )
         return (
@@ -1105,6 +1131,10 @@ class AsyncJobManager:
             result_value = json.loads(result_json or "{}")
         except (TypeError, ValueError):
             return {}
+        return AsyncJobManager._failure_metadata(result_value)
+
+    @staticmethod
+    def _failure_metadata(result_value: Any) -> dict[str, Any]:
         if not isinstance(result_value, dict):
             return {}
         metadata: dict[str, Any] = {}
@@ -1114,7 +1144,83 @@ class AsyncJobManager:
         status_code = result_value.get("status_code")
         if type(status_code) is int and 400 <= status_code <= 599:
             metadata["status_code"] = status_code
+        for field in (
+            "partial", "recovery_required", "cleanup_unconfirmed", "cancelled",
+            "receipt_serialization_failed",
+        ):
+            value = result_value.get(field)
+            if type(value) is bool:
+                metadata[field] = value
+
+        def valid_identifier(value: Any) -> bool:
+            return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}", value) is not None
+
+        for field in (
+            "request_id", "operation_id", "recovery_id", "receipt_id", "evidence_id",
+            "artifact_id", "partial_artifact_id", "recovery_artifact_id",
+        ):
+            value = result_value.get(field)
+            if valid_identifier(value):
+                metadata[field] = value
+        for field in ("evidence_ids", "artifact_ids"):
+            values = result_value.get(field)
+            if isinstance(values, (list, tuple)):
+                metadata[field] = [value for value in values[:32] if valid_identifier(value)]
+                if len(values) > 32 or result_value.get(f"{field}_truncated") is True:
+                    metadata[f"{field}_truncated"] = True
         return metadata
+
+    @staticmethod
+    def _terminal_failure(
+        result: dict[str, Any], *, state: str, cleanup_unconfirmed: bool,
+        error: str | None = None,
+    ) -> dict[str, Any]:
+        """Retain the executor receipt while making the manager's disposition authoritative."""
+        cause = error if error is not None else result.get("error")
+        if not isinstance(cause, str) or not cause.strip():
+            cause = (
+                "async process cleanup unconfirmed" if cleanup_unconfirmed
+                else "async job cancelled" if state == "cancelled"
+                else "async job outcome unknown"
+            )
+        final = {
+            **result,
+            "success": False,
+            "state": state,
+            "outcome_unknown": state == "outcome_unknown",
+            "error": cause,
+            "terminal": True,
+            "retryable": False,
+            "in_progress": False,
+            "cleanup_unconfirmed": cleanup_unconfirmed,
+        }
+        if state == "cancelled":
+            final["cancelled"] = True
+        if "cleanup_confirmed" in final:
+            final["cleanup_confirmed"] = not cleanup_unconfirmed
+        return final
+
+    @classmethod
+    def _prepare_terminal_failure(
+        cls, result: dict[str, Any], *, state: str, cleanup_unconfirmed: bool,
+        error: str | None = None,
+    ) -> tuple[dict[str, Any], str]:
+        final = cls._terminal_failure(
+            result, state=state, cleanup_unconfirmed=cleanup_unconfirmed, error=error,
+        )
+        try:
+            encoded = json_dumps(final, ensure_ascii=False, separators=(",", ":"))
+        except (TypeError, ValueError, RecursionError):
+            # Invalid executor fields cannot be retained as JSON. Keep the
+            # bounded reconciliation identifiers without representing them as
+            # a complete receipt or replaying already performed work.
+            final = cls._terminal_failure(
+                cls._failure_metadata(result), state=state,
+                cleanup_unconfirmed=cleanup_unconfirmed, error=final["error"],
+            )
+            final["receipt_serialization_failed"] = True
+            encoded = json_dumps(final, ensure_ascii=False, separators=(",", ":"))
+        return final, encoded
 
     @staticmethod
     def _safe_retry_allowed(action: str, state: str, failure: dict[str, Any]) -> bool:
@@ -1126,8 +1232,34 @@ class AsyncJobManager:
             and failure.get("outcome_unknown") is not True
         )
 
-    def submit(self, action: str, payload: dict[str, Any], *, dispatch_delay_seconds: float = 0.0, **fields: Any) -> dict[str, Any]:
+    def _new_request_budget(self, action: str, payload: dict[str, Any]) -> RequestBudget:
+        resilience = self.config.get("resilience", {})
+        resilience = resilience if isinstance(resilience, dict) else {}
+        review = self.config.get("review", {})
+        review = review if isinstance(review, dict) else {}
+        fallbacks = resilience.get("max_model_fallbacks", 2)
+        segments = review.get("max_async_chunks", 32)
+        return RequestBudget.create(
+            action, payload, max_attempts=self.max_attempts,
+            deadline_seconds=self.wait_max_seconds,
+            completion_reserve_seconds=min(5.0, self.wait_max_seconds * 0.1),
+            fallback_calls=1 + (min(15, max(0, fallbacks)) if type(fallbacks) is int else 2),
+            review_segments=min(64, max(1, segments)) if type(segments) is int else 32,
+        )
+
+    def submit(
+        self, action: str, payload: dict[str, Any], *, dispatch_delay_seconds: float = 0.0,
+        _budget_snapshot: dict[str, Any] | None = None, **fields: Any,
+    ) -> dict[str, Any]:
         self._reject_retired_fields(fields)
+        return self._submit(action, payload, dispatch_delay_seconds=dispatch_delay_seconds,
+                            preserved_request_budget=_budget_snapshot)
+
+    def _submit(self, action: str, payload: dict[str, Any], *, dispatch_delay_seconds: float = 0.0,
+                preserved_budget: dict[str, Any] | None = None,
+                preserved_request_budget: dict[str, Any] | None = None,
+                _parent_budget_id: str = "") -> dict[str, Any]:
+        """Only a server-owned retry may carry previously consumed allowance."""
         if self._shutdown.is_set():
             return {"success": False, "error": "async job manager is closed", "terminal": True, "retryable": False}
         if not self.enabled:
@@ -1137,6 +1269,8 @@ class AsyncJobManager:
             return {"success": False, "error": f"unsupported async task action: {action}", "terminal": True, "retryable": False}
         clean = self._safe_payload(payload)
         clean.pop(self.REQUEST_ID_SUPPLIED_MARKER, None)
+        clean.pop(self.PARENT_BUDGET_ID, None)
+        parent = current_execution_budget() if preserved_budget is None else None
         caller_request_id = self._request_id(clean)
         if caller_request_id:
             clean["request_id"] = caller_request_id
@@ -1147,17 +1281,60 @@ class AsyncJobManager:
             # submissions still coalesce onto one active job.
             request_hash_payload = dict(clean)
             clean["request_id"] = uuid.uuid4().hex
+        parent_snapshot = current_request_budget() if preserved_budget is None else None
+        inherited_budget = parent_snapshot is not None
+        request_parent_budget_id = ""
+        request_budget: RequestBudget | None
+        if inherited_budget:
+            parent_budget = RequestBudget.from_snapshot(parent_snapshot)
+            if parent_budget is None:
+                return {"success": False, "error": "bound async request budget is invalid", "terminal": True, "retryable": False}
+            request_parent_budget_id = parent_budget.budget_id
+            request_budget = self._new_request_budget(action, clean)
+            request_budget.deadline_at = parent_budget.deadline_at
+            request_budget.completion_reserve_seconds = parent_budget.completion_reserve_seconds
+        elif preserved_request_budget is None:
+            request_budget = self._new_request_budget(action, clean)
+        else:
+            request_budget = RequestBudget.from_snapshot(preserved_request_budget)
+            if request_budget is None:
+                return {"success": False, "error": "stored async request budget is invalid", "terminal": True, "retryable": False}
+        parent_budget_id = parent.budget_id if parent is not None else (
+            _parent_budget_id or request_parent_budget_id
+        )
         stored_payload = dict(clean)
+        if parent_budget_id:
+            stored_payload[self.PARENT_BUDGET_ID] = parent_budget_id
+        stored_payload[self.REQUEST_BUDGET_FIELD] = request_budget.snapshot()
         stored_payload[self.REQUEST_ID_SUPPLIED_MARKER] = bool(caller_request_id)
+        try:
+            requested_budget = ExecutionBudget.from_request(self.config, clean)
+            budget = ExecutionBudget.from_snapshot(preserved_budget) if preserved_budget is not None else requested_budget
+            if preserved_budget is not None:
+                # Preserve the admitted allowance while respecting any current
+                # operator reduction.  Restoring never adds time or tokens.
+                budget.narrow(requested_budget.limits)
+            budget.check("async submission")
+        except BudgetExceededError as exc:
+            return exc.result()
+        except (TypeError, ValueError) as exc:
+            return {"success": False, "error": str(exc), "error_code": "invalid_execution_budget",
+                    "terminal": True, "retryable": False}
+        stored_payload[self.EXECUTION_BUDGET_STATE] = budget.snapshot()
         encoded = json_dumps(stored_payload, ensure_ascii=False, separators=(",", ":"))
         if len(encoded.encode("utf-8")) > 2_000_000:
             return {"success": False, "error": "async task payload exceeds 2MB", "terminal": True, "retryable": False}
-        request_hash = stable_hash({"action": action, "payload": request_hash_payload})
+        request_hash_identity = {"action": action, "payload": request_hash_payload}
+        if parent_budget_id:
+            request_hash_identity["parent_budget_id"] = parent_budget_id
+        request_hash = stable_hash(request_hash_identity)
         task_id = str(clean.get("task_id") or "")
         delay = max(0.0, min(30.0, float(dispatch_delay_seconds or 0.0)))
         now = time.time()
         dispatch_not_before = now + delay if delay else 0.0
-        with self._mode_transition_lock, self._lock:
+        # Provider reservations take the budget lock before persisting through the manager.
+        submission_lock = parent._lock if parent is not None else nullcontext()
+        with submission_lock, self._mode_transition_lock, self._lock:
             if self._shutdown.is_set():
                 return {"success": False, "error": "async job manager is closed", "terminal": True, "retryable": False}
             # Replay and content coalescing read persisted agent work too. Check
@@ -1190,12 +1367,14 @@ class AsyncJobManager:
                                 str(job_id), str(old_state), str(old_error or ""), str(old_result_json or ""),
                             )
                         if state == "outcome_unknown":
-                            return {"success": False, "job_id": str(job_id), "state": state, "error": str(old_error or "async job outcome unknown"), "outcome_unknown": True, "terminal": True, "retryable": False}
+                            return {**self._safe_failure_metadata(str(old_result_json or "")), "success": False, "job_id": str(job_id), "state": state, "error": str(old_error or "async job outcome unknown"), "outcome_unknown": True, "terminal": True, "retryable": False}
                         self._stats["coalesced"] += 1
                         replay = {"success": True, "job_id": str(job_id), "trace_id": str(trace_id or ""), "task_id": str(old_task_id or ""), "state": state, "coalesced": state in {"queued", "running"}, "idempotent_replay": True, "durability": "sqlite_committed", "admission": admission, "admission_state": admission["state"]}
-                        if state == "failed":
+                        if state in {"failed", "cancelled"}:
                             replay.update(terminal=True, retryable=False)
                             replay.update(self._safe_failure_metadata(str(old_result_json or "")))
+                            if state == "cancelled" and old_error:
+                                replay["error"] = str(old_error)
                             error_detail = self._safe_failure_detail(str(old_result_json or ""))
                             if error_detail:
                                 replay["error_detail"] = error_detail
@@ -1217,8 +1396,42 @@ class AsyncJobManager:
                     admission = self._admission("rejected", "queue_limit", retryable=True)
                     return {"success": False, "state": "rejected", "error": "async job queue limit reached", "admission": admission, "admission_state": admission["state"], "terminal": False, "retryable": True, "coalesced": False}
                 job_id = uuid.uuid4().hex
-                con.execute("INSERT INTO async_jobs(job_id,action,request_hash,payload_json,state,created_at,updated_at,expires_at,task_id,dispatch_not_before) VALUES(?,?,?,?,'queued',?,?,?,?,?)", (job_id, action, request_hash, encoded, now, now, now + self.result_ttl_seconds, task_id, dispatch_not_before))
-                con.commit()
+                reservation = None
+                child_scope = parent.reserve_child(requested_budget.limits) if parent is not None else nullcontext()
+                try:
+                    with child_scope as child_budget:
+                        if child_budget is not None:
+                            if action in self.INFERENCE_ACTIONS - {"rag_index"} and (
+                                child_budget.limits["max_model_calls"] < 1
+                                or child_budget.limits["max_input_tokens_per_call"] < 1
+                                or child_budget.limits["max_output_tokens"] < 1
+                            ):
+                                raise BudgetExceededError("model_calls", parent)
+                            stored_payload[self.EXECUTION_BUDGET_STATE] = child_budget.snapshot()
+                            encoded = json_dumps(stored_payload, ensure_ascii=False, separators=(",", ":"))
+                            if len(encoded.encode("utf-8")) > 2_000_000:
+                                raise BudgetExceededError("async_payload_size", parent)
+                        with write_transaction(con, max_duration_seconds=1.0, rollback_label="async job admission"):
+                            if inherited_budget:
+                                reservation = reserve_child_request_budget(
+                                    request_budget.input_tokens_limit,
+                                    request_budget.output_tokens_limit,
+                                    request_budget.calls_limit,
+                                    con,
+                                )
+                                if reservation is None or reservation.get("accepted") is not True:
+                                    raise _NestedRequestBudgetRejected(
+                                        str((reservation or {}).get("reason") or "nested_job_budget_unavailable")
+                                    )
+                            if parent is not None:
+                                parent.persist(con)
+                            con.execute("INSERT INTO async_jobs(job_id,action,request_hash,payload_json,state,created_at,updated_at,expires_at,task_id,dispatch_not_before) VALUES(?,?,?,?,'queued',?,?,?,?,?)", (job_id, action, request_hash, encoded, now, now, now + self.result_ttl_seconds, task_id, dispatch_not_before))
+                except _NestedRequestBudgetRejected as exc:
+                    return {"success": False, "state": "rejected", "error": "async child request budget rejected", "error_code": str(exc), "terminal": True, "retryable": False, "coalesced": False}
+                except BudgetExceededError as exc:
+                    return exc.result()
+                if reservation is not None:
+                    synchronize_request_budget(reservation.get("snapshot"))
                 self._stats["submitted"] += 1
         trace_id = ""
         if self.debug_traces is not None:
@@ -1457,6 +1670,72 @@ class AsyncJobManager:
                     return False
         return update
 
+    def _reserve_provider_call(
+        self, job_id: str, attempt: int, input_tokens: int, output_tokens: int,
+    ) -> dict[str, Any]:
+        with self._lock, closing(self._connect()) as con:
+            con.row_factory = sqlite3.Row
+            with write_transaction(
+                con, max_duration_seconds=1.0, rollback_label="async request provider budget",
+            ):
+                row = con.execute(
+                    "SELECT payload_json FROM async_jobs WHERE job_id=? AND state='running' "
+                    "AND attempts=? AND cancel_requested=0",
+                    (job_id, attempt),
+                ).fetchone()
+                if row is None:
+                    return {"accepted": False, "reason": "async_attempt_no_longer_active"}
+                payload = json.loads(str(row["payload_json"] or "{}"))
+                budget = RequestBudget.from_snapshot(payload.get(self.REQUEST_BUDGET_FIELD))
+                if budget is None:
+                    return {"accepted": False, "reason": "stored_budget_invalid"}
+                admission = budget.reserve_provider_call(input_tokens, output_tokens)
+                if admission.get("accepted") is not True:
+                    return admission
+                snapshot = budget.snapshot()
+                payload[self.REQUEST_BUDGET_FIELD] = snapshot
+                changed = con.execute(
+                    "UPDATE async_jobs SET payload_json=?,updated_at=? WHERE job_id=? "
+                    "AND state='running' AND attempts=? AND cancel_requested=0",
+                    (json_dumps(payload, ensure_ascii=False, separators=(",", ":")), time.time(), job_id, attempt),
+                ).rowcount
+                if changed != 1:
+                    return {"accepted": False, "reason": "async_attempt_no_longer_active"}
+                return {"accepted": True, "budget_id": budget.budget_id, "snapshot": snapshot}
+
+    def _reserve_child_budget(
+        self, job_id: str, attempt: int, input_tokens: int, output_tokens: int, calls: int,
+        con: sqlite3.Connection,
+    ) -> dict[str, Any]:
+        with self._lock:
+            if not con.in_transaction:
+                return {"accepted": False, "reason": "nested_job_transaction_unavailable"}
+            con.row_factory = sqlite3.Row
+            row = con.execute(
+                "SELECT payload_json FROM async_jobs WHERE job_id=? AND state='running' "
+                "AND attempts=? AND cancel_requested=0",
+                (job_id, attempt),
+            ).fetchone()
+            if row is None:
+                return {"accepted": False, "reason": "async_attempt_no_longer_active"}
+            payload = json.loads(str(row["payload_json"] or "{}"))
+            budget = RequestBudget.from_snapshot(payload.get(self.REQUEST_BUDGET_FIELD))
+            if budget is None:
+                return {"accepted": False, "reason": "stored_budget_invalid"}
+            admission = budget.reserve_child(input_tokens, output_tokens, calls)
+            if admission.get("accepted") is not True:
+                return admission
+            snapshot = budget.snapshot()
+            payload[self.REQUEST_BUDGET_FIELD] = snapshot
+            changed = con.execute(
+                "UPDATE async_jobs SET payload_json=?,updated_at=? WHERE job_id=? "
+                "AND state='running' AND attempts=? AND cancel_requested=0",
+                (json_dumps(payload, ensure_ascii=False, separators=(",", ":")), time.time(), job_id, attempt),
+            ).rowcount
+            if changed != 1:
+                return {"accepted": False, "reason": "async_attempt_no_longer_active"}
+            return {"accepted": True, "budget_id": budget.budget_id, "snapshot": snapshot}
+
     def _execute(self, job_id: str) -> dict[str, Any]:
         # The mode-change hook cancels affected queued/running jobs, and executor
         # admission is authoritative. Do not rescan the entire queue per job.
@@ -1470,22 +1749,38 @@ class AsyncJobManager:
                 cancelled = bool(row["cancel_requested"]) or current_state == "cancelled"
                 state = "cancelled" if cancelled else current_state
                 return {"success": False, "job_id": job_id, "state": state, "error": "async job cancelled before execution" if cancelled else "async job is not queued", "outcome_unknown": state == "outcome_unknown", "terminal": state in self.TERMINAL_STATES, "retryable": state in {"queued", "running"}}
+            action, stored_payload, trace_id = str(row["action"]), json.loads(str(row["payload_json"])), str(row["trace_id"] or "")
+            if not isinstance(stored_payload, dict):
+                stored_payload = {}
+            budget_snapshot = stored_payload.get(self.REQUEST_BUDGET_FIELD)
+            request_budget = RequestBudget.from_snapshot(budget_snapshot)
+            now = time.time()
+            if budget_snapshot is None:
+                attempt_count = int(row["attempts"])
+                recover_unused_rag_budget = action == "rag_index" and self._can_replay_after_interruption(
+                    action, stored_payload, attempt_count,
+                )
+                if attempt_count == 0 or recover_unused_rag_budget:
+                    request_budget = self._new_request_budget(action, stored_payload)
+            budget_admission = request_budget.reserve_attempt(now=now) if request_budget is not None else {
+                "accepted": False, "reason": "stored_budget_invalid",
+            }
+            if request_budget is not None:
+                stored_payload[self.REQUEST_BUDGET_FIELD] = request_budget.snapshot()
+            updated_payload = json_dumps(stored_payload, ensure_ascii=False, separators=(",", ":"))
             claimed = con.execute(
-                "UPDATE async_jobs SET state='running',attempts=attempts+1,lease_until=?,updated_at=? "
+                "UPDATE async_jobs SET state='running',attempts=attempts+1,lease_until=?,updated_at=?,payload_json=? "
                 "WHERE job_id=? AND state='queued' AND cancel_requested=0 AND attempts=?",
-                (time.time() + self.lease_seconds, time.time(), job_id, int(row["attempts"])),
+                (now + self.lease_seconds, now, updated_payload, job_id, int(row["attempts"])),
             ).rowcount
             con.commit()
             if claimed != 1:
                 return {"success": False, "job_id": job_id, "error": "async job claim lost", "retryable": False}
-            action, stored_payload, trace_id = str(row["action"]), json.loads(str(row["payload_json"])), str(row["trace_id"] or "")
-            if not isinstance(stored_payload, dict):
-                stored_payload = {}
             request_id = self._replay_request_id(stored_payload)
             payload = {
                 key: value
                 for key, value in stored_payload.items()
-                if key != self.REQUEST_ID_SUPPLIED_MARKER
+                if key not in {self.REQUEST_ID_SUPPLIED_MARKER, self.EXECUTION_BUDGET_STATE, self.REQUEST_BUDGET_FIELD, self.PARENT_BUDGET_ID}
                 and (key != "request_id" or bool(request_id))
             }
             task_id = str(row["task_id"] or "") if "task_id" in row.keys() else ""
@@ -1505,7 +1800,45 @@ class AsyncJobManager:
         cancel_token = _JOB_CANCELLED.set(self._cancellation_callback(job_id, int(row["attempts"]) + 1))
         attempt_token = _JOB_ATTEMPT.set((job_id, int(row["attempts"]) + 1))
         try:
-            result = self._invoke_executor_if_allowed(job_id, action, payload)
+            snapshot = stored_payload.get(self.EXECUTION_BUDGET_STATE)
+            if snapshot is None:
+                # A queued job from before request-budget persistence can keep
+                # its original creation deadline.  A previously attempted job
+                # has unknown spent allowance and cannot be safely replayed.
+                if int(row["attempts"]) != 0:
+                    raise BudgetExceededError("persisted_allowance_unknown")
+                snapshot = ExecutionBudget.from_request(
+                    self.config, payload, started_at=float(row["created_at"]),
+                ).snapshot()
+            budget = ExecutionBudget.from_snapshot(
+                snapshot, persist=self._budget_persistence_callback(job_id, int(row["attempts"]) + 1),
+            )
+            current_limits = ExecutionBudget.from_request(self.config, payload).limits
+            budget.narrow(current_limits)
+            with execution_budget_scope(budget, independent=True):
+                if budget_admission.get("accepted") is not True or request_budget is None:
+                    result = {
+                        "success": False,
+                        "error": "async request execution budget exhausted",
+                        "error_code": str(budget_admission.get("reason") or "stored_budget_invalid"),
+                        "terminal": True,
+                        "retryable": False,
+                        "operation_not_started": True,
+                    }
+                else:
+                    attempt_number = int(row["attempts"]) + 1
+                    with bind_request_budget(
+                        request_budget.snapshot(),
+                        reserve=lambda input_tokens, output_tokens: self._reserve_provider_call(
+                            job_id, attempt_number, input_tokens, output_tokens,
+                        ),
+                        reserve_child=lambda input_tokens, output_tokens, calls, transaction: self._reserve_child_budget(
+                            job_id, attempt_number, input_tokens, output_tokens, calls, transaction,
+                        ),
+                    ):
+                        result = self._invoke_executor_if_allowed(job_id, action, payload)
+            if isinstance(result, dict):
+                result = {**result, "execution_budget": budget.snapshot()}
             if isinstance(result, dict) and result.get("success") is True:
                 report_job_progress(99.0, "finalizing")
             if not isinstance(result, dict):
@@ -1514,6 +1847,8 @@ class AsyncJobManager:
                     "error": "async executor returned a non-object result",
                     "retryable": False,
                 }
+        except BudgetExceededError as exc:
+            result = exc.result()
         except QueueFullError as exc:
             if action in {"review", "review_diff"} and exc.retryable:
                 result = {
@@ -1579,6 +1914,30 @@ class AsyncJobManager:
                 except Exception:
                     pass
 
+        # A cancelled or uncertain operation can still have partial output and
+        # reconciliation evidence. Prepare its retained receipt before taking
+        # the writer fence, just as for successful result publication above.
+        cleanup_unconfirmed = not cleanup_confirmed or bool(result.get("cleanup_unconfirmed"))
+        outcome_uncertain = cleanup_unconfirmed or bool(result.get("outcome_unknown"))
+        unknown_final: dict[str, Any] = {}
+        unknown_result_json = ""
+        if (
+            outcome_uncertain
+            or (result.get("success") is True and not pre_artifact_available)
+            or (result.get("success") is False and result.get("retryable", True))
+        ):
+            unknown_final, unknown_result_json = self._prepare_terminal_failure(
+                result, state="outcome_unknown", cleanup_unconfirmed=cleanup_unconfirmed,
+                error=(
+                    "async job result artifact unavailable"
+                    if result.get("success") is True and not outcome_uncertain
+                    else None
+                ),
+            )
+        cancelled_final: dict[str, Any] | None = None
+        cancelled_result_json = ""
+        cancelled = False
+
         # N06 Phase 2: Short atomic SQLite update transaction
         task_failure_reason: str | None = None
         stats_counter: str | None = None
@@ -1586,14 +1945,32 @@ class AsyncJobManager:
 
         @contextmanager
         def _finalization_transaction(con: sqlite3.Connection) -> Iterator[None]:
-            with write_transaction(
-                con,
-                max_duration_seconds=2.0,
-                rollback_label="async job finalization",
-            ):
-                yield
-            if notify_expiration_after_commit:
-                self._event(job_id).set()
+            nonlocal cancelled, cancelled_final, cancelled_result_json
+            # Cancellation may arrive after artifact publication. Prepare its
+            # receipt only when needed, outside the writer fence, then recheck
+            # the owned attempt under a fresh transaction. Preparation can
+            # happen at most once; healthy completion takes the first path.
+            for _ in range(2):
+                needs_cancelled_receipt = False
+                with write_transaction(
+                    con,
+                    max_duration_seconds=2.0,
+                    rollback_label="async job finalization",
+                ):
+                    cur_cancel = con.execute(
+                        "SELECT cancel_requested FROM async_jobs WHERE job_id=?", (job_id,),
+                    ).fetchone()
+                    cancelled = bool(cur_cancel[0]) if cur_cancel else False
+                    needs_cancelled_receipt = cancelled and not outcome_uncertain and cancelled_final is None
+                    if not needs_cancelled_receipt:
+                        yield
+                if not needs_cancelled_receipt:
+                    if notify_expiration_after_commit:
+                        self._event(job_id).set()
+                    return
+                cancelled_final, cancelled_result_json = self._prepare_terminal_failure(
+                    result, state="cancelled", cleanup_unconfirmed=False,
+                )
 
         with self._lock, closing(self._connect_for_finalization()) as con, _finalization_transaction(con):
             # Hold the SQLite writer fence through validation and final persistence.
@@ -1608,44 +1985,34 @@ class AsyncJobManager:
                     and float(owner[3]) <= now):
                 # TTL expiry is terminal for this owned attempt. Rejecting its
                 # result alone would leave a completed worker reported running.
-                cleanup_unknown = (
-                    not cleanup_confirmed or result.get("cleanup_unconfirmed")
-                    or result.get("outcome_unknown")
-                )
                 notify_expiration_after_commit = True
                 return self._expire_owned_attempt(
                     con, job_id=job_id, attempt=int(row["attempts"]) + 1,
-                    now=now, cleanup_unknown=bool(cleanup_unknown),
+                    now=now,
+                    uncertain_outcome=(unknown_final, unknown_result_json) if outcome_uncertain else None,
                 )
             if (owner is None or owner[0] != "running"
                     or int(owner[1]) != int(row["attempts"]) + 1
                     or float(owner[2]) <= now or float(owner[3]) <= now):
                 return {"success": False, "job_id": job_id, "error": "async job attempt ownership lost", "error_code": "stale_attempt", "terminal": True, "retryable": False}
-            cur_cancel = con.execute("SELECT cancel_requested FROM async_jobs WHERE job_id=?", (job_id,)).fetchone()
-            cancelled = bool(cur_cancel[0]) if cur_cancel else False
-            if not cleanup_confirmed or result.get("cleanup_unconfirmed") or result.get("outcome_unknown"):
-                final = {
-                    "success": False,
-                    "state": "outcome_unknown",
-                    "outcome_unknown": True,
-                    "error": "async process cleanup unconfirmed",
-                    "terminal": True,
-                    "retryable": False,
-                }
-                if not cleanup_confirmed or result.get("cleanup_unconfirmed") is True:
-                    final["cleanup_unconfirmed"] = True
+            if outcome_uncertain:
+                final = unknown_final
                 con.execute(
                     "UPDATE async_jobs SET state='outcome_unknown',result_json=?,error=?,lease_until=0,updated_at=? WHERE job_id=?",
-                    (json_dumps(final, ensure_ascii=False, separators=(",", ":")), final["error"], time.time(), job_id),
+                    (unknown_result_json, final["error"][:500], time.time(), job_id),
                 )
                 if task_id and self.task_store is not None:
                     task_failure_reason = str(final.get("error", "async job outcome unknown"))
             elif cancelled:
-                con.execute("UPDATE async_jobs SET state='cancelled',lease_until=0,updated_at=? WHERE job_id=?", (time.time(), job_id))
+                assert cancelled_final is not None
+                final = cancelled_final
+                con.execute(
+                    "UPDATE async_jobs SET state='cancelled',result_json=?,error=?,lease_until=0,updated_at=? WHERE job_id=?",
+                    (cancelled_result_json, final["error"][:500], time.time(), job_id),
+                )
                 stats_counter = "cancelled"
-                final = {"success": False, "error": "async job cancelled", "terminal": True, "retryable": False}
                 if task_id and self.task_store is not None:
-                    task_failure_reason = "async job cancelled"
+                    task_failure_reason = final["error"][:500]
             elif result.get("error_code") == "resource_release_in_progress":
                 final = {
                     **result,
@@ -1737,8 +2104,8 @@ class AsyncJobManager:
                 if now >= float(owner[2]):
                     return {"success": False, "job_id": job_id, "error": "async job attempt expired during finalization", "error_code": "stale_attempt", "terminal": True, "retryable": False}
                 if not pre_artifact_available:
-                    final = {"success": False, "state": "outcome_unknown", "outcome_unknown": True, "error": "async job result artifact unavailable", "terminal": True, "retryable": False}
-                    con.execute("UPDATE async_jobs SET state='outcome_unknown',result_json=?,artifact_id='',error=?,lease_until=0,updated_at=? WHERE job_id=?", (json_dumps(final, ensure_ascii=False, separators=(",", ":")), final["error"], time.time(), job_id))
+                    final = unknown_final
+                    con.execute("UPDATE async_jobs SET state='outcome_unknown',result_json=?,artifact_id='',error=?,lease_until=0,updated_at=? WHERE job_id=?", (unknown_result_json, final["error"][:500], time.time(), job_id))
                     if task_id and self.task_store is not None:
                         task_failure_reason = "async job result artifact unavailable"
                 else:
@@ -1761,9 +2128,8 @@ class AsyncJobManager:
                     con.execute("UPDATE async_jobs SET state='queued',result_json=?,error=?,lease_until=0,dispatch_not_before=0,updated_at=? WHERE job_id=?", (json_dumps(result, ensure_ascii=False, separators=(",", ":")), str(result.get("error", "async job failed"))[:500], time.time(), job_id))
                     final = result
                 elif retryable:
-                    detail = str(result.get("error", "async job interrupted without a durable outcome"))[:400]
-                    final = {"success": False, "state": "outcome_unknown", "outcome_unknown": True, "error": f"async job outcome unknown: {detail}", "terminal": True, "retryable": False}
-                    con.execute("UPDATE async_jobs SET state='outcome_unknown',result_json=?,error=?,lease_until=0,updated_at=? WHERE job_id=?", (json_dumps(final, ensure_ascii=False, separators=(",", ":")), final["error"][:500], time.time(), job_id))
+                    final = unknown_final
+                    con.execute("UPDATE async_jobs SET state='outcome_unknown',result_json=?,error=?,lease_until=0,updated_at=? WHERE job_id=?", (unknown_result_json, final["error"][:500], time.time(), job_id))
                     if task_id and self.task_store is not None:
                         task_failure_reason = final["error"][:500]
                 else:
@@ -1833,21 +2199,24 @@ class AsyncJobManager:
 
     def _expire_owned_attempt(
         self, con: sqlite3.Connection, *, job_id: str, attempt: int,
-        now: float, cleanup_unknown: bool = False,
+        now: float, uncertain_outcome: tuple[dict[str, Any], str] | None = None,
     ) -> dict[str, Any]:
         """Persist TTL expiry only while the caller holds this attempt's writer fence."""
-        state = "outcome_unknown" if cleanup_unknown else "expired"
-        final = {
-            "success": False, "state": state,
-            "error": "async process cleanup unconfirmed" if cleanup_unknown else "async job expired before finalization",
-            "error_code": "stale_attempt", "terminal": True, "retryable": False,
-        }
-        if cleanup_unknown:
-            final["outcome_unknown"] = True
+        if uncertain_outcome is not None:
+            state = "outcome_unknown"
+            final, result_json = uncertain_outcome
+        else:
+            state = "expired"
+            final = {
+                "success": False, "state": state,
+                "error": "async job expired before finalization",
+                "error_code": "stale_attempt", "terminal": True, "retryable": False,
+            }
+            result_json = json_dumps(final, ensure_ascii=False, separators=(",", ":"))
         changed = con.execute(
             "UPDATE async_jobs SET state=?,result_json=?,artifact_id='',error=?,lease_until=0,dispatch_not_before=0,updated_at=? "
             "WHERE job_id=? AND state='running' AND attempts=? AND expires_at<=?",
-            (state, json_dumps(final, ensure_ascii=False, separators=(",", ":")), final["error"],
+            (state, result_json, final["error"][:500],
              now, job_id, attempt, now),
         ).rowcount
         if changed != 1:
@@ -1870,6 +2239,32 @@ class AsyncJobManager:
                     "retryable": False,
                 }
             return self.executor(action, payload)
+
+    def _budget_persistence_callback(self, job_id: str, attempt: int) -> Callable[..., None]:
+        def persist(snapshot: dict[str, Any], transaction: sqlite3.Connection | None = None) -> None:
+            def update(con: sqlite3.Connection) -> None:
+                row = con.execute(
+                    "SELECT payload_json FROM async_jobs WHERE job_id=? AND state='running' AND attempts=? AND cancel_requested=0",
+                    (job_id, attempt),
+                ).fetchone()
+                if row is None:
+                    raise BudgetExceededError("async_attempt_lost_or_cancelled")
+                payload = json.loads(str(row[0]))
+                payload[self.EXECUTION_BUDGET_STATE] = snapshot
+                changed = con.execute(
+                    "UPDATE async_jobs SET payload_json=? WHERE job_id=? AND state='running' AND attempts=? AND cancel_requested=0",
+                    (json_dumps(payload, ensure_ascii=False, separators=(",", ":")), job_id, attempt),
+                ).rowcount
+                if changed != 1:
+                    raise BudgetExceededError("async_attempt_lost_or_cancelled")
+
+            if transaction is not None:
+                update(transaction)
+            else:
+                with self._lock, closing(self._connect()) as con:
+                    with write_transaction(con, rollback_label="async execution budget", max_duration_seconds=2.0):
+                        update(con)
+        return persist
 
     def retry(self, job_id: str, root: str, **fields: Any) -> dict[str, Any]:
         self._reject_retired_fields(fields)
@@ -1909,7 +2304,17 @@ class AsyncJobManager:
         payload.pop("request_id", None)
         payload.pop(self.REQUEST_ID_SUPPLIED_MARKER, None)
         payload["request_id"] = uuid.uuid5(uuid.NAMESPACE_URL, f"local-ai-hub:async-retry:{job_id}").hex
-        result = self.submit(action, payload)
+        snapshot = payload.pop(self.EXECUTION_BUDGET_STATE, None)
+        if not isinstance(snapshot, dict):
+            return BudgetExceededError("persisted_allowance_unknown").result()
+        budget_snapshot = payload.get(self.REQUEST_BUDGET_FIELD)
+        if not isinstance(budget_snapshot, dict):
+            return {"success": False, "error": "persisted request allowance is unknown", "terminal": True, "retryable": False}
+        result = self._submit(
+            action, payload, preserved_budget=snapshot,
+            preserved_request_budget=budget_snapshot,
+            _parent_budget_id=str(payload.get(self.PARENT_BUDGET_ID) or ""),
+        )
         if result.get("success") is True:
             return {**result, "retried_from_job_id": job_id}
         return result
@@ -1942,13 +2347,8 @@ class AsyncJobManager:
             "next_action": "wait" if state in {"queued", "running"} else "inspect_result",
             "admission": self._admission("accepted", "job_persisted", retryable=False, queue_age_ms=(time.time() - float(row["created_at"])) * 1000.0),
         }
-        if state == "outcome_unknown":
-            try:
-                retained = json.loads(str(row["result_json"] or "{}"))
-                if isinstance(retained, dict) and retained.get("cleanup_unconfirmed") is True:
-                    result["cleanup_unconfirmed"] = True
-            except (TypeError, ValueError):
-                pass
+        if state in {"outcome_unknown", "cancelled"}:
+            result.update(self._safe_failure_metadata(str(row["result_json"] or "")))
         progress_percent, current_stage = 0.0, state
         progress_available = True
         try:
@@ -1970,6 +2370,8 @@ class AsyncJobManager:
             result["error"] = "async job result artifact unavailable"
         elif state == "outcome_unknown":
             result["error"] = str(row["error"] or "async job outcome unknown")
+        elif state == "cancelled" and row["error"]:
+            result["error"] = str(row["error"])
         elif state == "failed":
             result.update(self._safe_failure_metadata(str(row["result_json"] or "")))
             error_detail = self._safe_failure_detail(str(row["result_json"] or ""))
@@ -2145,27 +2547,28 @@ class AsyncJobManager:
                 job_id, state, str(row["error"] or ""), str(row["result_json"] or ""),
             )
         if state == "cancelled":
-            return {"success": True, "job_id": job_id, "state": state, "cancel_requested": True, "terminal": True, "retryable": False}
+            result = {
+                **self._safe_failure_metadata(str(row["result_json"] or "")),
+                "success": True, "job_id": job_id, "state": state, "cancel_requested": True,
+                "terminal": True, "retryable": False,
+            }
+            if row["error"]:
+                result["error"] = str(row["error"])
+            return result
         if row["state"] != "done":
             result = {"success": False, "job_id": job_id, "state": state, "error": str(row["error"] or "async job is not complete"), "outcome_unknown": state == "outcome_unknown", "in_progress": state in {"queued", "running"}, "terminal": state in self.TERMINAL_STATES, "retryable": False}
             if state in {"queued", "running"}:
                 result.update(waiting=True, next_action="wait")
-            if state == "outcome_unknown":
-                try:
-                    retained = json.loads(str(row["result_json"] or "{}"))
-                    if isinstance(retained, dict) and retained.get("cleanup_unconfirmed") is True:
-                        result["cleanup_unconfirmed"] = True
-                except (TypeError, ValueError):
-                    pass
-            elif state == "failed":
+            if state in {"outcome_unknown", "failed"}:
                 result.update(self._safe_failure_metadata(str(row["result_json"] or "")))
+            if state == "failed":
                 error_detail = self._safe_failure_detail(str(row["result_json"] or ""))
                 if error_detail:
                     result["error_detail"] = error_detail
             return result
         artifact_id = str(row["artifact_id"] or "").strip()
         if not self._result_artifact_available(artifact_id):
-            return {"success": False, "job_id": job_id, "state": "outcome_unknown", "error": "async job result artifact unavailable", "outcome_unknown": True, "terminal": True, "retryable": False}
+            return {**self._safe_failure_metadata(str(row["result_json"] or "")), "success": False, "job_id": job_id, "state": "outcome_unknown", "error": "async job result artifact unavailable", "outcome_unknown": True, "terminal": True, "retryable": False}
         try:
             value = json.loads(str(row["result_json"]))
         except Exception:
@@ -2425,7 +2828,10 @@ class AsyncJobManager:
                 except Exception:
                     pass
         with self._lock:
-            self._dispatchers = {thread for thread in self._dispatchers if thread.is_alive()}
+            self._dispatchers = {
+                worker for worker in self._dispatchers
+                if (worker.is_alive() if isinstance(worker, threading.Thread) else not worker.done())
+            }
             self._workers = {
                 worker for worker in self._workers
                 if isinstance(worker, threading.Thread) and worker.is_alive()

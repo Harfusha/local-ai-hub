@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -22,7 +23,8 @@ def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
     )
 
 
-def test_git_identity_checks_allow_slow_local_metadata_reads(monkeypatch, tmp_path):
+@pytest.mark.parametrize("unborn", [False, True])
+def test_git_identity_checks_allow_slow_local_metadata_reads(monkeypatch, tmp_path, unborn):
     (tmp_path / ".git").mkdir()
     (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     project_id = str(uuid4())
@@ -32,20 +34,163 @@ def test_git_identity_checks_allow_slow_local_metadata_reads(monkeypatch, tmp_pa
     def fake_git(command, *, timeout, **_kwargs):
         if timeout < 3.0:
             raise subprocess.TimeoutExpired(command, timeout)
-        if command[3] == "config":
-            output = project_id
-        elif "--show-toplevel" in command:
-            output = f"{root}\n.git\n.git/HEAD\n{revision}\n{revision}\nrefs/heads/main"
+        if "--show-toplevel" in command:
+            output = (f"{root}\n.git" if unborn else
+                      f"{root}\n.git\n{revision}\n{revision}\nrefs/heads/main\nrefs/heads/main")
+        elif "show-ref" in command:
+            return subprocess.CompletedProcess(command, 1, stdout="")
         else:
-            assert command[3] == "rev-parse" and "--abbrev-ref" in command
-            output = f".git/HEAD\n{revision}\nrefs/heads/main\nmain"
+            output = {
+                "config": project_id,
+                "symbolic-ref": "main" if "--short" in command else "refs/heads/main",
+            }[command[3]]
         return subprocess.CompletedProcess(command, 0, stdout=output)
 
     monkeypatch.setattr(subprocess, "run", fake_git)
 
     assert read_git_project_id(tmp_path) == project_id
-    assert _git_checkout_generation(tmp_path) == (root, ".git", revision, "main")
-    assert get_git_context(tmp_path) == ("main", revision)
+    expected_revision = "unborn" if unborn else revision
+    assert _git_checkout_generation(tmp_path) == (root, ".git", expected_revision, "main")
+    assert get_git_context(tmp_path) == ("main", expected_revision)
+
+
+def test_checkout_generation_reports_timed_out_probe_without_command_paths(monkeypatch, tmp_path):
+    from local_ai_hub.repo_plan.schema_validation import RepoPlanValidationError
+
+    (tmp_path / ".git").mkdir()
+
+    def timeout_rev_parse(command, *, timeout, **_kwargs):
+        if "symbolic-ref" in command:
+            return subprocess.CompletedProcess(command, 0, stdout="refs/heads/main\n")
+        raise subprocess.TimeoutExpired(command, timeout)
+
+    monkeypatch.setattr(subprocess, "run", timeout_rev_parse)
+    with pytest.raises(RepoPlanValidationError, match="rev-parse timed out") as error:
+        _git_checkout_generation(tmp_path)
+
+    assert str(tmp_path) not in str(error.value)
+    assert isinstance(error.value.__cause__, subprocess.TimeoutExpired)
+
+
+@pytest.mark.parametrize("cancel_case", ["staged_edit_then_restore", "staged_delete_then_restore"])
+def test_repository_snapshot_matches_head_diff_when_index_change_is_cancelled_by_worktree(
+    tmp_path, cancel_case,
+):
+    from local_ai_hub.project_identity import repository_snapshot_id
+
+    _git(tmp_path, "init", "-q", "-b", "main")
+    _git(tmp_path, "config", "user.name", "Fixture")
+    _git(tmp_path, "config", "user.email", "fixture@example.invalid")
+    source = tmp_path / "tracked.py"
+    original = "value = 1\n"
+    source.write_text(original, encoding="utf-8")
+    _git(tmp_path, "add", "--", source.name)
+    _git(tmp_path, "commit", "-q", "-m", "initial")
+    baseline = repository_snapshot_id(tmp_path)
+
+    if cancel_case == "staged_edit_then_restore":
+        source.write_text("value = 2\n", encoding="utf-8")
+        _git(tmp_path, "add", "--", source.name)
+        source.write_text(original, encoding="utf-8")
+    else:
+        _git(tmp_path, "rm", "-q", "--", source.name)
+        source.write_text(original, encoding="utf-8")
+
+    # Recreate the existing diff-plus-untracked path set used by the snapshot.
+    # It intentionally excludes the staged edit cancelled by restored bytes.
+    old_diff_paths = _git(
+        tmp_path, "diff", "--name-only", "--no-renames", "-z", "--ignore-submodules=none",
+        "HEAD", "--", ".",
+    ).stdout.split("\0")
+    old_untracked_paths = _git(
+        tmp_path, "ls-files", "--others", "--exclude-standard", "-z", "--", ".",
+    ).stdout.split("\0")
+    old_dirty_paths = {path.encode() for path in (*old_diff_paths, *old_untracked_paths) if path}
+    generation = _git_checkout_generation(tmp_path)
+    assert generation is not None
+    expected = hashlib.sha256(json.dumps(generation[2], separators=(",", ":"), ensure_ascii=False).encode())
+    for raw_path in sorted(old_dirty_paths):
+        path = tmp_path / raw_path.decode()
+        expected.update(b"\0dirty-path\0")
+        expected.update(raw_path)
+        expected.update(b"\0")
+        expected.update(str(path.lstat().st_mode & 0o777).encode("ascii"))
+        expected.update(b"file\0")
+        expected.update(path.read_bytes())
+
+    assert repository_snapshot_id(tmp_path) == expected.hexdigest()
+    if cancel_case == "staged_edit_then_restore":
+        assert not old_dirty_paths
+        assert repository_snapshot_id(tmp_path) == baseline
+    else:
+        assert old_dirty_paths == {source.name.encode()}
+        assert repository_snapshot_id(tmp_path) != baseline
+
+
+@pytest.mark.parametrize("warn_ambiguous", ["true", "false"])
+@pytest.mark.parametrize("symbolic_tag", [False, True])
+def test_checkout_identity_ignores_head_tag_collisions(tmp_path, warn_ambiguous, symbolic_tag):
+    root = tmp_path / "repo"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "config", "user.name", "Fixture")
+    _git(root, "config", "user.email", "fixture@example.invalid")
+    _git(root, "commit", "-q", "--allow-empty", "-m", "tag target")
+    tag_revision = _git(root, "rev-parse", "--verify", "HEAD").stdout.strip()
+    _git(root, "branch", "tag-target")
+    _git(root, "commit", "-q", "--allow-empty", "-m", "checkout target")
+    revision = _git(root, "rev-parse", "--verify", "HEAD").stdout.strip()
+    assert revision != tag_revision
+    _git(root, "tag", "main", tag_revision)
+    if symbolic_tag:
+        _git(root, "symbolic-ref", "refs/tags/HEAD", "refs/heads/tag-target")
+    else:
+        _git(root, "update-ref", "refs/tags/HEAD", tag_revision)
+    _git(root, "config", "core.warnAmbiguousRefs", warn_ambiguous)
+
+    def check(checkout, branch, commit):
+        identity = _git_checkout_generation(checkout)
+        assert identity is not None
+        assert identity[2:] == (commit, branch)
+        assert get_git_context(checkout) == (branch, commit)
+
+    check(root, "main", revision)
+    linked = tmp_path / "linked checkout"
+    _git(root, "worktree", "add", "-q", "-b", "feature/example", str(linked), revision)
+    check(linked, "feature/example", revision)
+    _git(linked, "switch", "-q", "--detach", revision)
+    check(linked, "", revision)
+    _git(root, "symbolic-ref", "HEAD", "refs/heads/unborn")
+    check(root, "unborn", "unborn")
+
+
+@pytest.mark.parametrize("initial_state", ["committed", "detached", "unborn"])
+def test_checkout_identity_rejects_branch_switch_between_metadata_probes(tmp_path, monkeypatch, initial_state):
+    from local_ai_hub.repo_plan.schema_validation import RepoPlanValidationError
+
+    _git(tmp_path, "init", "-q", "-b", "main")
+    _git(tmp_path, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+         "commit", "-q", "--allow-empty", "-m", "initial")
+    _git(tmp_path, "branch", "other")
+    if initial_state == "detached":
+        _git(tmp_path, "switch", "-q", "--detach")
+    elif initial_state == "unborn":
+        _git(tmp_path, "symbolic-ref", "HEAD", "refs/heads/unborn")
+    original_run = subprocess.run
+    switched = False
+
+    def switch_before_revision_read(command, **kwargs):
+        nonlocal switched
+        if "--show-toplevel" in command and not switched:
+            switched = True
+            original_run(["git", "-C", str(tmp_path), "symbolic-ref", "HEAD", "refs/heads/other"],
+                         check=True, capture_output=True, timeout=15, env=clean_git_env())
+        return original_run(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", switch_before_revision_read)
+    with pytest.raises(RepoPlanValidationError, match="Cannot verify repository checkout generation"):
+        _git_checkout_generation(tmp_path)
+    assert switched
 
 
 def test_project_identity_survives_checkout_relocation(tmp_path: Path):

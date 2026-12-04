@@ -21,7 +21,7 @@ from uuid import uuid4  # noqa: F401
 
 # Stable identity for semantic preprocessing output. Bump only when the card
 # contract, prompts, or deterministic card derivation makes cached cards stale.
-PREPROCESS_ANALYZER_VERSION = "7.1.0"
+PREPROCESS_ANALYZER_VERSION = "7.1.2"
 FILE_CARD_PROMPT_VERSION = "file-card-v6"
 _PROJECT_TOUCH_WRITE_TIMEOUT_SECONDS = 0.5
 _LEXICAL_WRITE_BATCH_SIZE = 32
@@ -275,6 +275,7 @@ MODULE_SCHEMA = {
     "type": "object",
     "properties": {
         "purpose": {"type": "string"},
+        "epistemic_class": {"type": "string", "enum": ["llm_draft"]},
         "entry_points": {"type": "array", "items": {"type": "string"}},
         "dependencies": {"type": "array", "items": {"type": "string"}},
         "invariants": {"type": "array", "items": {"type": "string"}},
@@ -287,6 +288,7 @@ MODULE_SCHEMA = {
 PROJECT_SCHEMA = {
     "type": "object",
     "properties": {
+        "epistemic_class": {"type": "string", "enum": ["llm_draft"]},
         "architecture": {"type": "string"},
         "entry_points": {"type": "array", "items": {"type": "string"}},
         "hot_paths": {"type": "array", "items": {"type": "string"}},
@@ -439,7 +441,7 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
             self.cfg = {}
         self.enabled = bool(self.cfg.get("enabled", True))
         self.cpu_priority = str(self.cfg.get("cpu_priority", "idle"))
-        self.cpu_runs_during_foreground = bool(self.cfg.get("cpu_runs_during_foreground", True))
+        self.cpu_runs_during_foreground = self.cfg.get("cpu_runs_during_foreground", False) is True
         from .state_paths import configured_state_dir
 
         self.state_dir = configured_state_dir(config)
@@ -540,7 +542,8 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
             "loops": 0, "steps": 0, "yields": 0, "errors": 0, "file_card_hits": 0,
             "file_card_generations": 0, "module_generations": 0, "project_generations": 0,
             "deterministic_card_hits": 0, "deterministic_module_hits": 0, "deterministic_project_hits": 0,
-            "deterministic_hot_query_hits": 0, "rag_steps": 0, "hot_queries": 0, "major_invalidations": 0,
+            "deterministic_hot_query_hits": 0, "rag_steps": 0, "rag_embedded_chunks": 0,
+            "rag_reused_chunks": 0, "hot_queries": 0, "major_invalidations": 0,
             "code_index_files": 0, "deterministic_files": 0, "external_indexes": 0, "external_index_failures": 0,
             "project_step_contention": 0, "watcher_restarts": 0, "watcher_errors": 0,
             "lost_error_count": 0,

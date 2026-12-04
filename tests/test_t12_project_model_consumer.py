@@ -190,7 +190,7 @@ def _task_services(tmp_path: Path) -> LocalAIServices:
         "routing": {"prefer_resident_model": False},
         "cache": {"generation": True, "embeddings": False},
         "resilience": {"model_fallback_enabled": False, "serve_stale_on_error": False},
-        "token_saving": {"compact_responses": False},
+        "token_saving": {"compact_responses": False, "max_local_output_tokens": 512},
     }
     runtime = _FakeTaskRuntime()
     service = LocalAIServices(
@@ -204,6 +204,11 @@ def _task_services(tmp_path: Path) -> LocalAIServices:
     )
     service.semantic_cache = _NoopSemanticCache()
     service.runtime = runtime
+    # These are portable request-routing tests using a controlled fake runtime.
+    # Installed execution admission, including exact route and backend identity,
+    # is covered separately by test_t12_generation_boundary.py.
+    service.config.pop("_execution_manifest", None)
+    service.config.pop("_capability_evidence_path", None)
     return service
 
 

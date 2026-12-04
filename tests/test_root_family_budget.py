@@ -1,4 +1,4 @@
-from local_ai_hub.budget import RootFamilyBudget
+from local_ai_hub.budget import RootFamilyBudget, estimate_tokens
 from local_ai_hub import mcp_server
 
 
@@ -49,6 +49,19 @@ def test_release_is_idempotent_and_unknown_ids_do_not_change_budget():
     assert budget.used_tokens("family") == 0
 
 
+def test_reset_discards_old_reservations_before_new_budget_usage():
+    budget = RootFamilyBudget()
+    old = budget.reserve("family", input_tokens=7, scope="old", owner="old-run")
+
+    budget.reset("family")
+    current = budget.reserve("family", input_tokens=5, scope="current", owner="new-run")
+
+    assert budget.release(old["reservation_id"], owner="old-run")["status"] == "not_found"
+    assert budget.used_tokens("family") == 5
+    assert budget.release(current["reservation_id"], owner="new-run")["status"] == "released"
+    assert budget.used_tokens("family") == 0
+
+
 def test_reservation_requires_explicit_owner():
     result = RootFamilyBudget().reserve("family", input_tokens=7)
 
@@ -71,3 +84,78 @@ def test_nested_mcp_wrapper_does_not_release_parent_context(monkeypatch):
     finally:
         mcp_server._release_root_family_reservation()
         mcp_server._CURRENT_ROOT_FAMILY_RESERVATION.reset(token)
+
+
+def test_coalesced_task_action_returns_in_progress_without_calling_backend(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from local_ai_hub.mcp_tools_task import local_ai_task
+
+    root = str(tmp_path)
+    task_id = "task-1"
+    family = mcp_server.hashlib.sha1(
+        mcp_server._client_root(root).encode("utf-8", "replace"), usedforsecurity=False
+    ).hexdigest()[:16]
+    budget = RootFamilyBudget(default_limit=1000)
+    budget.reserve(family, input_tokens=128, scope=f"{task_id}:compress", owner="first-call")
+    monkeypatch.setattr(mcp_server, "ROOT_FAMILY_BUDGET", budget)
+    monkeypatch.setattr(mcp_server, "load_operational_mode", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(mcp_server, "operational_mode_gate_error", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(mcp_server, "configured_state_dir", lambda *_args, **_kwargs: "")
+    monkeypatch.setattr(mcp_server, "FEATURES", SimpleNamespace(tasks=True, has_any_model=lambda: True))
+    monkeypatch.setattr(mcp_server, "_load_task_context", lambda **_kwargs: ("", {"success": True}))
+
+    def backend_must_not_run(*_args, **_kwargs):
+        raise AssertionError("coalesced admission must not dispatch another backend request")
+
+    monkeypatch.setattr(mcp_server.CLIENT, "post", backend_must_not_run)
+
+    result = local_ai_task(
+        action="compress", text="short input", max_tokens=128, task_id=task_id, root=root,
+    )
+
+    assert result["success"] is False
+    assert result["conflict"] is True
+    assert result["in_progress"] is True
+    assert result["operation_not_started"] is True
+    assert result["request_not_sent"] is True
+    assert result["retryable"] is True
+    assert result["terminal"] is False
+    assert result["budget"]["status"] == "coalesced"
+
+
+def test_root_family_budget_counts_prompt_and_output_allowance(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from local_ai_hub.mcp_tools_task import local_ai_task
+
+    root = str(tmp_path)
+    budget = RootFamilyBudget(default_limit=400)
+    monkeypatch.setattr(mcp_server, "ROOT_FAMILY_BUDGET", budget)
+    monkeypatch.setattr(mcp_server, "load_operational_mode", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(mcp_server, "operational_mode_gate_error", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(mcp_server, "configured_state_dir", lambda *_args, **_kwargs: "")
+    monkeypatch.setattr(mcp_server, "FEATURES", SimpleNamespace(tasks=True, has_any_model=lambda: True))
+    monkeypatch.setattr(mcp_server, "_load_task_context", lambda **_kwargs: ("", {"success": True}))
+    family = mcp_server.hashlib.sha1(
+        mcp_server._client_root(root).encode("utf-8", "replace"), usedforsecurity=False
+    ).hexdigest()[:16]
+    admitted_usage = []
+
+    def backend(*_args, **_kwargs):
+        admitted_usage.append(budget.used_tokens(family))
+        return {"success": True, "text": "compressed"}
+
+    monkeypatch.setattr(mcp_server.CLIENT, "post", backend)
+    budgeted_call = mcp_server._release_root_family_on_exit(local_ai_task)
+
+    result = budgeted_call(
+        action="compress", text="x" * 2000, max_tokens=128, task_id="task-large", root=root,
+    )
+
+    assert result["success"] is False
+    assert result["budget"]["reason"] == "root_family_budget_exceeded"
+    assert result["budget"]["used"] == 0
+
+    budgeted_call(action="compress", text="small", max_tokens=128, task_id="task-small", root=root)
+    assert admitted_usage == [estimate_tokens("small") + 128]

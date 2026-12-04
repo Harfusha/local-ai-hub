@@ -542,6 +542,14 @@ fn render_lane(
     selected
 }
 
+fn show_selected_plan_progress(snapshot: &Value, total: usize) -> bool {
+    total > 0
+        && matches!(
+            snapshot["plan_filter"].as_str(),
+            Some(plan_id) if !plan_id.trim().is_empty()
+        )
+}
+
 fn render_counts(ui: &mut egui::Ui, snapshot: &Value, projection: &Projection, short: bool) {
     let label = if short {
         format!("{}/{} loaded", projection.shown, projection.loaded)
@@ -552,12 +560,24 @@ fn render_counts(ui: &mut egui::Ui, snapshot: &Value, projection: &Projection, s
         "{}. Counts cover tasks already loaded for the selected plans. Search includes task and plan names, descriptions, blockers and next steps.",
         projection.count_label(),
     ));
-    if let Some((_, declared, verified)) = records::progress(snapshot) {
-        ui.small(if short {
-            format!("{declared} complete · {verified} verified")
+    if let Some((total, declared, verified)) = records::progress(snapshot) {
+        if show_selected_plan_progress(snapshot, total) {
+            ui.add(
+                egui::ProgressBar::new(verified as f32 / total as f32)
+                    .desired_width(if short { 112.0 } else { 150.0 })
+                    .text(format!("Verified {verified}/{total}")),
+            )
+            .on_hover_text(format!(
+                "{declared} marked complete. {} awaiting verification. Counts cover loaded tasks.",
+                declared.saturating_sub(verified)
+            ));
         } else {
-            format!("{declared} marked complete · {verified} verified")
-        }).on_hover_text("Completion counts cover the loaded board before local filtering. A completed plan status is separate from reported verification.");
+            ui.small(if short {
+                format!("{declared} complete · {verified} verified")
+            } else {
+                format!("{declared} marked complete · {verified} verified")
+            }).on_hover_text("Completion counts cover the loaded board before local filtering. A completed plan status is separate from reported verification.");
+        }
     }
 }
 
@@ -1102,6 +1122,18 @@ mod tests {
             assert!(labels.contains(&"Next: Start the review"));
             assert!(labels.contains(&"Blocker: Needs evidence"));
         }
+    }
+
+    #[test]
+    fn selected_plan_progress_requires_a_plan_and_loaded_tasks() {
+        let snapshot = json!({"plan_filter":"plan-a", "columns":{"planned":[{}]}});
+        assert!(show_selected_plan_progress(&snapshot, 1));
+        assert!(!show_selected_plan_progress(&snapshot, 0));
+        assert!(!show_selected_plan_progress(
+            &json!({"plan_filter":"  "}),
+            1
+        ));
+        assert!(!show_selected_plan_progress(&json!({}), 1));
     }
 
     #[test]

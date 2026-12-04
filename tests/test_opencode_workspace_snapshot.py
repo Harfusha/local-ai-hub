@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -138,6 +140,44 @@ def test_workspace_patch_export_detects_same_size_same_mtime_edit(tmp_path, requ
     assert b"value = 2" in export_workspace_patch(snapshot)
 
 
+def test_workspace_patch_export_rebuilds_allowlisted_index_for_stat_collision(tmp_path, request):
+    source = tmp_path / "source"
+    source.mkdir()
+    _git(source, "init", "--quiet")
+    (source / ".gitignore").write_text("opencode.json\n", encoding="utf-8")
+    (source / "tracked.py").write_text("value = 1\n", encoding="utf-8")
+    (source / "deleted.txt").write_text("remove me\n", encoding="utf-8")
+    (source / "old.txt").write_text("rename me\n", encoding="utf-8")
+    _git(source, "add", ".gitignore", "tracked.py", "deleted.txt", "old.txt")
+    _git(source, "-c", "user.name=Snapshot", "-c", "user.email=snapshot@example.invalid",
+         "commit", "--quiet", "-m", "initial")
+
+    snapshot = create_git_workspace_snapshot(source, tmp_path / "stage" / "workspace")
+    request.addfinalizer(snapshot.close)
+    workspace = snapshot.workspace_root
+    tracked = workspace / "tracked.py"
+    baseline_stat = tracked.stat()
+    tracked.write_text("value = 2\n", encoding="utf-8")
+    os.utime(tracked, ns=(baseline_stat.st_atime_ns, baseline_stat.st_mtime_ns))
+    (workspace / "deleted.txt").unlink()
+    (workspace / "old.txt").rename(workspace / "new.txt")
+    (workspace / "asset.bin").write_bytes(b"\x00\xff\x10\x80")
+    (workspace / "opencode.json").write_text('{"private":"runtime"}\n', encoding="utf-8")
+
+    workspace_index = (workspace / ".git" / "index").read_bytes()
+    host_index = (Path(snapshot.host_metadata.name) / "git" / "index").read_bytes()
+    patch = export_workspace_patch(snapshot)
+
+    assert b"value = 2" in patch
+    assert b"deleted.txt" in patch
+    assert b"old.txt" in patch and b"new.txt" in patch
+    assert b"asset.bin" in patch and b"GIT binary patch" in patch
+    assert b"opencode.json" not in patch
+    assert (workspace / ".git" / "index").read_bytes() == workspace_index
+    assert (Path(snapshot.host_metadata.name) / "git" / "index").read_bytes() == host_index
+    assert (source / "tracked.py").read_text(encoding="utf-8") == "value = 1\n"
+
+
 def test_managed_session_prepares_and_exports_private_workspace(tmp_path, monkeypatch, request):
     source = tmp_path / "source"
     source.mkdir()
@@ -152,6 +192,7 @@ def test_managed_session_prepares_and_exports_private_workspace(tmp_path, monkey
     session.state = "created"
     session.processes = []
     session.process_exit_codes = {}
+    session.workspace_owner_pid = 11
     session.job_handle = 11
     session.workspace_snapshot = None
     session.workspace_finalized = False
@@ -175,6 +216,7 @@ def test_managed_session_prepares_and_exports_private_workspace(tmp_path, monkey
         session.export_workspace_patch()
     session.processes = []
     session.state = "exited"
+    session.process_exit_codes = {11: 0}
 
     def failed_save(patch):
         assert b"value = 2" in patch
@@ -190,3 +232,31 @@ def test_managed_session_prepares_and_exports_private_workspace(tmp_path, monkey
     assert b"value = 2" in session.export_workspace_patch(saved.append)
     assert len(saved) == 1 and b"value = 2" in saved[0]
     assert session.workspace_finalized
+
+
+@pytest.mark.parametrize("release", [True, False])
+def test_conflict_child_fixture_waits_for_host_release_with_bounded_exit(tmp_path, release):
+    from tests.test_opencode_pipe_windows_e2e import _WORKSPACE_CONFLICT_SCRIPT
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node is required for the AppContainer child fixture")
+    child = subprocess.Popen(
+        [node, "-e", _WORKSPACE_CONFLICT_SCRIPT, "10000" if release else "100"],
+        cwd=tmp_path, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        ready = tmp_path / "ready.txt"
+        deadline = time.monotonic() + 5
+        while not ready.exists() and child.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert ready.read_text(encoding="utf-8") == "ready"
+        assert (tmp_path / "existing.txt").read_text(encoding="utf-8") == "opencode"
+        if release:
+            assert child.poll() is None, "child must remain alive until the host completes its edit"
+            (tmp_path / "release.txt").write_text("source edit complete", encoding="utf-8")
+        assert child.wait(timeout=5) == (0 if release else 124)
+    finally:
+        if child.poll() is None:
+            child.kill()
+        child.wait(timeout=5)

@@ -5,7 +5,6 @@ import os
 from typing import Sequence
 
 from . import __version__
-from .http_server import serve
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -41,6 +40,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--apply-caveman", action="store_true", help="Apply semantically reviewed candidates after verifying backup and source hashes.")
     parser.add_argument("--restore-caveman", action="append", metavar="MANIFEST", help="Restore a previously applied file from its verified Caveman manifest; repeat for multiple files.")
     return parser
+
+
+def serve(config_path: str | None = None) -> None:
+    from .http_server import serve as serve_http
+
+    serve_http(config_path)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -120,10 +125,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.generate:
         from pathlib import Path
         from .config import load_config
-        from .generator import write_all_generated
+        from .generator import should_include_profiled_plugin_assets, write_all_generated
         cfg = load_config(args.config)
         out = Path(args.output_dir).resolve() if args.output_dir else Path.cwd()
-        res = write_all_generated(cfg, out)
+        res = write_all_generated(
+            cfg, out,
+            include_profiled_plugin_assets=should_include_profiled_plugin_assets(cfg, out),
+        )
         print(f"Generated artifacts in {out}:")
         for k, v in res.items():
             print(f"  {k}: {len(v)} files")

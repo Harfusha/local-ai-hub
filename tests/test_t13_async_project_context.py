@@ -1,4 +1,7 @@
+import hashlib
+import json
 from contextlib import contextmanager
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -180,7 +183,8 @@ def test_async_rag_index_revalidates_root_and_workspace_binding(monkeypatch):
         def require_workspace_root(self, *, workspace, root):
             indexed.append(("validate", workspace, root))
 
-        def index(self, root, *, workspace):
+        def index(self, root, *, workspace, document_languages=None):
+            assert document_languages is None
             indexed.append(("index", root, workspace))
             return {"success": True, "workspace": workspace}
 
@@ -206,9 +210,23 @@ def test_async_rag_index_revalidates_root_and_workspace_binding(monkeypatch):
 class _FakeTaskRuntime:
     def __init__(self):
         self.payloads = []
+        self.synthetic_identity = {}
 
     def is_online(self):
         return True
+
+    def model_digest(self, _model):
+        return self.synthetic_identity.get("model_digest")
+
+    def execution_identity(self, _model, *, provider, payload):
+        return {
+            **{key: self.synthetic_identity.get(key) for key in (
+                "model_digest", "quantization", "tokenizer_digest", "template_digest",
+                "runtime_version", "device", "device_kind",
+            )},
+            "provider": provider,
+            "allocated_context_tokens": payload["options"]["num_ctx"],
+        }
 
     def request_stream(self, endpoint, payload, on_chunk, **_kwargs):
         assert endpoint == "/api/generate"
@@ -241,13 +259,18 @@ class _Artifacts:
         return {"success": True, "text": "result"}
 
 
-def test_async_reason_review_batch_use_current_project_config_for_generation(tmp_path):
-    hardware = {"profile": "balanced", "ram": {"total_gb": 32}, "gpus": []}
+def test_async_reason_review_batch_use_current_project_config_for_generation(tmp_path, monkeypatch):
+    hardware = {
+        "profile": "balanced", "ram": {"total_gb": 32}, "gpus": [], "npus": [],
+        "platform": "Windows", "os": "windows", "arch": "amd64",
+        "cpu": {"name": "Synthetic test CPU", "logical_cores": 8},
+    }
     config = {
         "server": {"state_dir": str(tmp_path / "state"), "request_timeout_seconds": 5},
         "models": profile_overrides("balanced", hardware)["models"],
         "hardware": {"profile": "balanced"},
         "_hardware": hardware,
+        "_capability_host_id": "test-host",
         "routing": {"prefer_resident_model": False},
         "cache": {"generation": True, "embeddings": False},
         "resilience": {"model_fallback_enabled": False, "serve_stale_on_error": False},
@@ -264,6 +287,68 @@ def test_async_reason_review_batch_use_current_project_config_for_generation(tmp
         repo_tools=RepositoryTools(config),
     )
     services.semantic_cache = _NoopSemanticCache()
+    # Test-only schema-v2 evidence qualifies each observed fake-backend request;
+    # the production admission path still validates the exact task and payload.
+    from capability_evidence_support import evidence
+    from local_ai_hub import service_generation
+    from local_ai_hub.model_capability_matrix import execution_settings_identity, resolve_execution_manifest
+    from local_ai_hub.planner import generation_task
+
+    admit_generation = service_generation.admit_generation
+    qualified_generation_routes = service_generation.qualified_generation_routes
+
+    def write_synthetic_evidence(cfg, *, model, system, source, route, settings):
+        records = evidence(hardware_config=cfg)
+        task = generation_task(source, route)
+        prompt_contract = (route or {}).get("prompt_contract") or hashlib.sha256(
+            system.encode("utf-8")
+        ).hexdigest()
+        settings_hash = execution_settings_identity(settings)
+        for section in ("installed", "qualifications", "host_results"):
+            records[section][0].update(
+                model=model, task_kind=task.task_kind, purpose=task.purpose,
+                language=task.language, domain=task.domain, modality=task.modality,
+                prompt_contract=prompt_contract, execution_settings_hash=settings_hash,
+                max_input_tokens=8192, max_output_tokens=4096, max_context_tokens=32768,
+            )
+        records["installed"][0]["provider_max_context_tokens"] = 32768
+        records["qualifications"][0]["execution_parameters"] = settings
+        manifest = resolve_execution_manifest(
+            cfg, installed=records["installed"], qualifications=records["qualifications"],
+            host_results=records["host_results"],
+        )
+        assert any(
+            candidate.get("model") == model and candidate.get("prompt_contract") == prompt_contract
+            for cell in manifest["tasks"].values() for candidate in cell["routes"]
+        ), "synthetic test evidence did not qualify the observed generation"
+        evidence_path = Path(cfg["server"]["state_dir"]) / "model-capability-evidence.json"
+        evidence_path.parent.mkdir(parents=True, exist_ok=True)
+        evidence_path.write_text(json.dumps(records), encoding="utf-8")
+
+    def qualified_routes_with_synthetic_evidence(cfg, *, system, source, route=None):
+        route_model = str((route or {}).get("model") or "")
+        if route_model:
+            write_synthetic_evidence(
+                cfg, model=route_model, system=system, source=source, route=route,
+                settings={"options": {"num_gpu": 0, "num_thread": 4}, "think": False},
+            )
+        return qualified_generation_routes(cfg, system=system, source=source, route=route)
+
+    def admit_with_synthetic_evidence(cfg, runtime, **kwargs):
+        write_synthetic_evidence(
+            cfg, model=kwargs["model"], system=kwargs["system"], source=kwargs["source"],
+            route=kwargs.get("route"), settings=kwargs["payload"],
+        )
+        synthetic = evidence()
+        runtime.synthetic_identity = {
+            **synthetic["installed"][0], "model": kwargs["model"],
+            "device": synthetic["host_results"][0]["device"],
+            "device_kind": synthetic["host_results"][0]["device_kind"],
+        }
+        return admit_generation(cfg, runtime, **kwargs)
+
+    monkeypatch.setattr(service_generation, "admit_generation", admit_with_synthetic_evidence)
+    monkeypatch.setattr(service_generation, "qualified_generation_routes", qualified_routes_with_synthetic_evidence)
     project_root = tmp_path / "project"
     project_root.mkdir()
     (project_root / ".local-ai.toml").write_text(
@@ -290,7 +375,8 @@ def test_async_reason_review_batch_use_current_project_config_for_generation(tmp
         for action, payload in jobs:
             submitted = manager.submit(action, payload)
             assert submitted["success"] is True
-            assert manager.wait(submitted["job_id"], timeout_seconds=5)["state"] == "done"
+            state = manager.wait(submitted["job_id"], timeout_seconds=5)
+            assert state["state"] == "done", manager.result(submitted["job_id"])
             completed = manager.result(submitted["job_id"])
             assert completed["success"] is True
             outputs.append(completed["result"])

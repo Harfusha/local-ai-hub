@@ -3,10 +3,26 @@ from __future__ import annotations
 from contextlib import closing
 import re
 import sqlite3
+import pytest
 
 from local_ai_hub import async_jobs as async_jobs_module
 from local_ai_hub import rag as rag_module
 from local_ai_hub.rag import RAGStore
+
+
+@pytest.fixture(autouse=True)
+def _qualified_embedding_route_for_index_io_tests(monkeypatch):
+    monkeypatch.setattr(
+        "local_ai_hub.model_capability_matrix.current_embedding_retrieval_route",
+        lambda _config, *, operation, language=None: {
+            "operation": operation,
+            "language": language,
+            "model": "test-embedding-model",
+            "backend": "test-backend",
+            "device": "cpu",
+            "model_digest": "a" * 64,
+        },
+    )
 
 
 class _EmbeddingStub:
@@ -16,6 +32,11 @@ class _EmbeddingStub:
         return {
             "success": True,
             "space_id": self.space_id,
+            "embedding_space_id": self.space_id,
+            "model": "test-embedding-model",
+            "backend": "test-backend",
+            "device": "cpu",
+            "model_digest": "a" * 64,
             "embeddings": [[1.0, 0.0, 0.0] for _ in texts],
         }
 
@@ -30,9 +51,20 @@ def test_indexed_paths_reports_only_persisted_workspace_files(tmp_path):
         services=_EmbeddingStub(),
     )
     with closing(store._connect()) as con:
+        route = store._embedding_retrieval_route("document", language="en")
+        assert route is not None
         con.executemany(
-            "INSERT INTO files(workspace,path,mtime_ns,size,content_hash) VALUES(?,?,?,?,?)",
-            [("ws", "guide.md", 1, 10, "hash"), ("other", "else.md", 1, 10, "hash")],
+            "INSERT INTO files(workspace,path,mtime_ns,size,content_hash,source_hash,language,route_id,chunk_count) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            [
+                ("ws", "guide.md", 1, 10, "hash", "hash", "en", store._document_route_id(route), 1),
+                ("other", "else.md", 1, 10, "hash", "hash", "en", store._document_route_id(route), 1),
+            ],
+        )
+        con.execute(
+            "INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) "
+            "VALUES(?,?,?,?,?,?,?)",
+            ("ws", "guide.md", 0, "hash", "persisted guide", "[1.0,0.0,0.0]", "test-embedding-space"),
         )
         con.commit()
 
@@ -56,11 +88,14 @@ def test_full_index_recovers_missing_chunks_with_unchanged_file_metadata(tmp_pat
         services=_EmbeddingStub(),
     )
     ws = store.workspace_id(str(root))
-    first = store.index(str(root))
+    languages = {"lost.md": "en", "stable.md": "en"}
+    first = store.index(str(root), document_languages=languages)
     assert first["success"] is True
     query = "document whose chunk rows"
-    assert store.search(query, use_reranker=False, workspace=ws)["success"] is True
-    cached = store.search(query, use_reranker=False, workspace=ws)
+    assert store.search(
+        query, use_reranker=False, workspace=ws, language="en"
+    )["success"] is True
+    cached = store.search(query, use_reranker=False, workspace=ws, language="en")
     assert cached["search_cache"]["hit"] is True
     with closing(store._connect()) as con:
         original_file = con.execute(
@@ -74,11 +109,11 @@ def test_full_index_recovers_missing_chunks_with_unchanged_file_metadata(tmp_pat
         con.execute("DELETE FROM chunks WHERE workspace=? AND path=?", (ws, "lost.md"))
         con.commit()
 
-    repaired = store.index(str(root))
+    repaired = store.index(str(root), document_languages=languages)
     assert repaired["success"] is True
     assert repaired["changed_files"] == 1
     assert repaired["unchanged_files"] == 1
-    refreshed = store.search(query, use_reranker=False, workspace=ws)
+    refreshed = store.search(query, use_reranker=False, workspace=ws, language="en")
     assert refreshed["success"] is True
     assert refreshed["search_cache"]["hit"] is False
     assert any("chunk rows" in item["text"] for item in refreshed["results"])
@@ -127,7 +162,9 @@ def test_full_index_does_not_prune_deleted_file_restored_during_embedding(tmp_pa
         services=embedder,
     )
     ws = store.workspace_id(str(root))
-    assert store.index(str(root))["success"] is True
+    assert store.index(
+        str(root), document_languages={"guide.md": "en"}
+    )["success"] is True
     with closing(store._connect()) as con:
         original = [tuple(row) for row in con.execute(
             "SELECT path,text FROM chunks WHERE workspace=? ORDER BY path,chunk_no", (ws,),
@@ -137,7 +174,7 @@ def test_full_index_does_not_prune_deleted_file_restored_during_embedding(tmp_pa
     guide.unlink()
     (root / "new.md").write_text("a newly discovered separate document\n", encoding="utf-8")
     embedder.restore_on_embed = True
-    rejected = store.index(str(root))
+    rejected = store.index(str(root), document_languages={"new.md": "en"})
     assert rejected["success"] is False
     assert rejected["retryable"] is True
     assert rejected["error"] == "source_changed_before_publish"
@@ -148,7 +185,7 @@ def test_full_index_does_not_prune_deleted_file_restored_during_embedding(tmp_pa
         ).fetchall()]
     assert preserved == original
 
-    retry = store.index(str(root))
+    retry = store.index(str(root), document_languages={"guide.md": "en", "new.md": "en"})
     assert retry["success"] is True
     with closing(store._connect()) as con:
         current = [tuple(row) for row in con.execute(
@@ -237,7 +274,7 @@ def test_index_reports_monotonic_progress_through_publish(tmp_path, monkeypatch)
         services=_EmbeddingStub(),
     )
 
-    result = store.index(str(repo))
+    result = store.index(str(repo), document_languages={"guide.md": "en"})
 
     assert result["success"] is True
     assert progress
@@ -272,7 +309,7 @@ def test_index_progress_retry_phase_is_offset_and_monotonic(tmp_path, monkeypatc
         services=_EmbeddingStub(),
     )
 
-    assert store.index(str(repo))["success"] is True
+    assert store.index(str(repo), document_languages={"guide.md": "en"})["success"] is True
     progress.clear()
     guide.write_text("Changed content for identity retry.\n", encoding="utf-8")
 
@@ -343,7 +380,10 @@ def test_incremental_index_rejects_source_rewrite_during_embedding(tmp_path):
         services=backend,
     )
     ws = store.workspace_id(str(root))
-    assert store.index_paths_step(str(root), workspace=ws, paths=["guide.md"])["success"]
+    languages = {"guide.md": "en"}
+    assert store.index_paths_step(
+        str(root), workspace=ws, paths=["guide.md"], document_languages=languages
+    )["success"]
     with closing(store._connect()) as con:
         previous = con.execute(
             "SELECT text FROM chunks WHERE workspace=? AND path=?",
@@ -352,7 +392,9 @@ def test_incremental_index_rejects_source_rewrite_during_embedding(tmp_path):
     guide.write_text("second content to embed\n", encoding="utf-8")
     backend.on_embed = lambda: guide.write_text("third content after read\n", encoding="utf-8")
 
-    rejected = store.index_paths_step(str(root), workspace=ws, paths=["guide.md"])
+    rejected = store.index_paths_step(
+        str(root), workspace=ws, paths=["guide.md"], document_languages=languages
+    )
     assert rejected["success"] is False
     assert rejected["retryable"] is True
     assert rejected["error"] == "source_changed_before_publish"
@@ -363,7 +405,9 @@ def test_incremental_index_rejects_source_rewrite_during_embedding(tmp_path):
             (ws, "guide.md"),
         ).fetchall() == previous
 
-    accepted = store.index_paths_step(str(root), workspace=ws, paths=["guide.md"])
+    accepted = store.index_paths_step(
+        str(root), workspace=ws, paths=["guide.md"], document_languages=languages
+    )
     assert accepted["success"] is True
     with closing(store._connect()) as con:
         rows = con.execute(
@@ -395,7 +439,8 @@ def test_full_index_rejects_source_rewrite_during_embedding(tmp_path):
          "rag": {"dedup_near_duplicates": False}},
         services=backend,
     )
-    assert store.index(str(root))["success"]
+    languages = {"guide.md": "en"}
+    assert store.index(str(root), document_languages=languages)["success"]
     ws = store.workspace_id(str(root))
     with closing(store._connect()) as con:
         previous = con.execute(
@@ -405,7 +450,7 @@ def test_full_index_rejects_source_rewrite_during_embedding(tmp_path):
     guide.write_text("second content to embed\n", encoding="utf-8")
     backend.on_embed = lambda: guide.write_text("third content after read\n", encoding="utf-8")
 
-    rejected = store.index(str(root))
+    rejected = store.index(str(root), document_languages=languages)
     assert rejected["success"] is False
     assert rejected["retryable"] is True
     assert rejected["error"] == "source_changed_before_publish"
@@ -446,7 +491,9 @@ def test_incremental_index_rejects_symlink_swap_during_embedding(tmp_path):
         services=MutatingEmbedding(),
     )
     workspace = store.workspace_id(str(root))
-    rejected = store.index_paths_step(str(root), workspace=workspace, paths=["guide.md"])
+    rejected = store.index_paths_step(
+        str(root), workspace=workspace, paths=["guide.md"], document_languages={"guide.md": "en"},
+    )
     assert rejected["success"] is False
     assert rejected["error"] == "source_changed_before_publish"
     assert rejected["retryable"] is True
@@ -593,7 +640,10 @@ def test_sqlite_timeout_after_delete_preserves_previous_rag_snapshot(tmp_path, m
         services=_EmbeddingStub(),
     )
     ws = store.workspace_id(str(root))
-    assert store.index_paths_step(str(root), workspace=ws, paths=["guide.md"])["success"]
+    languages = {"guide.md": "en"}
+    assert store.index_paths_step(
+        str(root), workspace=ws, paths=["guide.md"], document_languages=languages
+    )["success"]
 
     def snapshot():
         with closing(store._connect()) as con:
@@ -653,7 +703,10 @@ def test_transient_sqlite_busy_retries_publish_without_reembedding(tmp_path, mon
         services=backend,
     )
     ws = store.workspace_id(str(root))
-    assert store.index_paths_step(str(root), workspace=ws, paths=["guide.md"])["success"]
+    languages = {"guide.md": "en"}
+    assert store.index_paths_step(
+        str(root), workspace=ws, paths=["guide.md"], document_languages=languages
+    )["success"]
     prior_calls = backend.calls
     guide.write_text("replacement after lock\n", encoding="utf-8")
 
@@ -669,7 +722,9 @@ def test_transient_sqlite_busy_retries_publish_without_reembedding(tmp_path, mon
         )
 
     monkeypatch.setattr(rag_module, "_check_rag_publish_budget", transient_busy)
-    result = store.index_paths_step(str(root), workspace=ws, paths=["guide.md"])
+    result = store.index_paths_step(
+        str(root), workspace=ws, paths=["guide.md"], document_languages=languages
+    )
     assert result["success"] is True
     assert injected["count"] == 1
     assert backend.calls == prior_calls + 1
@@ -774,7 +829,19 @@ def test_content_override_may_omit_one_terminal_newline(tmp_path):
     assert result["success"] is True
     assert result["processed_paths"] == ["guide.md"]
     assert result["read_uncertain_paths"] == []
-    assert store.indexed_paths(workspace=ws, paths=["guide.md"]) == {"guide.md"}
+    assert store.indexed_paths(workspace=ws, paths=["guide.md"]) == set()
+    assert store.indexed_lexical_paths(workspace=ws, paths=["guide.md"]) == {"guide.md"}
+    with closing(store._connect()) as con:
+        chunks = con.execute(
+            "SELECT text FROM chunks WHERE workspace=? AND path=? ORDER BY chunk_no",
+            (ws, "guide.md"),
+        ).fetchall()
+        fts_rows = con.execute(
+            "SELECT text FROM chunk_fts WHERE workspace=? AND path=? ORDER BY chunk_no",
+            (ws, "guide.md"),
+        ).fetchall()
+    assert [row[0] for row in chunks] == ["current and correct text\n"]
+    assert [row[0] for row in fts_rows] == ["current and correct text\n"]
 
 
 def test_reindex_deletes_fts_paths_in_one_workspace_scan(tmp_path, monkeypatch):

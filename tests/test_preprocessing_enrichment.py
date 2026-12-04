@@ -15,6 +15,7 @@ import pytest
 from local_ai_hub.background_gpu import IdleGPUWorker
 from local_ai_hub.operational_mode import publish_preprocessing_ready, set_operational_mode
 from local_ai_hub.preprocess import CARD_SCHEMA, PREPROCESS_ANALYZER_VERSION, ProjectPreprocessor, _RetryablePreprocessingError
+from local_ai_hub.preprocess_card_store import path_file_card_key
 from local_ai_hub.config import load_config
 from local_ai_hub.hardware import PROFILE_OVERRIDES
 from local_ai_hub.repo_tools import RepositoryTools
@@ -297,10 +298,12 @@ def test_unchanged_inventory_does_not_skip_pending_stub_enrichment(tmp_path):
         assert prep.register(str(root))["success"] is True
         project = dict(prep._project_row(str(root)))
         assert prep._step_inventory(project) is True
+        stub_key = path_file_card_key("hash", "deterministic-stub", str(root), "notes.md")
         with closing(prep._connect()) as con:
             con.execute("INSERT INTO content_cards(card_key,content_hash,model,analyzer_version,card_json,created_at,accessed_at,hits) VALUES(?,?,?,?,?,?,?,?)",
-                        ("stub", "hash", "deterministic-stub", PREPROCESS_ANALYZER_VERSION, "{}", 0, 0, 0))
-            con.execute("UPDATE file_refs SET content_hash='hash',rag_hash='hash',needs_hash=0,card_key='stub' WHERE root=?", (str(root),))
+                        (stub_key, "hash", "deterministic-stub", PREPROCESS_ANALYZER_VERSION,
+                         '{"epistemic_class":"deterministic_fact"}', 0, 0, 0))
+            con.execute("UPDATE file_refs SET content_hash='hash',rag_hash='hash',needs_hash=0,card_key=? WHERE root=?", (stub_key, str(root)))
             con.execute("UPDATE projects SET status='complete',phase='inventory',last_complete_at=1 WHERE root=?", (str(root),))
             con.commit()
         row = dict(prep._project_row(str(root)))
@@ -349,16 +352,18 @@ def test_exclusive_enriches_stub_without_removing_it_on_model_failure(tmp_path, 
     result = [{"success": False, "error": "model unavailable"}]
     calls = []
     digest = hashlib.sha256((root / "notes.md").read_bytes()).hexdigest()
+    stub_key = path_file_card_key(digest, "deterministic-stub", str(root), "notes.md")
     gpu = SimpleNamespace(ready=lambda: True, generate_many=lambda tasks, **kw: calls.append(kw) or result)
     prep = ProjectPreprocessor(cfg, _Noop(), SimpleNamespace(index_reset=False), _Noop(), _Noop(), RepositoryTools(cfg), background_gpu=gpu)
     try:
         with closing(prep._connect()) as con:
             con.execute("INSERT INTO content_cards(card_key,content_hash,model,analyzer_version,card_json,created_at,accessed_at,hits) VALUES(?,?,?,?,?,?,?,?)",
-                            ("stub", digest, "deterministic-stub", PREPROCESS_ANALYZER_VERSION, "{}", 0, 0, 0))
+                            (stub_key, digest, "deterministic-stub", PREPROCESS_ANALYZER_VERSION,
+                             '{"epistemic_class":"deterministic_fact"}', 0, 0, 0))
             con.execute("INSERT INTO content_cards(card_key,content_hash,model,analyzer_version,card_json,created_at,accessed_at,hits) VALUES(?,?,?,?,?,?,?,?)",
                             ("bad", digest, "configured-model", PREPROCESS_ANALYZER_VERSION, "{}", 0, 0, 10))
             con.execute("INSERT INTO file_refs(root,path,content_hash,size,needs_hash,generation,card_key,updated_at) VALUES(?,?,?,?,?,?,?,?)",
-                            (str(root), "notes.md", digest, 45, 0, 1, "stub", 0))
+                            (str(root), "notes.md", digest, 45, 0, 1, stub_key, 0))
             con.commit()
         assert len(prep._find_next_files(str(root), 1)) == 1
         assert prep._pending_stub_cards(str(root)) == 1
@@ -374,23 +379,23 @@ def test_exclusive_enriches_stub_without_removing_it_on_model_failure(tmp_path, 
         monkeypatch.setattr(prep.repo_tools, "file_slice", lambda *args, **kwargs: {"success": False})
         assert prep._step_file_card({"root": str(root), "phase": "files"}) is False
         with closing(prep._connect()) as con:
-            assert con.execute("SELECT card_key FROM file_refs WHERE root=?", (str(root),)).fetchone()[0] == "stub"
+            assert con.execute("SELECT card_key FROM file_refs WHERE root=?", (str(root),)).fetchone()[0] == stub_key
         monkeypatch.setattr(prep.repo_tools, "file_slice", read_file)
         assert prep._step_file_card({"root": str(root), "phase": "files"}) is False
         with closing(prep._connect()) as con:
-            assert con.execute("SELECT card_key FROM file_refs WHERE root=?", (str(root),)).fetchone()[0] == "stub"
+            assert con.execute("SELECT card_key FROM file_refs WHERE root=?", (str(root),)).fetchone()[0] == stub_key
             enrichment = con.execute(
                 "SELECT status,attempts,last_error FROM file_card_enrichment WHERE content_hash=?",
                 (digest,),
             ).fetchone()
             assert tuple(enrichment) == ("failed", 1, "model unavailable")
-            assert con.execute("SELECT COUNT(*) FROM content_cards WHERE card_key='stub'").fetchone()[0] == 1
+            assert con.execute("SELECT COUNT(*) FROM content_cards WHERE card_key=?", (stub_key,)).fetchone()[0] == 1
             con.execute("UPDATE file_card_enrichment SET status='pending',attempts=0,retry_after=0 WHERE content_hash=?", (digest,))
             con.commit()
         result[:] = [{"success": True, "data": {"purpose": "malformed"}}]
         assert prep._step_file_card({"root": str(root), "phase": "files"}) is False
         with closing(prep._connect()) as con:
-            assert con.execute("SELECT card_key FROM file_refs WHERE root=?", (str(root),)).fetchone()[0] == "stub"
+            assert con.execute("SELECT card_key FROM file_refs WHERE root=?", (str(root),)).fetchone()[0] == stub_key
             con.execute("UPDATE file_card_enrichment SET status='pending',attempts=0,retry_after=0 WHERE content_hash=?", (digest,))
             con.execute("UPDATE file_refs SET card_key=NULL WHERE root=?", (str(root),))
             con.commit()
@@ -411,7 +416,7 @@ def test_exclusive_enriches_stub_without_removing_it_on_model_failure(tmp_path, 
         assert prep._step_file_card({"root": str(root), "phase": "files"}) is True
         with closing(prep._connect()) as con:
             attached = con.execute("SELECT card_key FROM file_refs WHERE root=?", (str(root),)).fetchone()[0]
-            assert attached != "stub"
+            assert attached != stub_key
             assert con.execute("SELECT COUNT(*) FROM content_cards WHERE card_key=?", (fallback_key,)).fetchone()[0] == 1
         assert prep._pending_stub_cards(str(root)) == 0
         assert calls == [{"preprocessing": True}] * 5
@@ -431,8 +436,8 @@ def test_disabled_background_gpu_uses_scheduler_for_stub_enrichment(tmp_path, sc
     cfg = {
         "server": {"state_dir": str(tmp_path / "state")},
         "preprocessing": {"enabled": False, "model": "configured-model", "disable_llm_card_synthesis": False,
-                          "prefer_deterministic_cards": False, "exclusive": {"enrich_stub_cards": True}},
-        "models": {"fast_code": "fast-model"},
+                          "prefer_deterministic_cards": False, "refiner_model": "schema-model", "draft_model": "preprocess-alt", "exclusive": {"enrich_stub_cards": True}},
+        "models": {"fast_code": "forbidden-fast", "heavy_code": "forbidden-heavy"},
         "background_gpu": {"enabled": False, "file_batch_size": 1},
     }
     if schema_fallback == "disabled":
@@ -440,6 +445,7 @@ def test_disabled_background_gpu_uses_scheduler_for_stub_enrichment(tmp_path, sc
     elif schema_fallback == "bounded":
         cfg["resilience"] = {"max_model_fallbacks": 1}
     digest = hashlib.sha256(source).hexdigest()
+    stub_key = path_file_card_key(digest, "deterministic-stub", str(root), "notes.md")
     fallback_calls = []
     gpu = SimpleNamespace(
         enabled=False,
@@ -451,12 +457,13 @@ def test_disabled_background_gpu_uses_scheduler_for_stub_enrichment(tmp_path, sc
     try:
         with closing(prep._connect()) as con:
             con.execute(
-                "INSERT INTO content_cards(card_key,content_hash,model,analyzer_version,card_json,created_at,accessed_at,hits) VALUES(?,?,?,?,?,?,?,?)",
-                ("stub", digest, "deterministic-stub", PREPROCESS_ANALYZER_VERSION, "{}", 0, 0, 0),
+            "INSERT INTO content_cards(card_key,content_hash,model,analyzer_version,card_json,created_at,accessed_at,hits) VALUES(?,?,?,?,?,?,?,?)",
+                (stub_key, digest, "deterministic-stub", PREPROCESS_ANALYZER_VERSION,
+                 '{"epistemic_class":"deterministic_fact"}', 0, 0, 0),
             )
             con.execute(
                 "INSERT INTO file_refs(root,path,content_hash,size,needs_hash,generation,card_key,updated_at) VALUES(?,?,?,?,?,?,?,?)",
-                (str(root), "notes.md", digest, len(source), 0, 1, "stub", 0),
+                (str(root), "notes.md", digest, len(source), 0, 1, stub_key, 0),
             )
             con.commit()
         snapshot = set_operational_mode(tmp_path / "state", "preprocessing")
@@ -468,7 +475,7 @@ def test_disabled_background_gpu_uses_scheduler_for_stub_enrichment(tmp_path, sc
         def fallback(*args, **kwargs):
             fallback_calls.append(args)
             assert args[3] == CARD_SCHEMA
-            assert kwargs.get("allow_model_fallback", True) is (args[0] == "configured-model")
+            assert kwargs.get("allow_model_fallback", False) is False
             if schema_fallback in {"outcome-unknown", "truncated", "bounded"}:
                 return {
                     "success": False, "model": args[0], "error_code": "invalid_preprocess_json",
@@ -480,8 +487,8 @@ def test_disabled_background_gpu_uses_scheduler_for_stub_enrichment(tmp_path, sc
                 if schema_fallback == "model-fallback":
                     if args[0] == "configured-model":
                         return {"success": False, "model": "schema-model", "error_code": "invalid_preprocess_json"}
-                    assert args[0] == "fast-model"
-                    return successful("fast-model")
+                    assert args[0] == "preprocess-alt"
+                    return successful("preprocess-alt")
                 if schema_fallback == "model-circuit-open":
                     if args[0] == "configured-model":
                         return {"success": False, "model": "configured-model", "error_code": "invalid_preprocess_json"}
@@ -491,8 +498,8 @@ def test_disabled_background_gpu_uses_scheduler_for_stub_enrichment(tmp_path, sc
                             retry_after_seconds=60,
                             error_code="model_circuit_open",
                         )
-                    assert args[0] == "fast-model"
-                    return successful("fast-model")
+                    assert args[0] == "preprocess-alt"
+                    return successful("preprocess-alt")
                 if schema_fallback == "backend-repeat-limit":
                     if args[0] == "configured-model":
                         return {"success": False, "model": "configured-model", "error_code": "invalid_preprocess_json"}
@@ -503,8 +510,8 @@ def test_disabled_background_gpu_uses_scheduler_for_stub_enrichment(tmp_path, sc
                             "error": "HTTP 500: prediction aborted, token repeat limit reached",
                             "retryable": True,
                         }
-                    assert args[0] == "fast-model"
-                    return successful("fast-model")
+                    assert args[0] == "preprocess-alt"
+                    return successful("preprocess-alt")
                 if args[0] == "configured-model":
                     card = _enriched_card()
                     card["purpose"] = "x" * (CARD_SCHEMA["properties"]["purpose"]["maxLength"] + 1)
@@ -519,13 +526,13 @@ def test_disabled_background_gpu_uses_scheduler_for_stub_enrichment(tmp_path, sc
 
         prep._run_background_generate = fallback
         if schema_fallback:
-            prep.services = SimpleNamespace(_fallback_models=lambda _model: ["schema-model"])
+            prep.services = SimpleNamespace(_fallback_models=lambda _model: ["forbidden-fast", "forbidden-heavy"])
         if schema_fallback in {"disabled", "outcome-unknown", "truncated", "bounded"}:
             prep._step_file_card({"root": str(root), "phase": "files"})
             expected = ["configured-model", "schema-model"] if schema_fallback == "bounded" else ["configured-model"]
             assert [call[0] for call in fallback_calls] == expected
             with closing(prep._connect()) as con:
-                assert con.execute("SELECT card_key FROM file_refs WHERE root=?", (str(root),)).fetchone()[0] == "stub"
+                assert con.execute("SELECT card_key FROM file_refs WHERE root=?", (str(root),)).fetchone()[0] == stub_key
             return
         if schema_fallback == "cached":
             assert prep._claim_file_card_enrichment(digest, "configured-model")
@@ -576,8 +583,8 @@ def test_disabled_background_gpu_uses_scheduler_for_stub_enrichment(tmp_path, sc
             with closing(prep._connect()) as con:
                 assert con.execute("SELECT card_key FROM file_refs WHERE path='stale.md'").fetchone()[0] is None
 
-            prep.services._fallback_models = lambda _model: []
-            prep._run_background_generate = lambda model, *_args: successful(model)
+            prep.cfg.update(refiner_model="", draft_model="")
+            prep._run_background_generate = lambda model, *_args, **_kwargs: successful(model)
             (second / "copy.md").write_bytes(source)
             _card_ref(prep, second, "copy.md", source)
             assert prep._step_file_card({"root": str(second), "phase": "files"}) is True
@@ -589,9 +596,9 @@ def test_disabled_background_gpu_uses_scheduler_for_stub_enrichment(tmp_path, sc
         if schema_fallback in {"model-fallback", "model-circuit-open", "backend-repeat-limit"}:
             assert prep._step_file_card({"root": str(root), "phase": "files"}) is True
             expected = (
-                ["configured-model", "schema-model", "fast-model"]
+                ["configured-model", "schema-model", "preprocess-alt"]
                 if schema_fallback in {"model-circuit-open", "backend-repeat-limit"}
-                else ["configured-model", "fast-model"]
+                else ["configured-model", "preprocess-alt"]
             )
             assert [call[0] for call in fallback_calls] == expected
             with closing(prep._connect()) as con:
@@ -599,7 +606,7 @@ def test_disabled_background_gpu_uses_scheduler_for_stub_enrichment(tmp_path, sc
                     "SELECT c.model FROM file_refs f JOIN content_cards c ON c.card_key=f.card_key WHERE f.root=?",
                     (str(root),),
                 ).fetchone()
-            assert row[0] == "fast-model"
+            assert row[0] == "preprocess-alt"
             return
         if schema_fallback:
             before = time.time()
@@ -728,6 +735,53 @@ def _enriched_card():
         "tests": [],
         "keywords": ["thing"],
     }
+
+
+def test_pre_upgrade_stub_is_exposed_as_unknown_without_mutating_cache(tmp_path):
+    root = tmp_path / "project"
+    root.mkdir()
+    cfg = {
+        "server": {"state_dir": str(tmp_path / "state")},
+        "preprocessing": {"enabled": False, "model": "configured-model", "reject_temp_projects": False},
+    }
+    prep = ProjectPreprocessor(
+        cfg, _Noop(), SimpleNamespace(index_reset=False, workspace_id=lambda _root: "workspace"),
+        _Noop(), _Noop(), RepositoryTools(cfg),
+    )
+    payload = {
+        "purpose": "preserve this legacy claim", "symbols": [], "dependencies": [],
+        "side_effects": [], "risks": [], "tests": [], "keywords": [],
+        "epistemic_class": "deterministic_fact",
+    }
+    legacy_key = path_file_card_key("legacy-hash", "deterministic-stub", str(root), "legacy.py")
+    try:
+        prep.enabled = True
+        assert prep.register(str(root))["success"] is True
+        with closing(prep._connect()) as con:
+            con.execute(
+                "INSERT INTO content_cards(card_key,content_hash,model,analyzer_version,card_json,created_at,accessed_at) "
+                "VALUES(?, 'legacy-hash','deterministic-stub','7.1.1',?,0,0)",
+                (legacy_key, json.dumps(payload)),
+            )
+            con.execute(
+                "INSERT OR REPLACE INTO file_refs(root,path,content_hash,size,generation,card_key,updated_at) "
+                "VALUES(?, 'legacy.py','legacy-hash',20,1,?,0)",
+                (str(root), legacy_key),
+            )
+            con.commit()
+
+        result = prep.lookup(str(root), "")
+        assert result["files"][0]["epistemic_class"] == "unknown"
+        needed = prep._modules_needing_card(str(root))
+        assert needed[0][2][0]["card"]["epistemic_class"] == "unknown"
+        with closing(prep._connect()) as con:
+            raw = json.loads(con.execute(
+                "SELECT card_json FROM content_cards WHERE card_key=?",
+                (legacy_key,),
+            ).fetchone()[0])
+        assert raw == payload
+    finally:
+        prep.close()
 
 
 def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
@@ -1013,14 +1067,18 @@ def test_idle_maintenance_recovers_attached_corrupt_cards(tmp_path, monkeypatch)
         assert prep._run_idle_database_maintenance()
         with closing(prep._connect()) as con:
             linked = dict(con.execute("SELECT path,card_key FROM file_refs WHERE root=?", (str(root),)))
-        kept = {path: key for path, key in attached.items() if path in {"current.py", "legacy.py"}}
+        # A current-version but incomplete legacy model card is no longer linked
+        # into preprocessing context; keep its cached payload for non-destructive recovery.
+        kept = {path: key for path, key in attached.items() if path == "current.py"}
         assert {path: key for path, key in linked.items() if key is not None} == kept
+        assert linked["legacy.py"] is None
         state = prep._project_row(str(root))
         assert (state["phase"], state["status"]) == ("files", "queued")
         assert prep._step_file_card(dict(state)) is True
-        assert len(calls) == 5
+        assert len(calls) == 6
         with closing(prep._connect()) as con:
             infos = dict(con.execute("SELECT path,card_key FROM file_refs WHERE root=?", (str(root),)))
+            assert con.execute("SELECT card_json FROM content_cards WHERE card_key='legacy'").fetchone()[0]
         assert all(infos.values())
         assert {path: infos[path] for path in kept} == kept
 
@@ -1055,13 +1113,19 @@ def test_file_card_enrichment_refreshes_module_and_project_cards(tmp_path, monke
 
     gpu = SimpleNamespace(ready=lambda: True, generate_many=generate)
     services = SimpleNamespace(repo_profile=lambda _root: {}, repo_map=lambda *_args: {})
+    module_inputs, project_inputs = [], []
+
+    def module_card(_root, _module, cards):
+        module_inputs.append(cards[0]["card"].get("epistemic_class"))
+        return {"success": True, "confidence": 1, "card": {"purpose": cards[0]["card"]["purpose"]}}
+
+    def project_card(_root, _profile, _map, modules):
+        project_inputs.append(modules[0].get("epistemic_class"))
+        return {"success": True, "confidence": 1, "card": {"summary": modules[0]["purpose"]}}
+
     deterministic = SimpleNamespace(
-        module_card=lambda _root, _module, cards: {
-            "success": True, "confidence": 1, "card": {"purpose": cards[0]["card"]["purpose"]},
-        },
-        project_card=lambda _root, _profile, _map, modules: {
-            "success": True, "confidence": 1, "card": {"summary": modules[0]["purpose"]},
-        },
+        module_card=module_card,
+        project_card=project_card,
     )
     rag = SimpleNamespace(index_reset=False, workspace_id=lambda _root: "workspace")
     prep = ProjectPreprocessor(cfg, services, rag, _Noop(), _Noop(), RepositoryTools(cfg),
@@ -1076,6 +1140,8 @@ def test_file_card_enrichment_refreshes_module_and_project_cards(tmp_path, monke
         assert prep._step_file_card({"root": key, "phase": "files"})
         assert prep._step_module({"root": key, "phase": "modules"})
         assert prep._step_project({"root": key, "phase": "project"})
+        assert module_inputs[-1] == "deterministic_fact"
+        assert project_inputs[-1] == "deterministic_fact"
         with closing(prep._connect()) as con:
             old_project = con.execute("SELECT revision_hash,card_json FROM project_cards WHERE root=?", (key,)).fetchone()
         assert json.loads(old_project["card_json"])["summary"] == "source file (.py)"
@@ -1098,6 +1164,9 @@ def test_file_card_enrichment_refreshes_module_and_project_cards(tmp_path, monke
         assert "diagnostics" not in visited
         assert len(calls) == 1
         assert prep.lookup(key, "example")["project"]["summary"] == _enriched_card()["purpose"]
+        assert module_inputs[-1] == "llm_draft"
+        assert project_inputs[-1] == "llm_draft"
+        assert prep.lookup(key, "example")["project"]["epistemic_class"] == "llm_draft"
         with closing(prep._connect()) as con:
             project = con.execute("SELECT revision_hash,card_json FROM project_cards WHERE root=?", (key,)).fetchone()
             assert json.loads(project["card_json"])["summary"] == _enriched_card()["purpose"]
@@ -1315,15 +1384,16 @@ def test_old_deterministic_cache_hit_does_not_skip_enrichment(tmp_path):
                                RepositoryTools(cfg), background_gpu=gpu)
     try:
         digest = hashlib.sha256(source).hexdigest()
+        legacy_key = path_file_card_key(digest, "deterministic", str(root), "notes.md")
         with closing(prep._connect()) as con:
             con.execute(
                 "INSERT INTO content_cards(card_key,content_hash,model,analyzer_version,card_json,created_at,accessed_at,hits) VALUES(?,?,?,?,?,?,?,?)",
-                ("legacy-deterministic", digest, "deterministic", PREPROCESS_ANALYZER_VERSION,
+                (legacy_key, digest, "deterministic", PREPROCESS_ANALYZER_VERSION,
                  '{"purpose":"old provisional","symbols":[],"dependencies":[],"side_effects":[],"risks":[],"tests":[],"keywords":[]}', 0, 0, 1),
             )
             con.execute(
                 "INSERT INTO file_refs(root,path,content_hash,size,generation,card_key,updated_at) VALUES(?,?,?,?,?,?,?)",
-                (str(root), "notes.md", digest, len(source), 1, "legacy-deterministic", 0),
+                (str(root), "notes.md", digest, len(source), 1, legacy_key, 0),
             )
             con.commit()
         assert prep._step_file_card({"root": str(root), "phase": "files"}) is True
@@ -1349,16 +1419,21 @@ def test_same_source_across_projects_is_enriched_once_per_pipeline(tmp_path):
         for root in roots:
             root.mkdir()
             (root / "same.txt").write_bytes(source)
+        provisional_keys = {
+            str(root): path_file_card_key(digest, "deterministic-stub", str(root), "same.txt")
+            for root in roots
+        }
         with closing(prep._connect()) as con:
-            con.execute(
-                "INSERT INTO content_cards(card_key,content_hash,model,analyzer_version,card_json,created_at,accessed_at,hits) VALUES(?,?,?,?,?,?,?,?)",
-                ("shared-provisional", digest, "deterministic-stub", PREPROCESS_ANALYZER_VERSION,
-                 '{"purpose":"provisional","symbols":[],"dependencies":[],"side_effects":[],"risks":[],"tests":[],"keywords":[]}', 0, 0, 1),
-            )
+            for root, card_key in provisional_keys.items():
+                con.execute(
+                    "INSERT INTO content_cards(card_key,content_hash,model,analyzer_version,card_json,created_at,accessed_at,hits) VALUES(?,?,?,?,?,?,?,?)",
+                    (card_key, digest, "deterministic-stub", PREPROCESS_ANALYZER_VERSION,
+                     '{"purpose":"provisional","symbols":[],"dependencies":[],"side_effects":[],"risks":[],"tests":[],"keywords":[],"epistemic_class":"deterministic_fact"}', 0, 0, 1),
+                )
             for root in roots:
                 con.execute(
                     "INSERT INTO file_refs(root,path,content_hash,size,generation,card_key,updated_at) VALUES(?,?,?,?,?,?,?)",
-                    (str(root), "same.txt", digest, len(source), 1, "shared-provisional", 0),
+                    (str(root), "same.txt", digest, len(source), 1, provisional_keys[str(root)], 0),
                 )
             con.commit()
         for root in roots:
@@ -1437,12 +1512,12 @@ def _provisional_enrichment_fixture(tmp_path, gpu):
     prep = ProjectPreprocessor(cfg, _Noop(), SimpleNamespace(index_reset=False), _Noop(), _Noop(),
                                RepositoryTools(cfg), background_gpu=gpu)
     digest = hashlib.sha256(source).hexdigest()
-    card_key = "provisional-existing"
+    card_key = path_file_card_key(digest, "deterministic-stub", str(root), "existing.py")
     with closing(prep._connect()) as con:
         con.execute(
             "INSERT INTO content_cards(card_key,content_hash,model,analyzer_version,card_json,created_at,accessed_at,hits) VALUES(?,?,?,?,?,?,?,?)",
             (card_key, digest, "deterministic-stub", PREPROCESS_ANALYZER_VERSION,
-             '{"purpose":"provisional","symbols":[],"dependencies":[],"side_effects":[],"risks":[],"tests":[],"keywords":[]}', 0, 0, 0),
+             '{"purpose":"provisional","symbols":[],"dependencies":[],"side_effects":[],"risks":[],"tests":[],"keywords":[],"epistemic_class":"deterministic_fact"}', 0, 0, 0),
         )
         con.execute(
             "INSERT INTO file_refs(root,path,content_hash,size,generation,card_key,updated_at) VALUES(?,?,?,?,?,?,?)",
@@ -1450,6 +1525,175 @@ def _provisional_enrichment_fixture(tmp_path, gpu):
         )
         con.commit()
     return prep, root, digest, card_key
+
+
+def test_tiny_card_failure_never_uses_foreground_model_fallbacks(tmp_path):
+    prep, root, digest, provisional_key = _provisional_enrichment_fixture(tmp_path, None)
+    calls = []
+    prep.config["models"] = {"fast_code": "foreground-7b", "heavy_code": "foreground-9b"}
+    prep.services = SimpleNamespace(_fallback_models=lambda _: ["foreground-7b", "foreground-9b"])
+
+    def generate(model, *_args, **_kwargs):
+        calls.append(model)
+        return {"success": False, "model": model, "error_code": "invalid_preprocess_json"}
+
+    prep._run_background_generate = generate
+    try:
+        assert prep._role_graph().fallback_models == ()
+        prep._step_file_card({"root": str(root), "phase": "files"})
+        assert calls == ["configured-model"]
+        with closing(prep._connect()) as con:
+            assert con.execute("SELECT card_key FROM file_refs WHERE root=?", (str(root),)).fetchone()[0] == provisional_key
+            assert con.execute("SELECT status FROM file_card_enrichment WHERE content_hash=?", (digest,)).fetchone()[0] == "failed"
+    finally:
+        prep.close()
+
+
+def test_preprocessing_fallback_shares_primary_call_budget(tmp_path):
+    from local_ai_hub.request_budget import current_execution_budget
+    prep, root, _digest, provisional_key = _provisional_enrichment_fixture(tmp_path, None)
+    prep.cfg["refiner_model"] = "bounded-prep-alternative"
+    prep.config["execution_budget"] = {"limits": {"max_model_calls": 1}}
+    calls = []
+
+    def generate(model, *_args, **_kwargs):
+        ledger = current_execution_budget()
+        assert ledger is not None
+        ledger.reserve(model, 20, 10)
+        calls.append(model)
+        return {"success": False, "model": model, "error_code": "invalid_preprocess_json"}
+
+    prep._run_background_generate = generate
+    try:
+        prep._step_file_card({"root": str(root), "phase": "files"})
+        assert calls == ["configured-model"]
+        assert current_execution_budget() is None
+        with closing(prep._connect()) as con:
+            assert con.execute("SELECT card_key FROM file_refs WHERE root=?", (str(root),)).fetchone()[0] == provisional_key
+    finally:
+        prep.close()
+
+
+def test_foreground_arrival_yields_remaining_cards_and_resumes_without_repeating_prefix(tmp_path):
+    prep, root, _digest, _provisional_key = _provisional_enrichment_fixture(tmp_path, None)
+    source = b"class Second:\n    pass\n"
+    (root / "second.py").write_bytes(source)
+    _card_ref(prep, root, "second.py", source)
+    busy = [False]
+    prep.scheduler = SimpleNamespace(foreground_busy=lambda: busy[0])
+    calls = []
+
+    def generate(model, prompt, *_args, **_kwargs):
+        calls.append(prompt.splitlines()[0])
+        busy[0] = True
+        return {"success": True, "model": model, "data": _enriched_card()}
+
+    prep._run_background_generate = generate
+    try:
+        assert prep._step_file_card({"root": str(root), "phase": "files"}) is True
+        assert len(calls) == 1
+        with closing(prep._connect()) as con:
+            states = [tuple(row) for row in con.execute("SELECT status,attempts,lease_until FROM file_card_enrichment ORDER BY status")]
+        assert states == [("complete", 1, 0), ("pending", 0, 0)]
+        busy[0] = False
+        assert prep._step_file_card({"root": str(root), "phase": "files"}) is True
+        assert len(calls) == len(set(calls)) == 2
+    finally:
+        prep.close()
+
+
+def test_semantic_card_cache_tracks_exact_qualification_but_not_unrelated_tasks(tmp_path, monkeypatch):
+    import local_ai_hub.model_capability_matrix as capability
+    prep, _root, digest, _provisional_key = _provisional_enrichment_fixture(tmp_path, None)
+    prep.config["_execution_manifest"] = {}
+    route = {"model": "configured-model", "model_digest": "a" * 64, "purpose": "file_card",
+             "language": "en", "domain": "code", "modality": "text", "receipt_id": "receipt-1"}
+    manifest = {"schema_version": 1, "tasks": {"preprocess": {"state": "green", "routes": [route]}}}
+    monkeypatch.setattr(capability, "load_execution_manifest", lambda _: manifest)
+    try:
+        before = prep._content_card_key(digest)
+        manifest["tasks"]["classify"] = {"state": "green", "routes": [{"model": "unrelated"}]}
+        assert prep._content_card_key(digest) == before
+        route["model_digest"] = "b" * 64
+        assert prep._content_card_key(digest) != before
+    finally:
+        prep.close()
+
+
+def test_unqualified_background_card_does_not_load_or_reserve_gpu(tmp_path):
+    worker = object.__new__(IdleGPUWorker)
+    worker.config = {"server": {"state_dir": str(tmp_path)}, "_execution_manifest": {}}
+    worker.model = "unknown-small-model"
+    worker.runtime = SimpleNamespace()
+    worker._acquire_session = lambda: (_ for _ in ()).throw(AssertionError("unqualified model loaded"))
+    result = worker.generate_many([{"prompt": "source", "system": "card contract", "max_tokens": 32}], preprocessing=True)
+    assert result[0]["error_code"] == "model_task_not_qualified"
+
+
+def _cpu_capacity_worker(tmp_path, monkeypatch, *, admitted=True):
+    import local_ai_hub.execution_admission as admission
+    worker = object.__new__(IdleGPUWorker)
+    worker.config = {"server": {"state_dir": str(tmp_path)}, "_execution_manifest": {}}
+    worker.model = "qualified-cpu-model"
+    worker._closed = False
+    worker.cpu_fallback_enabled = True
+    worker.cpu_endpoint = "http://127.0.0.1:11438"
+    worker._setup_lock, worker._lock = threading.RLock(), threading.RLock()
+    worker._cpu_lease, worker._cpu_stop_unconfirmed = False, False
+    worker._cpu_capacity_lease = None
+    worker._cpu_capacity_owner = "cpu-test-owner"
+    worker._cpu_threads = 2
+    worker._cpu_retry_after, worker._cpu_retry_interval = 0.0, 60.0
+    worker._cpu_pending_task = {"prompt": "source", "system": "qualified card contract", "max_tokens": 32}
+    loaded, released, reservations = [], [], []
+    stopped = [False]
+    worker.cpu_runtime = SimpleNamespace(
+        is_online=lambda: False, ensure_running=lambda: loaded.append("start") or True,
+        managed_profile_status=lambda: {"managed": True},
+        prepare_model=lambda *args, **kwargs: loaded.append("load"),
+        loaded_model_details=lambda: [{"name": worker.model, "vram_bytes": 0}],
+        stop_managed_server=lambda: stopped[0],
+    )
+
+    def acquire(owner, required_memory_bytes, **kwargs):
+        reservations.append((owner, required_memory_bytes, kwargs))
+        return {"state": "accepted", "lease_id": "cpu-lease-1"} if admitted else {"state": "rejected", "reason": "memory_pressure"}
+
+    worker.scheduler = SimpleNamespace(
+        acquire_background_cpu=acquire,
+        release_background_cpu=lambda lease, owner: released.append((lease, owner)) or True,
+    )
+
+    def qualified(*args, **kwargs):
+        assert kwargs["route"]["device_kind"] == "cpu"
+        return {"success": True, "qualification": {"performance": {"peak_memory_bytes": 4000}}}
+
+    monkeypatch.setattr(admission, "admit_generation", qualified)
+    return worker, loaded, released, reservations, stopped
+
+
+def test_cpu_background_session_reserves_qualified_ram_and_retains_it_until_confirmed_stop(tmp_path, monkeypatch):
+    worker, loaded, released, reservations, stopped = _cpu_capacity_worker(tmp_path, monkeypatch)
+    assert worker._acquire_cpu_session() is True
+    assert loaded == ["start", "load"]
+    assert reservations == [("cpu-test-owner", 4000, {"cpu_threads": 2, "allow_during_foreground": False})]
+    worker._defer_cpu_session("known failure")
+    assert worker._cpu_capacity_lease == "cpu-lease-1"
+    assert worker._cpu_stop_unconfirmed is True
+    assert released == []
+    stopped[0] = True
+    assert worker._stop_and_release_cpu() is True
+    assert released == [("cpu-lease-1", "cpu-test-owner")]
+    assert worker._cpu_capacity_lease is None
+    assert worker._cpu_lease is False
+
+
+def test_cpu_capacity_denial_prevents_backend_start_or_model_load(tmp_path, monkeypatch):
+    worker, loaded, released, reservations, _stopped = _cpu_capacity_worker(tmp_path, monkeypatch, admitted=False)
+    assert worker._acquire_cpu_session() is False
+    assert loaded == released == []
+    assert len(reservations) == 1
+    assert "memory_pressure" in worker._last_error
 
 
 @pytest.mark.parametrize("extra", [{}, {"preempted": True, "outcome_unknown": True}])

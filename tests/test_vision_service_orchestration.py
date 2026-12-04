@@ -161,6 +161,10 @@ def test_public_vision_boundary_observes_replaced_call_time_dependencies(tmp_pat
         deterministic=None,
     )
 
+    # Select the portable fake-runtime contract for this dependency-binding test.
+    initial_config.pop("_execution_manifest", None)
+    initial_config.pop("_capability_evidence_path", None)
+    services.scheduler = None
     first = services.vision(
         {"image": "data:image/png;base64,ZmFrZQ=="}
     )

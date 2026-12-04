@@ -14,9 +14,33 @@ DETERMINISTIC_FILE_CARD_MODELS = frozenset({
     "deterministic-oversized",
     "deterministic-unreadable",
 })
+PATH_SENSITIVE_FILE_CARD_SOURCES = {
+    "deterministic": "deterministic",
+    "deterministic-stub": "deterministic-stub",
+    "deterministic-barrel": "deterministic-barrel",
+}
+
+
+def path_file_card_key(content_hash: str, source: str, root: str, path: str) -> str:
+    from . import preprocess as services_module
+    return services_module.stable_hash({
+        "app_version": services_module.PREPROCESS_ANALYZER_VERSION,
+        "sha": content_hash,
+        "source": source,
+        "root": root,
+        "path": path,
+    })
+
+
+def path_file_card_identity_matches(card_key: str, content_hash: str, model: str, root: str, path: str) -> bool:
+    source = PATH_SENSITIVE_FILE_CARD_SOURCES.get(model)
+    return source is None or card_key == path_file_card_key(content_hash, source, root, path)
 
 
 class PreprocessCardStoreMixin:
+    def _path_file_card_key(self, content_hash: str, source: str, root: str, path: str) -> str:
+        return path_file_card_key(content_hash, source, root, path)
+
     def candidate_paths(
         self, root: str, query: str, limit: int = 32, *, include_semantic: bool = True,
     ) -> list[str]:
@@ -97,23 +121,39 @@ class PreprocessCardStoreMixin:
             "model": bg_model,
             "prompt_version": services_module.FILE_CARD_PROMPT_VERSION,
             "schema": services_module.CARD_SCHEMA,
+            "pipeline_version": self._file_card_pipeline_version(),
         })
 
     def _file_card_fallbacks(self, model: str) -> tuple[str, ...]:
         graph = self._role_graph()
         if not graph.fallback_enabled:
             return ()
-        if model == graph.primary_model:
-            return graph.fallback_models
-        fallback_models = getattr(getattr(self, "services", None), "_fallback_models", None)
-        configured = fallback_models(model) if callable(fallback_models) else ()
-        if not isinstance(configured, (list, tuple)):
-            return ()
-        return tuple(c for c in configured if isinstance(c, str) and c and c != model)
+        return tuple(candidate for candidate in graph.fallback_models if candidate != model)
 
     def _file_card_pipeline_version(self) -> str:
         from . import preprocess as services_module
         graph = self._role_graph()
+        from .execution_admission import installed_policy
+        qualification: dict[str, Any] = {"mode": "portable"}
+        if installed_policy(self.config):
+            from .model_capability_matrix import load_execution_manifest
+            manifest = load_execution_manifest(self.config)
+            cell = manifest.get("tasks", {}).get("preprocess", {})
+            models = {graph.primary_model, *graph.fallback_models}
+            # Scope cache invalidation to the actual semantic product, its
+            # qualification and exact execution variants. A qualification for
+            # an unrelated task does not invalidate deterministic/file leaves.
+            identity_fields = (
+                "model", "model_digest", "provider", "quantization", "runtime_version", "device",
+                "prompt_contract", "recipe_version", "execution_settings_hash", "receipt_id", "qualification_id",
+                "purpose", "language", "domain", "modality", "limits",
+            )
+            qualification = {
+                "schema_version": manifest.get("schema_version"), "state": cell.get("state"),
+                "routes": [{key: route.get(key) for key in identity_fields} for route in cell.get("routes", ())
+                           if route.get("model") in models and route.get("purpose") == "file_card"
+                           and route.get("domain") == "code" and route.get("language") == "en"],
+            }
         return services_module.stable_hash({
             "analyzer": services_module.PREPROCESS_ANALYZER_VERSION,
             "prompt_version": services_module.FILE_CARD_PROMPT_VERSION,
@@ -130,10 +170,21 @@ class PreprocessCardStoreMixin:
             "max_lines": int(self.cfg.get("file_card_max_lines", 900)),
             "max_chars": int(self.cfg.get("file_card_max_chars", 18000)),
             "evidence_policy": "source_quote_required",
+            "qualified_preprocessing": qualification,
         })
 
-    def _reusable_file_card(self, row: sqlite3.Row, models: set[str], *, allow_deterministic: bool = False) -> bool:
+    def _reusable_file_card(
+        self, row: sqlite3.Row, models: set[str], *, allow_deterministic: bool = False,
+        root: str | None = None, path: str | None = None,
+    ) -> bool:
         from . import preprocess as services_module
+        if row["model"] in PATH_SENSITIVE_FILE_CARD_SOURCES and (
+            not allow_deterministic or root is None or path is None
+            or not path_file_card_identity_matches(
+                str(row["card_key"]), str(row["content_hash"]), str(row["model"]), root, path,
+            )
+        ):
+            return False
         deterministic = allow_deterministic and row["model"] in DETERMINISTIC_FILE_CARD_MODELS
         if not deterministic and (
             row["model"] not in models or row["card_key"] != self._content_card_key(row["content_hash"])
@@ -143,7 +194,14 @@ class PreprocessCardStoreMixin:
             data = services_module.json.loads(str(row["card_json"]))
         except (TypeError, ValueError):
             return False
-        return isinstance(data, dict) if deterministic else self._valid_enriched_file_card(data)
+        if not isinstance(data, dict):
+            return False
+        if deterministic and row["model"] == "deterministic-stub":
+            return (
+                row["analyzer_version"] == services_module.PREPROCESS_ANALYZER_VERSION
+                and data.get("epistemic_class") == "deterministic_fact"
+            )
+        return True if deterministic else self._valid_enriched_file_card(data)
 
     def _claim_file_card_enrichment(self, content_hash: str, model: str) -> _FileCardClaim | None:
         from . import preprocess as services_module
@@ -169,7 +227,7 @@ class PreprocessCardStoreMixin:
             if cur.rowcount == 1:
                 return True
             completed = con.execute(
-                """SELECT c.content_hash,c.card_key,c.model,c.card_json
+                """SELECT c.content_hash,c.card_key,c.model,c.card_json,c.analyzer_version
                    FROM file_card_enrichment e
                    LEFT JOIN content_cards c ON c.card_key=? AND c.content_hash=e.content_hash
                      AND c.analyzer_version=?
@@ -387,36 +445,18 @@ class PreprocessCardStoreMixin:
                 evidence_by_field.setdefault(valid_item["field"], []).append(valid_item)
 
         baseline = deterministic if isinstance(deterministic, dict) else {}
+        if baseline.get("epistemic_class") not in {"deterministic_fact", "source_verified_fact"}:
+            baseline = {}
         known_symbols = {
             str(v).casefold() for v in baseline.get("symbols", []) if isinstance(v, str) and v.strip()
         }
 
-        # Purpose validation and grounding
+        # Keep model purpose as a draft claim. Quotes and lexical overlap only
+        # establish provenance or shared words, not semantic support.
         purpose = str(data.get("purpose", "")).strip()
-        purpose_grounded = False
-        if purpose:
-            if "purpose" in evidence_by_field:
-                purpose_grounded = True
-            elif any(sym in purpose.casefold() for sym in known_symbols):
-                purpose_grounded = True
-            elif len(source_folded) < 200 or services_module.Path(path).name.casefold() in purpose.casefold():
-                purpose_grounded = True
-            elif any(term in source_folded for term in purpose.casefold().split() if len(term) >= 4):
-                purpose_grounded = True
-
-        if not purpose_grounded or not purpose:
+        if not purpose:
             baseline_purpose = str(baseline.get("purpose", "")).strip()
             purpose = baseline_purpose if baseline_purpose else f"Source file ({services_module.Path(path).name})"
-            if "purpose" not in evidence_by_field:
-                first_line = source_text.strip().splitlines()[0][:120] if source_text.strip() else services_module.Path(path).name
-                fallback_ev = {"field": "purpose", "value": purpose[:500], "quote": first_line[:500]}
-                valid_evidence.insert(0, fallback_ev)
-                evidence_by_field.setdefault("purpose", []).append(fallback_ev)
-        elif "purpose" not in evidence_by_field:
-            first_line = source_text.strip().splitlines()[0][:120] if source_text.strip() else services_module.Path(path).name
-            fallback_ev = {"field": "purpose", "value": purpose[:500], "quote": first_line[:500]}
-            valid_evidence.insert(0, fallback_ev)
-            evidence_by_field.setdefault("purpose", []).append(fallback_ev)
 
         data["purpose"] = purpose[:500]
 
@@ -434,7 +474,7 @@ class PreprocessCardStoreMixin:
             seen_items: set[str] = set()
 
             # Always preserve deterministic baseline facts first (only if true deterministic fact)
-            is_deterministic = baseline.get("epistemic_class") != "llm_draft"
+            is_deterministic = baseline.get("epistemic_class") in {"deterministic_fact", "source_verified_fact"}
             if is_deterministic and isinstance(baseline_values, list):
                 for val in baseline_values:
                     if isinstance(val, str) and val.strip() and val.casefold() not in seen_items:
@@ -491,8 +531,11 @@ class PreprocessCardStoreMixin:
                 data.pop("process_flow", None)
             if not evidence_by_field.get("process_flow"):
                 data.pop("process_flow", None)
-        data["epistemic_class"] = "llm_enriched"
-        data["confidence"] = 0.95
+        # A quotation is provenance for reviewed model output, not proof of its
+        # meaning or calibration. Keep all generated claims provisional and
+        # omit confidence because no independent calibration is available.
+        data["epistemic_class"] = "llm_draft"
+        data.pop("confidence", None)
         try:
             from .preprocess_ast import extract_ast_symbol_chunks, enrich_card_with_ast_symbols
             chunks = extract_ast_symbol_chunks(path, source_text)
@@ -572,17 +615,24 @@ class PreprocessCardStoreMixin:
         groups: dict[str, list[dict[str, Any]]] = {}
         with self._db_lock, services_module.closing(self._connect()) as con:
             rows = con.execute(
-                """SELECT f.path,f.content_hash,c.card_json FROM file_refs f
+                """SELECT f.path,f.content_hash,f.card_key,c.card_json,c.model,c.analyzer_version FROM file_refs f
                    LEFT JOIN content_cards c ON c.card_key=f.card_key WHERE f.root=? AND f.card_key IS NOT NULL ORDER BY f.path""",
                 (root,),
             ).fetchall()
             existing = {r["module"]: r["revision_hash"] for r in con.execute("SELECT module,revision_hash FROM module_cards WHERE root=?", (root,)).fetchall()}
         for r in rows:
+            if not path_file_card_identity_matches(
+                str(r["card_key"]), str(r["content_hash"]), str(r["model"]), root, str(r["path"]),
+            ):
+                continue
             module = self._module_for(str(r["path"]))
             try:
                 card = services_module.json.loads(r["card_json"] or "{}")
             except (TypeError, ValueError, RecursionError):
                 card = {}
+            if (isinstance(card, dict) and r["model"] == "deterministic-stub"
+                    and r["analyzer_version"] != services_module.PREPROCESS_ANALYZER_VERSION):
+                card["epistemic_class"] = "unknown"
             groups.setdefault(module, []).append({
                 "path": r["path"], "hash": r["content_hash"], "card": card if isinstance(card, dict) else {},
             })
@@ -590,6 +640,7 @@ class PreprocessCardStoreMixin:
         card_limit = int(self.cfg.get("module_max_files", 80))
         for module, cards in sorted(groups.items()):
             revision = services_module.stable_hash({
+                "analyzer": services_module.PREPROCESS_ANALYZER_VERSION,
                 "files": [(x["path"], x["hash"]) for x in cards],
                 "cards": [x["card"] for x in cards[:card_limit]],
             })
@@ -676,20 +727,46 @@ class PreprocessCardStoreMixin:
             except (TypeError, ValueError, RecursionError):
                 data = None
             valid = row["cached_hash"] == row["content_hash"] and isinstance(data, dict)
-            if (valid and model and row["model"] not in DETERMINISTIC_FILE_CARD_MODELS
-                    and row["card_key"] == self._content_card_key(row["content_hash"])):
-                valid = row["analyzer_version"] == services_module.PREPROCESS_ANALYZER_VERSION and self._valid_enriched_file_card(data)
+            if valid and not path_file_card_identity_matches(
+                str(row["card_key"]), str(row["content_hash"]), str(row["model"]),
+                str(row["root"]), str(row["path"]),
+            ):
+                valid = False
+            if valid and row["model"] == "deterministic-stub":
+                valid = (
+                    row["analyzer_version"] == services_module.PREPROCESS_ANALYZER_VERSION
+                    and self._valid_enriched_file_card(data)
+                    and data.get("epistemic_class") == "deterministic_fact"
+                )
+            elif valid and model and row["model"] not in DETERMINISTIC_FILE_CARD_MODELS:
+                valid = (
+                    row["analyzer_version"] == services_module.PREPROCESS_ANALYZER_VERSION
+                    and self._valid_enriched_file_card(data)
+                )
             if not valid:
                 damaged.append((row["root"], row["path"], row["content_hash"], row["card_key"]))
         if damaged:
-            con.executemany(
-                "UPDATE file_refs SET card_key=NULL,updated_at=? WHERE root=? AND path=? AND content_hash=? AND card_key=?",
-                [(now, *ref) for ref in damaged],
-            )
+            rejected = []
+            for ref in damaged:
+                cur = con.execute(
+                    "UPDATE file_refs SET card_key=NULL,updated_at=? WHERE root=? AND path=? AND content_hash=? AND card_key=?",
+                    (now, *ref),
+                )
+                if cur.rowcount:
+                    rejected.append(ref)
+            if rejected:
+                con.executemany(
+                    "DELETE FROM module_cards WHERE root=? AND module=?",
+                    [(root, self._module_for(path)) for root, path, *_ in rejected],
+                )
+                con.executemany(
+                    "DELETE FROM project_cards WHERE root=?",
+                    [(root,) for root in sorted({ref[0] for ref in rejected})],
+                )
             con.executemany(
                 """UPDATE projects SET phase='files',status='queued',retry_after=0,next_check_at=?,updated_at=?,last_error=NULL
                    WHERE root=? AND phase='complete' AND status='complete' AND paused=0""",
-                [(now, now, root) for root in sorted({ref[0] for ref in damaged})],
+                [(now, now, root) for root in sorted({ref[0] for ref in rejected})],
             )
         if len(rows) < batch_size:
             return "", ""

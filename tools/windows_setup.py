@@ -393,16 +393,25 @@ def _models(cfg: dict[str, Any], choices: dict[str, Any], request: dict[str, Any
         if model:
             models.append({"model": model, "source": source, "purpose": purpose, "selected": selected, "bytes": size})
 
-    pulls = setup.configured_ollama_models(cfg) if setup.ollama_setup_required(cfg) else []
-    requested = request.get("ollama_models", pulls)
-    if not isinstance(requested, list) or not all(isinstance(item, str) and item in pulls for item in requested):
+    candidates = setup._configured_ollama_model_candidates(cfg) if setup.ollama_setup_required(cfg) else []
+    manifest = cfg.get("_execution_manifest")
+    runtime_admitted = (
+        set(setup.configured_ollama_models(cfg))
+        if isinstance(manifest, dict) and manifest.get("schema_version") == 2 else set()
+    )
+    requested = request.get("ollama_models", candidates)
+    if not isinstance(requested, list) or not all(isinstance(item, str) and item in candidates for item in requested):
         raise ValueError("A selected Ollama model is outside the configured profile. Refresh the model selection.")
-    for model in pulls:
+    for model in candidates:
         size = DISTRIBUTION_REGISTRY.get(model, {}).get("size_bytes")
         purposes = [role for key, role in MODEL_ROLES.items() if cfg["models"].get(key) == model]
         if cfg.get("preprocessing", {}).get("model") == model:
             purposes.append("Repository preprocessing")
-        add(model, "Ollama", ", ".join(purposes) or "Agent model", choices["pull_ollama_models"] and model in requested, size)
+        add(
+            model, "Ollama", ", ".join(purposes) or "Agent model",
+            choices["pull_ollama_models"] and model in requested, size,
+        )
+        models[-1]["runtime_admitted"] = model in runtime_admitted
     local_preload = not request.get("skip_local_nlp_preload", False)
     for key, feature, purpose in (("embedding", "rag", "Semantic search"), ("reranker", "reranker", "Search ranking")):
         add(str(cfg["models"].get(key, "")), "Hugging Face", purpose,

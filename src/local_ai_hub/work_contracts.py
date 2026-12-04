@@ -19,6 +19,172 @@ from typing import Any
 
 _WORK_CANCEL_EVENT: ContextVar[threading.Event | None] = ContextVar("bounded_work_cancel_event", default=None)
 _WORK_DEADLINE: ContextVar[float | None] = ContextVar("bounded_work_deadline", default=None)
+_WORK_MODEL_ATTEMPT: ContextVar[dict[str, Any] | None] = ContextVar("work_model_attempt_budget", default=None)
+_WORK_MODEL_ATTEMPT_FALLBACK_LOCK = threading.Lock()
+_WORK_MODEL_CALLS_KEY = "_work_model_calls_used"
+_WORK_DEADLINE_EPOCH_KEY = "_work_deadline_at_epoch"
+
+
+def effective_work_deadline(started: float, max_seconds: int, inherited: float | None) -> float:
+    """Honor both the inherited ingress deadline and this work stage's local limit."""
+    local_deadline = started + int(max_seconds)
+    return min(inherited, local_deadline) if inherited is not None else local_deadline
+
+
+def monotonic_deadline_from_epoch(deadline_epoch: float, *, wall_time: float, monotonic_time: float) -> float:
+    """Convert a durable wall-clock deadline to this process's monotonic clock."""
+    return monotonic_time + max(0.0, float(deadline_epoch) - wall_time)
+
+
+class WorkModelCallBudget:
+    """One atomic limit shared by outer work calls and nested model fallbacks."""
+
+    def __init__(self, limit: int, *, initial_used: int = 0, reserve_callback: Any = None,
+                 release_callback: Any = None) -> None:
+        self.limit = max(0, int(limit))
+        self._used = max(0, int(initial_used))
+        self._reserve_callback = reserve_callback
+        self._release_callback = release_callback
+        self._lock = threading.Lock()
+
+    @property
+    def used(self) -> int:
+        with self._lock:
+            return self._used
+
+    def reserve(self, count: int = 1, *, preserve: int = 0) -> bool:
+        if type(count) is not int or count < 0 or type(preserve) is not int or preserve < 0:
+            return False
+        with self._lock:
+            if self._used + count + preserve > self.limit:
+                return False
+            if self._reserve_callback is not None and not self._reserve_callback(count):
+                return False
+            self._used += count
+            return True
+
+    def release(self, count: int = 1) -> bool:
+        if type(count) is not int or count < 0:
+            return False
+        with self._lock:
+            if count > self._used:
+                return False
+            if self._release_callback is not None and not self._release_callback(count):
+                return False
+            self._used -= count
+            return True
+
+
+def claim_work_model_first_attempt() -> bool | None:
+    """Claim an already-reserved first provider attempt, when one is scoped."""
+    current = _WORK_MODEL_ATTEMPT.get()
+    if not isinstance(current, dict):
+        return None
+    claim_lock = current.get("lock") or _WORK_MODEL_ATTEMPT_FALLBACK_LOCK
+    with claim_lock:
+        if current.get("base_pending") is True:
+            current["base_pending"] = False
+            return True
+        candidate_pending = current.get("candidate_first_attempt_pending")
+        if type(candidate_pending) is int:
+            if candidate_pending <= 0:
+                return False
+            current["candidate_first_attempt_pending"] = candidate_pending - 1
+            return True
+        pending = current.get("first_attempt_pending")
+        if type(pending) is int:
+            if pending <= 0:
+                return False
+            current["first_attempt_pending"] = pending - 1
+            return True
+    return None
+
+
+def reserve_work_model_attempt() -> bool | None:
+    """Claim an outer call slot or reserve an additional physical model attempt."""
+    current = _WORK_MODEL_ATTEMPT.get()
+    if not isinstance(current, dict):
+        return None
+    claim_lock = current.get("lock")
+    if claim_lock is None:
+        claim_lock = _WORK_MODEL_ATTEMPT_FALLBACK_LOCK
+    with claim_lock:
+        if current.get("base_pending") is True:
+            current["base_pending"] = False
+            return True
+    budget = current.get("budget")
+    reserve = getattr(budget, "reserve", None)
+    preserve = current.get("reserve_floor", 0)
+    if type(preserve) is not int or preserve < 0:
+        return False
+    if not callable(reserve):
+        return False
+    return bool(reserve(preserve=preserve))
+
+
+def finish_work_model_attempt(token: Any, finalizer: Any = None) -> None:
+    """Run budget cleanup while always restoring the caller's context token."""
+    try:
+        if finalizer is not None:
+            finalizer()
+    finally:
+        _WORK_MODEL_ATTEMPT.reset(token)
+
+
+def reserve_work_model_candidate_attempt() -> bool | None:
+    """Reserve one candidate and grant its first physical provider attempt."""
+    admitted = reserve_work_model_attempt()
+    if admitted is not True:
+        return admitted
+    current = _WORK_MODEL_ATTEMPT.get()
+    if not isinstance(current, dict):
+        return True
+    claim_lock = current.get("lock") or _WORK_MODEL_ATTEMPT_FALLBACK_LOCK
+    with claim_lock:
+        pending = current.get("candidate_first_attempt_pending", 0)
+        if type(pending) is not int or pending < 0:
+            return False
+        current["candidate_first_attempt_pending"] = pending + 1
+    return True
+
+
+def release_unclaimed_work_model_first_attempts() -> int:
+    """Refund tool-agent first-attempt slots proven not to have started."""
+    current = _WORK_MODEL_ATTEMPT.get()
+    if not isinstance(current, dict):
+        return 0
+    claim_lock = current.get("lock") or _WORK_MODEL_ATTEMPT_FALLBACK_LOCK
+    with claim_lock:
+        pending = current.get("first_attempt_pending")
+        if type(pending) is not int or pending <= 0:
+            return 0
+        release = getattr(current.get("budget"), "release", None)
+        if not callable(release) or not release(pending):
+            return 0
+        current["first_attempt_pending"] = 0
+        return pending
+
+
+def release_unclaimed_work_model_candidate_attempts(result: Any) -> int:
+    """Refund candidate grants only after certain synchronous completion."""
+    if not isinstance(result, dict) or any(result.get(flag) is True for flag in (
+        "timed_out", "in_progress", "outcome_unknown", "cleanup_unconfirmed",
+        "_lah_partial_response", "output_truncated",
+    )):
+        return 0
+    current = _WORK_MODEL_ATTEMPT.get()
+    if not isinstance(current, dict):
+        return 0
+    claim_lock = current.get("lock") or _WORK_MODEL_ATTEMPT_FALLBACK_LOCK
+    with claim_lock:
+        pending = current.get("candidate_first_attempt_pending")
+        if type(pending) is not int or pending <= 0:
+            return 0
+        release = getattr(current.get("budget"), "release", None)
+        if not callable(release) or not release(pending):
+            return 0
+        current["candidate_first_attempt_pending"] = 0
+        return pending
 
 
 from pathlib import PureWindowsPath
@@ -49,6 +215,10 @@ def _work_model_uncertainty(response: Any) -> str | None:
     for flag in _UNCERTAIN_MODEL_FLAGS:
         if response.get(flag, False) is not False:
             return flag
+    if "prompt_budget" in response:
+        prompt_budget = response["prompt_budget"]
+        if not isinstance(prompt_budget, dict) or prompt_budget.get("truncated") is not False:
+            return "prompt_budget.truncated"
     if "final_response_produced" in response and response["final_response_produced"] is not True:
         return "final_response_produced"
     if "final_response_status" in response and response["final_response_status"] != "produced":
@@ -64,8 +234,8 @@ def _certain_work_model_response(response: Any) -> bool:
 def _work_model_response_error(response: Any, phase: str) -> str:
     reason = _work_model_uncertainty(response)
     if reason is not None:
-        return f"bounded {phase} returned uncertain response: {reason}"
-    return f"bounded {phase} returned an unsuccessful response"
+        return f"work {phase} returned uncertain response: {reason}"
+    return f"work {phase} returned an unsuccessful response"
 
 
 def _mark_rolled_back_validation_stale(validation: list[dict[str, Any]]) -> None:
@@ -205,7 +375,7 @@ def _bounded_tool_qualification(config: Any, artifacts: Any, runtime: Any) -> di
     opt = work.get("tool_exploration")
     hardware = config.get("_hardware")
     if (not isinstance(opt, dict) or opt.get("enabled") is not True
-            or not isinstance(hardware, dict) or hardware.get("profile") != "high"):
+            or not isinstance(hardware, dict) or hardware.get("profile") not in {"high", "max"}):
         return denied
     model, qualification_id = opt.get("model"), opt.get("qualification_artifact_id")
     if any(not isinstance(v, str) or not v or v != v.strip() or len(v) > 256 or "\x00" in v

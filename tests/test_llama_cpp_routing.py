@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from local_ai_hub.hardware import profile_overrides
 from local_ai_hub.llama_cpp import LlamaCppRouter, _loopback_url, _open_interruptible_response
 from local_ai_hub.ollama import OllamaRuntime
+from local_ai_hub.work_contracts import WorkModelCallBudget, _WORK_MODEL_ATTEMPT
 
 
 class _Response:
@@ -244,6 +245,128 @@ class LlamaCppRoutingTests(unittest.TestCase):
                 result = runtime.request_stream("/api/generate", {"model": "qwen2.5-coder:1.5b"}, lambda _chunk: None, timeout=1)
         self.assertIn("llama.cpp unavailable", result["error"])
         self.assertEqual(result["_lah_provider"], "llama.cpp")
+
+    def test_selected_llama_route_claims_candidate_attempt_before_backend_dispatch(self):
+        config = self._config(mode="on")
+        with tempfile.TemporaryDirectory() as state_dir:
+            config["server"].update({"ollama_url": "http://127.0.0.1:11434", "state_dir": state_dir})
+            config["ollama"] = {"enabled": False}
+            runtime = OllamaRuntime(config)
+            shared = WorkModelCallBudget(1)
+            self.assertTrue(shared.reserve())
+            context = {"budget": shared, "base_pending": False,
+                       "candidate_first_attempt_pending": 1, "lock": threading.Lock()}
+            token = _WORK_MODEL_ATTEMPT.set(context)
+            try:
+                with patch.object(runtime.llama_cpp, "request_stream",
+                                  return_value={"_lah_backend_unavailable": "test"}) as backend:
+                    result = runtime.request_stream(
+                        "/api/generate", {"model": "qwen2.5-coder:1.5b", "prompt": "x"},
+                        lambda _chunk: None, timeout=1,
+                    )
+            finally:
+                _WORK_MODEL_ATTEMPT.reset(token)
+
+        self.assertIn("llama.cpp unavailable", result["error"])
+        backend.assert_called_once()
+        self.assertEqual(context["candidate_first_attempt_pending"], 0)
+        self.assertEqual(shared.used, 1)
+
+    def test_llama_oom_recovery_retry_uses_additional_shared_budget(self):
+        class Managed:
+            def recovery_entry(self, _model):
+                return {"recovery_original_context": 16384, "context_length": 8192}
+
+        @contextmanager
+        def admitted_slot(*_args, **_kwargs):
+            yield True
+
+        for limit, expected_calls in ((1, 1), (2, 2)):
+            router = LlamaCppRouter(self._config(), managed_runtime=Managed())
+            calls = []
+
+            def request_once(*_args, **_kwargs):
+                calls.append(True)
+                if len(calls) == 1:
+                    return {"error": "out of memory", "model_load_failed": True}
+                return {"success": True, "response": "ok"}
+
+            router._managed_slot = admitted_slot
+            router._valid_recovery_entry = lambda _model: None
+            router._request_stream_once = request_once
+            router._quiesce_for_recovery = lambda *_args, **_kwargs: True
+            shared = WorkModelCallBudget(limit)
+            self.assertTrue(shared.reserve())
+            token = _WORK_MODEL_ATTEMPT.set({"budget": shared, "base_pending": True,
+                                             "lock": threading.Lock()})
+            try:
+                result = router.request_stream(
+                    "/api/generate", {"model": "qwen2.5-coder:1.5b", "prompt": "x"},
+                    lambda _chunk: None, timeout=2,
+                )
+            finally:
+                _WORK_MODEL_ATTEMPT.reset(token)
+
+            self.assertEqual(len(calls), expected_calls)
+            if limit == 1:
+                self.assertEqual(result["error_code"], "work_model_call_budget_exhausted")
+                self.assertTrue(result["terminal"])
+                self.assertFalse(result["retryable"])
+            else:
+                self.assertTrue(result["success"])
+            self.assertEqual(shared.used, limit)
+
+    def test_mixed_llama_to_ollama_fallback_requires_an_additional_attempt_slot(self):
+        model = "qwen2.5-coder:1.5b"
+        for limit, expected_ollama_calls in ((1, 0), (2, 1)):
+            config = self._config(mode="on")
+            with tempfile.TemporaryDirectory() as state_dir:
+                config["server"].update({"ollama_url": "http://127.0.0.1:11434", "state_dir": state_dir})
+                config["ollama"] = {"enabled": True, "request_attempts": 2, "retry_delay_seconds": 0}
+                config["llama_cpp"].update({
+                    "backend": "cuda", "managed_with_ollama": True,
+                    "managed_model_logical": model, "fallback_to_ollama": True,
+                })
+                runtime = OllamaRuntime(config)
+                runtime._mixed_fallback_model = model
+                runtime._mixed_fallback_guard = object()
+                runtime._mixed_fallback_admitted = True
+
+                def inventory(**kwargs):
+                    if kwargs.get("include_llama") is False:
+                        return {"complete": True, "models": [
+                            {"backend": "ollama", "name": model, "context_length": 32768},
+                        ]}
+                    return {"complete": True, "models": [
+                        {"backend": "llama.cpp-cuda", "name": model,
+                         "endpoint_url": config["llama_cpp"]["models"][model]["url"], "status": "loaded"},
+                    ]}
+
+                runtime.loaded_model_inventory = inventory
+                shared = WorkModelCallBudget(limit)
+                self.assertTrue(shared.reserve())
+                context = {"budget": shared, "base_pending": False,
+                           "candidate_first_attempt_pending": 1, "lock": threading.Lock()}
+                token = _WORK_MODEL_ATTEMPT.set(context)
+                try:
+                    with patch.object(runtime.llama_cpp, "request_stream",
+                                       return_value={"_lah_backend_unavailable": "test"}) as llama_call, \
+                         patch("local_ai_hub.ollama._open_interruptible_response",
+                               return_value=_Response(lines=[b'{"response":"ok","done":true}\n'])) as ollama_call:
+                        result = runtime.request_stream(
+                            "/api/generate", {"model": model, "prompt": "x"},
+                            lambda _chunk: None, timeout=1,
+                        )
+                finally:
+                    _WORK_MODEL_ATTEMPT.reset(token)
+
+            llama_call.assert_called_once()
+            self.assertEqual(ollama_call.call_count, expected_ollama_calls)
+            self.assertEqual(shared.used, limit)
+            if expected_ollama_calls:
+                self.assertEqual(result.get("response"), "ok")
+            else:
+                self.assertEqual(result["error_code"], "work_model_call_budget_exhausted")
 
     def test_enabled_ollama_takes_priority_over_llama_cpp_mode(self):
         config = self._config(mode="on")
@@ -956,7 +1079,10 @@ class LlamaCppRoutingTests(unittest.TestCase):
                 result.append("cancelled")
 
         worker = threading.Thread(target=call, daemon=True)
-        with patch("local_ai_hub.llama_cpp.socket.getaddrinfo", side_effect=blocked_resolver):
+        # Resolve the test hostname directly; an inherited proxy may use a
+        # numeric IP and therefore correctly skip asynchronous DNS resolution.
+        with patch("local_ai_hub.llama_cpp.getproxies", return_value={}), \
+             patch("local_ai_hub.llama_cpp.socket.getaddrinfo", side_effect=blocked_resolver):
             worker.start()
             try:
                 self.assertTrue(resolver_started.wait(1))

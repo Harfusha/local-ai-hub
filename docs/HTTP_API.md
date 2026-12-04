@@ -44,6 +44,9 @@ The Laya service stays available for the Hub process lifetime without loading it
 
 `POST /api/laya/decision` accepts exactly `{action:"laya_decision",root,laya_operation}`; `laya_operation.action` is `evaluate_decision`, `evaluate_context_source`, or `runtime_status`. The server forces advisory mode, derives canonical repository identity and optional task/session identity, validates evidence provenance and server baselines, and emits operational telemetry. Request-scoped outcomes do not create task-linked training candidates. Ordinary context retrieval does not trigger background Laya inference. Candidate capture, review, labels, splits and export remain under task-gated `curate_dataset` operations.
 
+When no current qualification covers the requested advisory purpose, the Hub
+returns HTTP 409 with `error_code="model_task_not_qualified"` before loading Laya.
+
 Use `local_ai_coord(action="laya_decision", root=ABSOLUTE_REPOSITORY_ROOT, laya_operation={"action":"runtime_status"})` or `POST /api/laya/decision` with the same required root to inspect status without Agent OS. MCP returns `service_available` and `model_resident`; the HTTP response also includes lifecycle metadata. `runtime_verification` remains `NOT_VERIFIED` until device placement and release are independently confirmed.
 
 For human labeling, submit `laya_operation={"action":"label","candidate_id":"...","target":"..."}`; the Hub binds it to the authorized repository/task/session and candidate. No SSH reviewer keys, per-example consent receipt, or separate approval record is required. A local-model review submits only `candidate_id`; the installed local reasoning route must pass its availability and provenance checks, and the Hub binds the typed result plus actual model/runtime provenance. Model review remains separate from human labels and human-confirmed training export. There is no remote reviewer or cloud fallback. Candidate get stays blind to Laya output and labels; use the bounded `runtime_output_history` operation to inspect runtime outcomes separately. Ordinary diagnostics and ZIP exports remain metadata-only.
@@ -79,6 +82,19 @@ absolute authorized `root`. Each workspace is bound to that real repository
 root; supplying another project's workspace rejects before reading or writing
 its contents. Diagram files must remain inside that root without symlink or
 junction traversal. Owner-global docsets retain their separate namespace.
+
+RAG indexing accepts an optional `document_languages` map from repository paths
+to explicit language identifiers or `null` for unknown. Scheduled indexing
+preserves the map in its durable job. RAG search accepts optional `language` for
+the query. Semantic retrieval requires current qualification for the query and
+the recorded document route. Searches can still return lexical matches when
+that evidence is unavailable.
+
+`POST /api/artifact/list` accepts `kind="frontend-review-bundle"` for the Vision
+Review capture chooser. Pass `limit` from 1 to 100 and return the entire
+`next_cursor` as `cursor` to continue. The catalog exposes bounded metadata
+including title, capture time, privacy mode and reported readiness. Actual
+review uses the selected bundle with `POST /api/task/vision`.
 
 `GET /api/rag/workspaces` returns the first 20 workspaces ordered by ID.
 Pass both `limit` (1–100) and `offset` (0–2147483647) to select a page.
@@ -178,6 +194,14 @@ The configured aggregate MCP response budget defaults to 8192 tokens, with per-t
 
 Model-backed endpoints `/api/delegate`, `/api/reason`, `/api/review`, `/api/second-opinion`, `/api/compress`, `/api/route`, and `/api/delegate/batch` accept optional `delivery` (`sync`, `async`, `auto`) and `latency_budget_ms`. `sync` remains the default. `async` immediately returns the existing durable async-job response. `auto` defers only when fresh endpoint p95 history has at least ten observations and exceeds a positive budget; otherwise it remains synchronous and reports the decision in `delivery`. Generation responses may include rounded `latency.queue_wait_ms` and `latency.service_ms` metadata for tail-latency diagnosis. A body `request_id` is the job idempotency key; `X-LocalAI-Request-ID` is separate journal correlation. Retryable async queue rejection returns HTTP 429 and echoes `status_code` in the JSON body.
 
+Each accepted async job persists a server-owned deadline and token/call reservations
+through queue wait, task-context compilation, nested provider calls and safe
+retries. Client-supplied budget state is not trusted. Token usage is reserved
+from input estimates and requested output caps. Adaptive context retrieval cannot
+be interrupted mid-call, so the worker enforces its completion-safe deadline
+before and after retrieval; this boundary does not claim hard cancellation of an
+active retrieval operation.
+
 `POST /api/rag/index` defaults to `delivery=auto` with a 30-second latency budget. It returns a durable async-job response when fresh history is sparse or p95 exceeds that budget; set `delivery=sync` to request inline indexing. Poll or wait on the returned `job_id`.
 
 `POST /api/review/diff` defaults to `delivery=auto` with a 20-second latency budget; explicit `delivery=sync` remains synchronous. Auto delivery submits a durable async job when telemetry history is sparse or p95 exceeds the budget. A positive `review.max_queue_age_ms` exceeded by the request's queue age takes precedence and returns a terminal 503 bypass. Fewer than five telemetry samples select async with reason `cold_start_review_diff`. Conversations reject `async` and `auto` and require `delivery="sync"`.
@@ -201,7 +225,7 @@ Agent Operating System endpoints project durable task, memory, incident, verific
 * `POST /api/agent-state/incidents` supports `record`, `find`, `inventory` and `decision`. Recording requires an authorized root with shared project storage and accepts bounded operation/message, evidence, affected-path and verified-fix fields; it does not accept an arbitrary incident object. Lookup is root-scoped; `decision` takes a typed fingerprint and state revision. See [the incident handler](../src/local_ai_hub/http_post_agent_state.py).
 * `POST /api/agent-state/verification` supports actions: `receipt` (validates criterion proof with explicit `evidence_type`, actual evidence/command identifiers and the required task/root/revision binding), `completion` (evaluates all task acceptance criteria; optional `obligation_offset` and `obligation_limit` page the canonical obligation hierarchy, with a snapshot identity for safe continuation), `critic_review` (runs the scoped independent critic, verifies unchanged repository revision, records server-bound identity and criterion-mapped findings, and returns explicit unavailable/degraded status; on critic-required tasks a grounded finding mapped to a current criterion becomes a blocking problem until a fresh canonical receipt resolves it), and `history` (requires a task-scoped non-negative `offset` and `limit` from 1–12; returns newest-first receipt history, total count, and snapshot identity).
 * `POST /api/agent-state/context` supports action `compile` (assembles bounded context window with active task, checkpoint, relevant memories, negative knowledge, and leases).
-* `POST /api/agent-state/learning` supports actions: `create_candidate`, `promote`, `observe` (SLO feedback), and `list`.
+* `POST /api/agent-state/learning` supports actions: `create_candidate`, `advance`, `promote`, `observe` (SLO feedback), and `list`. Promotion requires an independently signed approval of the current approved candidate; see the workflow below.
 * `POST /api/agent-state/cleanup` runs bounded retention cleanup of stale events and snapshots.
 * Agent OS tasks and memory use `/api/agent-state/tasks` and `/api/agent-state/memory` with an explicit authorized repository root. Compact MCP readiness uses `local_ai_status(detail="brief")`.
 
@@ -209,6 +233,81 @@ Retry only an explicitly retryable response, honor `retry_after_seconds`, keep t
 
 Consult the [route registry](../src/local_ai_hub/http_route_registry.py), [server dispatch](../src/local_ai_hub/http_server.py), linked handler modules and [operation contracts](../src/local_ai_hub/operation_contracts.py) together. The compact MCP interface is the preferred agent integration; HTTP and MCP fields are not interchangeable aliases.
 
+
+## Governed learning promotion
+
+Learning administration remains an operator diagnostic surface, subject to the
+existing `debug_traces.enabled` gate and ordinary write authorization. Agent
+state must also be enabled. It is not required for normal repository work.
+
+Create a candidate with `action="create_candidate"` and its `candidate` object.
+New candidates must start with `status="candidate"` and an empty approver. Use
+`action="advance"`, `candidate_id` and `status` to record each allowed stage:
+`candidate` → `replay_passed` → `shadow_passed` → `canary_passed` → `approved`.
+The MCP equivalents are `local_ai_task(action="candidate_create",
+candidate_data={...})` and `local_ai_task(action="candidate_advance",
+candidate="...", candidate_status="...")`. Recording a stage does not execute
+an evaluation or certify its result. The operator must review the underlying
+evidence. Stage skipping and advancing directly to `promoted` are rejected.
+
+Configure the independent reviewer in `[agent_state.learning_reviewers]` using
+a reviewer ID and a base64-encoded raw Ed25519 public key. An empty mapping
+disables promotion. `[agent_state.problem_reviewers]` is a separate authority.
+The private key remains outside Hub configuration and is never sent to the API.
+
+Read the current approved snapshot from the `advance` response's `candidate`
+field or the `list` result. MCP preserves the complete snapshot without dropping
+empty fields or changing metrics. If it exceeds the response budget, MCP returns
+`mutation_applied=true` and `result_omitted=true` instead of a partial candidate;
+read the current snapshot with HTTP `action="list"` and do not repeat the
+completed mutation. The
+[`learning_promotion_signing_payload`](../src/local_ai_hub/learning_approval.py)
+helper returns the exact UTF-8 bytes for the reviewer to sign. It binds the
+domain `local-ai-hub.learning-promotion.v1`, promotion action, candidate ID,
+baseline and candidate versions, hash of the complete approved snapshot,
+reviewer ID, validity window in Unix seconds, and a hash of the canonical
+absolute local database path. The path is `agent_state.sqlite` under the
+installation's `server.state_dir`; learning candidates are installation state
+and do not acquire a repository scope from this approval.
+
+For example, after loading the reviewer's Ed25519 private key through the
+operator's own key-management process:
+
+```python
+import base64
+import json
+import time
+
+from local_ai_hub.agent_learning import ImprovementCandidate
+from local_ai_hub.learning_approval import learning_promotion_signing_payload
+
+now = int(time.time())
+payload = learning_promotion_signing_payload(
+    ImprovementCandidate.from_dict(approved_snapshot),
+    store_path="/absolute/state/agent_state.sqlite",
+    reviewer_id="operator",
+    issued_at=now,
+    expires_at=now + 300,
+)
+receipt = json.loads(payload)
+receipt["signature"] = base64.b64encode(private_key.sign(payload)).decode("ascii")
+```
+
+Submit the receipt unchanged as `approval_receipt`. HTTP uses
+`{"action":"promote","candidate_id":"...","approval_receipt":{...}}`;
+MCP uses `local_ai_task(action="candidate_promote", candidate="...",
+approval_receipt={...})`. The optional `approver` must match the authenticated
+reviewer; an approver string alone cannot authorize promotion. The server
+rechecks the current candidate, signature and expiry inside the same transaction
+that writes the promotion event and projection. It retains the receipt in that
+event. A stale concurrent update returns HTTP 409, an invalid approval returns
+403, and an invalid lifecycle transition returns 400, without partially applying
+the change.
+
+After promotion, `observe` accepts typed finite nonnegative SLO measurements and
+a Boolean success outcome. A threshold violation records a rollback atomically.
+Concurrent observations and lifecycle updates must use the current candidate
+snapshot; stale writes cannot replace a newer state.
 
 ## Existing task budget increases
 

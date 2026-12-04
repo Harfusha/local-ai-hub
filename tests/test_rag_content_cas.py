@@ -14,20 +14,28 @@ class CountingEmbeddings:
 
     def __init__(self) -> None:
         self.calls = 0
+        self.embedded_items = 0
+        self.route_identity = {}
 
     def embed(self, texts: list[str], **_kwargs):
         self.calls += 1
+        self.embedded_items += len(texts)
         return {
             "success": True,
             "embedding_space_id": self.space_id,
             "embeddings": [[0.1] * 384 for _ in texts],
+            **self.route_identity,
         }
 
 
 @pytest.mark.parametrize("incremental", [False, True], ids=["full-index", "path-step"])
-def test_rag_content_cas_survives_source_workspace_removal(tmp_path: Path, incremental: bool):
+def test_rag_content_cas_survives_source_workspace_removal(tmp_path: Path, incremental: bool, monkeypatch):
     services = CountingEmbeddings()
     rag = RAGStore({"server": {"state_dir": str(tmp_path / "state")}}, services)
+    route = {"language": "en", "model": "fixture", "backend": "fixture", "device": "cpu", "model_digest": "verified-fixture-v1"}
+    services.route_identity = {key: route[key] for key in ("model", "backend", "device", "model_digest")}
+    monkeypatch.setattr(rag, "_embedding_retrieval_route", lambda *_args, **_kwargs: route)
+    monkeypatch.setattr(rag, "_embedding_space_id", lambda *_args, **_kwargs: services.space_id)
     root_a = tmp_path / "worktree-a"
     root_b = tmp_path / "worktree-b"
     root_a.mkdir()
@@ -38,8 +46,8 @@ def test_rag_content_cas_survives_source_workspace_removal(tmp_path: Path, incre
 
     def index(root: Path, workspace: str):
         if incremental:
-            return rag.index_paths_step(str(root), workspace=workspace, paths=["shared.py"])
-        return rag.index(str(root), workspace=workspace)
+            return rag.index_paths_step(str(root), workspace=workspace, paths=["shared.py"], document_languages={"shared.py": "en"})
+        return rag.index(str(root), workspace=workspace, document_languages={"shared.py": "en"})
 
     first = index(root_a, "workspace-a")
     assert first["success"] is True
@@ -60,3 +68,101 @@ def test_rag_content_cas_survives_source_workspace_removal(tmp_path: Path, incre
     assert second["embedded_chunks"] == 0
     assert second["reused_chunks"] == 1
     assert services.calls == 1
+
+
+def test_large_file_edit_line_shift_rename_delete_and_clean_rebuild_reuse_chunks(tmp_path: Path, monkeypatch):
+    config = {
+        "server": {"state_dir": str(tmp_path / "state")},
+        "rag": {"extensions": [".py"], "ignore_dirs": [], "chunk_chars": 64, "chunk_overlap_chars": 0},
+    }
+    root = tmp_path / "worktree"
+    root.mkdir()
+    source = root / "module.py"
+    source.write_text("\n".join(f"def function_{index:02}():\n    return {index}\n" for index in range(20)), encoding="utf-8")
+    embeddings = CountingEmbeddings()
+    rag = RAGStore(config, embeddings)
+    route = {"language": "en", "model": "fixture", "backend": "fixture", "device": "cpu", "model_digest": "verified-fixture-v1"}
+    embeddings.route_identity = {key: route[key] for key in ("model", "backend", "device", "model_digest")}
+    monkeypatch.setattr(rag, "_embedding_retrieval_route", lambda *_args, **_kwargs: route)
+    monkeypatch.setattr(rag, "_embedding_space_id", lambda *_args, **_kwargs: embeddings.space_id)
+
+    def index(store: RAGStore, workspace: str, paths: list[str]):
+        return store.index_paths_step(
+            str(root), workspace=workspace, paths=paths,
+            document_languages={path: "en" for path in paths},
+        )
+
+    cold = index(rag, "incremental", ["module.py"])
+    assert cold["success"] is True, cold
+    assert cold["embedded_chunks"] == 20, cold
+    assert embeddings.embedded_items == 20
+
+    warm = index(rag, "incremental", ["module.py"])
+    assert warm["success"] is True
+    assert warm["embedded_chunks"] == 0
+    assert embeddings.embedded_items == 20
+
+    edited = source.read_text(encoding="utf-8").replace("return 10", "return 100", 1)
+    source.write_text(edited, encoding="utf-8")
+    changed = index(rag, "incremental", ["module.py"])
+    assert changed["success"] is True
+    assert changed["embedded_chunks"] == 1
+    assert changed["reused_chunks"] == 19
+    assert embeddings.embedded_items == 21
+
+    source.write_text("# line shift\n" + edited, encoding="utf-8")
+    shifted = index(rag, "incremental", ["module.py"])
+    assert shifted["success"] is True
+    assert shifted["embedded_chunks"] == 1
+    assert shifted["reused_chunks"] == 20
+    assert embeddings.embedded_items == 22
+
+    renamed = root / "renamed.py"
+    source.rename(renamed)
+    assert rag.remove_paths(workspace="incremental", paths=["module.py"]) == 1
+    moved = index(rag, "incremental", ["renamed.py"])
+    assert moved["success"] is True
+    assert moved["embedded_chunks"] == 0
+    assert moved["reused_chunks"] == 21
+    assert rag.indexed_paths(workspace="incremental", paths=["module.py"]) == set()
+
+    clean_root = tmp_path / "clean"
+    clean_root.mkdir()
+    (clean_root / "renamed.py").write_text(renamed.read_text(encoding="utf-8"), encoding="utf-8")
+    clean_embeddings = CountingEmbeddings()
+    clean_embeddings.route_identity = dict(embeddings.route_identity)
+    clean_store = RAGStore({"server": {"state_dir": str(tmp_path / "clean-state")}, "rag": config["rag"]}, clean_embeddings)
+    monkeypatch.setattr(clean_store, "_embedding_retrieval_route", lambda *_args, **_kwargs: route)
+    monkeypatch.setattr(clean_store, "_embedding_space_id", lambda *_args, **_kwargs: clean_embeddings.space_id)
+    clean = clean_store.index_paths_step(
+        str(clean_root), workspace="clean", paths=["renamed.py"], document_languages={"renamed.py": "en"},
+    )
+    assert clean["success"] is True
+    with closing(sqlite3.connect(rag.db_path)) as current, closing(sqlite3.connect(clean_store.db_path)) as expected:
+        actual_rows = current.execute(
+            "SELECT content_hash,text,embedding,embedding_space FROM chunks WHERE workspace=? ORDER BY chunk_no",
+            ("incremental",),
+        ).fetchall()
+        expected_rows = expected.execute(
+            "SELECT content_hash,text,embedding,embedding_space FROM chunks WHERE workspace=? ORDER BY chunk_no",
+            ("clean",),
+        ).fetchall()
+    assert actual_rows == expected_rows
+
+    version_two = CountingEmbeddings()
+    version_two.space_id = "unit-embedder:v2:384"
+    changed_model = RAGStore(config, version_two)
+    route_two = {**route, "model_digest": "verified-fixture-v2"}
+    version_two.route_identity = {key: route_two[key] for key in ("model", "backend", "device", "model_digest")}
+    monkeypatch.setattr(changed_model, "_embedding_retrieval_route", lambda *_args, **_kwargs: route_two)
+    monkeypatch.setattr(changed_model, "_embedding_space_id", lambda *_args, **_kwargs: version_two.space_id)
+    reindexed = changed_model.index_paths_step(
+        str(root), workspace="incremental", paths=["renamed.py"], document_languages={"renamed.py": "en"},
+    )
+    assert reindexed["success"] is True
+    assert reindexed["embedded_chunks"] == 21
+    assert version_two.embedded_items == 21
+
+    renamed.unlink()
+    assert rag.remove_paths(workspace="incremental", paths=["renamed.py"]) == 1
+    assert rag.indexed_paths(workspace="incremental", paths=["renamed.py"]) == set()

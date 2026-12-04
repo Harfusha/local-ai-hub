@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -41,6 +42,7 @@ def test_live_stdio_publishes_valid_schemas_and_closes_child(tmp_path, monkeypat
         args=["-B", "-c", bootstrap, str(ROOT / "src")],
         cwd=tmp_path,
         env={
+            **{name: os.environ[name] for name in ("PYTHONUSERBASE", "PYTHONNOUSERSITE") if name in os.environ},
             "LOCAL_AI_CONFIG": str(config),
             "LOCAL_AI_AGENT": "pytest-stdio",
         },

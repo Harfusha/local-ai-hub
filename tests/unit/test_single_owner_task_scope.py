@@ -55,7 +55,7 @@ def test_retired_metadata_never_becomes_an_owner_constant(tmp_path, value):
     task = SimpleNamespace(checkpoint=SimpleNamespace(state_data={"_agent_task_scope": {
         "version": 2, "repo_root": str(tmp_path), "tenant_key": value,
     }}))
-    with pytest.raises(RuntimeError, match="offline conversion"):
+    with pytest.raises(RuntimeError, match="unsupported task scope contract"):
         _task_scope_root(task)
 
 
@@ -70,7 +70,7 @@ def test_retired_checkpoint_blocks_startup_without_rewriting_projection(tmp_path
         original = json.dumps(checkpoint)
         con.execute("UPDATE agent_tasks_projection SET checkpoint = ? WHERE task_id = ?", (original, task.task_id))
         con.commit()
-    with pytest.raises(RuntimeError, match="offline conversion"):
+    with pytest.raises(RuntimeError, match="unsupported retired task checkpoint fields"):
         TaskStore(AgentStateStore(db_path))
     with closing(sqlite3.connect(db_path)) as con:
         assert con.execute("SELECT checkpoint FROM agent_tasks_projection WHERE task_id = ?", (task.task_id,)).fetchone()[0] == original

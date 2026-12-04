@@ -8,8 +8,65 @@ const MAX_PREFETCH_BYTES: usize = 2 * 1024 * 1024;
 const PREFETCH_VIEWS: &[&str] = &["Projects", "Search workspaces", "Tasks", "Run history"];
 const INVENTORY_FILES: [&str; 3] = ["preprocess.sqlite3", "rag.sqlite3", "agent_state.sqlite"];
 
-type FileStamp = Option<(std::time::SystemTime, u64)>;
-type CanonicalStamps = Option<Vec<(std::ffi::OsString, std::time::SystemTime, u64)>>;
+type FileStamp = Option<(std::time::SystemTime, u64, Option<(u64, u64)>)>;
+type CanonicalStamps = Option<
+    Vec<(
+        std::ffi::OsString,
+        std::time::SystemTime,
+        u64,
+        Option<(u64, u64)>,
+    )>,
+>;
+
+#[cfg(unix)]
+fn file_identity(_path: &std::path::Path, metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    Some((metadata.dev(), metadata.ino()))
+}
+
+#[cfg(windows)]
+fn file_identity(path: &std::path::Path, _metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+
+    let file = std::fs::File::open(path).ok()?;
+    let mut information = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+    let success =
+        unsafe { GetFileInformationByHandle(file.as_raw_handle(), information.as_mut_ptr()) };
+    if success == 0 {
+        return None;
+    }
+    let information = unsafe { information.assume_init() };
+    let file_index =
+        (u64::from(information.nFileIndexHigh) << 32) | u64::from(information.nFileIndexLow);
+    (information.dwVolumeSerialNumber != 0 && file_index != 0)
+        .then_some((u64::from(information.dwVolumeSerialNumber), file_index))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn file_identity(_path: &std::path::Path, metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
+    metadata
+        .created()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::SystemTime::UNIX_EPOCH).ok())
+        .map(|time| (0, time.as_nanos() as u64))
+}
+
+fn has_unknown_file_identity(files: &[FileStamp]) -> bool {
+    files
+        .iter()
+        .flatten()
+        .any(|(_, _, identity)| identity.is_none())
+}
+
+fn has_unknown_task_identity(files: &CanonicalStamps) -> bool {
+    files
+        .as_ref()
+        .is_some_and(|files| files.iter().any(|(_, _, _, identity)| identity.is_none()))
+}
+
 struct InventoryStamps {
     databases: [[FileStamp; 2]; 3],
     canonical_tasks: CanonicalStamps,
@@ -19,7 +76,11 @@ fn inventory_stamps(root: &std::path::Path, repo: Option<&std::path::Path>) -> I
     let databases = INVENTORY_FILES.map(|name| {
         [root.join(name), root.join(format!("{name}-wal"))].map(|path| {
             let metadata = path.metadata().ok()?;
-            Some((metadata.modified().ok()?, metadata.len()))
+            Some((
+                metadata.modified().ok()?,
+                metadata.len(),
+                file_identity(&path, &metadata),
+            ))
         })
     });
     let canonical_tasks = repo.map_or(Some(Vec::new()), |repo| {
@@ -34,7 +95,12 @@ fn inventory_stamps(root: &std::path::Path, repo: Option<&std::path::Path>) -> I
             let entry = entry.ok()?;
             if entry.path().extension().is_some_and(|ext| ext == "json") {
                 let metadata = std::fs::symlink_metadata(entry.path()).ok()?;
-                stamps.push((entry.file_name(), metadata.modified().ok()?, metadata.len()));
+                stamps.push((
+                    entry.file_name(),
+                    metadata.modified().ok()?,
+                    metadata.len(),
+                    file_identity(&entry.path(), &metadata),
+                ));
             }
         }
         stamps.sort();
@@ -78,6 +144,8 @@ pub(super) struct InventoryRequest {
 struct Running {
     generation: u64,
     request: InventoryRequest,
+    #[cfg(test)]
+    started_at: Instant,
     receiver: mpsc::Receiver<Result<Value, String>>,
     adopted_view: Option<u64>,
 }
@@ -245,12 +313,22 @@ impl Desktop {
         let mut changed = previous.as_ref().map_or([true; 3], |previous| {
             std::array::from_fn(|index| {
                 previous.databases.get(index) != current.databases.get(index)
+                    || previous
+                        .databases
+                        .get(index)
+                        .is_some_and(|files| has_unknown_file_identity(files))
+                    || current
+                        .databases
+                        .get(index)
+                        .is_some_and(|files| has_unknown_file_identity(files))
             })
         });
         changed[2] |= current.canonical_tasks.is_none()
-            || previous
-                .as_ref()
-                .is_some_and(|previous| previous.canonical_tasks != current.canonical_tasks);
+            || previous.as_ref().is_some_and(|previous| {
+                previous.canonical_tasks != current.canonical_tasks
+                    || has_unknown_task_identity(&previous.canonical_tasks)
+            })
+            || has_unknown_task_identity(&current.canonical_tasks);
         if !changed.iter().any(|changed| *changed) {
             return;
         }
@@ -420,6 +498,8 @@ impl Desktop {
         self.inventory_prefetch.running = Some(Running {
             generation: self.inventory_prefetch.generation,
             request,
+            #[cfg(test)]
+            started_at: Instant::now(),
             receiver,
             adopted_view: None,
         });
@@ -472,6 +552,160 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::SystemTime;
+
+    struct LiveFailureDiagnostics<'a> {
+        reason: &'a str,
+        status: &'a str,
+        elapsed: Duration,
+        prefetch_wait: Duration,
+        prefetch_in_flight: Option<Duration>,
+        first_display: Option<Duration>,
+        cpu_time: Duration,
+        max_render_frame: Duration,
+        current_rss: u64,
+        peak_rss: u64,
+        background_requests: usize,
+        first_navigation_requests: Option<u64>,
+    }
+
+    fn format_live_failure_diagnostics(d: LiveFailureDiagnostics<'_>) -> String {
+        format!(
+            "desktop run history measurement failed: {}; Hub status: {}; elapsed {:?}; prefetch-start wait {:?}; prefetch in-flight {}; first display {}; test-process CPU {:?}; maximum render-frame duration {:?}; current sampled test-process RSS {} bytes; peak sampled test-process RSS {} bytes; {} background inventory requests; {}",
+            d.reason,
+            d.status,
+            d.elapsed,
+            d.prefetch_wait,
+            d.prefetch_in_flight
+                .map_or_else(|| "not started".to_owned(), |duration| format!("{duration:?}")),
+            d.first_display
+                .map_or_else(|| "not reached".to_owned(), |duration| format!("{duration:?}")),
+            d.cpu_time,
+            d.max_render_frame,
+            d.current_rss,
+            d.peak_rss,
+            d.background_requests,
+            d.first_navigation_requests.map_or_else(
+                || "first navigation not reached".to_owned(),
+                |count| format!("{count} first-navigation requests"),
+            ),
+        )
+    }
+
+    #[test]
+    fn process_resource_metrics_return_samples() {
+        let cpu_before = process_cpu_time();
+        assert!(resident_memory_bytes() > 0);
+        assert!(process_cpu_time() >= cpu_before);
+    }
+
+    fn process_cpu_time() -> Duration {
+        #[cfg(unix)]
+        {
+            let mut time = std::mem::MaybeUninit::<libc::timespec>::uninit();
+            assert_eq!(
+                unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, time.as_mut_ptr()) },
+                0
+            );
+            let time = unsafe { time.assume_init() };
+            Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+        }
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::{
+                Foundation::FILETIME,
+                System::Threading::{GetCurrentProcess, GetProcessTimes},
+            };
+            let mut user = FILETIME::default();
+            let mut kernel = FILETIME::default();
+            let mut created = FILETIME::default();
+            let mut exited = FILETIME::default();
+            assert_ne!(
+                unsafe {
+                    GetProcessTimes(
+                        GetCurrentProcess(),
+                        &mut created,
+                        &mut exited,
+                        &mut kernel,
+                        &mut user,
+                    )
+                },
+                0
+            );
+            let ticks = |time: FILETIME| {
+                (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
+            };
+            Duration::from_nanos((ticks(user) + ticks(kernel)) * 100)
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn resident_memory_bytes() -> u64 {
+        let statm = std::fs::read_to_string("/proc/self/statm").expect("read process RSS");
+        let resident_pages: u64 = statm.split_whitespace().nth(1).unwrap().parse().unwrap();
+        resident_pages * unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64
+    }
+
+    #[cfg(target_os = "macos")]
+    fn resident_memory_bytes() -> u64 {
+        let mut info = std::mem::MaybeUninit::<libc::mach_task_basic_info>::uninit();
+        let mut count = (std::mem::size_of::<libc::mach_task_basic_info>()
+            / std::mem::size_of::<libc::natural_t>())
+            as libc::mach_msg_type_number_t;
+        let result = unsafe {
+            libc::task_info(
+                mach2::traps::mach_task_self(),
+                libc::MACH_TASK_BASIC_INFO,
+                info.as_mut_ptr().cast(),
+                &mut count,
+            )
+        };
+        assert_eq!(result, 0, "read process RSS via task_info");
+        unsafe { info.assume_init() }.resident_size
+    }
+
+    #[cfg(windows)]
+    fn resident_memory_bytes() -> u64 {
+        use windows_sys::Win32::System::{
+            ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
+            Threading::GetCurrentProcess,
+        };
+        let mut counters = PROCESS_MEMORY_COUNTERS {
+            cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+            ..Default::default()
+        };
+        let size = counters.cb;
+        assert_ne!(
+            unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, size) },
+            0
+        );
+        counters.WorkingSetSize as u64
+    }
+
+    struct TestDir(std::path::PathBuf);
+
+    impl TestDir {
+        fn new(prefix: &str) -> Self {
+            let unique = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path =
+                std::env::temp_dir().join(format!("{prefix}-{}-{unique}", std::process::id()));
+            std::fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 
     fn projects(app: &mut Desktop, ctx: &egui::Context) {
         let (page, view) = view_destination("Projects").unwrap();
@@ -483,6 +717,8 @@ mod tests {
         app.inventory_prefetch.running = Some(Running {
             generation: app.inventory_prefetch.generation,
             request: app.inventory_request("Projects", true),
+            #[cfg(test)]
+            started_at: Instant::now(),
             receiver,
             adopted_view: None,
         });
@@ -549,6 +785,38 @@ mod tests {
     }
 
     #[test]
+    fn replacing_a_database_with_same_size_and_mtime_invalidates_it() {
+        let root = TestDir::new("hub-inventory-stamps");
+        let root = root.path();
+        let path = root.join("preprocess.sqlite3");
+        let replacement = root.join("replacement.sqlite3");
+        let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+
+        std::fs::write(&path, b"first").unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+        let before = inventory_stamps(root, None);
+
+        thread::sleep(Duration::from_millis(2));
+        std::fs::write(&replacement, b"other").unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&replacement)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
+
+        let after = inventory_stamps(root, None);
+        assert_ne!(before.databases[0][0], after.databases[0][0]);
+    }
+
+    #[test]
     fn first_watch_observation_fences_inventory_read_before_the_baseline() {
         let mut app = Desktop::new();
         let (page, view) = view_destination("Run history").unwrap();
@@ -573,30 +841,71 @@ mod tests {
 
     #[test]
     fn canonical_task_file_change_invalidates_task_inventories() {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("hub-watch-{}-{unique}", std::process::id()));
-        let tasks = root.join(".local-ai-hub/agent-os/tasks");
+        let root = TestDir::new("hub-watch");
+        let tasks = root.path().join(".local-ai-hub/agent-os/tasks");
         std::fs::create_dir_all(&tasks).unwrap();
         let path = tasks.join("task.json");
         std::fs::write(&path, "old").unwrap();
+        let replacement = tasks.join("replacement.json");
+        let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(modified))
+            .unwrap();
         let mut app = Desktop::new();
-        app.observe_inventory_changes(inventory_stamps(&root, Some(&root)));
+        app.observe_inventory_changes(inventory_stamps(root.path(), Some(root.path())));
         let project = app.inventory_request("Projects", true);
         let history = app.inventory_request("Run history", true);
         app.inventory_prefetch
             .cache(project, json!({"projects":[]}), Instant::now());
         app.inventory_prefetch
             .cache(history, json!({"tasks":[]}), Instant::now());
-        std::fs::write(&path, "updated task contents").unwrap();
-        app.observe_inventory_changes(inventory_stamps(&root, Some(&root)));
+        thread::sleep(Duration::from_millis(2));
+        std::fs::write(&replacement, "new").unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&replacement)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
+        app.observe_inventory_changes(inventory_stamps(root.path(), Some(root.path())));
         let history = app.inventory_request("Run history", true);
         let project = app.inventory_request("Projects", true);
         assert!(app.inventory_prefetch.take(&history).is_none());
         assert!(app.inventory_prefetch.take(&project).is_some());
-        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn live_failure_diagnostics_include_partial_measurements_and_hub_status() {
+        let report = format_live_failure_diagnostics(LiveFailureDiagnostics {
+            reason: "history rows missing",
+            status: "HTTP 500 from inventory read",
+            elapsed: Duration::from_millis(1250),
+            prefetch_wait: Duration::from_millis(400),
+            prefetch_in_flight: Some(Duration::from_millis(850)),
+            first_display: Some(Duration::from_millis(850)),
+            cpu_time: Duration::from_millis(72),
+            max_render_frame: Duration::from_millis(18),
+            current_rss: 10_000,
+            peak_rss: 12_000,
+            background_requests: 4,
+            first_navigation_requests: Some(0),
+        });
+
+        assert!(report.contains("history rows missing"));
+        assert!(report.contains("Hub status: HTTP 500 from inventory read"));
+        assert!(report.contains("elapsed 1.25s"));
+        assert!(report.contains("prefetch in-flight 850ms"));
+        assert!(report.contains("test-process CPU 72ms"));
+        assert!(report.contains("maximum render-frame duration 18ms"));
+        assert!(report.contains("current sampled test-process RSS 10000 bytes"));
+        assert!(report.contains("peak sampled test-process RSS 12000 bytes"));
+        assert!(report.contains("4 background inventory requests"));
+        assert!(report.contains("0 first-navigation requests"));
     }
 
     #[test]
@@ -617,7 +926,7 @@ mod tests {
             databases: [[None, None]; 3],
             canonical_tasks: Some(vec![]),
         };
-        changed.databases[2][1] = Some((std::time::SystemTime::UNIX_EPOCH, 42));
+        changed.databases[2][1] = Some((std::time::SystemTime::UNIX_EPOCH, 42, Some((0, 0))));
         app.observe_inventory_changes(changed);
         let task_request = app.inventory_request("Run history", true);
         let project_request = app.inventory_request("Projects", true);
@@ -629,17 +938,62 @@ mod tests {
     }
 
     #[test]
+    fn unavailable_file_identity_invalidates_cached_inventories() {
+        let unknown = || {
+            let mut stamps = InventoryStamps {
+                databases: [[None, None]; 3],
+                canonical_tasks: Some(vec![(
+                    std::ffi::OsString::from("task.json"),
+                    std::time::SystemTime::UNIX_EPOCH,
+                    1,
+                    None,
+                )]),
+            };
+            stamps.databases[0][0] = Some((std::time::SystemTime::UNIX_EPOCH, 1, None));
+            stamps
+        };
+        let mut app = Desktop::new();
+        app.observe_inventory_changes(unknown());
+        let project_request = app.inventory_request("Projects", true);
+        let task_request = app.inventory_request("Run history", true);
+        app.inventory_prefetch
+            .cache(project_request, json!({"projects": []}), Instant::now());
+        app.inventory_prefetch
+            .cache(task_request, json!({"tasks": []}), Instant::now());
+
+        app.observe_inventory_changes(unknown());
+
+        let project_request = app.inventory_request("Projects", true);
+        let task_request = app.inventory_request("Run history", true);
+        assert!(app.inventory_prefetch.take(&project_request).is_none());
+        assert!(app.inventory_prefetch.take(&task_request).is_none());
+    }
+
+    #[test]
     #[ignore = "requires a configured live Hub and a repository with run history"]
     fn measure_live_run_history_in_desktop_frames() {
         let context = egui::Context::default();
         context.enable_accesskit();
         theme::install(&context);
         let mut app = Desktop::new();
+        app.inventory_prefetch.enable();
+        app.inventory_prefetch.watch_initialized = true;
+        app.service = Some(true);
         app.auto_probe = false;
         app.repo = std::env::var("LOCAL_AI_DESKTOP_MEASURE_ROOT").expect("set the repository root");
-        let (page, view) = view_destination("Run history").unwrap();
+        (app.page, app.view) = view_destination("Projects").unwrap();
+        let measurement_started = Instant::now();
+        let max_render_frame = std::cell::Cell::new(Duration::ZERO);
+        let cpu_started = process_cpu_time();
+        let peak_sampled_rss = std::cell::Cell::new(0);
+        let current_rss = std::cell::Cell::new(0);
+        let measure_render_frames = std::cell::Cell::new(true);
         let frame = |app: &mut Desktop| {
-            crate::run_ui_frame(
+            let rss = resident_memory_bytes();
+            current_rss.set(rss);
+            peak_sampled_rss.set(peak_sampled_rss.get().max(rss));
+            let started = Instant::now();
+            let output = crate::run_ui_frame(
                 &context,
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
@@ -649,35 +1003,125 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| app.render_ui(ui),
-            )
+            );
+            if measure_render_frames.get() {
+                max_render_frame.set(max_render_frame.get().max(started.elapsed()));
+            }
+            output
         };
+        let (page, view) = view_destination("Run history").unwrap();
+        let history_request = app.inventory_request("Run history", true);
+        let prefetch_wait_started = Instant::now();
+        let prefetch_deadline = Instant::now() + Duration::from_secs(30);
+        while !app.inventory_prefetch.attempted.contains(&"Run history")
+            && Instant::now() < prefetch_deadline
+        {
+            frame(&mut app);
+            thread::sleep(Duration::from_millis(8));
+        }
+        let prefetch_running = app
+            .inventory_prefetch
+            .running
+            .as_ref()
+            .is_some_and(|running| running.request == history_request);
+        if !prefetch_running {
+            measure_render_frames.set(false);
+            let rss = resident_memory_bytes();
+            current_rss.set(rss);
+            peak_sampled_rss.set(peak_sampled_rss.get().max(rss));
+            eprintln!(
+                "{}",
+                format_live_failure_diagnostics(LiveFailureDiagnostics {
+                    reason: "Run history prefetch did not start",
+                    status: &app.status,
+                    elapsed: measurement_started.elapsed(),
+                    prefetch_wait: prefetch_wait_started.elapsed(),
+                    prefetch_in_flight: None,
+                    first_display: None,
+                    cpu_time: process_cpu_time().saturating_sub(cpu_started),
+                    max_render_frame: max_render_frame.get(),
+                    current_rss: current_rss.get(),
+                    peak_rss: peak_sampled_rss.get(),
+                    background_requests: app.inventory_prefetch.attempted.len(),
+                    first_navigation_requests: None,
+                })
+            );
+            assert!(prefetch_running, "Run history prefetch did not start");
+        }
+        let history_prefetch_started = app
+            .inventory_prefetch
+            .running
+            .as_ref()
+            .expect("Run history prefetch started")
+            .started_at;
+        let prefetch_requests = app.inventory_prefetch.attempted.len();
         let cold = Instant::now();
+        let requests_before_navigation = app.next_request_id;
         app.open_destination(&context, page, view);
         while app.current_read_is_pending() && cold.elapsed() < Duration::from_secs(30) {
             frame(&mut app);
             thread::sleep(Duration::from_millis(8));
         }
         let first = frame(&mut app);
-        let cold_ms = cold.elapsed().as_millis();
+        measure_render_frames.set(false);
+        let cpu_time = process_cpu_time().saturating_sub(cpu_started);
+        let rss = resident_memory_bytes();
+        current_rss.set(rss);
+        peak_sampled_rss.set(peak_sampled_rss.get().max(rss));
+        let prefetch_ms = history_prefetch_started.elapsed().as_millis();
+        let first_ms = cold.elapsed().as_millis();
+        let first_navigation_requests = app.next_request_id - requests_before_navigation;
+        assert_eq!(
+            first_navigation_requests, 0,
+            "first display must join prefetch"
+        );
         let rows = app
             .snapshot
             .as_ref()
-            .and_then(|value| value["tasks"].as_array())
-            .expect(&app.status);
-        assert!(!rows.is_empty());
+            .and_then(|value| value["tasks"].as_array());
+        if rows.is_none_or(|rows| rows.is_empty()) {
+            eprintln!(
+                "{}",
+                format_live_failure_diagnostics(LiveFailureDiagnostics {
+                    reason: "Run history rows are missing",
+                    status: &app.status,
+                    elapsed: measurement_started.elapsed(),
+                    prefetch_wait: prefetch_wait_started.elapsed(),
+                    prefetch_in_flight: Some(history_prefetch_started.elapsed()),
+                    first_display: Some(cold.elapsed()),
+                    cpu_time,
+                    max_render_frame: max_render_frame.get(),
+                    current_rss: current_rss.get(),
+                    peak_rss: peak_sampled_rss.get(),
+                    background_requests: prefetch_requests,
+                    first_navigation_requests: Some(first_navigation_requests),
+                })
+            );
+        }
+        let rows = rows.expect(&app.status);
+        assert!(!rows.is_empty(), "Run history rows are missing");
         let count = rows.len();
         assert!(first.platform_output.accesskit_update.is_some());
         assert!(app.navigate(0, 0));
         let warm = Instant::now();
+        let requests_before_warm_navigation = app.next_request_id;
         app.open_destination(&context, page, view);
         frame(&mut app);
+        let warm_navigation_requests = app.next_request_id - requests_before_warm_navigation;
+        assert_eq!(
+            warm_navigation_requests, 0,
+            "warm visit must reuse cached data"
+        );
         println!(
-            "desktop run history: first display {cold_ms} ms, cached display {} ms, {count} rows",
+            "desktop run history: in-flight prefetch {prefetch_ms} ms, first display {first_ms} ms, test-process CPU time during prefetch/first display {cpu_time:?}, current sampled test-process RSS {} bytes, peak sampled test-process RSS {} bytes, maximum render-frame duration while waiting {:?}, cached display {} ms, {prefetch_requests} background inventory requests, {first_navigation_requests} first-navigation requests, {warm_navigation_requests} warm-navigation requests, {count} rows",
+            current_rss.get(),
+            peak_sampled_rss.get(),
+            max_render_frame.get(),
             warm.elapsed().as_millis()
         );
         assert!(
             app.operations.is_empty(),
-            "a warm visit must not start a second request"
+            "prefetched and warm visits must not start a navigation request"
         );
     }
 }

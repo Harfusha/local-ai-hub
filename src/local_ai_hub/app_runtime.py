@@ -268,7 +268,15 @@ class AppRuntimeMixin:
             incident_store=self.agent_incidents,
         )
         self.agent_routing = RoutingEngine(cfg=self.config, state_store=self.agent_state)
-        self.agent_learning = LearningStore(self.agent_state)
+        from .learning_approval import LearningPromotionVerifier
+        learning_reviewers = agent_state_cfg.get("learning_reviewers", {})
+        self.agent_learning = LearningStore(
+            self.agent_state,
+            approval_verifier=(
+                LearningPromotionVerifier(self.agent_state.db_path, learning_reviewers)
+                if learning_reviewers else None
+            ),
+        )
         self.services = LocalAIServices(
             self.config, self.runtime, self.scheduler, self.embeddings,
             self.artifacts, self.telemetry, self.repo_tools, self.repo_state,
@@ -724,11 +732,121 @@ class AppRuntimeMixin:
 
     def _execute_async_task_admitted(self, action: str, payload: dict[str, Any]) -> dict[str, Any]:
         from .async_jobs import report_job_progress
+        from .request_budget import remaining_request_seconds
         report_job_progress(0.0, f"executing:{action}")
         async_payload = dict(payload)
         async_payload["priority"] = 1
         for untrusted_context in ("project_context", "project_model_profile", "system_prefix"):
             async_payload.pop(untrusted_context, None)
+        task_context_receipt: dict[str, Any] | None = None
+        if str(async_payload.get("task_id") or "").strip():
+            remaining = remaining_request_seconds()
+            if remaining is not None and remaining <= 0:
+                return {
+                    "success": False, "error_code": "request_budget_deadline_exhausted",
+                    "error": "async task context cannot start inside the completion reserve",
+                    "terminal": True, "retryable": False,
+                }
+            try:
+                from .agent_consistency import ConsistencyRequest
+                from .http_server import _trusted_project_context, build_context_request, compose_task_context
+
+                context_budget = async_payload.get("max_tokens")
+                if type(context_budget) is not int or not 1 <= context_budget <= 128_000:
+                    context_budget = 4000
+                context_request_payload = {
+                    "task_id": async_payload.get("task_id"),
+                    "root": async_payload.get("root", ""),
+                    "session_id": async_payload.get("session_id", ""),
+                    "phase": async_payload.get("phase", ""),
+                    "focus": async_payload.get("focus", []),
+                    "preload_profile": async_payload.get("preload_profile", ""),
+                    "changed_paths": async_payload.get("changed_paths", []),
+                    "repository_revision": async_payload.get("repository_revision", ""),
+                    "token_budget": context_budget,
+                }
+                request_root = str(context_request_payload["root"] or "")
+                req = build_context_request(
+                    context_request_payload,
+                    project_context=_trusted_project_context(request_root),
+                )
+                if not getattr(self.agent_context.state_store, "enabled", False):
+                    return {
+                        "success": False, "error": "agent_state is disabled",
+                        "terminal": True, "retryable": False,
+                    }
+                compiled = self.agent_context.compile(req)
+                repository: dict[str, Any] = {}
+                if req.root:
+                    remaining = remaining_request_seconds()
+                    if remaining is not None and remaining <= 0:
+                        return {
+                            "success": False, "error_code": "request_budget_deadline_exhausted",
+                            "error": "async repository context cannot start inside the completion reserve",
+                            "terminal": True, "retryable": False,
+                        }
+                    repository_request = ConsistencyRequest(
+                        root=req.root, task_id=req.task_id, session_id=req.session_id,
+                        query=" ".join(req.focus[:8]), phase=req.phase, focus=req.focus,
+                        workspace=str(async_payload.get("workspace", "")),
+                        preload_profile=req.preload_profile, token_budget=req.token_budget,
+                        changed_paths=req.changed_paths,
+                        base="HEAD", staged=False, override_reason="", approval="",
+                    )
+                    repository = self.services.adaptive_context_pack(repository_request, mode="adaptive")
+                task_context = compose_task_context(
+                    task_id=req.task_id, compiled=compiled, repository=repository,
+                    token_budget=req.token_budget, repository_required=bool(req.root),
+                )
+                if task_context.get("success") is not True or task_context.get("complete") is not True:
+                    return {
+                        "success": False, "error_code": "task_context_incomplete",
+                        "error": "task context compilation was incomplete",
+                        "task_context": task_context, "terminal": True, "retryable": False,
+                    }
+                task_text = str(task_context.get("text") or "").strip()
+                if not task_text:
+                    return {
+                        "success": False, "error_code": "task_context_empty",
+                        "error": "task context is empty", "terminal": True, "retryable": False,
+                    }
+                evidence_ids = [str(item)[:120] for item in (task_context.get("evidence_ids") or [])[:64] if str(item)]
+                task_context_receipt = {
+                    "task_context_id": str(task_context.get("context_id") or "")[:80],
+                    "task_context_etag": str(task_context.get("etag") or "")[:80],
+                    "task_context_evidence_ids": evidence_ids,
+                }
+                receipt_text = (
+                    f"Task context receipt: context_id={task_context_receipt['task_context_id'] or 'unknown'} "
+                    f"etag={task_context_receipt['task_context_etag'] or 'unknown'} "
+                    f"evidence_ids={','.join(evidence_ids) or 'none'}"
+                )
+                async_payload["context"] = "\n\n".join(
+                    part for part in (
+                        str(async_payload.get("context") or "").strip(),
+                        "Task-scoped context:\n" + task_text,
+                        receipt_text,
+                    ) if part
+                )
+                report_job_progress(0.1, "task_context:compiled")
+                remaining = remaining_request_seconds()
+                if remaining is not None and remaining <= 0:
+                    return {
+                        "success": False, "error_code": "request_budget_deadline_exhausted",
+                        "error": "async task context exhausted the completion-safe deadline",
+                        "terminal": True, "retryable": False,
+                    }
+            except Exception as exc:
+                return {
+                    "success": False, "error_code": "task_context_failed",
+                    "error": f"async task context compilation failed: {type(exc).__name__}",
+                    "terminal": True, "retryable": False,
+                }
+
+        def with_task_context_receipt(result: Any) -> Any:
+            if not isinstance(result, dict) or task_context_receipt is None:
+                return result
+            return {**result, **task_context_receipt}
         if action == "rag_index":
             from .repository_scope import RepositoryScopeError, authorized_repository_root
             raw_root = payload.get("root")
@@ -762,29 +880,32 @@ class AppRuntimeMixin:
                     "retryable": False,
                     "operation_not_started": True,
                 }
-            return self.rag.index(str(root), workspace=workspace)
+            return self.rag.index(
+                str(root), workspace=workspace,
+                document_languages=payload.get("document_languages"),
+            )
         if action == "delegate":
-            return self.services.delegate(async_payload)
+            return with_task_context_receipt(self.services.delegate(async_payload))
         if action == "reason":
             reason_payload = {key: value for key, value in async_payload.items() if key != "task"}
             reason_payload.update({"problem": async_payload.get("task", ""), "context": async_payload.get("context", ""), "max_tokens": async_payload.get("max_tokens", 1200), "priority": 1})
-            return self.services.reason(reason_payload)
+            return with_task_context_receipt(self.services.reason(reason_payload))
         if action == "review":
             review_payload = {key: value for key, value in async_payload.items() if key not in {"task", "context"}}
             review_payload.update({"code": async_payload.get("context", ""), "instructions": async_payload.get("task", "Report actionable defects only."), "complexity": async_payload.get("complexity", "auto"), "max_tokens": async_payload.get("max_tokens", 1300), "priority": 1})
-            return self.services.review(review_payload)
+            return with_task_context_receipt(self.services.review(review_payload))
         if action == "review_diff":
             review_payload = dict(async_payload)
             review_payload["_async_job"] = True
-            return self.services.review_diff(review_payload)
+            return with_task_context_receipt(self.services.review_diff(review_payload))
         if action == "second_opinion":
             opinion_payload = dict(async_payload)
             opinion_payload.update({"question": async_payload.get("task", ""), "candidate": async_payload.get("candidate", ""), "context": async_payload.get("context", ""), "max_tokens": async_payload.get("max_tokens", 1100), "priority": 1})
-            return self.services.second_opinion(opinion_payload)
+            return with_task_context_receipt(self.services.second_opinion(opinion_payload))
         if action == "compress":
             compress_payload = dict(async_payload)
             compress_payload.update({"text": async_payload.get("context", ""), "instruction": async_payload.get("task", "Compress while preserving facts."), "target_tokens": async_payload.get("max_tokens", 650), "priority": 1})
-            return self.services.compress(compress_payload)
+            return with_task_context_receipt(self.services.compress(compress_payload))
         if action == "route":
             route_payload = dict(async_payload)
             route_payload.pop("task", None)
@@ -817,11 +938,80 @@ class AppRuntimeMixin:
 
     def capabilities(self) -> dict[str, Any]:
         from .features import FeatureSet
-        fs = FeatureSet.from_config(self.config)
+        from .execution_admission import capability_snapshot
+        from .model_capability_matrix import ASSIST_KINDS, load_execution_manifest
+        manifest = load_execution_manifest(self.config)
+        fs = FeatureSet.from_config({**self.config, "_execution_manifest": manifest})
+        reranking = fs.capability_status().get("reranking", {})
+        qualification = fs.reranker_qualification
+        reranker = getattr(getattr(self, "rag", None), "reranker", None)
+        active_digest = getattr(reranker, "active_model_digest", None)
+        active_digest = active_digest() if callable(active_digest) else None
+        active_runtime = getattr(reranker, "active_runtime_fingerprint", None)
+        active_runtime = active_runtime() if callable(active_runtime) else None
+        runtime_ready = bool(
+            fs.local_reranking_qualified and isinstance(qualification, dict)
+            and active_digest == qualification.get("model_digest")
+            and active_runtime == qualification.get("runtime_fingerprint")
+            and getattr(reranker, "active_backend", None) == qualification.get("backend")
+            and str(getattr(reranker, "active_device", "") or "").casefold()
+            == str(qualification.get("device") or "").casefold()
+        )
+        if runtime_ready:
+            reranking.update(available=True, operational_state="available", reason=None,
+                             provider_readiness="verified_loaded")
+        elif fs.local_reranking_qualified:
+            prewarm_status = getattr(reranker, "qualified_prewarm_status", None)
+            prewarm_status = prewarm_status() if callable(prewarm_status) else {}
+            prewarm_state = prewarm_status.get("state") if isinstance(prewarm_status, dict) else None
+            readiness = "warming" if prewarm_state in {"queued", "loading"} else "not_ready"
+            reason = ("qualified_route_prewarming" if readiness == "warming" else
+                      "qualified_route_prewarm_failed" if prewarm_state == "failed" else
+                      "qualified_route_not_preloaded_or_digest_mismatch")
+            reranking.update(available=False, operational_state="runtime_not_ready",
+                             reason=reason, provider_readiness=readiness)
+        assist_capabilities = fs.assist_manifest.get("capabilities", {})
+        reranker_cell = assist_capabilities.get("reranking", {}) if isinstance(assist_capabilities, dict) else {}
+        reranker_routes = reranker_cell.get("routes", []) if isinstance(reranker_cell, dict) else []
+        embedding_cell = assist_capabilities.get("embedding_retrieval", {}) if isinstance(assist_capabilities, dict) else {}
+        embedding_routes = embedding_cell.get("routes", []) if isinstance(embedding_cell, dict) else []
         return {
             "success": True,
             "version": __version__,
+            "model_capabilities": {
+                "generation_id": manifest["generation_id"],
+                "capabilities": {
+                    "reranking": {
+                        **reranking,
+                        "routes": [{key: route.get(key) for key in (
+                            "model", "model_digest", "receipt_id", "purpose", "evaluation_id",
+                            "host_fingerprint", "backend", "device", "runtime_fingerprint",
+                            "max_candidates", "max_length",
+                        )} for route in reranker_routes
+                                      if isinstance(route, dict)],
+                    },
+                    "embedding_retrieval": {
+                        "state": embedding_cell.get("state", "grey") if isinstance(embedding_cell, dict) else "grey",
+                        "reason": embedding_cell.get("reason", "embedding_retrieval_evidence_unavailable") if isinstance(embedding_cell, dict) else "embedding_retrieval_evidence_unavailable",
+                        "routes": [{key: route.get(key) for key in (
+                            "model", "model_digest", "receipt_id", "purpose", "language",
+                            "host_fingerprint", "backend", "device", "runtime_fingerprint",
+                        )} for route in embedding_routes if isinstance(route, dict)],
+                    },
+                },
+                "tasks": {
+                    kind: {
+                        "state": cell["state"], "reason": cell["reason"],
+                        "routes": [{key: route[key] for key in ("model", "purpose", "language", "limits")}
+                                   for route in cell["routes"]],
+                    }
+                    for kind, cell in manifest["tasks"].items() if kind in ASSIST_KINDS
+                },
+            },
             "mcp_surface": "compact",
+            "execution_capabilities": capability_snapshot(self.config, manifest),
+            "capabilities": fs.capability_status(),
+            "capability_generation": fs.capability_generation,
             "features": {
                 "status": fs.status,
                 "repo": fs.repo,
@@ -855,7 +1045,7 @@ class AppRuntimeMixin:
                 "deterministic symbol/reference/call/import index before semantic retrieval",
                 "content-addressed exact evidence IDs with lazy source disclosure",
                 "idle-only durable preprocessing: snapshots, RAG, FTS, code index, semantic cards and learned task capsules",
-                "read-only tool-aware Ollama explorer/worker/critic loops using the same shared caches",
+                "request-specific tool loops with qualified, bounded model calls",
                 "Local AI deterministic tool bootstrap before local-model reasoning, with explicit project registration",
                 "CPU-only code embeddings/reranking run outside the GPU queue and stay usable during foreground inference",
                 "hardware-aware model concurrency/context defaults with explicit user overrides",
@@ -863,7 +1053,7 @@ class AppRuntimeMixin:
                 "managed Serena symbol intelligence behind the compact hub surface",
                 "evidence-driven fast-tier completion gate and direct smart-tier path when a scout would be redundant",
                 "lossless exact-line token routing for oversized source/log/reference context",
-                "canonical local stage cache shared across Codex/Claude/Gemini before projection",
+                "qualified pure inference shared across independent subscribers before projection",
                 "L1 RAM plus self-healing persistent SQLite caches",
                 "conservative semantic generation reuse and concurrent semantic-scope coalescing",
                 "repo-state cached search/profile/map/context/diff/impact/RAG results",

@@ -30,7 +30,7 @@ choosing an action.
 | Durable execution and completion evidence | [Verified execution](VERIFIED_EXECUTION.md) |
 | Change review, staging and commit plans | [Git Change Intelligence](GIT_CHANGE_INTELLIGENCE.md) |
 | Repository indexing | [Code index](CODE_INDEX.md) · [Storage](CODE_INDEX_STORAGE.md) · [Maintenance](CODE_INDEX_MAINTENANCE.md) |
-| Model routes and installation | [Model capabilities](MODEL_CAPABILITIES.md) · [Distribution](MODEL_DISTRIBUTION.md) · [Capability inventory](LOCAL_MODEL_CAPABILITY_INVENTORY.md) |
+| Model routes and installation | [Model capabilities](MODEL_CAPABILITIES.md) · [Qualified execution](EXECUTION_POLICY.md) · [Distribution](MODEL_DISTRIBUTION.md) · [Capability inventory](LOCAL_MODEL_CAPABILITY_INVENTORY.md) |
 | Optional managed/external llama.cpp | [llama.cpp and Intel SYCL](LLAMA_CPP_SYCL.md) |
 | Training and evaluation tooling | [Model training](MODEL_TRAINING.md) · [Agent evaluation](agent-evaluation/README.md) |
 | Context size and accounting | [Token economy](TOKEN_ECONOMY.md) |
@@ -62,7 +62,8 @@ residual-gap ledger](audits/2026-12-02-local-ai-hub-cleanup-residual-gaps.md) is
 a dated focused snapshot, not full-suite, package, update-install, or host-runtime
 acceptance. The [consolidated December 2 status crosswalk](REMAINING_WORK_2026-12-02.md#10-sjednocený-status-dokumentů-plánů-a-handoffů)
 brings plan/spec/handoff dispositions into one overview; it does not replace the
-file-backed planner.
+file-backed planner. Subsequent repairs must be assessed on their own resulting
+revision using its [CI checks](https://github.com/Harfusha/local-ai-hub/actions/workflows/ci.yml).
 
 ## History, proposals and evidence
 
@@ -71,6 +72,7 @@ file-backed planner.
 | [Archived guide snapshots](history/) | Dated source/evidence history; follow the maintained guides above for current usage. |
 | [Audits](audits/) and dated `AUDIT_*` documents | Findings at their recorded revisions; recheck before asserting that an issue is still open or fixed. |
 | [Specifications](superpowers/specs/) and [implementation plans](superpowers/plans/) | Design intent and acceptance criteria. A proposed feature is not proof of runtime support. |
+| [Profile-aware execution strategy](superpowers/specs/2026-12-01-profile-aware-execution-policy.md) | Design and acceptance criteria; implementation under review in draft PR #17. Model/task/host qualification and hardware results remain unverified. |
 | [Reports](superpowers/reports/) and [handoffs](handoffs/) | Historical results and next actions; not current agent instructions. |
 | [Historical completion ledger](FINAL_COMPLETION_PLAN.md) | Preserved dated evidence, not a second live task board. |
 | [Tracked project plans](../.local-ai-hub/plans/) | Durable project work state, maintained through the supported planner interface. |

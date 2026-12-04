@@ -75,6 +75,22 @@ def test_complete_headless_installation_and_repair_are_accepted(tmp_path, monkey
     assert (tmp_path / "State/operator-note.txt").read_text() == "preserve this state"
 
 
+def test_service_source_evidence_compares_installed_bytes_without_paths(tmp_path):
+    checkout_service = tmp_path / "checkout-service.py"
+    installed_service = tmp_path / "installed-service.py"
+    checkout_service.write_bytes(b"verified service source")
+    installed_service.write_bytes(b"stale service source")
+
+    evidence = acceptance.service_source_evidence("a" * 40, checkout_service, installed_service)
+
+    assert evidence == {
+        "revision": "a" * 40,
+        "checkout_service_sha256": "39b2a455ba6f3e682e5350f496388f7e39002ba1e5137f5107a652d102d24023",
+        "installed_service_sha256": "dc4113f2520f62186ba5d49d21ea68a14750efd2aae7ac2de866c64dd64cd003",
+        "same_content": False,
+    }
+
+
 @pytest.mark.parametrize("attempt", [0, 1], ids=["fresh", "repair"])
 @pytest.mark.parametrize("failure, message", [
     ("response_repair", "components requiring repair"),

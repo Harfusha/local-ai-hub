@@ -110,7 +110,10 @@ class TaskQuestionMixin:
                             "SELECT 1 FROM agent_tasks_projection WHERE " + " OR ".join(invalid_contracts) + " LIMIT 1"
                         ).fetchone()
                         if invalid is not None:
-                            raise RuntimeError("retired task checkpoint contract requires explicit offline conversion")
+                            raise RuntimeError(
+                                "unsupported retired task checkpoint fields; "
+                                "state is unchanged and no runtime conversion is available"
+                            )
                     con.execute(
                         """
                         CREATE TABLE IF NOT EXISTS agent_tasks_projection (

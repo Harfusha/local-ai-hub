@@ -778,7 +778,7 @@ def _handle_agent_state_tasks_impl(self: Any, payload: dict[str, Any]) -> None:
             self._send(403, {"success": False, "error": str(exc), "error_code": "task_owner_mismatch", "terminal": True, "retryable": False}); return
         except KeyError as exc:
             self._send(404, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
-        except (ValueError, services_module.InvalidTransitionError) as exc:
+        except ValueError as exc:
             self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
     if action == "transition":
         target_status_str = str(payload.get("status", "")).strip().lower()

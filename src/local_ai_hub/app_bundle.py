@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
+import re
+
 from .app import (
     AgentScope as AgentScope,
     Any as Any,
@@ -90,7 +93,7 @@ class AppBundleMixin:
                     record_data = rec.to_dict()
                     if _has_retired_bundle_tenant_field(record_data):
                         raise BundleValidationError(
-                            f"memory record {rid} contains retired tenant provenance; offline conversion required"
+                            f"memory record {rid} contains retired tenant provenance; bundle export refused"
                         )
                     exported_agent_records.append({"type": "memory", "data": record_data})
                 else:
@@ -126,7 +129,11 @@ class AppBundleMixin:
         root_obj = Path(root).expanduser().resolve()
         if not root_obj.is_dir():
             raise ValueError(f"root directory does not exist: {root_obj}")
-        root_path = str(root_obj).replace("\\", "/")
+        storage_root = str(root_obj)
+        root_path = root_obj.as_posix()
+        from .preprocess_card_store import (
+            PATH_SENSITIVE_FILE_CARD_SOURCES, path_file_card_identity_matches, path_file_card_key,
+        )
         for item in exported_agent_records:
             if item.get("type") != "memory":
                 continue
@@ -143,47 +150,97 @@ class AppBundleMixin:
                 raise BundleValidationError(
                     f"repository root mismatch for agent memory record {record_data.get('record_id', '')}"
                 )
-        workspace = self.rag.workspace_id(root_path)
+        workspace = self.rag.workspace_id(storage_root)
         tables: dict[str, list[dict[str, Any]]] = {}
 
-        def checked(name: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        def checked(name: str, rows: Sequence[sqlite3.Row | dict[str, Any]]) -> list[dict[str, Any]]:
             if len(rows) > max_rows:
                 raise ValueError(f"bundle table {name} exceeds configured row limit ({max_rows})")
+            records = [row if isinstance(row, dict) else dict(row) for row in rows]
+            for record in records:
+                if "root" in record:
+                    record["root"] = root_path
+            return records
+
+        def scoped_rows(con: sqlite3.Connection, query: str) -> list[sqlite3.Row]:
+            rows = con.execute(query, (storage_root,)).fetchall()
+            if not rows and storage_root != root_path:
+                # Older Windows imports stored the portable spelling in SQLite.
+                return con.execute(query, (root_path,)).fetchall()
             return rows
 
         with closing(self.preprocessor._connect()) as con:
             con.row_factory = sqlite3.Row
-            tables["projects"] = checked("projects", [dict(r) for r in con.execute("SELECT * FROM projects WHERE root=?", (root_path,)).fetchall()])
-            tables["file_refs"] = checked("file_refs", [dict(r) for r in con.execute("SELECT * FROM file_refs WHERE root=?", (root_path,)).fetchall()])
-            tables["content_cards"] = checked("content_cards", [
-                dict(r) for r in con.execute(
-                    "SELECT * FROM content_cards WHERE card_key IN (SELECT card_key FROM file_refs WHERE root=? AND card_key IS NOT NULL)",
-                    (root_path,),
-                ).fetchall()
-            ])
-            tables["module_cards"] = checked("module_cards", [dict(r) for r in con.execute("SELECT * FROM module_cards WHERE root=?", (root_path,)).fetchall()])
-            tables["project_cards"] = checked("project_cards", [dict(r) for r in con.execute("SELECT * FROM project_cards WHERE root=?", (root_path,)).fetchall()])
-            tables["external_index_state"] = checked("external_index_state", [dict(r) for r in con.execute("SELECT * FROM external_index_state WHERE root=?", (root_path,)).fetchall()])
+            tables["projects"] = checked("projects", scoped_rows(con, "SELECT * FROM projects WHERE root=?"))
+            file_refs = scoped_rows(con, "SELECT * FROM file_refs WHERE root=?")
+            file_root = file_refs[0]["root"] if file_refs else storage_root
+            export_refs = checked("file_refs", file_refs)
+            source_cards = {str(r["card_key"]): dict(r) for r in con.execute(
+                "SELECT * FROM content_cards WHERE card_key IN (SELECT card_key FROM file_refs WHERE root=? AND card_key IS NOT NULL)",
+                (file_root,),
+            ).fetchall()}
+            export_cards: dict[str, dict[str, Any]] = {}
+            rejected_modules: set[str] = set()
+            for ref in export_refs:
+                old_key = str(ref.get("card_key") or "")
+                card = source_cards.get(old_key)
+                path = str(ref["path"])
+                if not old_key:
+                    continue
+                if card is None or str(card["content_hash"]) != str(ref["content_hash"]):
+                    ref["card_key"] = None
+                    rejected_modules.add(self.preprocessor._module_for(path))
+                    continue
+                if not path_file_card_identity_matches(
+                    old_key, str(card["content_hash"]), str(card["model"]), str(file_root), path,
+                ):
+                    ref["card_key"] = None
+                    rejected_modules.add(self.preprocessor._module_for(path))
+                    continue
+                source = PATH_SENSITIVE_FILE_CARD_SOURCES.get(str(card["model"]))
+                if source is not None:
+                    new_key = path_file_card_key(str(card["content_hash"]), source, root_path, path)
+                    export_cards[new_key] = {**card, "card_key": new_key}
+                    ref["card_key"] = new_key
+                else:
+                    export_cards[old_key] = card
+            tables["file_refs"] = export_refs
+            tables["content_cards"] = checked("content_cards", list(export_cards.values()))
+            tables["module_cards"] = checked("module_cards", scoped_rows(con, "SELECT * FROM module_cards WHERE root=?"))
+            tables["project_cards"] = checked("project_cards", scoped_rows(con, "SELECT * FROM project_cards WHERE root=?"))
+            if rejected_modules:
+                tables["module_cards"] = [
+                    card for card in tables["module_cards"] if card["module"] not in rejected_modules
+                ]
+                tables["project_cards"] = []
+                for project in tables["projects"]:
+                    project["status"], project["phase"] = "queued", "files"
+            tables["external_index_state"] = checked("external_index_state", scoped_rows(con, "SELECT * FROM external_index_state WHERE root=?"))
 
         if self.deterministic is not None:
             with closing(self.deterministic._connect()) as con:
                 con.row_factory = sqlite3.Row
-                tables["deterministic_files"] = checked("deterministic_files", [dict(r) for r in con.execute("SELECT * FROM files WHERE root=?", (root_path,)).fetchall()])
-                tables["deterministic_facts"] = checked("deterministic_facts", [dict(r) for r in con.execute("SELECT * FROM facts WHERE root=?", (root_path,)).fetchall()])
-                tables["dependencies"] = checked("dependencies", [dict(r) for r in con.execute("SELECT * FROM dependencies WHERE root=?", (root_path,)).fetchall()])
-                tables["scripts"] = checked("scripts", [dict(r) for r in con.execute("SELECT * FROM scripts WHERE root=?", (root_path,)).fetchall()])
+                tables["deterministic_files"] = checked("deterministic_files", scoped_rows(con, "SELECT * FROM files WHERE root=?"))
+                tables["deterministic_facts"] = checked("deterministic_facts", scoped_rows(con, "SELECT * FROM facts WHERE root=?"))
+                tables["dependencies"] = checked("dependencies", scoped_rows(con, "SELECT * FROM dependencies WHERE root=?"))
+                tables["scripts"] = checked("scripts", scoped_rows(con, "SELECT * FROM scripts WHERE root=?"))
 
         if self.rag is not None:
             with closing(self.rag._connect()) as con:
                 con.row_factory = sqlite3.Row
-                tables["rag_files"] = checked("rag_files", [dict(r) for r in con.execute("SELECT * FROM files WHERE workspace=?", (workspace,)).fetchall()])
-                tables["rag_chunks"] = checked("rag_chunks", [dict(r) for r in con.execute("SELECT * FROM chunks WHERE workspace=?", (workspace,)).fetchall()])
+                tables["rag_files"] = checked("rag_files", con.execute("SELECT * FROM files WHERE workspace=?", (workspace,)).fetchall())
+                tables["rag_chunks"] = checked("rag_chunks", con.execute("SELECT * FROM chunks WHERE workspace=?", (workspace,)).fetchall())
+                tables["rag_documents"] = checked(
+                    "rag_documents",
+                    con.execute("SELECT * FROM rag_documents WHERE workspace=?", (workspace,)).fetchall(),
+                )
                 tables["rag_project_file_owners"] = checked(
                     "rag_project_file_owners",
-                    [dict(r) for r in con.execute(
-                        "SELECT * FROM project_file_owners WHERE workspace=? AND root=?",
-                        (workspace, root_path),
-                    ).fetchall()],
+                    con.execute(
+                        "SELECT DISTINCT workspace, ? AS root, path FROM project_file_owners "
+                        "WHERE workspace=? AND root IN (?, ?)",
+                        (root_path, workspace, storage_root, root_path),
+                    ).fetchall(),
                 )
 
         encoded_tables = self._bundle_encode(tables)
@@ -278,7 +335,7 @@ class AppBundleMixin:
                 raise
 
         def create_import_intent(root_path: str | None) -> dict[str, Any]:
-            normalized_root = str(Path(root_path).resolve(strict=False)).replace("\\", "/") if root_path else None
+            normalized_root = Path(root_path).resolve(strict=False).as_posix() if root_path else None
             import_id = hashlib.sha256(f"{bundle_sha256}\0{normalized_root or ''}".encode("utf-8")).hexdigest()
             journal_dir = Path(self.config["server"]["state_dir"]) / "bundle-imports"
             payload_path = journal_dir / f"{import_id}.bundle"
@@ -340,7 +397,7 @@ class AppBundleMixin:
         def staging_failure(root_path: str | None, exc: Exception) -> dict[str, Any]:
             recovery_pending = False
             try:
-                normalized_root = str(Path(root_path).resolve(strict=False)).replace("\\", "/") if root_path else None
+                normalized_root = Path(root_path).resolve(strict=False).as_posix() if root_path else None
                 import_id = hashlib.sha256(f"{bundle_sha256}\0{normalized_root or ''}".encode("utf-8")).hexdigest()
                 journal_dir = Path(self.config["server"]["state_dir"]) / "bundle-imports"
                 if journal_dir.is_symlink():
@@ -431,7 +488,7 @@ class AppBundleMixin:
             return {"success": False, "error": "bundle root must be an object"}
 
         if _has_retired_bundle_tenant_field(data):
-            return {"success": False, "error": "bundle contains retired tenant fields; offline conversion required"}
+            return {"success": False, "error": "bundle contains retired tenant fields; import refused"}
 
         version = str(data.get("version", ""))
         if version != __version__:
@@ -591,7 +648,7 @@ class AppBundleMixin:
         allowed_tables = {
             "projects", "file_refs", "content_cards", "module_cards", "project_cards", "external_index_state",
             "deterministic_files", "deterministic_facts", "dependencies", "scripts", "rag_files", "rag_chunks",
-            "rag_project_file_owners",
+            "rag_documents", "rag_project_file_owners",
         }
         for name, tbl_rows in tables.items():
             if name not in allowed_tables:
@@ -606,20 +663,86 @@ class AppBundleMixin:
         ):
             return {"success": False, "error": "invalid RAG chunk embedding"}
 
-        rag_file_fields = {"workspace", "path", "mtime_ns", "size", "content_hash"}
+        rag_file_fields = {
+            "workspace", "path", "mtime_ns", "size", "content_hash",
+            "source_hash", "language", "route_id", "chunk_count",
+        }
         rag_chunk_fields = {
             "workspace", "path", "chunk_no", "content_hash", "text", "embedding", "embedding_space",
         }
+        rag_document_fields = {"workspace", "path", "language", "route_id", "content_hash"}
         rag_owner_fields = {"workspace", "root", "path"}
-        if self.rag is not None and not {"rag_files", "rag_chunks", "rag_project_file_owners"} <= set(tables):
+        if self.rag is not None and not {"rag_files", "rag_chunks", "rag_documents", "rag_project_file_owners"} <= set(tables):
             return {"success": False, "error": "bundle is missing required RAG tables"}
         if any(set(row) != rag_file_fields for row in tables.get("rag_files", [])):
-            return {"success": False, "error": "incompatible RAG file schema; offline conversion required"}
+            return {"success": False, "error": "incompatible RAG file schema; bundle import refused"}
         if any(set(row) != rag_chunk_fields for row in tables.get("rag_chunks", [])):
-            return {"success": False, "error": "incompatible RAG chunk schema; offline conversion required"}
+            return {"success": False, "error": "incompatible RAG chunk schema; bundle import refused"}
+        if any(set(row) != rag_document_fields for row in tables.get("rag_documents", [])):
+            return {"success": False, "error": "incompatible RAG document schema; bundle import refused"}
         if any(set(row) != rag_owner_fields for row in tables.get("rag_project_file_owners", [])):
-            return {"success": False, "error": "incompatible RAG project ownership schema; offline conversion required"}
+            return {"success": False, "error": "incompatible RAG project ownership schema; bundle import refused"}
 
+        def valid_rag_path(value: Any) -> bool:
+            if type(value) is not str or not value or "\0" in value:
+                return False
+            if value.startswith("doc:"):
+                return bool(value[4:].strip())
+            relative = value.replace("\\", "/")
+            parts = relative.split("/")
+            return not (
+                "\\" in value or relative.startswith("/") or re.match(r"^[A-Za-z]:", relative)
+                or any(part in {"", ".", ".."} for part in parts)
+            )
+
+        if self.rag is not None:
+            files_by_path = {row["path"]: row for row in tables.get("rag_files", [])}
+            if len({str(path).casefold() for path in files_by_path}) != len(files_by_path):
+                return {"success": False, "error": "colliding RAG paths; bundle import refused"}
+            chunk_counts: dict[str, int] = {}
+            for row in tables.get("rag_chunks", []):
+                path_value = row["path"]
+                if not valid_rag_path(path_value) or path_value not in files_by_path:
+                    return {"success": False, "error": "RAG chunk does not match an indexed file; bundle import refused"}
+                if type(row["chunk_no"]) is not int or row["chunk_no"] < 0:
+                    return {"success": False, "error": "invalid RAG chunk number; bundle import refused"}
+                chunk_counts[path_value] = chunk_counts.get(path_value, 0) + 1
+            for row in tables.get("rag_files", []):
+                if not valid_rag_path(row["path"]):
+                    return {"success": False, "error": "unsafe RAG path; bundle import refused"}
+                language, route_id = row["language"], row["route_id"]
+                if language is not None:
+                    try:
+                        self.rag._document_language(language)
+                    except (AttributeError, ValueError):
+                        return {"success": False, "error": "invalid RAG language provenance; bundle import refused"}
+                if route_id is not None and (
+                    language is None or type(route_id) is not str or not re.fullmatch(r"[0-9a-f]{64}", route_id)
+                ):
+                    return {"success": False, "error": "invalid RAG route provenance; bundle import refused"}
+                if type(row["chunk_count"]) is not int or row["chunk_count"] < -1:
+                    return {"success": False, "error": "invalid RAG chunk count; bundle import refused"}
+                if row["chunk_count"] >= 0 and chunk_counts.get(row["path"], 0) != row["chunk_count"]:
+                    return {"success": False, "error": "RAG file chunk count does not match its rows; bundle import refused"}
+            for row in tables.get("rag_documents", []):
+                if not valid_rag_path(row["path"]) or not str(row["path"]).startswith("doc:"):
+                    return {"success": False, "error": "unsafe RAG document path; bundle import refused"}
+                language, route_id = row["language"], row["route_id"]
+                if language is not None:
+                    try:
+                        self.rag._document_language(language)
+                    except (AttributeError, ValueError):
+                        return {"success": False, "error": "invalid RAG document language provenance; bundle import refused"}
+                if route_id is not None and (
+                    language is None or type(route_id) is not str or not re.fullmatch(r"[0-9a-f]{64}", route_id)
+                ):
+                    return {"success": False, "error": "invalid RAG document route provenance; bundle import refused"}
+                file_row = files_by_path.get(row["path"])
+                if file_row is None or any(
+                    file_row[field] != row[field]
+                    for field in ("language", "route_id")
+                ) or file_row["source_hash"] != row["content_hash"]:
+                    return {"success": False, "error": "inconsistent RAG document provenance; bundle import refused"}
         orig_root = str(data.get("root", ""))
         source_workspace = str(data.get("workspace", ""))
         if not orig_root or source_workspace != self.rag.workspace_id(orig_root):
@@ -629,6 +752,7 @@ class AppBundleMixin:
             for row in (
                 *tables.get("rag_files", []),
                 *tables.get("rag_chunks", []),
+                *tables.get("rag_documents", []),
                 *tables.get("rag_project_file_owners", []),
             )
         ):
@@ -642,12 +766,14 @@ class AppBundleMixin:
         root_obj = Path(root).expanduser().resolve(strict=False) if root else None
         if root_obj is None or not root_obj.is_dir():
             return {"success": False, "error": "target repository root does not exist"}
-        root_path = str(root_obj).replace("\\", "/")
+        root_path = str(root_obj)
+        portable_root = root_obj.as_posix()
+        stored_root_spellings = (root_path, portable_root)
         workspace = self.rag.workspace_id(root_path)
         prepared_project_agent_records: list[MemoryRecord] = []
         if has_agent_records:
             prepared, error = prepare_agent_memory_records(
-                data.get("agent_state_records"), root_path, str(data.get("root", ""))
+                data.get("agent_state_records"), portable_root, str(data.get("root", ""))
             )
             if error:
                 return {"success": False, "error": error}
@@ -673,42 +799,94 @@ class AppBundleMixin:
         except Exception as exc:
             return staging_failure(root_path, exc)
         phase_errors: list[Exception] = []
+        from .preprocess_card_store import (
+            PATH_SENSITIVE_FILE_CARD_SOURCES, path_file_card_identity_matches, path_file_card_key,
+        )
+        source_cards = {str(card.get("card_key", "")): dict(card) for card in rows("content_cards")}
+        imported_cards = {
+            key: card for key, card in source_cards.items()
+            if str(card.get("model", "")) not in PATH_SENSITIVE_FILE_CARD_SOURCES
+        }
+        imported_file_refs = [dict(ref) for ref in rows("file_refs")]
+        imported_project = rows("projects")[0] if rows("projects") else {}
+        rebuild_file_cards = (
+            imported_project.get("phase") == "files" and imported_project.get("status") == "queued"
+        )
+        rejected_modules: set[str] = set()
+        for ref in imported_file_refs:
+            old_key = str(ref.get("card_key") or "")
+            if not old_key:
+                continue
+            card = source_cards.get(old_key)
+            if card is None:
+                ref["card_key"] = None
+                rebuild_file_cards = True
+                rejected_modules.add(self.preprocessor._module_for(str(ref.get("path", ""))))
+                continue
+            if str(card.get("content_hash", "")) != str(ref.get("content_hash", "")):
+                ref["card_key"] = None
+                rebuild_file_cards = True
+                rejected_modules.add(self.preprocessor._module_for(str(ref.get("path", ""))))
+                continue
+            source = PATH_SENSITIVE_FILE_CARD_SOURCES.get(str(card.get("model", "")))
+            if source is None:
+                continue
+            old_root = str(ref.get("root") or orig_root)
+            if not path_file_card_identity_matches(
+                old_key, str(card.get("content_hash", "")), str(card.get("model", "")),
+                old_root, str(ref.get("path", "")),
+            ):
+                ref["card_key"] = None
+                rebuild_file_cards = True
+                rejected_modules.add(self.preprocessor._module_for(str(ref.get("path", ""))))
+                continue
+            new_key = path_file_card_key(
+                str(card.get("content_hash", "")), source, root_path, str(ref.get("path", "")),
+            )
+            imported_cards[new_key] = {**card, "card_key": new_key}
+            ref["card_key"] = new_key
+        imported_module_cards = [
+            card for card in rows("module_cards") if card.get("module") not in rejected_modules
+        ]
+        imported_project_cards = [] if rebuild_file_cards else rows("project_cards")
 
-        # Restore root-scoped preprocessor state transactionally. Derived content
-        # cards are content-addressed and therefore safe to upsert globally.
+        # Restore root-scoped preprocessing state with path-bound cards already rekeyed for the destination.
         with capture_import_phase(manifest, "preprocessor", phase_errors), self.preprocessor._db_lock, closing(self.preprocessor._connect()) as con, write_transaction(
             con, max_duration_seconds=5.0, rollback_label="bundle import"
         ):
             for table in ("file_refs", "module_cards", "project_cards", "external_index_state"):
                 assert table in _PREPROCESS_TABLES, f"unexpected table name: {table}"  # defence-in-depth
-                con.execute(f"DELETE FROM {table} WHERE root=?", (root_path,))  # noqa: S608
-            con.execute("DELETE FROM projects WHERE root=?", (root_path,))
-            project = rows("projects")[0] if rows("projects") else {}
+                con.execute(f"DELETE FROM {table} WHERE root IN (?, ?)", stored_root_spellings)  # noqa: S608
+            con.execute("DELETE FROM projects WHERE root IN (?, ?)", stored_root_spellings)
+            project = imported_project
             con.execute(
                 """INSERT INTO projects(root,workspace,status,phase,generation,force_refresh,inventory_hash,structural_hash,registered_at,updated_at,last_complete_at,next_check_at,retry_after,last_error,stats_json,paused,last_requested_at,registration_source)
                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (root_path, workspace, "complete", "complete", int(project.get("generation", 1) or 1), 0,
-                 project.get("inventory_hash"), project.get("structural_hash"), now, now, now, 0, 0, None,
+                (root_path, workspace,
+                 "queued" if rebuild_file_cards else "complete",
+                 "files" if rebuild_file_cards else "complete", int(project.get("generation", 1) or 1), 0,
+                 project.get("inventory_hash"), project.get("structural_hash"), now, now,
+                 0 if rebuild_file_cards else now, 0, 0, None,
                  str(project.get("stats_json", "{}") or "{}"), 0, now, "bundle-import"),
             )
-            for f in rows("file_refs"):
+            for f in imported_file_refs:
                 con.execute(
                     """INSERT INTO file_refs(root,path,content_hash,size,mtime_ns,needs_hash,rag_hash,last_accessed_at,generation,card_key,updated_at)
                        VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
                     (root_path, str(f.get("path", "")), str(f.get("content_hash", "")), int(f.get("size", 0) or 0),
                      int(f.get("mtime_ns", 0) or 0), 0, f.get("rag_hash"), now, int(f.get("generation", 1) or 1), f.get("card_key"), now),
                 )
-            for c in rows("content_cards"):
+            for c in imported_cards.values():
                 con.execute(
                     """INSERT OR REPLACE INTO content_cards(card_key,content_hash,model,analyzer_version,card_json,created_at,accessed_at,hits)
                        VALUES(?,?,?,?,?,?,?,?)""",
                     (str(c.get("card_key", "")), str(c.get("content_hash", "")), str(c.get("model", "")),
                      str(c.get("analyzer_version", "")), str(c.get("card_json", "{}")), float(c.get("created_at", now) or now), now, int(c.get("hits", 0) or 0)),
                 )
-            for m in rows("module_cards"):
+            for m in imported_module_cards:
                 con.execute("INSERT INTO module_cards(root,module,revision_hash,card_json,updated_at) VALUES(?,?,?,?,?)",
                             (root_path, str(m.get("module", "")), str(m.get("revision_hash", "")), str(m.get("card_json", "{}")), now))
-            for item in rows("project_cards")[:1]:
+            for item in imported_project_cards[:1]:
                 con.execute("INSERT INTO project_cards(root,revision_hash,card_json,updated_at) VALUES(?,?,?,?)",
                             (root_path, str(item.get("revision_hash", "")), str(item.get("card_json", "{}")), now))
             for item in rows("external_index_state"):
@@ -723,7 +901,7 @@ class AppBundleMixin:
             ):
                 for table in ("files", "facts", "dependencies", "scripts", "project_state", "query_cache"):
                     assert table in _DET_TABLES, f"unexpected table name: {table}"  # defence-in-depth
-                    con.execute(f"DELETE FROM {table} WHERE root=?", (root_path,))  # noqa: S608
+                    con.execute(f"DELETE FROM {table} WHERE root IN (?, ?)", stored_root_spellings)  # noqa: S608
                 for f in rows("deterministic_files"):
                     con.execute(
                         "INSERT INTO files(root,path,content_hash,language,is_test,updated_at) VALUES(?,?,?,?,?,?)",
@@ -761,13 +939,20 @@ class AppBundleMixin:
                     con.execute("DELETE FROM chunk_fts WHERE workspace=?", (workspace,))
                 con.execute("DELETE FROM chunks WHERE workspace=?", (workspace,))
                 con.execute("DELETE FROM files WHERE workspace=?", (workspace,))
+                con.execute("DELETE FROM rag_documents WHERE workspace=?", (workspace,))
                 con.execute(
-                    "DELETE FROM project_file_owners WHERE workspace=? AND root=?",
-                    (workspace, root_path),
+                    "DELETE FROM project_file_owners WHERE workspace=? AND root IN (?, ?)",
+                    (workspace, *stored_root_spellings),
                 )
                 for f in rows("rag_files"):
-                    con.execute("INSERT INTO files(workspace,path,mtime_ns,size,content_hash) VALUES(?,?,?,?,?)",
-                                (workspace, str(f.get("path", "")), int(f.get("mtime_ns", 0) or 0), int(f.get("size", 0) or 0), str(f.get("content_hash", ""))))
+                    con.execute(
+                        "INSERT INTO files(workspace,path,mtime_ns,size,content_hash,source_hash,language,route_id,chunk_count) "
+                        "VALUES(?,?,?,?,?,?,?,?,?)",
+                        (workspace, str(f.get("path", "")), int(f.get("mtime_ns", 0) or 0),
+                         int(f.get("size", 0) or 0), str(f.get("content_hash", "")),
+                         f.get("source_hash"), f.get("language"), f.get("route_id"),
+                         int(f.get("chunk_count", -1))),
+                    )
                 for c in rows("rag_chunks"):
                     con.execute("INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) VALUES(?,?,?,?,?,?,?)",
                                 (workspace, str(c.get("path", "")), int(c.get("chunk_no", 0) or 0), str(c.get("content_hash", "")), str(c.get("text", "")), c.get("embedding", ""), str(c.get("embedding_space", ""))))
@@ -776,6 +961,12 @@ class AppBundleMixin:
                             "INSERT INTO chunk_fts(workspace,path,chunk_no,text) VALUES(?,?,?,?)",
                             (workspace, str(c.get("path", "")), int(c.get("chunk_no", 0) or 0), str(c.get("text", ""))),
                         )
+                for document in rows("rag_documents"):
+                    con.execute(
+                        "INSERT INTO rag_documents(workspace,path,language,route_id,content_hash) VALUES(?,?,?,?,?)",
+                        (workspace, str(document.get("path", "")), document.get("language"),
+                         document.get("route_id"), document.get("content_hash")),
+                    )
                 for owner in rows("rag_project_file_owners"):
                     con.execute(
                         "INSERT INTO project_file_owners(workspace,root,path) VALUES(?,?,?)",
@@ -810,7 +1001,7 @@ class AppBundleMixin:
             "cleanup_pending": cleanup_pending,
             "import_id": manifest["import_id"],
             "version": __version__,
-            "root": root_path,
+            "root": portable_root,
             "workspace": workspace,
             "files_imported": len(rows("file_refs")),
             "cards_imported": len(rows("content_cards")),

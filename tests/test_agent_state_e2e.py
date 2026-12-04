@@ -163,6 +163,30 @@ def test_interrupted_task_resumes_with_fresh_evidence_and_no_duplicate_command(
     assert resumed.status is TaskStatus.ACTIVE
     assert resumed.checkpoint is not None
     assert resumed.checkpoint.next_action == "verify_tests"
+    memory_audit = {
+        "used_ids": [],
+        "not_used_reason": "This interrupted command scenario does not use memory context.",
+    }
+    resumed_state_data = dict(resumed.checkpoint.state_data)
+    resumed_state_data["memory_audit"] = memory_audit
+    app2.agent_tasks.checkpoint(
+        t.task_id,
+        TaskCheckpoint(
+            phase=resumed.checkpoint.phase,
+            next_action=resumed.checkpoint.next_action,
+            affected_paths=resumed.checkpoint.affected_paths,
+            evidence_ids=resumed.checkpoint.evidence_ids,
+            blockers=resumed.checkpoint.blockers,
+            state_data=resumed_state_data,
+        ),
+        actor="agent",
+        idempotency_key="resume-memory-audit",
+    )
+    resumed = app2.agent_tasks.get(t.task_id)
+    assert resumed is not None and resumed.checkpoint is not None
+    assert resumed.checkpoint.state_data["memory_audit"]["used_ids"] == []
+    assert resumed.checkpoint.state_data["memory_audit"]["not_used_reason"] == memory_audit["not_used_reason"]
+    assert resumed.checkpoint.state_data["repository_revision"] == receipt["repository_revision"]
 
     # Transition to verifying then completed
     app2.agent_tasks.transition(t.task_id, TaskStatus.VERIFYING, reason="verifying", actor="agent", idempotency_key="tx-v")
@@ -239,6 +263,7 @@ def test_e2e_completion_gate_enforcement(tmp_path: Path):
             "repo_root": str(repo_root),
             "repository_revision": revision,
             "mutation_generation": 0,
+            "memory_audit": {"used_ids": [], "not_used_reason": "Task used no checkpoint memory."},
         }),
         actor="agent",
         idempotency_key="g-root",
@@ -358,13 +383,15 @@ def test_e2e_negative_knowledge_retry_decision(tmp_path: Path):
     app.close()
 
 
-def test_local_app_wires_scoped_memory_adoption_on_create_and_resume(tmp_path: Path):
+def test_local_app_wires_scoped_memory_adoption_on_create_and_resume(tmp_path: Path, monkeypatch):
+    from local_ai_hub import agent_task_memory
     from local_ai_hub import trace_context
     from local_ai_hub.repo_knowledge import RepoKnowledgeStore
     from local_ai_hub.repo_project_memory import build_project_memory_record, memory_file_path
     from local_ai_hub.agent_context import ContextRequest, _canonical_project_memory_records
     from local_ai_hub.project_config import resolve_project_context
 
+    monkeypatch.setattr(agent_task_memory, "_MEMORY_LOOKUP_TIMEOUT_SECONDS", 10.0)
     app = app_with_agent_state(tmp_path)
     root, _ = make_trusted_repository(tmp_path, "")
     repository_id = resolve_project_context(root, Path(app.agent_state.db_path).parent).coordination_id
@@ -411,7 +438,7 @@ def test_local_app_wires_scoped_memory_adoption_on_create_and_resume(tmp_path: P
         initial_ids = {
             item["id"] for item in task.checkpoint.state_data["memory_context"]["items"]
         }
-        assert initial_ids == {first["id"]}
+        assert initial_ids == {first["id"]}, task.checkpoint.state_data["memory_context"]
 
         app.agent_tasks.transition(
             task.task_id, TaskStatus.ACTIVE, reason="start", actor="test",
@@ -428,7 +455,7 @@ def test_local_app_wires_scoped_memory_adoption_on_create_and_resume(tmp_path: P
         resumed_ids = {
             item["id"] for item in resumed.checkpoint.state_data["memory_context"]["items"]
         }
-        assert resumed_ids == {first["id"], later["id"]}
+        assert resumed_ids == {first["id"], later["id"]}, resumed.checkpoint.state_data["memory_context"]
 
         app.agent_tasks.checkpoint(
             task.task_id,

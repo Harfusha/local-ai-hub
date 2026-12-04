@@ -271,7 +271,7 @@ def test_telemetry_does_not_price_overlapping_output_baseline_twice(tmp_path: Pa
         store.close()
 
 
-def test_noncurrent_telemetry_schema_is_preserved_for_offline_conversion(tmp_path: Path):
+def test_noncurrent_telemetry_schema_is_preserved_without_runtime_conversion(tmp_path: Path):
     import sqlite3
 
     path = tmp_path / "telemetry.sqlite3"
@@ -284,7 +284,7 @@ def test_noncurrent_telemetry_schema_is_preserved_for_offline_conversion(tmp_pat
     try:
         TelemetryStore(tmp_path, enabled=True)
     except RuntimeError as exc:
-        assert "explicit offline conversion required" in str(exc)
+        assert "telemetry schema is unsupported by this runtime" in str(exc)
     else:
         raise AssertionError("legacy telemetry schema was silently rebuilt")
 

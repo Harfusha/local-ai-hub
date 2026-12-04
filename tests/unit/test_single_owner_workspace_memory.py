@@ -84,7 +84,7 @@ def test_tenant_shaped_memo_database_is_refused_without_rewriting(tmp_path: Path
         con.execute("INSERT INTO memo_versions VALUES (?, ?, ?)", ("repo", "keep", 1))
 
     original = db_path.read_bytes()
-    with pytest.raises(RuntimeError, match="offline conversion"):
+    with pytest.raises(RuntimeError, match="workspace memo schema is unsupported"):
         WorkspaceMemoryStore(state_dir)
 
     assert db_path.read_bytes() == original

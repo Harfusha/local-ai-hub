@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import unittest
 
+import pytest
+
 from local_ai_hub.services import LocalAIServices
 from local_ai_hub.trace_context import scoped_observer
 
@@ -38,6 +40,24 @@ class CaptureObserver:
 
     def output_delta(self, text):
         self.output.append(text)
+
+
+@pytest.mark.parametrize(("hit", "coalesced"), [(False, False), (False, True), (True, False), (True, True)])
+def test_code_completion_reports_cache_reads_separately_from_shared_compute(hit, coalesced):
+    class OutcomeCache:
+        def get_or_compute(self, _key, _compute):
+            return {"success": True, "completion": "return 42", "validated": False}, hit, coalesced
+
+    services = object.__new__(LocalAIServices)
+    services.config = {"models": {"fast_code": "local-model"}}
+    services.generation_cache = OutcomeCache()
+
+    result = services.complete_code({"prefix": "def answer():"})
+
+    assert result["success"] is True
+    assert result["completion"] == "return 42"
+    assert result["cache_hit"] is hit
+    assert result["coalesced"] is coalesced
 
 
 class CompletionModelRoutingTests(unittest.TestCase):

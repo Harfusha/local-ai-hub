@@ -55,7 +55,7 @@ def test_laya_runtime_api_needs_no_per_example_consent_before_runtime_setup():
     app = LocalAIApp.__new__(LocalAIApp)
     app.laya_candidates = SimpleNamespace()
     operation = {
-        "action": "evaluate_decision",
+        "action": "evaluate_context_source",
         "task_id": "task-1",
         "session_id": "session-1",
         "evidence": {},
@@ -71,7 +71,7 @@ def test_laya_runtime_api_accepts_the_session_id_it_validates():
     app.laya_candidates = SimpleNamespace()
     app.config = {"laya": {"runtime": {"enabled": False}}}
     operation = {
-        "action": "evaluate_decision",
+        "action": "evaluate_context_source",
         "task_id": "task-1",
         "session_id": "session-1",
         "evidence": {},
@@ -215,7 +215,7 @@ def test_typed_laya_decision_rejects_missing_server_baseline_before_inference(tm
     app.config = {
         "laya": {
             "runtime": {
-                "checkpoint_path": str(tmp_path / "checkpoint"),
+                "checkpoint_path": str(tmp_path / "revision-1"),
                 "revision": "revision-1",
                 "expected_sha256": {"model.safetensors": "a" * 64},
             }
@@ -257,7 +257,7 @@ def test_typed_laya_decision_rejects_missing_server_baseline_before_inference(tm
 def test_typed_retrieval_advisory_accepts_pipeline_hybrid_baseline(tmp_path, monkeypatch):
     from local_ai_hub.laya_decisions import DecisionCategory
 
-    checkpoint = tmp_path / "checkpoint"
+    checkpoint = tmp_path / "revision-1"
     checkpoint.mkdir()
     evidence_id = "E" + "a" * 20
     app = LocalAIApp.__new__(LocalAIApp)
@@ -395,7 +395,7 @@ def test_taskless_context_source_uses_repository_scope_and_skips_supervised_capt
         lambda *_args, **_kwargs: SimpleNamespace(coordination_id="repo-request"),
     )
     operation = {
-        "action": "evaluate_decision",
+        "action": "evaluate_context_source",
         "evidence": {
             "gap_code": "unresolved_evidence_gap",
             "source_codes": ["indexed", "rag"],
@@ -499,7 +499,7 @@ def test_typed_laya_decision_reports_and_records_capture_status(monkeypatch, tmp
         "server": {"state_dir": str(tmp_path)},
         "laya": {
             "runtime": {
-                "checkpoint_path": str(tmp_path),
+                "checkpoint_path": str(tmp_path / "revision-1"),
                 "revision": "revision-1",
                 "expected_sha256": {"model.safetensors": "a" * 64},
             }

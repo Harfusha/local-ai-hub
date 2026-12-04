@@ -3,6 +3,8 @@ from __future__ import annotations
 import base64
 import json
 import os
+import shutil
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -164,14 +166,40 @@ def test_agent_source_does_not_create_directories_or_infer_rotations(monkeypatch
         logs.read_log_tail(tmp_path, source="agent_telemetry.1")
 
 
-def test_agent_source_rejects_symlink_and_non_regular_configured_file(monkeypatch, tmp_path):
-    private = _write(tmp_path, "private.jsonl", "do not disclose\n")
+def _symlink_or_mark_reparse(monkeypatch, link: Path, target: Path, *, directory: bool = False) -> None:
+    try:
+        link.symlink_to(target, target_is_directory=directory)
+        return
+    except NotImplementedError:
+        pytest.skip("symlink creation is unavailable")
+    except OSError as exc:
+        if os.name != "nt" or getattr(exc, "winerror", None) != 1314:
+            raise
+
+    # Keep a readable fixture in place to prove the Windows reparse check rejects it.
+    if directory:
+        shutil.copytree(target, link)
+    else:
+        shutil.copyfile(target, link)
+    original_lstat = Path.lstat
+
+    def lstat(path):
+        metadata = original_lstat(path)
+        if path == link:
+            return SimpleNamespace(st_mode=metadata.st_mode, st_file_attributes=metadata.st_file_attributes | 0x400)
+        return metadata
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+
+
+@pytest.mark.parametrize("kind", ["symlink", "directory"])
+def test_agent_source_rejects_symlink_and_non_regular_configured_file(monkeypatch, tmp_path, kind):
     configured = tmp_path / "agents.jsonl"
-    configured.symlink_to(private)
-    with pytest.raises(logs.LogReadError, match="unavailable"):
-        logs.read_log_tail(tmp_path, source="agent_telemetry")
-    configured.unlink()
-    configured.mkdir()
+    if kind == "symlink":
+        private = _write(tmp_path, "private.jsonl", "do not disclose\n")
+        _symlink_or_mark_reparse(monkeypatch, configured, private)
+    else:
+        configured.mkdir()
     with pytest.raises(logs.LogReadError, match="unavailable"):
         logs.read_log_tail(tmp_path, source="agent_telemetry")
 
@@ -304,18 +332,28 @@ def test_cursor_fields_are_typed_and_bound_to_one_source(tmp_path, field, value)
         logs.read_log_tail(tmp_path, before=altered)
 
 
-@pytest.mark.parametrize("target", ["file", "directory"])
-def test_sources_cannot_follow_symlinks_outside_managed_root(tmp_path, target):
+@pytest.mark.parametrize("target", ["file", "directory", pytest.param(
+    "junction", marks=pytest.mark.skipif(os.name != "nt", reason="Windows directory junction"),
+)])
+def test_sources_cannot_follow_symlinks_outside_managed_root(monkeypatch, tmp_path, target):
     root = tmp_path / "state"
     root.mkdir()
     private = tmp_path / "private"
     private.mkdir()
     _write(private, "hub.log", "do not disclose\n")
-    if target == "directory":
-        (root / "logs").symlink_to(private, target_is_directory=True)
+    if target == "junction":
+        subprocess.run([
+            "powershell", "-NoProfile", "-NonInteractive", "-Command",
+            "$ErrorActionPreference='Stop'; New-Item -ItemType Junction "
+            "-Path $env:LAH_LOG_TEST_LINK -Target $env:LAH_LOG_TEST_TARGET | Out-Null",
+        ], env={**os.environ, "LAH_LOG_TEST_LINK": str(root / "logs"), "LAH_LOG_TEST_TARGET": str(private)},
+            check=True, capture_output=True, timeout=10)
+        assert (root / "logs").is_junction()
+    elif target == "directory":
+        _symlink_or_mark_reparse(monkeypatch, root / "logs", private, directory=True)
     else:
         (root / "logs").mkdir()
-        (root / "logs" / "hub.log").symlink_to(private / "hub.log")
+        _symlink_or_mark_reparse(monkeypatch, root / "logs" / "hub.log", private / "hub.log")
     with pytest.raises(logs.LogReadError, match="unavailable"):
         logs.read_log_tail(root)
     catalog = logs.list_log_sources(root)

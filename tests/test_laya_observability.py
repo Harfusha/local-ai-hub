@@ -8,7 +8,8 @@ def test_realtime_status_exposes_laya_runtime_and_features():
     assert "laya_runtime" in status
     assert status["laya_runtime"]["available"] is False
     assert status["laya_runtime"]["model_configuration"] == "unconfigured"
-    assert status["features"]["laya"] is True
+    # Configuration enablement does not qualify the Laya runtime route.
+    assert status["features"]["laya"] is False
     assert "mode" not in status["laya"]
     assert status["laya"]["enabled"] is True
 
@@ -25,19 +26,19 @@ def test_telemetry_realtime_summary_forwards_laya_reports(tmp_path):
         store.record_laya_decision(
             {
                 "decision_id": "decision-1",
-                "success": True,
+                "success": False,
                 "mode": "advisory",
-                "status": "success",
+                "status": "skipped",
                 "category": "context_source",
                 "repository_id": "repo-1",
                 "task_id": "task-1",
                 "session_id": "session-1",
                 "provider_label": "generic_mcp",
-                "suggestion": "indexed",
-                "reason_codes": ["EVIDENCE_SUFFICIENT"],
+                "suggestion": None,
+                "reason_codes": ["MODEL_TASK_NOT_QUALIFIED"],
                 "evidence_ids": ["evidence-1"],
-                "model_estimate": True,
-                "uncertainty": "UNCALIBRATED",
+                "model_estimate": False,
+                "uncertainty": "NOT_APPLICABLE",
                 "execution_verification": "NOT_VERIFIED",
                 "runtime_latency_ms": 15.0,
                 "inference_latency_ms": 12.0,

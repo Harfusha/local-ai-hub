@@ -84,7 +84,7 @@ replace the platform checks in **Remaining release acceptance**.
 | Retrieval indexes | RAG index review | Bounded 100-record pages distinguish available, missing, unverified and unknown indexes. Stale offsets are recoverable and search describes the loaded page. Inspection does not imply destructive cleanup. |
 | Benchmarks and evaluation | Benchmarks, Evaluation and drift reports | Hardware benchmark, suite/prompt evaluation, reports and same-prompt auto/high comparison review exact inputs and inference/telemetry effects. Dedicated result views preserve token-count basis, context/memory evidence, per-case output and failures, prompt expansion and reported drift denominators. Comparison preserves both independent responses, partial failure, timing and explicit unknown outcomes without replay. Cached output is not fresh generation speed. Matched Hub on/off reports retain actual server windows, evaluated sample counts and gate verdicts. Stored results are distinct from live values. Synthetic tests do not certify real model quality, capacity or performance. |
 | Laya collection | Laya capture | Show collector enablement, queued/persisted samples and observed training/retrieval counters before the existing capture reasons and stages. Collector availability, scope and stale data remain explicit; counts do not prove model training or quality. |
-| Vision input | Vision workspace | Native PNG/JPEG selection inspects decoded format, dimensions, byte size and hash. Before confirmed transmission, re-read and validate the exact bytes; changed input fails review. Bounded results link to the exact request trace. |
+| Vision input | Vision workspace | Native PNG, JPEG and still WebP selection inspects decoded format, dimensions, byte size and hash. Confirmed transmission revalidates the exact bytes. Saved Browser Bridge captures have a separate paged chooser and require explicit server readiness before review. Bounded results link to the exact request trace. |
 | Operational logs | Diagnostics → Service logs | Fixed sources expose Hub, stderr, supervisor, llama.cpp and configured agent JSONL. Authenticated reads use source IDs, never arbitrary paths. Pages are at most 512 KiB with 100/250/500 physical lines; cursor identity detects rotation/truncation. Copy preserves original text/multiline context. |
 | Agent and process inspection | Task blackboard, Managed processes and Agent swarms | Exact task links retain owner/version context. Managed output is bounded to the latest 30 lines/8 KiB. Process/swarm lists have 100-record pages, bounded offsets and explicit roots. Returning to inventory restores filters/page. |
 | Diagnostic interpretation | Observability, Workflow usage, Repair priorities and Hub capabilities | Link state, circuit breakers, errors, recording availability, audit and recovery. Seven-day workflow values count outcomes, not unique tasks. Repair evidence includes confidence/source coverage. Configured capabilities differ from runtime health; Laya displays reported runtime/capture state. |
@@ -110,6 +110,39 @@ unrelated directories. Audit reads separate SQLite events. OS service logs,
 unrelated provider installations and independently managed Ollama logs are
 outside this catalog. Unrecorded/expired events cannot be reconstructed from
 current counters.
+
+## Historical web operator workflows
+
+The final retained web dashboard sources at `027ea609` include 91 static
+buttons, 23 selectors and 37 inputs, alongside dynamically rendered actions.
+The inventory below uses those sources and their authenticated Hub operations
+as the comparison point for the native workflows. See the [historical HTML](https://github.com/Harfusha/local-ai-hub/blob/027ea609b0ef3eef52d643f429503371c6aafa2e/src/local_ai_hub/ui_static/dashboard.html).
+
+| Web section | Native workflow | Current evidence |
+| --- | --- | --- |
+| Overview | Home, Performance & health, Hardware and Models | Native cards map reported counts, health, pricing-profile estimates, timing and cache evidence. The Windows window displayed aggregate project scope against an isolated live Hub. |
+| Requests | Request history, Active requests, Request traces and Endpoint analytics | Native filters, cursor reads, exact request identities and structured event redaction have focused tests. Request lifecycle and recorded outcomes stay separate. |
+| Tasks | Tasks, Run history, Work Center, Incidents, Memory and verification | Task forms and retained runs use exact project scope. The Windows window accepted keyboard input and marked the task draft unsaved. Trace payload reads retain their selected-field confirmation. |
+| Coordination | Plans, Plan board, Semaphores, File leases, Session briefing and Worktrees | Native list navigation uses the observed Hub continuation cursor. Tests cover its passage through the desktop adapter, scope preservation and plan drafts. Mutating controls retain their explicit review. |
+| Projects | Projects, Search indexes, Project settings and Knowledge | Native cards identify exact roots. The Windows window displayed four synthetic registrations, distinguished a missing folder, paged the Home inventory and opened the selected project. |
+| Commands | Commands and Approved actions | Native actions use a typed catalog. Tests cover catalog states, explicit recovery and the unchanged operation confirmation. |
+| Models & search | Models, Accelerators, Installed and Loaded models, Retrieval runtimes, Benchmarks, Evaluation and Vision Review | The native views distinguish reported settings, measured availability, estimates and model execution. Vision Review accepts a local image or a previously committed Browser Bridge capture. |
+| Service health | Service logs, Runtime health, Recovery journal, Diagnostics and Repair priorities | Native views keep log source, pagination, reliability and diagnostic authority. Operational errors and missing evidence have distinct states. |
+| Settings | Settings, Activity mode, Updates, Agent setup and Client integrations | Native scope and revision checks protect settings changes. Telemetry and activity changes use the explicit confirmation flows. |
+| Transfers | Export & restore and Maintenance | Native dialogs and exact-root receipts cover archive selection, partial results and recovery. Windows archive behavior has targeted export and restore tests. |
+| Activity | Activity, Agent events and full-page records | Native history and event views keep exact request links and distinguish retained evidence, failed operations and unknown outcomes. |
+
+The browser extension owns permission and capture for the exact tab. The
+native Vision workspace lists committed captures with their reported readiness
+and privacy mode. Selecting a ready capture opens a confirmation that identifies
+the bundle and prompt. An isolated HTTP regression covers browser capture,
+native catalog selection and submission to the current vision route with an
+inference stub.
+
+The desktop test suite renders every native destination at both 800 × 500 and
+1200 × 760 with accessibility enabled and the Hub offline. These checks cover
+layout entry and the absence of unexpected adapter operations or confirmation
+dialogs. The live Windows observations above used isolated synthetic data.
 
 ## CLI entrypoint inventory
 
@@ -219,7 +252,7 @@ and the acceptance requirements below.
 | P1 | **Registered-project workflow still needs installed-host acceptance.** The toolbar, Ctrl/Cmd+L and Home now open the registered Projects inventory through normal navigation. The custom-folder chooser remains a separate path; it is not the default toolbar destination. | [Project navigation](../desktop/src/shell.rs), [Home](../desktop/src/views/home.rs), and the `project_switcher_opens_registered_projects_instead_of_recent_paths` regression. Source and headless checks establish the destination and draft fencing, not the user's actual registrations or folder state. | Exercise the installed inventory with registered, missing and duplicate-name roots; verify indexing state, keyboard navigation and deliberate custom-folder selection. Scope changes must preserve drafts. |
 | P1 | **Bounded inner readers still need broader native scrolling acceptance.** Requests retain a real 180 px result reader. The Projects 280 px region is the secondary More → Indexing details menu; the previously cited 180 px task-output example was a test harness, not a production workspace. The retained trace reader now has bounded Unicode windows and compact text-space checks. | [Request results](../desktop/src/views/requests.rs), [indexing detail menu](../desktop/src/views/projects.rs), [retained reader](../desktop/src/trace_workspace.rs), [full-window content tests](../desktop/src/trace_content_tests.rs). Normal and simultaneous-error fixtures retain usable captured text at 800×600. | Review remaining nested regions by their actual purpose on supported native platforms. Exercise wheel/trackpad and keyboard use, narrow/wide layouts and long retained records; keep bounded inner scrolling where it helps continuous output or secondary details. |
 | P1 | **Task payload visibility depends on what telemetry retained.** Activity now has separate “Read task input” and “Read task output” actions when payload is absent and a trace is linked; they request a selected field and retain explicit confirmation. This fixes the navigation affordance, but it cannot recover content that was never captured. Detailed telemetry is opt-in and its setting affects future captures; old records may therefore remain without input/output. | [Activity actions](../desktop/src/window.rs#L211), [trace policy](#capability-and-acceptance-matrix). | In the running Hub, inspect records with retained input/output, output-only, input-only and no recorded payload. Prove each action requests only its field, displays missing/disabled retention honestly, preserves redaction and confirmation, and never substitutes another request's trace. Confirm users can reach the setting without losing selected record context. |
-| P1 | **Reported 8.7-second history load is not closed by cache design alone.** The guide documents staged prefetch for Projects, Search indexes, Tasks and Run history, immediate invalidation after desktop writes, two-second local-file change checks and a 30-second recheck when reopening an unchanged cached view. That describes intended freshness behavior; it does not prove a fast first history load or prompt detection of every external Hub change. | [Cache/prefetch contract](DESKTOP.md#build-and-launch). The user reported 8.7 seconds for history; no fresh cold/warm measurement for this snapshot is attached here. | Measure current master and installed build separately: cold first open, warm revisit, reload, external task/run mutation, file replacement/rotation, offline/stale recovery and large history pages. Record source, request count, p50/p95 and whether each result was cached, prefetched, joined in-flight or fetched. Fix the measured bottleneck before claiming the 8.7 seconds is resolved. |
+| P1 | **Run history has a live benchmark.** The guide documents staged prefetch, invalidation after desktop writes, two-second local-file change checks and a 30-second recheck when reopening an unchanged cached view. | Windows desktop frame test on `d83cb606` against an isolated live Hub with six task rows measured 785 ms on first display and 16 ms on cached reopen. The user reported 8.7 seconds with a different workload. [Cache and prefetch contract](DESKTOP.md#build-and-launch). | Compare the installed build and current master on the same history. Measure first open, cached reopen, reload, external task changes, file replacement, offline recovery and large pages. Record request counts and p50/p95 under comparable conditions. |
 | P1 | **The data-preserving update migration is still an acceptance item.** Update documentation describes atomic cleanup of the retired unversioned executable. That is different from proving migration of dashboard-era configuration, project associations, task/history pointers or other persisted Hub data. The active UX-foundation task still asks to verify offline state migration with data preservation. | [Update guide](DESKTOP.md#portable-build), [active plan task](../.local-ai-hub/plans/plan_pr10_native_desktop.plan.json), [binding migration rule](superpowers/specs/2026-11-27-pr10-native-desktop-design.md#binding-compatibility-decision). | Use a disposable copy of a real old-format installation. Compare preserved project/config/history records before and after update. Cover success, no-network, interrupted migration, rerun/recovery and already-migrated state. Prove migration runs once, is idempotent and recoverable, and does not restore an old dashboard route or binary fallback. Keep real user data untouched. |
 | P1 | **Historical feature parity is not fully reconciled to current source.** The existing capability matrix describes contracts, but it is not itself a row-by-row, five-state comparison of every historical dashboard workflow against current native, CLI, HTTP and MCP behavior. The active `task_pr10_ux_inventory` still requires that inventory and a current PR #11/#12 cross-check. The dated history is revision-bound and explicitly warns that its old test counts are not current receipts. | [Capability matrix](#capability-and-acceptance-matrix), [historical report and its revision warning](history/2026-12-01-desktop-parity.md), active plan `task_pr10_ux_inventory`. | Map each old dashboard page, action, field, filter, result detail, empty/error state and keyboard path to current owner/source and evidence. Mark each `present`, `partial`, `missing`, `intentionally retired` or `unverified`; link exact current source/tests/runtime receipts. Reconcile PR #11/#12 changes against canonical master and remove duplicate or obsolete implementation only after proving it is unused. |
 | P1 | **Old-dashboard removal needs a current runtime/package proof.** A filename scan found no dashboard or `ui_static` implementation files under `src/local_ai_hub` or `tools`; cutover/package guards still mention forbidden names intentionally. A filename scan alone does not prove that HTTP routes, import paths, wheels, installers or release archives contain no dashboard entrypoint or assets. | [Cutover guard](../tools/check_desktop_cutover.py), [package guard](../tools/check_package_artifacts.py), architecture boundary above. | Run current cutover and clean-package checks on the exact candidate. Inspect route registration, imports, wheels and produced install archive; request old UI routes and verify they are absent. Keep guard strings/tests; remove only actual runtime remnants. |
@@ -281,9 +314,52 @@ release artifacts are clean; use the explicit closure evidence above.
   Current code has an All projects scope and project inventory; exact live data
   completeness and missing-folder signaling remain to be checked with the real
   registered-root set.
-- The user measured history at 8.7 seconds. This is a valuable baseline report,
-  not a current master timing. Re-measure before attributing improvement or
-  claiming cache invalidation/freshness is correct.
+- The user measured history at 8.7 seconds. The isolated benchmark below uses
+  six seeded tasks. Reproduce the user's workload and exercise external task
+  changes before comparing latency or declaring cache invalidation verified.
+
+#### Live run history benchmark
+
+From the repository root, point `LOCAL_AI_HUB_ROOT` to a trusted install or
+source checkout with `tools/desktop.py` and its configured Python environment.
+Point `LOCAL_AI_DESKTOP_MEASURE_ROOT` to the checkout whose history you want to
+measure. It can be a different checkout with non-empty run history.
+
+```powershell
+$env:LOCAL_AI_HUB_ROOT = 'C:\path\to\local-ai-hub-install-or-source-checkout'
+$env:LOCAL_AI_DESKTOP_MEASURE_ROOT = 'C:\path\to\repository-with-run-history'
+cargo test --manifest-path desktop/Cargo.toml measure_live_run_history_in_desktop_frames -- --ignored --nocapture
+```
+
+The test needs a configured live Hub and non-empty run history. It starts at
+Projects with idle prefetch enabled, waits for Run history prefetch to start,
+then navigates while that request is in flight. Its output gives the in-flight
+prefetch-to-first-display time (from request launch), first display time from
+navigation, cached display time (reopening in the same process without another
+navigation request), background inventory request count and number of history
+rows. It also reports the maximum rendered egui frame duration while waiting
+for prefetch and first display, the test process's user-plus-kernel CPU-time
+delta, and current/peak sampled RSS for that process over the same wait. CPU
+and RSS are process-level sampled evidence: they do not represent system-wide
+usage and are not already measured live values. Check that the row count is
+non-zero and comparable across measurements; different history sizes can
+change timing. Run
+it several times under comparable host, Hub, repository and history conditions
+before comparing timings. The 8.7-second figure is a historical user-reported
+baseline. A separate live attempt on 2026-12-03 did not complete prefetch within
+30 seconds. Commit `5396c871` now emits partial diagnostics when prefetch fails
+or history rows are missing; these diagnostics are not a successful timing
+measurement. An earlier attempt returned `internal server error` from
+`/api/agent-state/tasks`. An older live frame run on `d83cb606` completed with
+six rows at 785 ms on first display and 16 ms on cached reopen, but it did not
+measure the revised in-flight prefetch path. The current prefetch timing and the
+cause of the failed attempt remain **NOT VERIFIED**.
+
+The inventory watcher compares modification time, size and file identity for
+database and canonical task files. Unix uses device/inode; Windows uses the
+volume serial number and file index read from an open file handle. If file
+identity is unavailable, the watcher invalidates cached inventories rather
+than trusting matching timestamps and sizes.
 
 ### Recommended order
 

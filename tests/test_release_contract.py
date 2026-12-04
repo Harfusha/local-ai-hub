@@ -71,6 +71,9 @@ def test_release_uses_only_current_local_ai_hub_contracts():
                     ROOT / "tests" / "test_mixed_scheduler_integration.py"}:
             # The OpenAI-compatible upstream protocol is not the retired Hub API.
             text = text.replace('/' + 'v1' + '/', 'EXTERNAL_API_ROUTE/')
+        if path == ROOT / "tests" / "test_llama_cpp_runtime.py":
+            # llama.cpp's OpenAI-compatible endpoint is not a Hub API contract.
+            text = text.replace('/' + 'v1' + '/chat/completions', 'EXTERNAL_API_ROUTE/chat/completions')
         if path == ROOT / "tests" / "test_t04_current_root_acceptance.py":
             # This negative test asserts that a retired Hub route is rejected.
             text = text.replace('/' + 'v1' + '/', 'RETIRED_ROUTE_REJECTION_FIXTURE/')
@@ -236,6 +239,7 @@ def test_release_docs_match_stable_defaults_and_ci_gate():
         "snapshot_interval_events": 50,
         "cleanup_batch_size": 100,
         "problem_reviewers": {},
+        "learning_reviewers": {},
     }
 
     configuration = (ROOT / "docs" / "CONFIGURATION.md").read_text(encoding="utf-8")

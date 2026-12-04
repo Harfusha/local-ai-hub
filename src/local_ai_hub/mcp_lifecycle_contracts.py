@@ -7,9 +7,11 @@ def semantic_handoff_contract(enabled: bool, status_enabled: bool = True) -> str
     if not enabled:
         return " Semantic delegation actions are unavailable under the active profile, feature gates, or local-inference configuration."
     return (
-        " Required semantic second pass: after deterministic/indexed evidence, call one matching exposed `local_ai_task`"
-        " action for each independent non-trivial reasoning, exploration, review, second-opinion, or compression subtask;"
-        " review material edits after completion. Follow action-specific inputs and privacy, authorization, backend, and"
+        " Semantic assistance is optional: after deterministic/indexed evidence, use a matching qualified `local_ai_task`"
+        " action only when the requested output still needs semantic work and its measured benefit fits the remaining budget."
+        " Exact work uses zero model calls; complete exact evidence also suffices in quality mode. Prefer one suitable direct pass;"
+        " profile labels do not require scouting, refinement, or a critic. Independent review requires a fresh assessment and"
+        " cannot reuse a previous generation as its review. Follow action-specific inputs and privacy, authorization, backend, and"
         " quality gates. Output is advisory; deterministic facts, tests, approval, permissions, and model capability limits remain authoritative."
     )
 

@@ -94,6 +94,13 @@ exclusions through [project configuration](PROJECT_CONFIGURATION.md).
 registered roots when available. Specify `limit` and `offset` to navigate
 pages. The first page defaults to 20 workspaces.
 
+RAG `index` and `docset_index` can receive `document_languages` as a map from
+repository paths to explicit language identifiers or `null` for unknown. Pass
+`language` on `search` and `docset_search` when the query language is known.
+Semantic matches require current qualification for both the query route and
+the document's recorded route. Use lexical results when semantic retrieval is
+unavailable.
+
 Register an unindexed stable root with one exposed `preprocess` call and continue
 independent work; do not poll, force-refresh or restart preprocessing as a retry.
 Local reasoning/review actions are used only when their actual action is exposed
@@ -223,6 +230,15 @@ and job lifecycle inputs instead of assuming `submit` exists on every profile.
 Use a known job ID for `status`, bounded `wait`, `result` or `cancel`; readiness
 comes from `local_ai_status`. Do not poll in loops.
 
+Accepted async jobs retain one server-owned execution budget across queue wait,
+task-context compilation, provider calls and safe retries. Nested model calls
+reserve against that same ledger; client-supplied budget snapshots are ignored.
+Provider usage is bounded from token estimates and configured output caps, not
+post-hoc billing. A cancelled waiter does not refund work already reserved.
+Adaptive context retrieval has no mid-call cancellation API, so the worker
+checks the completion-safe deadline around it; retrieval already in progress
+may finish after that deadline.
+
 ## Keep instructions synchronized
 
 The canonical sources are `generator.py` for model/tool instructions and
@@ -230,6 +246,14 @@ The canonical sources are `generator.py` for model/tool instructions and
 installed instructions from effective configuration. The seven checked-in
 provider bundles are portable defaults snapshots, not a capture of one
 developer's hardware or installed state.
+
+Installed action selectors and `x-operation-contract` metadata, including nested
+action input schemas, use the same effective feature snapshot. The portable
+operation catalog still describes all registered actions. Disabling Laya removes
+`laya_decision` from the installed coordination contract and omits its instructions
+from generated policies and host context hooks. Enabling it advertises an
+advisory operation; callers must still check provider readiness and the live
+schema before using it.
 
 Run `python tools/sync_provider_docs.py --check` to detect bundle drift and
 `--write` after intentional source changes. Follow

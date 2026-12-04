@@ -47,7 +47,19 @@ def _broker(tmp_path) -> CommandBroker:
     )
 
 
-def _qualified_mutation_config() -> dict[str, Any]:
+def _qualified_mutation_config(monkeypatch) -> dict[str, Any]:
+    from capability_evidence_support import execution_manifest_for_operations
+    from local_ai_hub import model_capability_matrix
+
+    manifest = execution_manifest_for_operations((("local_ai_work", "submit"),))
+    load_manifest = model_capability_matrix.load_execution_manifest
+
+    def load_with_work_route(config):
+        current = load_manifest(config)
+        current["tasks"]["bounded_local_work"] = manifest["tasks"]["bounded_local_work"]
+        return current
+
+    monkeypatch.setattr(model_capability_matrix, "load_execution_manifest", load_with_work_route)
     return {
         "hardware": {"profile": "high"},
         "features": {
@@ -57,6 +69,17 @@ def _qualified_mutation_config() -> dict[str, Any]:
             "vision_analysis": True,
         },
     }
+
+
+@pytest.fixture
+def qualified_bounded_work_evidence(monkeypatch):
+    from local_ai_hub import model_capability_matrix
+
+    monkeypatch.setattr(model_capability_matrix, "load_execution_manifest", lambda _config: {
+        "tasks": {"bounded_local_work": {
+            "state": "green", "routes": [{"purpose": "local_ai_work.submit"}],
+        }},
+    })
 
 
 def _register_task_worktree(broker: CommandBroker, task_id: str, root) -> None:
@@ -919,6 +942,7 @@ def test_maintenance_get_routes_are_read_only(tmp_path, monkeypatch) -> None:
     assert all(headers == {"Allow": "POST"} for _status, _data, headers in responses)
 
 
+@pytest.mark.usefixtures("qualified_bounded_work_evidence")
 def test_post_journal_failure_prevents_mutation_dispatch(monkeypatch) -> None:
     class _UnavailableJournal:
         @staticmethod
@@ -931,7 +955,7 @@ def test_post_journal_failure_prevents_mutation_dispatch(monkeypatch) -> None:
 
     submitted: list[dict[str, Any]] = []
     app = SimpleNamespace(
-        config=_qualified_mutation_config(),
+        config=_qualified_mutation_config(monkeypatch),
         recovery=_UnavailableJournal(),
         async_jobs=SimpleNamespace(inference_admission=lambda _action: nullcontext()),
         work_orchestrator=SimpleNamespace(
@@ -958,12 +982,13 @@ def test_post_journal_failure_prevents_mutation_dispatch(monkeypatch) -> None:
     assert responses[0][1]["outcome_unknown"] is False
 
 
+@pytest.mark.usefixtures("qualified_bounded_work_evidence")
 def test_post_work_order_disabled_gate_prevents_dispatch(tmp_path, monkeypatch) -> None:
     journal = RecoveryJournal(tmp_path)
     payload = {"action": "submit", "mode": "bounded", "work_id": "work-disabled"}
     submitted: list[dict[str, Any]] = []
     app = SimpleNamespace(
-        config=_qualified_mutation_config(),
+        config=_qualified_mutation_config(monkeypatch),
         recovery=journal,
         work_orchestrator=SimpleNamespace(
             enabled=False,
@@ -997,13 +1022,14 @@ def test_post_work_order_disabled_gate_prevents_dispatch(tmp_path, monkeypatch) 
     assert responses[0][1]["error"] == "work orchestrator is disabled"
 
 
+@pytest.mark.usefixtures("qualified_bounded_work_evidence")
 def test_http_retry_replays_outcome_and_rejects_changed_payload(tmp_path, monkeypatch) -> None:
     journal = RecoveryJournal(tmp_path)
     payload_box: dict[str, dict[str, Any]] = {"value": {"action": "submit", "mode": "bounded", "work_id": "work-1"}}
     original_payload = dict(payload_box["value"])
     submitted: list[dict[str, Any]] = []
     app = SimpleNamespace(
-        config=_qualified_mutation_config(),
+        config=_qualified_mutation_config(monkeypatch),
         recovery=journal,
         async_jobs=SimpleNamespace(inference_admission=lambda _action: nullcontext()),
         work_orchestrator=SimpleNamespace(
@@ -1051,6 +1077,7 @@ def test_http_retry_replays_outcome_and_rejects_changed_payload(tmp_path, monkey
     assert changed == {"state": "conflict", "error": "request id already belongs to a different operation or payload"}
 
 
+@pytest.mark.usefixtures("qualified_bounded_work_evidence")
 def test_http_retry_agent_metadata_does_not_partition_request_journal(tmp_path, monkeypatch) -> None:
     journal = RecoveryJournal(tmp_path)
     agent_box = {"value": "agent-a"}
@@ -1060,7 +1087,7 @@ def test_http_retry_agent_metadata_does_not_partition_request_journal(tmp_path, 
     }
     submitted: list[dict[str, Any]] = []
     app = SimpleNamespace(
-        config=_qualified_mutation_config(),
+        config=_qualified_mutation_config(monkeypatch),
         recovery=journal,
         work_orchestrator=SimpleNamespace(
             enabled=True,
@@ -1096,6 +1123,7 @@ def test_http_retry_agent_metadata_does_not_partition_request_journal(tmp_path, 
     assert [status for status, _data in responses] == [200, 200]
     assert responses[1] == responses[0]
 
+@pytest.mark.usefixtures("qualified_bounded_work_evidence")
 def test_http_retry_from_two_live_clients_dispatches_once(tmp_path, monkeypatch) -> None:
     from http.client import HTTPConnection
     import logging
@@ -1121,7 +1149,7 @@ def test_http_retry_from_two_live_clients_dispatches_once(tmp_path, monkeypatch)
     telemetry = SimpleNamespace(record_live=lambda **_kwargs: None, record_http=lambda **_kwargs: None)
     app = SimpleNamespace(
         # Keep replay wait above the 5s synchronization barrier for loaded CI.
-        config={**_qualified_mutation_config(), "resilience": {"singleflight_wait_timeout_seconds": 10.0}, "observability": {}},
+        config={**_qualified_mutation_config(monkeypatch), "resilience": {"singleflight_wait_timeout_seconds": 10.0}, "observability": {}},
         recovery=journal,
         telemetry=telemetry,
         logger=logging.getLogger("test.http-idempotence"),
@@ -1375,6 +1403,7 @@ def test_send_normalizes_http_error_before_journaling_and_serializing(monkeypatc
         ("/api/agent-state/tasks", {"action": "checkpoint", "task_id": "task-1", "checkpoint": {"phase": "testing", "next_action": "verify"}}, "task-checkpoint"),
     ],
 )
+@pytest.mark.usefixtures("qualified_bounded_work_evidence")
 def test_http_partial_publish_failure_replays_without_dispatching_twice(
     tmp_path, monkeypatch, path: str, payload: dict[str, Any], expected_call: str
 ) -> None:
@@ -1396,7 +1425,7 @@ def test_http_partial_publish_failure_replays_without_dispatching_twice(
         raise KeyError("checkpoint failed after partial publish")
 
     app = SimpleNamespace(
-        config={**_qualified_mutation_config(), "security": {"allowed_roots": [task_root]}},
+        config={**_qualified_mutation_config(monkeypatch), "security": {"allowed_roots": [task_root]}},
         agent_state=SimpleNamespace(db_path=str(state_dir / "agent_state.sqlite3")),
         recovery=journal,
         async_jobs=SimpleNamespace(inference_admission=lambda _action: nullcontext()),
@@ -1520,6 +1549,7 @@ def test_bundle_import_failure_finishes_journal_and_is_not_replayed(tmp_path, mo
     assert "private import detail" not in str(responses)
 
 
+@pytest.mark.usefixtures("qualified_bounded_work_evidence")
 def test_debug_trace_failure_after_claim_does_not_block_post_dispatch(monkeypatch, tmp_path) -> None:
     journal = RecoveryJournal(tmp_path)
     submitted: list[dict[str, Any]] = []
@@ -1529,7 +1559,7 @@ def test_debug_trace_failure_after_claim_does_not_block_post_dispatch(monkeypatc
             raise OSError("trace store unavailable")
 
     app = SimpleNamespace(
-        config=_qualified_mutation_config(),
+        config=_qualified_mutation_config(monkeypatch),
         recovery=journal,
         debug_traces=BrokenTraceStore(),
         work_orchestrator=SimpleNamespace(
@@ -1718,7 +1748,7 @@ def test_retired_command_path_never_dispatches_or_creates_journal_entry(tmp_path
         http_server,
         "APP",
         SimpleNamespace(
-                config={**_qualified_mutation_config(), "observability": {}, "security": {}},
+                config={**_qualified_mutation_config(monkeypatch), "observability": {}, "security": {}},
             recovery=journal,
             telemetry=telemetry,
             logger=logging.getLogger("test.retired-command-route"),
@@ -1768,6 +1798,7 @@ def test_retired_command_path_never_dispatches_or_creates_journal_entry(tmp_path
     assert not server_thread.is_alive()
 
 
+@pytest.mark.usefixtures("qualified_bounded_work_evidence")
 def test_http_retry_after_restart_is_unknown_and_never_redispatches(tmp_path, monkeypatch) -> None:
     import logging
 
@@ -1792,7 +1823,7 @@ def test_http_retry_after_restart_is_unknown_and_never_redispatches(tmp_path, mo
         http_server,
         "APP",
         SimpleNamespace(
-                config={**_qualified_mutation_config(), "observability": {}, "security": {}},
+                config={**_qualified_mutation_config(monkeypatch), "observability": {}, "security": {}},
             recovery=restarted,
             telemetry=telemetry,
             logger=logging.getLogger("test.restart-outcome-unknown"),
@@ -1832,6 +1863,7 @@ def test_http_retry_after_restart_is_unknown_and_never_redispatches(tmp_path, mo
     assert repeated == first
     assert dispatches == []
 
+@pytest.mark.usefixtures("qualified_bounded_work_evidence")
 def test_wait_observation_failure_is_unknown_without_rewriting_committed_outcome(tmp_path, monkeypatch) -> None:
     journal = RecoveryJournal(tmp_path)
     request_id = "req-wait-observation-failure"
@@ -1846,7 +1878,7 @@ def test_wait_observation_failure_is_unknown_without_rewriting_committed_outcome
 
     monkeypatch.setattr(journal, "wait_for", finish_then_fail)
     app = SimpleNamespace(
-        config={**_qualified_mutation_config(), "resilience": {"singleflight_wait_timeout_seconds": 0.05}},
+        config={**_qualified_mutation_config(monkeypatch), "resilience": {"singleflight_wait_timeout_seconds": 0.05}},
         recovery=journal,
     )
     monkeypatch.setattr(http_server, "APP", app)
@@ -1909,11 +1941,16 @@ def test_async_delivery_keeps_journal_request_id_out_of_job_payload(monkeypatch,
     assert submitted[0].get("request_id") is None
 
 def test_direct_async_submit_keeps_journal_request_id_out_of_job_payload(tmp_path, monkeypatch) -> None:
+    from capability_evidence_support import execution_manifest_for_operations
+    from local_ai_hub import model_capability_matrix
     from local_ai_hub.resilience import RecoveryJournal
 
+    config = {**_qualified_mutation_config(monkeypatch), "hardware": {"profile": "balanced"}}
+    manifest = execution_manifest_for_operations((("local_ai_task", "reason"),))
+    monkeypatch.setattr(model_capability_matrix, "load_execution_manifest", lambda _config: manifest)
     submitted: list[dict[str, Any]] = []
     app = SimpleNamespace(
-        config={**_qualified_mutation_config(), "hardware": {"profile": "balanced"}},
+        config=config,
         recovery=RecoveryJournal(tmp_path),
         async_jobs=SimpleNamespace(
             ACTIONS={"reason"},

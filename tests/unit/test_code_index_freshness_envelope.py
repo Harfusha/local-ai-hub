@@ -28,3 +28,7 @@ def test_freshness_unknown_omits_optional_boolean_instead_of_returning_null(stat
         assert result["stale"] is expected
     assert result["freshness"]["status"] == status
     assert validate_operation_output("local_ai_repo", "code_index", result) is None
+
+
+def test_code_index_output_rejects_null_stale_flag():
+    assert validate_operation_output("local_ai_repo", "code_index", {"stale": None})

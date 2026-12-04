@@ -358,7 +358,30 @@ impl Desktop {
     fn approved_action_form(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.small("Run named local operator actions from the fixed catalog. No shell or executable input.");
         if self.operator_catalog.is_empty() {
-            if ui.button("Load approved actions").clicked() {
+            let catalog_response = self
+                .snapshot
+                .as_ref()
+                .filter(|_| self.snapshot_view == "Operator catalog");
+            let (message, button) = match catalog_response {
+                Some(response)
+                    if response["success"] == true
+                        && response["operations"].as_array().is_some_and(Vec::is_empty) =>
+                {
+                    (
+                        Some("No approved operations are currently available."),
+                        "Reload approved actions",
+                    )
+                }
+                Some(_) => (
+                    Some("Approved actions could not be loaded."),
+                    "Retry loading approved actions",
+                ),
+                None => (None, "Load approved actions"),
+            };
+            if let Some(message) = message {
+                ui.label(message);
+            }
+            if ui.button(button).clicked() {
                 self.refresh(ctx);
             }
             return;
@@ -529,10 +552,58 @@ mod tests {
     use super::{
         approved_operation_fields, approved_operation_fields_complete, catalog_has_operation,
         command_active_rows, command_blocked_reasons, command_metrics, command_recent_rows,
-        path_picker_label,
+        path_picker_label, view_destination, Desktop,
     };
+    use eframe::egui;
     use serde_json::json;
     use std::collections::BTreeMap;
+
+    fn approved_actions_text(app: &mut Desktop, ctx: &egui::Context) -> String {
+        crate::run_ui_frame(
+            ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 500.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.approved_actions(ui, ctx),
+        )
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(text.galley.text()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+    }
+
+    #[test]
+    fn approved_actions_distinguish_unloaded_from_loaded_empty_catalog() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        let (page, view) = view_destination("Approved actions").unwrap();
+        app.navigate(page, view);
+        let ctx = egui::Context::default();
+        super::super::theme::install(&ctx);
+
+        let unloaded = approved_actions_text(&mut app, &ctx);
+        assert!(unloaded.contains("Load approved actions"));
+        assert!(!unloaded.contains("No approved operations are currently available."));
+
+        app.snapshot_view = "Operator catalog".into();
+        app.snapshot = Some(json!({"success": true, "operations": []}));
+        let loaded_empty = approved_actions_text(&mut app, &ctx);
+        assert!(loaded_empty.contains("No approved operations are currently available."));
+        assert!(loaded_empty.contains("Reload approved actions"));
+
+        app.snapshot = Some(json!({"success": false, "error": "catalog denied"}));
+        let unavailable = approved_actions_text(&mut app, &ctx);
+        assert!(unavailable.contains("Approved actions could not be loaded."));
+        assert!(unavailable.contains("Retry loading approved actions"));
+    }
 
     #[test]
     fn command_metrics_preserve_unknown_and_report_real_zeroes() {

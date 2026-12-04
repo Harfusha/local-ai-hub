@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -246,8 +247,8 @@ def kill_hub() -> bool:
             return _role_stopped("hub")
     return _role_stopped("hub")
 
-def stop_managed_ollama() -> bool:
-    if not bool(CFG.get("headless", {}).get("stop_managed_ollama_on_stop", True)):
+def stop_managed_ollama(*, force: bool = False) -> bool:
+    if not force and not bool(CFG.get("headless", {}).get("stop_managed_ollama_on_stop", True)):
         return True
     try:
         return bool(OllamaRuntime(CFG).stop_managed_server())
@@ -266,6 +267,124 @@ def _service_manager_stop_result(backend: str, returncode: int) -> dict[str, obj
         "reason": reason,
     }
 
+
+def _windows_probe_hresult(exit_status: int) -> str | None:
+    if exit_status == 124 or exit_status in {0, 1, 2, 3}:
+        return None
+    if 0x80000000 <= exit_status <= 0xFFFFFFFF:
+        return f"0x{exit_status:08X}"
+    if -(2**31) <= exit_status < 0:
+        return f"0x{exit_status & 0xFFFFFFFF:08X}"
+    return None
+
+
+_WINDOWS_PROBE_STAGES = frozenset({
+    "activate_scheduler", "connect", "get_folder", "get_tasks", "match_task",
+    "inspect_task", "inspect_startup_entry",
+})
+
+
+def _parse_windows_probe_marker(output: bytes | str) -> dict[str, str | None] | None:
+    """Accept only the one bounded, redacted PowerShell diagnostic record."""
+    try:
+        text = output.decode("ascii") if isinstance(output, bytes) else output
+    except UnicodeDecodeError:
+        return None
+    if not isinstance(text, str) or len(text) > 128:
+        return None
+    match = re.fullmatch(
+        r"LOCAL_AI_SERVICE_PROBE_FAILURE:([a-z_]+):(0x[0-9A-F]{8}|unknown)\r?\n?",
+        text,
+    )
+    if match is None or match.group(1) not in _WINDOWS_PROBE_STAGES:
+        return None
+    return {
+        "stage": match.group(1),
+        "hresult": None if match.group(2) == "unknown" else match.group(2),
+    }
+
+
+def _run_windows_service_probe(powershell: str, script: str) -> subprocess.CompletedProcess[bytes]:
+    """Run fixed probe script; its only stdout is one <=128 byte error marker."""
+    command = [powershell, "-NoProfile", "-NonInteractive", "-Command", script]
+    try:
+        return subprocess.run(
+            command, check=False, timeout=12.0,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            **hidden_run_kwargs(),
+        )
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(command, 124, stdout=b"")
+    except (OSError, ValueError):
+        return subprocess.CompletedProcess(command, 127, stdout=b"")
+
+
+def _ps_quote(value: object) -> str:
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def _windows_service_probe_script(
+    scheduler_factory: str = "New-Object -ComObject Schedule.Service",
+    startup_reader: str = "Get-LocalAIHubStartupCommand",
+) -> str:
+    entrypoint = ROOT / "tools" / "service_entry.py"
+    startup_command = f'"{PYWIN}" "{entrypoint}"'
+    return "\n".join([
+        "$ErrorActionPreference = 'Stop'",
+        "$probePhase = 'activate_scheduler'",
+        "function Get-ProbeFailureHresult($exception) {",
+        "  $current = $exception; $hr = $null",
+        "  while ($null -ne $current) { $hr = [int]$current.HResult; $current = $current.InnerException }",
+        "  return $hr",
+        "}",
+        "function Get-LocalAIHubStartupCommand($registryRoot) {",
+        "  $runKey = $null",
+        "  try {",
+        "    if ($null -eq $registryRoot) { $registryRoot = [Microsoft.Win32.Registry]::CurrentUser }",
+        "    $runKey = $registryRoot.OpenSubKey('Software\\Microsoft\\Windows\\CurrentVersion\\Run', $false)",
+        "    if ($null -eq $runKey) { return $null }",
+        "    return $runKey.GetValue('LocalAIHubSupervisor', $null)",
+        "  } finally { if ($null -ne $runKey) { $runKey.Dispose() } }",
+        "}",
+        "try {",
+        f"  $scheduler = {scheduler_factory}",
+        "  $probePhase = 'connect'",
+        "  $null = $scheduler.Connect()",
+        "  $probePhase = 'get_folder'",
+        "  $folder = $scheduler.GetFolder('\\')",
+        "  $probePhase = 'get_tasks'",
+        "  $tasks = $folder.GetTasks(1)",  # TASK_ENUM_HIDDEN includes hidden registrations.
+        "  if ($null -eq $tasks) { throw [System.InvalidOperationException]::new('Task Scheduler returned no task collection') }",
+        "  $task = $null",
+        "  $probePhase = 'match_task'",
+        "  foreach ($candidate in $tasks) {",
+        "    if ([string]$candidate.Name -ieq 'LocalAIHubSupervisor') { $task = $candidate; break }",
+        "  }",
+        "  $probePhase = 'inspect_task'",
+        "  if ($null -ne $task -and $task.Definition.Actions.Count -eq 1) {",
+        "    $action = $task.Definition.Actions.Item(1)",
+        "    if ($action.Type -eq 0) {",
+        "      $executable = ([string]$action.Path).Trim() -replace '^\"(.*)\"$', '$1'",
+        "      $argument = ([string]$action.Arguments).Trim() -replace '^\"(.*)\"$', '$1'",
+        f"      if ($executable -ieq {_ps_quote(PYWIN)} -and $argument -ieq {_ps_quote(entrypoint)}) {{ exit 0 }}",
+        "    }",
+        "  }",
+        "  $probePhase = 'inspect_startup_entry'",
+        f"  $command = {startup_reader}",
+        f"  if ($command -ieq {_ps_quote(startup_command)}) {{ exit 2 }}",
+        "  exit 3",
+        "} catch {",
+        "  $probeHresult = Get-ProbeFailureHresult $_.Exception",
+        "  if ($null -ne $probeHresult -and $probeHresult -lt 0) {",
+        "    [Console]::Out.WriteLine(('LOCAL_AI_SERVICE_PROBE_FAILURE:{0}:0x{1:X8}' -f $probePhase, ($probeHresult -band 0xFFFFFFFF)))",
+        "    exit $probeHresult",
+        "  }",
+        "  [Console]::Out.WriteLine(('LOCAL_AI_SERVICE_PROBE_FAILURE:{0}:unknown' -f $probePhase))",
+        "  exit 1",
+        "}",
+    ])
+
+
 def _windows_service_manager() -> tuple[str, int]:
     """Identify the registration that starts this checkout's default config."""
     default_config = ROOT_CONFIG if ROOT_CONFIG.is_file() else Path.home() / ".local-ai-hub" / "config.toml"
@@ -274,42 +393,16 @@ def _windows_service_manager() -> tuple[str, int]:
     powershell = shutil.which("powershell") or shutil.which("pwsh")
     if not powershell:
         return "schtasks", 127
-
-    def ps_quote(value: object) -> str:
-        return "'" + str(value).replace("'", "''") + "'"
-
-    entrypoint = ROOT / "tools" / "service_entry.py"
-    startup_command = f'"{PYWIN}" "{entrypoint}"'
-    script = "\n".join([
-        "$ErrorActionPreference = 'Stop'",
-        "try {",
-        "  $scheduler = New-Object -ComObject Schedule.Service",
-        "  $scheduler.Connect()",
-        "  $task = $null",
-        "  try { $task = $scheduler.GetFolder('\\').GetTask('LocalAIHubSupervisor') }",
-        "  catch {",
-        "    $errorObject = $_.Exception; $missing = $false",
-        "    while ($null -ne $errorObject) {",
-        "      if ($errorObject.HResult -eq -2147024894) { $missing = $true }",
-        "      $errorObject = $errorObject.InnerException",
-        "    }",
-        "    if (-not $missing) { exit 1 }",
-        "  }",
-        "  if ($null -ne $task -and $task.Definition.Actions.Count -eq 1) {",
-        "    $action = $task.Definition.Actions.Item(1)",
-        "    if ($action.Type -eq 0) {",
-        "      $executable = ([string]$action.Path).Trim() -replace '^\"(.*)\"$', '$1'",
-        "      $argument = ([string]$action.Arguments).Trim() -replace '^\"(.*)\"$', '$1'",
-        f"      if ($executable -ieq {ps_quote(PYWIN)} -and $argument -ieq {ps_quote(entrypoint)}) {{ exit 0 }}",
-        "    }",
-        "  }",
-        "  $command = Get-ItemPropertyValue -LiteralPath 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' "
-        "-Name LocalAIHubSupervisor -ErrorAction SilentlyContinue",
-        f"  if ($command -ieq {ps_quote(startup_command)}) {{ exit 2 }}",
-        "  exit 3",
-        "} catch { exit 1 }",
-    ])
-    returncode = run([powershell, "-NoProfile", "-NonInteractive", "-Command", script]).returncode
+    script = _windows_service_probe_script()
+    probe = _run_windows_service_probe(powershell, script)
+    returncode = probe.returncode
+    diagnostic = _parse_windows_probe_marker(probe.stdout or b"")
+    if diagnostic is not None:
+        print(
+            "LOCAL_AI_SERVICE_PROBE_DIAGNOSTIC "
+            + json.dumps(diagnostic, sort_keys=True, separators=(",", ":")),
+            file=sys.stderr, flush=True,
+        )
     if returncode == 2:
         return "windows-user-startup", 0
     if returncode == 3:
@@ -317,7 +410,7 @@ def _windows_service_manager() -> tuple[str, int]:
     return "schtasks", returncode
 
 
-def native_stop() -> dict[str, object]:
+def native_stop(*, force_managed_ollama: bool = False) -> dict[str, object]:
     errors: list[str] = []
     manager: dict[str, object] = {"supported": True, "success": False, "timed_out": False}
     try:
@@ -333,15 +426,17 @@ def native_stop() -> dict[str, object]:
     elif sys.platform == "darwin":
         dest = Path.home() / "Library/LaunchAgents/com.localai.hub.plist"
         if not dest.is_file():
-            manager.update(backend="launchctl", supported=False, reason="managed_launch_agent_not_installed")
+            manager.update(backend="launchctl", supported=False, success=True, reason="managed_launch_agent_not_installed")
         else:
             result = run(["launchctl", "bootout", f"gui/{os.getuid()}", str(dest)])
             manager.update(_service_manager_stop_result("launchctl", result.returncode))
     else:
         systemctl = shutil.which("systemctl")
         dest = Path.home() / ".config/systemd/user/local-ai-hub.service"
-        if not systemctl or not dest.is_file():
-            manager.update(backend="systemctl", supported=False, reason="managed_user_unit_not_installed")
+        if not dest.is_file():
+            manager.update(backend="systemctl", supported=False, success=True, reason="managed_user_unit_not_installed")
+        elif not systemctl:
+            manager.update(_service_manager_stop_result("systemctl", 127))
         else:
             result = run([systemctl, "--user", "stop", "local-ai-hub.service"])
             manager.update(_service_manager_stop_result("systemctl", result.returncode))
@@ -363,7 +458,7 @@ def native_stop() -> dict[str, object]:
         hub_stopped = _role_stopped("hub")
     if not hub_stopped:
         errors.append("hub_stop_unverified")
-    ollama_stopped = stop_managed_ollama()
+    ollama_stopped = stop_managed_ollama(force=True) if force_managed_ollama else stop_managed_ollama()
     if not ollama_stopped:
         errors.append("managed_ollama_stop_unverified")
     stopped = supervisor_stopped and hub_stopped and listener is None and ollama_stopped
@@ -461,7 +556,7 @@ def install_windows() -> str:
         def psq(value: object) -> str:
             return "'" + str(value).replace("'", "''") + "'"
         script = "; ".join([
-            f"$a=New-ScheduledTaskAction -Execute {psq(PYWIN)} -Argument {psq(str(script_path))} -WorkingDirectory {psq(str(ROOT))}",
+            f"$a=New-ScheduledTaskAction -Execute {psq(PYWIN)} -Argument {psq(subprocess.list2cmdline([str(script_path)]))} -WorkingDirectory {psq(str(ROOT))}",
             "$t=New-ScheduledTaskTrigger -AtLogOn",
             "$s=New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable",
             f"Register-ScheduledTask -TaskName {psq(task)} -Action $a -Trigger $t -Settings $s -Force | Out-Null",
@@ -543,24 +638,78 @@ def install() -> str:
     return install_linux()
 
 
-def uninstall() -> None:
-    mark_disabled(True)
-    kill_supervisor()
-    if os.name == "nt":
-        set_windows_user_startup(False)
-        run(["schtasks", "/Delete", "/TN", "LocalAIHubSupervisor", "/F"])
-    elif sys.platform == "darwin":
-        dest = Path.home() / "Library/LaunchAgents/com.localai.hub.plist"
-        run(["launchctl", "bootout", f"gui/{os.getuid()}", str(dest)])
-        dest.unlink(missing_ok=True)
-    else:
-        systemctl = shutil.which("systemctl")
-        dest = Path.home() / ".config/systemd/user/local-ai-hub.service"
-        if systemctl:
-            run([systemctl, "--user", "disable", "--now", "local-ai-hub.service"])
-            run([systemctl, "--user", "daemon-reload"])
-        dest.unlink(missing_ok=True)
-    MANAGED.unlink(missing_ok=True)
+def uninstall() -> dict[str, Any]:
+    # Uninstall can be followed immediately by removal of the interpreter and
+    # its loaded libraries. The ordinary stop preference must not leave an
+    # owned runtime alive while reporting that this installation was removed.
+    result: dict[str, Any] = native_stop(force_managed_ollama=True)
+    result["uninstalled"] = False
+    if not result["success"]:
+        return result
+
+    def failure(reason: str, returncode: int | None = None) -> dict[str, Any]:
+        result["success"] = False
+        result["errors"].append(reason)
+        if returncode is not None:
+            result["uninstall_returncode"] = returncode
+        return result
+
+    def checked(returncode: int, operation: str) -> bool:
+        if returncode == 0:
+            return True
+        failure(f"{operation}_{'timeout' if returncode == 124 else 'failed'}", returncode)
+        return False
+
+    try:
+        if os.name == "nt":
+            removed: set[str] = set()
+            # A task and a user startup entry can coexist. Recheck ownership
+            # after each removal, preserving registrations from other installs.
+            for _ in range(3):
+                backend, returncode = _windows_service_manager()
+                if not checked(returncode, "service_registration_probe"):
+                    result["service_registration_probe"] = {
+                        "exit_status": returncode,
+                        "hresult": _windows_probe_hresult(returncode),
+                    }
+                    return result
+                if backend == "detached":
+                    break
+                if backend in removed:
+                    return failure("service_registration_remains")
+                if backend == "schtasks":
+                    cp = run(["schtasks", "/Delete", "/TN", "LocalAIHubSupervisor", "/F"])
+                    if not checked(cp.returncode, "schtasks_uninstall"):
+                        return result
+                elif backend == "windows-user-startup":
+                    if not set_windows_user_startup(False):
+                        return failure("windows_startup_uninstall_failed")
+                else:
+                    return failure("service_registration_unknown")
+                removed.add(backend)
+        elif sys.platform == "darwin":
+            # native_stop already confirmed bootout for a registered agent.
+            dest = Path.home() / "Library/LaunchAgents/com.localai.hub.plist"
+            dest.unlink(missing_ok=True)
+        else:
+            dest = Path.home() / ".config/systemd/user/local-ai-hub.service"
+            if dest.is_file():
+                systemctl = shutil.which("systemctl")
+                if not systemctl:
+                    return failure("systemctl_uninstall_failed", 127)
+                cp = run([systemctl, "--user", "disable", "--now", "local-ai-hub.service"])
+                if not checked(cp.returncode, "systemctl_uninstall"):
+                    return result
+                dest.unlink()
+                cp = run([systemctl, "--user", "daemon-reload"])
+                if not checked(cp.returncode, "systemctl_reload"):
+                    return result
+        MANAGED.unlink(missing_ok=True)
+    except OSError as exc:
+        result["error"] = str(exc)
+        return failure("service_uninstall_filesystem_failed")
+    result["uninstalled"] = True
+    return result
 
 
 def main() -> int:
@@ -568,7 +717,13 @@ def main() -> int:
     parser.add_argument("action", choices=["install", "start", "stop", "restart", "status", "uninstall"])
     action = parser.parse_args().action
     if action == "install": print(install()); return 0
-    if action == "uninstall": uninstall(); print("uninstalled"); return 0
+    if action == "uninstall":
+        result = uninstall()
+        if not result.get("success"):
+            print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+            return 1
+        print("uninstalled")
+        return 0
     if action == "stop":
         result = native_stop()
         if not result.get("success"):

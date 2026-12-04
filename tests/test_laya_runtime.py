@@ -29,6 +29,21 @@ def test_context_source_evaluation_has_only_canonical_decision_entrypoint():
     assert not hasattr(LayaRuntimeAdapter, "evaluate_context_source")
 
 
+def test_unqualified_laya_reports_admission_without_loading_model(tmp_path):
+    def unexpected_load(*_args, **_kwargs):
+        raise AssertionError("missing qualification must prevent model startup")
+
+    model = adapter(tmp_path, unexpected_load)
+    model.config = {"_capability_evidence_path": "", "server": {"state_dir": str(tmp_path)}}
+    request, evidence = request_and_evidence()
+    result = model.evaluate_decision(request, evidence, session_lifecycle=lifecycle())
+    assert result.decision.status is DecisionStatus.SKIPPED
+    assert result.decision.reason_codes == ("MODEL_NOT_QUALIFIED",)
+    assert result.runtime is None
+    assert result.execution_error["error_code"] == "model_task_not_qualified"
+    assert result.execution_error["operation_not_started"] is True
+
+
 def _patch_laya_runtime_imports(monkeypatch, fake_laya):
     runtime_module = importlib.import_module("local_ai_hub.laya_runtime")
     monkeypatch.setattr(runtime_module.importlib, "import_module", lambda _name: fake_laya)

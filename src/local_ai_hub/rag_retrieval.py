@@ -11,6 +11,7 @@ import sqlite3
 import time
 from typing import Any
 
+from .cache import stable_hash
 from .rag_centroids import (
     _decode_centroid_vector,
     _fine_cosine_scores,
@@ -31,12 +32,98 @@ from .sqlite_support import connect_sqlite, write_transaction
 
 RAGStore = None
 
+_MAX_QUALIFIED_DOCUMENT_ROUTE_PAIRS = 4096
+
 
 class RAGRetrievalMixin:
+    @staticmethod
+    def _document_route_sql(
+        con: sqlite3.Connection, alias: str, route_pairs: tuple[tuple[str, str], ...],
+        *, deadline: float | None = None, cancel_event: Any | None = None,
+    ) -> str:
+        if not route_pairs:
+            return "0"
+        if len(route_pairs) > _MAX_QUALIFIED_DOCUMENT_ROUTE_PAIRS:
+            return "0"
+        if alias != "f":
+            raise ValueError("unsupported document-route SQL alias")
+        con.execute(
+            "CREATE TEMP TABLE IF NOT EXISTS rag_qualified_document_routes "
+            "(language TEXT NOT NULL, route_id TEXT NOT NULL, "
+            "PRIMARY KEY(language,route_id)) WITHOUT ROWID"
+        )
+        con.execute("DELETE FROM rag_qualified_document_routes")
+        for offset in range(0, len(route_pairs), 128):
+            if _search_limit_reached(deadline, cancel_event):
+                raise TimeoutError("RAG document route qualification exceeded its budget")
+            con.executemany(
+                "INSERT INTO rag_qualified_document_routes(language,route_id) VALUES(?,?)",
+                route_pairs[offset:offset + 128],
+            )
+        return (
+            "EXISTS (SELECT 1 FROM rag_qualified_document_routes qr "
+            "WHERE qr.language=f.language AND qr.route_id=f.route_id)"
+        )
+
+    def _qualified_document_routes_for_query(
+        self, workspace: str, query_route: dict[str, Any] | None,
+        *, deadline: float | None = None, cancel_event: Any | None = None,
+    ) -> tuple[tuple[tuple[str, str], ...], str, bool]:
+        if _search_limit_reached(deadline, cancel_event):
+            raise TimeoutError("RAG document route discovery exceeded its budget")
+        with closing(self._connect()) as con:
+            con.set_progress_handler(
+                lambda: int(_search_limit_reached(deadline, cancel_event)), 1000,
+            )
+            try:
+                rows = con.execute(
+                    "SELECT DISTINCT language,route_id FROM files WHERE workspace=? "
+                    "AND language IS NOT NULL AND route_id IS NOT NULL ORDER BY language,route_id LIMIT ?",
+                    (workspace, _MAX_QUALIFIED_DOCUMENT_ROUTE_PAIRS + 1),
+                ).fetchall()
+            except sqlite3.OperationalError as exc:
+                if _search_limit_reached(deadline, cancel_event) or getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
+                    raise TimeoutError("RAG document route discovery exceeded its budget") from exc
+                raise
+            finally:
+                con.set_progress_handler(None, 0)
+        if len(rows) > _MAX_QUALIFIED_DOCUMENT_ROUTE_PAIRS:
+            evidence = stable_hash({
+                "overflow": True,
+                "limit": _MAX_QUALIFIED_DOCUMENT_ROUTE_PAIRS,
+                "sample": [(str(language), str(route_id)) for language, route_id in rows],
+            })
+            return (), evidence, True
+        query_identity = self._document_vector_identity(query_route)
+        valid: set[tuple[str, str]] = set()
+        evidence = []
+        route_cache: dict[str, tuple[dict[str, Any] | None, str | None]] = {}
+        for index, (language_value, route_id_value) in enumerate(rows):
+            if index % 16 == 0 and _search_limit_reached(deadline, cancel_event):
+                raise TimeoutError("RAG document route qualification exceeded its budget")
+            language, route_id = str(language_value), str(route_id_value)
+            if language not in route_cache:
+                route = self._embedding_retrieval_route("document", language=language)
+                route_cache[language] = (route, stable_hash(route) if route else None)
+            route, route_hash = route_cache[language]
+            route_matches = (
+                route is not None
+                and self._document_route_id(route) == route_id
+                and self._document_vector_identity(route) == query_identity
+            )
+            evidence.append((language, route_id, route_matches, route_hash))
+            if route_matches:
+                valid.add((language, route_id))
+        return tuple(sorted(valid)), stable_hash(evidence), bool(rows)
+
     def _build_centroid_index(
         self, workspace: str, embedding_space: str,
         dimension: int, generation: int, chunk_count: int,
+        route_pairs: tuple[tuple[str, str], ...],
+        *, deadline: float | None = None, cancel_event: Any | None = None,
     ) -> tuple[Any, dict[int, tuple[tuple[str, int], ...]], int] | None:
+        if _search_limit_reached(deadline, cancel_event):
+            raise TimeoutError("RAG centroid build exceeded its budget")
         try:
             np = importlib.import_module("numpy")
         except Exception:
@@ -48,24 +135,40 @@ class RAGRetrievalMixin:
             round(index * (chunk_count - 1) / max(1, sample_count - 1))
             for index in range(sample_count)
         }
-        query = (
-            "SELECT path,chunk_no,embedding FROM chunks WHERE workspace=? "
-            "AND embedding_space=? AND embedding_space<>'' ORDER BY path,chunk_no"
-        )
+        def check_budget() -> None:
+            if _search_limit_reached(deadline, cancel_event):
+                raise TimeoutError("RAG centroid build exceeded its budget")
+
         with closing(self._connect()) as con:
             con.execute("BEGIN")
             if self._workspace_index_generation(con, workspace) != generation:
                 return None
+            route_sql = self._document_route_sql(
+                con, "f", route_pairs, deadline=deadline, cancel_event=cancel_event,
+            )
+            query = (
+                "SELECT c.path,c.chunk_no,c.embedding FROM chunks c WHERE c.workspace=? "
+                "AND c.embedding_space=? AND c.embedding_space<>'' AND EXISTS ("
+                "SELECT 1 FROM files f WHERE f.workspace=c.workspace AND f.path=c.path "
+                "AND f.language IS NOT NULL "
+                f"AND ({route_sql})) ORDER BY c.path,c.chunk_no"
+            )
             sample = []
             sample_path_bytes = 0
-            cursor = con.execute(query, (workspace, embedding_space))
+            check_budget()
+            con.set_progress_handler(lambda: int(_search_limit_reached(deadline, cancel_event)), 1000)
+            cursor = None
             position = 0
             try:
+                cursor = con.execute(query, (workspace, embedding_space))
                 while True:
+                    check_budget()
                     batch = cursor.fetchmany(512)
                     if not batch:
                         break
                     for path, _, raw in batch:
+                        if position % 64 == 0:
+                            check_budget()
                         if position in positions:
                             vector = _decode_centroid_vector(raw, dimension, np)
                             if vector is None:
@@ -74,12 +177,16 @@ class RAGRetrievalMixin:
                             sample_path_bytes += len(str(path).encode("utf-8"))
                         position += 1
             finally:
-                cursor.close()
+                if cursor is not None:
+                    cursor.close()
+                con.set_progress_handler(None, 0)
+            check_budget()
             if len(sample) < 2:
                 return None
             training = np.stack(sample).astype(np.float32, copy=False)
             centers = [training[0].copy()]
             while len(centers) < min(_CENTROID_COUNT, len(training)):
+                check_budget()
                 nearest = np.max(np.dot(training, np.stack(centers).T), axis=1)
                 candidate = training[int(np.argmin(nearest))]
                 if float(np.max(np.dot(np.stack(centers), candidate))) > 0.99999:
@@ -87,6 +194,7 @@ class RAGRetrievalMixin:
                 centers.append(candidate.copy())
             centers_array = np.stack(centers).astype(np.float32, copy=False)
             for _ in range(_CENTROID_ITERATIONS):
+                check_budget()
                 labels = np.argmax(np.dot(training, centers_array.T), axis=1)
                 updated = []
                 for cluster_id in range(len(centers_array)):
@@ -99,6 +207,7 @@ class RAGRetrievalMixin:
                 if not updated:
                     return None
                 centers_array = np.stack(updated).astype(np.float32, copy=False)
+            check_budget()
 
             estimated_entry_bytes = int(
                 centers_array.nbytes
@@ -109,32 +218,55 @@ class RAGRetrievalMixin:
 
             buckets: dict[int, list[tuple[str, int]]] = {index: [] for index in range(len(centers_array))}
             retained_bytes = int(centers_array.nbytes)
-            cursor = con.execute(query, (workspace, embedding_space))
+            check_budget()
+            con.set_progress_handler(lambda: int(_search_limit_reached(deadline, cancel_event)), 1000)
+            cursor = None
             try:
+                cursor = con.execute(query, (workspace, embedding_space))
                 while True:
+                    check_budget()
                     batch = cursor.fetchmany(256)
                     if not batch:
                         break
                     vectors = []
                     for _, _, raw in batch:
+                        if len(vectors) % 64 == 0:
+                            check_budget()
                         vector = _decode_centroid_vector(raw, dimension, np)
                         if vector is None:
                             return None
                         vectors.append(vector)
                     labels = np.argmax(np.dot(np.stack(vectors), centers_array.T), axis=1)
                     for (path, chunk_no, _), cluster_id in zip(batch, labels):
+                        check_budget()
                         path = str(path)
                         retained_bytes += len(path.encode("utf-8")) + 256
                         if retained_bytes > _CENTROID_ENTRY_MAX_BYTES:
                             return None
                         buckets[int(cluster_id)].append((path, int(chunk_no)))
             finally:
-                cursor.close()
+                if cursor is not None:
+                    cursor.close()
+                con.set_progress_handler(None, 0)
+            check_budget()
             if self._workspace_index_generation(con, workspace) != generation:
                 return None
         return centers_array, {key: tuple(value) for key, value in buckets.items()}, retained_bytes
 
-    def _search_uncached(self, query: str, workspace: str, top_k: int = 8, use_reranker: bool = True, priority: int = 3, scope_path: str | None = None, deadline: float | None = None, cancel_event: Any | None = None, *, lexical_only: bool = False, semantic_only: bool = False, embedding_query: str | None = None, allow_cpu_fallback: bool = True) -> dict[str, Any]:
+    def _search_uncached(self, query: str, workspace: str, top_k: int = 8, use_reranker: bool = True, priority: int = 3, scope_path: str | None = None, deadline: float | None = None, cancel_event: Any | None = None, *, lexical_only: bool = False, semantic_only: bool = False, embedding_query: str | None = None, embedding_language: str | None = None, allow_cpu_fallback: bool = True, reranker_qualification: dict[str, Any] | None = None) -> dict[str, Any]:
+        query_route = None
+        if not lexical_only:
+            route_options = {"language": embedding_language} if embedding_language is not None else {}
+            query_route = self._embedding_retrieval_route("query", **route_options)
+            if query_route is None:
+                if semantic_only:
+                    return {
+                        "success": True, "workspace": workspace, "results": [], "degraded": True,
+                        "fallback": "embedding_qualification_unavailable",
+                        "reason": "query embedding lacks task, language, model, backend, and host qualification",
+                        "embedding_retrieval_available": False,
+                    }
+                lexical_only = True
         with closing(self._connect()) as con:
             con.execute("BEGIN")
             uncertain_paths = self._workspace_read_uncertain_paths(con, workspace)
@@ -190,9 +322,12 @@ class RAGRetrievalMixin:
                     embed_options["wait_timeout"] = remaining
                 if cancel_event is not None:
                     embed_options["cancel_event"] = cancel_event
+                if embedding_language is not None:
+                    embed_options["language"] = embedding_language
                 query_result = self.services.embed(
                     [embedding_query if embedding_query is not None else query],
                     priority=priority, query=True, **embed_options,
+                    _embedding_operation="query",
                 )
             except Exception as exc:
                 query_result = {"success": False, "error": str(exc)}
@@ -200,6 +335,33 @@ class RAGRetrievalMixin:
                 return {**query_result, "success": False, "workspace": workspace, "results": []}
             if _search_limit_reached(deadline, cancel_event):
                 return deadline_result()
+        if query_result.get("success"):
+            if query_route is not None and any(
+                query_result.get(key) != query_route.get(key)
+                for key in ("model", "backend", "device", "model_digest")
+            ):
+                query_result = {
+                    **query_result,
+                    "success": False,
+                    "error": "query_embedding_identity_mismatch",
+                }
+        qualified_document_routes: tuple[tuple[str, str], ...] = ()
+        if query_result.get("success") and query_route is not None:
+            try:
+                qualified_document_routes, _route_evidence, has_indexed_routes = (
+                    self._qualified_document_routes_for_query(
+                        workspace, query_route, deadline=deadline, cancel_event=cancel_event,
+                    )
+                )
+            except TimeoutError:
+                return deadline_result()
+            if has_indexed_routes and not qualified_document_routes:
+                return {
+                    "success": True, "workspace": workspace, "results": [],
+                    "degraded": True, "fallback": "document_embedding_qualification_unavailable",
+                    "reindex_required": True,
+                    "reason": "no indexed document route remains qualified for this query space",
+                }
         if query_result.get("success"):
             embeddings = query_result.get("embeddings")
             try:
@@ -307,7 +469,8 @@ class RAGRetrievalMixin:
         ):
             try:
                 centroid_index = self._centroid_index_for_search(
-                    workspace, embedding_space, query_vec
+                    workspace, embedding_space, query_vec, qualified_document_routes,
+                    deadline=deadline, cancel_event=cancel_event,
                 )
             except Exception:
                 centroid_index = None
@@ -365,12 +528,28 @@ class RAGRetrievalMixin:
                     centroid_active = True
             last_path: str | None = None
             last_chunk_no: int | None = None
+            route_sql = "0"
+            if _search_limit_reached(deadline, cancel_event):
+                fallbacks.append("deadline_exceeded")
+            else:
+                try:
+                    route_sql = self._document_route_sql(
+                        con, "f", qualified_document_routes,
+                        deadline=deadline, cancel_event=cancel_event,
+                    )
+                except TimeoutError:
+                    return deadline_result()
             while True:
                 if _search_limit_reached(deadline, cancel_event):
                     fallbacks.append("deadline_exceeded")
                     break
                 predicates = ["workspace=?", "embedding_space=?", "embedding_space<>''"]
                 params: list[Any] = [workspace, embedding_space]
+                predicates.append(
+                    "EXISTS (SELECT 1 FROM files f WHERE f.workspace=chunks.workspace "
+                    "AND f.path=chunks.path "
+                    "AND (" + route_sql + "))"
+                )
                 if centroid_active:
                     predicates.append(
                         "EXISTS (SELECT 1 FROM rag_centroid_candidates cc "
@@ -646,13 +825,36 @@ class RAGRetrievalMixin:
                 ).strip().lower()
                 if reranker_device and reranker_device not in {"unknown", "none"}:
                     try:
-                        rr = self.reranker.rerank(
-                            query,
-                            [c["text"] for c in candidates],
-                            top_k=top_k,
-                            priority=priority,
-                            allow_cpu_fallback=allow_cpu_fallback,
-                        )
+                        if isinstance(reranker_qualification, dict) and (
+                            len(candidates) > int(reranker_qualification.get("max_candidates", 0))
+                            or int(reranker_qualification.get("max_length", 0)) != int(getattr(self.reranker, "max_length", 0))
+                        ):
+                            raise ValueError("reranker qualification envelope does not cover this request")
+                        rerank_options = {
+                            "top_k": top_k,
+                            "priority": priority,
+                            "allow_cpu_fallback": allow_cpu_fallback,
+                            "qualification": (
+                                reranker_qualification if isinstance(reranker_qualification, dict) else None
+                            ),
+                        }
+                        if cancel_event is not None:
+                            rerank_options["cancel_event"] = cancel_event
+                        if deadline is not None:
+                            rerank_options["deadline"] = deadline
+                        rr = self.reranker.rerank(query, [c["text"] for c in candidates], **rerank_options)
+                        if cancel_event is not None and cancel_event.is_set():
+                            return {
+                                "success": False, "cancelled": True, "terminal": True,
+                                "retryable": False, "error": "search cancelled while waiting for reranker",
+                                "results": [], "reranked": False,
+                            }
+                        if rr.get("cancelled") is True:
+                            return {
+                                "success": False, "cancelled": True, "terminal": True,
+                                "retryable": False, "error": rr.get("error") or "search cancelled",
+                                "results": [], "reranked": False,
+                            }
                         if rr.get("success"):
                             ordered: list[dict[str, Any]] = []
                             for item in rr["results"]:

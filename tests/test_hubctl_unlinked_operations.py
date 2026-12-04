@@ -58,7 +58,11 @@ def test_hubctl_generate_dispatches_writers_and_optional_agent_install(
     from local_ai_hub import generator
     from tools import setup as setup_mod
 
-    monkeypatch.setattr(generator, "write_all_generated", lambda cfg, dest, py: writes.append((cfg, dest, py)) or {"written": 1})
+    def write_all_generated(cfg, dest, py, *, include_profiled_plugin_assets=True):
+        writes.append((cfg, dest, py, include_profiled_plugin_assets))
+        return {"written": 1}
+
+    monkeypatch.setattr(generator, "write_all_generated", write_all_generated)
     monkeypatch.setattr(setup_mod, "venv_python", lambda venv: python_bin)
     monkeypatch.setattr(setup_mod, "expand", lambda value: install_dir)
     monkeypatch.setattr(
@@ -71,8 +75,8 @@ def test_hubctl_generate_dispatches_writers_and_optional_agent_install(
 
     assert result == 0
     assert writes == [
-        (config, root, Path(sys.executable)),
-        (config, install_dir, Path(sys.executable)),
+        (config, root, Path(sys.executable), False),
+        (config, install_dir, Path(sys.executable), True),
     ]
     assert installs == [(install_dir, Path(sys.executable), (None, config))]
     assert json.loads(capsys.readouterr().out) == {

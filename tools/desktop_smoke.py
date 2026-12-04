@@ -4,8 +4,8 @@ Offline mode uses an empty installation. Online mode runs a real isolated Hub
 with inference, preprocessing, managed tools and observability disabled; no
 production state.
 Both modes measure idle, active F5 input and minimized use. Online active F5
-refreshes of the startup Projects view are confirmed by the isolated Hub.
-Samples include Rust desktop and separately bounded child data.
+refreshes require a successful Projects inventory from the isolated Hub, matching
+the native landing view. Samples include Rust desktop and separately bounded child data.
 """
 from __future__ import annotations
 
@@ -24,6 +24,9 @@ import time
 from urllib.request import urlopen
 
 
+PROJECTS_REFRESH_PATH = "/api/preprocess/projects"
+
+
 @contextmanager
 def isolated_hub(temp: Path):
     from local_ai_hub import http_server
@@ -33,12 +36,27 @@ def isolated_hub(temp: Path):
     observed_refresh = threading.Event()
 
     class SmokeHandler(http_server.Handler):
+        def send_response(self, code, message=None):
+            self._smoke_status = code
+            return super().send_response(code, message)
+
+        def _send(self, status, data, **kwargs):
+            super()._send(status, data, **kwargs)
+            self._smoke_payload = data
+
         def do_GET(self):
+            self._smoke_status = None
+            self._smoke_payload = None
             super().do_GET()
-            if self.path == "/ready":
+            payload = self._smoke_payload
+            if self._smoke_status != 200 or not isinstance(payload, dict) or payload.get("success") is not True:
+                return
+            if self.path == "/ready" and payload.get("ready") is True:
                 observed_ready.set()
-            elif self.path == "/api/preprocess/projects":
-                observed_refresh.set()
+            else:
+                _observe_successful_projects_refresh(
+                    self.path, self._smoke_status, observed_refresh, payload,
+                )
 
     server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), SmokeHandler)
     app = None
@@ -202,11 +220,36 @@ def _send_refresh_key(process):
         subprocess.run(["xdotool", "key", "F5"], check=True, timeout=3)
 
 
-def _verified_refresh(process, observed_refresh, timeout=20):
+def _verified_refresh(process, window_id, observed_refresh, timeout=20):
+    focus_window(process, window_id)
     observed_refresh.clear()
     _send_refresh_key(process)
     if not observed_refresh.wait(timeout=timeout):
-        raise RuntimeError("Native F5 refresh did not reach the isolated Hub")
+        raise RuntimeError("Native F5 refresh did not reach the isolated Hub with a successful Projects inventory")
+
+
+def _is_successful_projects_refresh(path: str, status: int | None, payload=None) -> bool:
+    # The desktop opens Projects by default; F5 there reads this inventory.
+    if path.partition("?")[0] != PROJECTS_REFRESH_PATH or status != 200:
+        return False
+    if payload is None:
+        return True
+    return (
+        isinstance(payload, dict)
+        and payload.get("success") is True
+        and isinstance(payload.get("projects"), list)
+        and not payload.get("outcome_unknown")
+    )
+
+
+def _observe_successful_projects_refresh(path: str, status: int | None, observed_refresh, payload=None) -> None:
+    if _is_successful_projects_refresh(path, status, payload):
+        observed_refresh.set()
+
+
+def _wait_for_initial_view_read(observed_refresh, timeout=15):
+    if not observed_refresh.wait(timeout=timeout):
+        raise RuntimeError("Initial native Projects read did not return a successful inventory")
 
 
 def _sample_resources(process, monitored, seconds, activity=None):
@@ -321,7 +364,7 @@ def focus_window(process, window_id):
                 last_state = f"frontmost_pid={front.processIdentifier() if front is not None else 'none'}"
         else:
             try:
-                focused = subprocess.run(["xdotool", "windowfocus", "--sync", window_id],
+                focused = subprocess.run(["xdotool", "windowactivate", "--sync", window_id],
                                          capture_output=True, text=True, timeout=1)
                 if focused.returncode == 0:
                     return
@@ -399,16 +442,15 @@ def measure(binary: Path, temp: Path, env: dict[str, str], sample_seconds: float
                 if not observed_ready.wait(timeout=15):
                     raise RuntimeError("Real desktop adapter did not reach isolated Hub readiness")
                 first_ready = time.monotonic() - started
-                if not observed_refresh.wait(timeout=20):
-                    raise RuntimeError("Native startup Projects read did not reach the isolated Hub")
-                _verified_refresh(process, observed_refresh)
+                _wait_for_initial_view_read(observed_refresh)
+                _verified_refresh(process, window_id, observed_refresh)
                 refresh_verified = True
             monitored = psutil.Process(process.pid)
             time.sleep(2)
             idle = _sample_resources(process, monitored, sample_seconds)
             if online is not None:
-                active_activity = lambda: _verified_refresh(process, observed_refresh)
-                active_verification = "each F5 followed by an isolated Hub project inventory request"
+                active_activity = lambda: _verified_refresh(process, window_id, observed_refresh)
+                active_verification = "each F5 followed by a successful isolated Hub Projects inventory"
             else:
                 active_activity = lambda: _send_refresh_key(process)
                 active_verification = "foreground F5 input injected; Hub absent"
@@ -466,6 +508,7 @@ def main() -> int:
         env.pop("WAYLAND_DISPLAY", None)
         env.pop("LOCAL_AI_DESKTOP_PYTHON", None)
         env["LOCAL_AI_HUB_ROOT"] = directory
+        env["LOCAL_AI_DESKTOP_STORAGE_PATH"] = str((temp / "app.ron").resolve())
         if args.online_hub_root is not None:
             root = args.online_hub_root.resolve(strict=True)
             if not (root / "tools" / "desktop.py").is_file():

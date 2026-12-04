@@ -367,11 +367,13 @@ def test_managed_launcher_starts_hub_bridge_and_cleans_session(
     provider = config["providers"]["local-ai-hub"]
     assert provider["models"]["managed"]["modelID"] == "gemma4:12b-128k"
     assert provider["models"]["managed"]["limit"]["context"] == (8192 if acceptance_smoke else 131072)
+    assert provider["models"]["managed"]["limit"]["output"] == launcher.OPENCODE_OUTPUT_TOKEN_LIMIT
     assert provider["headers"]["X-LocalAI-Cancel-On-Disconnect"] == "1"
     assert config.get("compaction") == ({"buffer": 1024} if acceptance_smoke else None)
     plugin, goal = config["plugins"]
     assert plugin["package"] == str(stage / "plugins" / "opencode" / "local-ai-hub")
     server = plugin["options"]["server"]
+    assert plugin["options"]["modelEndpoint"] == "http://127.0.0.1:25000/api/chat/completions"
     assert server == {
         "transport": "managed_pipe",
         "environment": {

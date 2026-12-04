@@ -15,6 +15,8 @@ import pytest
 from local_ai_hub import app as app_module
 from local_ai_hub.agent_memory import MemoryRecord
 from local_ai_hub.app import LocalAIApp
+from local_ai_hub.preprocess import PREPROCESS_ANALYZER_VERSION
+from local_ai_hub.preprocess_card_store import path_file_card_key
 
 
 class SimulatedProcessCrash(BaseException):
@@ -116,6 +118,196 @@ def _task_memory_context(record: MemoryRecord, root: str) -> dict[str, object]:
     }
 
 
+def test_project_bundle_roundtrip_preserves_native_root_indexes(tmp_path: Path, monkeypatch) -> None:
+    source = tmp_path / "source" / "shared"
+    target = tmp_path / "target" / "shared"
+    source.mkdir(parents=True)
+    target.mkdir(parents=True)
+    source_file = "portable_topic.py"
+    (source / source_file).write_text("def portable_topic():\n    return 'source project'\n", encoding="utf-8")
+    (target / "old_topic.py").write_text("def old_topic():\n    return 'target project'\n", encoding="utf-8")
+    app, _ = _app(tmp_path / "bundle-app")
+    try:
+        # Exercise the registry without starting background preprocessing workers.
+        monkeypatch.setattr(app.preprocessor, "enabled", True)
+        monkeypatch.setattr(app.services, "embed", lambda texts, **kwargs: {
+            "success": True, "embeddings": [[0.1] * 384 for _ in texts],
+            "embedding_space_id": "bundle-fixture:v1:384",
+        })
+        for root, relative in ((source, source_file), (target, "old_topic.py")):
+            assert app.preprocessor.register(str(root), source="desktop")["success"] is True
+            update = app.preprocessor.fast_update_file(str(root), relative)
+            assert update["success"] and update["deterministic_updated"]
+        source_workspace = app.rag.workspace_id(str(source))
+        target_workspace = app.rag.workspace_id(str(target))
+        assert source_workspace != target_workspace
+        indexed = app.rag.index_paths_step(str(source), workspace=source_workspace, paths=[source_file])
+        assert indexed["success"] and indexed["processed_paths"] == [source_file]
+
+        stored_root = app.preprocessor._root(str(source))
+        with closing(app.preprocessor._connect()) as con:
+            source_ref = con.execute(
+                "SELECT content_hash FROM file_refs WHERE root=? AND path=?", (stored_root, source_file),
+            ).fetchone()
+            digest = str(source_ref[0])
+            source_card_key = path_file_card_key(
+                digest, "deterministic-stub", stored_root, source_file,
+            )
+            card_json = json.dumps({
+                "purpose": "portable source file", "symbols": [], "dependencies": [],
+                "side_effects": [], "risks": [], "tests": [], "keywords": [],
+                "epistemic_class": "deterministic_fact",
+            })
+            con.execute(
+                "INSERT INTO content_cards(card_key,content_hash,model,analyzer_version,card_json,created_at,accessed_at,hits) "
+                "VALUES(?,?,?,?,?,0,0,0)",
+                (source_card_key, digest, "deterministic-stub", PREPROCESS_ANALYZER_VERSION, card_json),
+            )
+            con.execute(
+                "UPDATE file_refs SET card_key=? WHERE root=? AND path=?",
+                (source_card_key, stored_root, source_file),
+            )
+            con.execute(
+                "INSERT INTO module_cards(root,module,revision_hash,card_json,updated_at) VALUES(?,?,?,?,0)",
+                (stored_root, "<root>", "valid-module-revision", '{"purpose":"valid module summary"}'),
+            )
+            con.execute(
+                "INSERT INTO project_cards(root,revision_hash,card_json,updated_at) VALUES(?,?,?,0)",
+                (stored_root, "valid-project-revision", '{"purpose":"valid project summary"}'),
+            )
+            con.commit()
+
+        bundle = app.export_bundle(str(source))
+        with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
+            payload = json.loads(archive.read("bundle.json"))
+        portable_source = source.resolve().as_posix()
+        assert payload["root"] == portable_source
+        tables = payload["tables"]
+        assert [row["root"] for row in tables["projects"]] == [portable_source]
+        exported_refs = {row["path"]: row["card_key"] for row in tables["file_refs"]}
+        assert exported_refs == {source_file: path_file_card_key(digest, "deterministic-stub", portable_source, source_file)}
+        assert [row["card_key"] for row in tables["content_cards"]] == [exported_refs[source_file]]
+        assert tables["module_cards"] == [{
+            "root": portable_source, "module": "<root>", "revision_hash": "valid-module-revision",
+            "card_json": '{"purpose":"valid module summary"}', "updated_at": 0.0,
+        }]
+        assert tables["project_cards"][0]["card_json"] == '{"purpose":"valid project summary"}'
+        assert [row["path"] for row in tables["deterministic_files"]] == [source_file]
+        assert any(row["name"] == "portable_topic" for row in tables["deterministic_facts"])
+        assert tables["rag_project_file_owners"] == [
+            {"workspace": source_workspace, "root": portable_source, "path": source_file}
+        ]
+
+        result = app.import_bundle(bundle, target.as_posix())
+        assert result["success"] and result["status"] == "complete" and result["files_imported"] == 1
+        native_target = str(target.resolve())
+        assert result["root"] == target.resolve().as_posix()
+        registered = app.preprocessor.status()["projects"]
+        assert {row["root"] for row in registered} == {str(source.resolve()), native_target}
+        restored = next(row for row in registered if row["root"] == native_target)
+        assert restored["status"] == "complete" and restored["workspace"] == target_workspace
+        with closing(app.preprocessor._connect()) as read:
+            refs = {
+                row["path"]: row["card_key"] for row in read.execute(
+                    "SELECT path,card_key FROM file_refs WHERE root=?", (native_target,),
+                )
+            }
+            assert refs == {
+                source_file: path_file_card_key(digest, "deterministic-stub", native_target, source_file),
+            }
+            imported = read.execute(
+                "SELECT card_json FROM content_cards WHERE card_key=?", (refs[source_file],),
+            ).fetchone()
+            assert imported[0] == card_json
+            module = read.execute(
+                "SELECT card_json FROM module_cards WHERE root=? AND module='<root>'", (native_target,),
+            ).fetchone()
+            project = read.execute(
+                "SELECT card_json FROM project_cards WHERE root=?", (native_target,),
+            ).fetchone()
+            assert module[0] == '{"purpose":"valid module summary"}'
+            assert project[0] == '{"purpose":"valid project summary"}'
+        with closing(app.deterministic._connect()) as read:
+            saved = read.execute("SELECT path FROM files WHERE root=?", (native_target,)).fetchall()
+            assert [row[0] for row in saved] == [source_file]
+            facts = read.execute("SELECT name FROM facts WHERE root=?", (native_target,)).fetchall()
+            assert "portable_topic" in {row[0] for row in facts}
+        with closing(app.rag._connect()) as read:
+            owners = read.execute(
+                "SELECT root, path FROM project_file_owners WHERE workspace=?", (target_workspace,)
+            ).fetchall()
+            assert [tuple(row) for row in owners] == [(native_target, source_file)]
+        # The fixture has no independent active embedding qualification, so
+        # its lexical rows must not claim semantic index eligibility.
+        assert app.rag.indexed_paths(workspace=source_workspace, paths=[source_file]) == set()
+
+        stale_target = tmp_path / "stale-target"
+        stale_target.mkdir()
+        with closing(app.preprocessor._connect()) as con:
+            con.execute(
+                "INSERT INTO content_cards(card_key,content_hash,model,analyzer_version,card_json,created_at,accessed_at,hits) "
+                "VALUES(?,?,?,?,?,0,0,0)",
+                ("legacy-pathless", digest, "deterministic-stub", PREPROCESS_ANALYZER_VERSION,
+                 '{"epistemic_class":"deterministic_fact","keywords":["wrong"]}'),
+            )
+            con.execute(
+                "INSERT INTO file_refs(root,path,content_hash,size,needs_hash,generation,card_key,updated_at) "
+                "VALUES(?,?,?,1,0,1,'legacy-pathless',0)",
+                (stored_root, "bad/legacy.py", digest),
+            )
+            con.execute(
+                "INSERT INTO module_cards(root,module,revision_hash,card_json,updated_at) VALUES(?,?,?,?,0)",
+                (stored_root, "bad", "stale-module-revision", '{"purpose":"stale path claim"}'),
+            )
+            con.execute(
+                "UPDATE project_cards SET card_json=? WHERE root=?",
+                ('{"purpose":"stale aggregate claim"}', stored_root),
+            )
+            con.commit()
+        stale_bundle = app.export_bundle(str(source))
+        with zipfile.ZipFile(io.BytesIO(stale_bundle)) as archive:
+            stale_tables = json.loads(archive.read("bundle.json"))["tables"]
+        stale_refs = {row["path"]: row["card_key"] for row in stale_tables["file_refs"]}
+        assert stale_refs == {
+            source_file: path_file_card_key(digest, "deterministic-stub", portable_source, source_file),
+            "bad/legacy.py": None,
+        }
+        assert [row["module"] for row in stale_tables["module_cards"]] == ["<root>"]
+        assert stale_tables["project_cards"] == []
+        assert (stale_tables["projects"][0]["status"], stale_tables["projects"][0]["phase"]) == ("queued", "files")
+
+        stale_result = app.import_bundle(stale_bundle, str(stale_target))
+        assert stale_result["success"] and stale_result["status"] == "complete"
+        stale_root = str(stale_target.resolve())
+        with closing(app.preprocessor._connect()) as read:
+            stale_project = read.execute(
+                "SELECT status,phase,last_complete_at FROM projects WHERE root=?", (stale_root,),
+            ).fetchone()
+            assert tuple(stale_project[:2]) == ("queued", "files")
+            assert stale_project[2] == 0
+            refs = {
+                row["path"]: row["card_key"] for row in read.execute(
+                    "SELECT path,card_key FROM file_refs WHERE root=?", (stale_root,),
+                )
+            }
+            assert refs == {
+                source_file: path_file_card_key(digest, "deterministic-stub", stale_root, source_file),
+                "bad/legacy.py": None,
+            }
+            modules = read.execute(
+                "SELECT module,card_json FROM module_cards WHERE root=?", (stale_root,),
+            ).fetchall()
+            assert [row["module"] for row in modules] == ["<root>"]
+            assert modules[0]["card_json"] == '{"purpose":"valid module summary"}'
+            assert read.execute(
+                "SELECT COUNT(*) FROM project_cards WHERE root=?", (stale_root,),
+            ).fetchone()[0] == 0
+        assert "stale path claim" not in json.dumps(app.preprocessor.lookup(stale_root, ""))
+        assert "stale aggregate claim" not in json.dumps(app.preprocessor.lookup(stale_root, ""))
+    finally:
+        app.close()
+
+
 def test_bundle_import_rejects_malformed_rag_embedding_before_staging(tmp_path: Path) -> None:
     source_root = tmp_path / "source-repo"
     target_root = tmp_path / "target-repo"
@@ -167,6 +359,89 @@ def test_bundle_import_rejects_malformed_rag_embedding_before_staging(tmp_path: 
         target_app.close()
 
 
+def test_bundle_roundtrip_preserves_rag_language_provenance_without_qualifying_stale_route(tmp_path: Path):
+    source_root = tmp_path / "source-provenance"
+    target_root = tmp_path / "target-provenance"
+    source_root.mkdir()
+    target_root.mkdir()
+    source_app, _ = _app(tmp_path / "source-provenance-app")
+    try:
+        root = source_root.as_posix()
+        workspace = source_app.rag.workspace_id(root)
+        with closing(source_app.rag._connect()) as con:
+            con.execute(
+                "INSERT INTO files(workspace,path,mtime_ns,size,content_hash,source_hash,language,route_id,chunk_count) "
+                "VALUES(?,?,?,?,?,?,?,?,?)",
+                (workspace, "doc:guide", 1, 5, "indexed-hash", "document-hash", "en", "a" * 64, 1),
+            )
+            con.execute(
+                "INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (workspace, "doc:guide", 0, "chunk-hash", "indexed text", "[1,0]", "space-a"),
+            )
+            con.execute(
+                "INSERT INTO rag_documents(workspace,path,language,route_id,content_hash) VALUES(?,?,?,?,?)",
+                (workspace, "doc:guide", "en", "a" * 64, "document-hash"),
+            )
+            con.commit()
+        bundle = source_app.export_bundle(root)
+    finally:
+        source_app.close()
+
+    target_app, _ = _app(tmp_path / "target-provenance-app")
+    try:
+        result = target_app.import_bundle(bundle, target_root.as_posix())
+        assert result["success"] is True
+        workspace = target_app.rag.workspace_id(target_root.as_posix())
+        with closing(target_app.rag._connect()) as con:
+            assert tuple(con.execute(
+                "SELECT source_hash,language,route_id,chunk_count FROM files WHERE workspace=? AND path='doc:guide'",
+                (workspace,),
+            ).fetchone()) == ("document-hash", "en", "a" * 64, 1)
+            assert tuple(con.execute(
+                "SELECT language,route_id,content_hash FROM rag_documents WHERE workspace=? AND path='doc:guide'",
+                (workspace,),
+            ).fetchone()) == ("en", "a" * 64, "document-hash")
+        # Imported route IDs are data, not current runtime qualification.
+        assert target_app.rag.indexed_paths(workspace=workspace, paths=["doc:guide"]) == set()
+    finally:
+        target_app.close()
+
+
+def test_bundle_import_rejects_unqualified_rag_language_before_mutation(tmp_path: Path):
+    source_root = tmp_path / "source-invalid-language"
+    target_root = tmp_path / "target-invalid-language"
+    source_root.mkdir()
+    target_root.mkdir()
+    bundle = _source_bundle(tmp_path, source_root)
+    with zipfile.ZipFile(io.BytesIO(bundle)) as source_archive:
+        bundle_data = json.loads(source_archive.read("bundle.json"))
+    bundle_data["tables"]["rag_files"][0]["language"] = "*"
+    bundle_data["tables"]["rag_files"][0]["route_id"] = "a" * 64
+    tables_json = app_module.json_dumps(
+        bundle_data["tables"], ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+    ).encode("utf-8")
+    bundle_data["tables_sha256"] = hashlib.sha256(tables_json).hexdigest()
+    rewritten = io.BytesIO()
+    with zipfile.ZipFile(rewritten, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(
+            "bundle.json",
+            app_module.json_dumps(bundle_data, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+        )
+
+    target_app, _ = _app(tmp_path / "target-invalid-language-app")
+    try:
+        result = target_app.import_bundle(rewritten.getvalue(), target_root.as_posix())
+        assert result["success"] is False
+        assert "language provenance" in result["error"]
+        workspace = target_app.rag.workspace_id(target_root.as_posix())
+        with closing(target_app.rag._connect()) as con:
+            assert con.execute("SELECT COUNT(*) FROM files WHERE workspace=?", (workspace,)).fetchone()[0] == 0
+            assert con.execute("SELECT COUNT(*) FROM chunks WHERE workspace=?", (workspace,)).fetchone()[0] == 0
+    finally:
+        target_app.close()
+
+
 def test_bundle_import_rejects_retired_tenant_fields_before_staging(tmp_path: Path) -> None:
     source_root = tmp_path / "source-repo"
     target_root = tmp_path / "target-repo"
@@ -209,6 +484,7 @@ def test_bundle_import_recovers_after_store_commit_crash(tmp_path: Path, monkeyp
 
     target_app, config_path = _app(tmp_path / "target-app")
     target_root_path = target_root.as_posix()
+    target_storage_root = str(target_root.resolve())
     target_workspace = target_app.rag.workspace_id(target_root_path)
     try:
         with closing(target_app.preprocessor._connect()) as con:
@@ -264,9 +540,11 @@ def test_bundle_import_recovers_after_store_commit_crash(tmp_path: Path, monkeyp
             target_app.import_bundle(bundle, target_root_path)
         with closing(target_app.preprocessor._connect()) as con:
             interrupted_project = con.execute(
-                "SELECT status FROM projects WHERE root=?", (target_root_path,)
+                "SELECT status FROM projects WHERE root=?", (target_storage_root,)
             ).fetchone()
+            all_project_roots = [row[0] for row in con.execute("SELECT root FROM projects")]
         assert interrupted_project is not None and interrupted_project[0] == "complete"
+        assert all_project_roots == [target_storage_root]
         journal_files = list((Path(target_app.config["server"]["state_dir"]) / "bundle-imports").glob("*.json"))
         assert len(journal_files) == 1
         manifest = json.loads(journal_files[0].read_text(encoding="utf-8"))
@@ -285,11 +563,11 @@ def test_bundle_import_recovers_after_store_commit_crash(tmp_path: Path, monkeyp
     try:
         with closing(recovered_app.preprocessor._connect()) as con:
             project = con.execute(
-                "SELECT status FROM projects WHERE root=?", (target_root_path,)
+                "SELECT status FROM projects WHERE root=?", (target_storage_root,)
             ).fetchone()
         with closing(recovered_app.deterministic._connect()) as con:
             files = con.execute(
-                "SELECT path,content_hash FROM files WHERE root=?", (target_root_path,)
+                "SELECT path,content_hash FROM files WHERE root=?", (target_storage_root,)
             ).fetchall()
         with closing(recovered_app.rag._connect()) as con:
             assert recovered_app.rag._workspace_index_generation(con, target_workspace) > 0
@@ -348,7 +626,7 @@ def test_bundle_import_reports_incomplete_and_keeps_recovery_intent(tmp_path: Pa
         assert recovered_app._bundle_import_recovery == {"status": "complete", "recovered": 1}
         with closing(recovered_app.deterministic._connect()) as con:
             files = con.execute(
-                "SELECT path,content_hash FROM files WHERE root=?", (target_root_path,)
+                "SELECT path,content_hash FROM files WHERE root=?", (str(target_root.resolve()),)
             ).fetchall()
         assert [(row[0], row[1]) for row in files] == [("new.py", "new-hash")]
     finally:

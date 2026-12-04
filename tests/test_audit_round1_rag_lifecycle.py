@@ -14,17 +14,30 @@ from local_ai_hub.services import LocalAIServices
 from local_ai_hub.rag import RAGStore
 
 
-def test_embedding_space_mismatch_yields_reindex_required_without_blocking(tmp_path):
+def test_embedding_space_mismatch_yields_reindex_required_without_blocking(tmp_path, monkeypatch):
     store = RAGStore({"server": {"state_dir": str(tmp_path / "state")}})
     store.services = MagicMock()
     store.services.space_id = "new_embedding_space_v2"
     workspace = "known-stale-space"
+    monkeypatch.setattr(
+        "local_ai_hub.model_capability_matrix.current_embedding_retrieval_route",
+        lambda _config, *, operation, language=None, **_kwargs: {
+            "purpose": "embedding_query",
+            "language": language,
+            "model": "qualified-test-embedder",
+            "backend": "sentence-transformers",
+            "device": "cpu",
+            "model_digest": "a" * 64,
+        } if operation == "query" and language == "en" else None,
+    )
 
     with closing(store._connect()) as con:
         store._store_workspace_embedding_space(con, workspace, "old_embedding_space_v1")
         con.commit()
 
-    res = store._search_uncached("test query", workspace, top_k=2, semantic_only=True)
+    res = store._search_uncached(
+        "test query", workspace, top_k=2, semantic_only=True, embedding_language="en"
+    )
     assert res.get("success") is True
     assert res.get("degraded") is True
     assert res.get("fallback") == "embedding_space_mismatch"
@@ -118,6 +131,17 @@ def test_rag_search_caps_singleflight_wait_to_deadline(tmp_path, monkeypatch):
     store._embedding_space_cache_identity_known = lambda: True
     store._embedding_space_id = lambda *_args, **_kwargs: "space"
     store._embedding_dimension_cache_identity = lambda: {"dimension": 3}
+    monkeypatch.setattr(
+        "local_ai_hub.model_capability_matrix.current_embedding_retrieval_route",
+        lambda _config, *, operation, language=None, **_kwargs: {
+            "purpose": "embedding_query",
+            "language": language,
+            "model": "qualified-test-embedder",
+            "backend": "sentence-transformers",
+            "device": "cpu",
+            "model_digest": "a" * 64,
+        } if operation == "query" and language == "en" else None,
+    )
     store._search_uncached = lambda *_args, **_kwargs: {"success": True, "results": []}
 
     observed_timeouts = []
@@ -131,7 +155,7 @@ def test_rag_search_caps_singleflight_wait_to_deadline(tmp_path, monkeypatch):
 
     monkeypatch.setattr(store.search_flight, "get_or_compute", capture_timeout)
     deadline = time.perf_counter() + 0.5
-    store.search("needle", workspace="workspace", deadline=deadline, semantic_only=True)
+    store.search("needle", workspace="workspace", deadline=deadline, semantic_only=True, language="en")
 
     assert observed_timeouts
     assert 0 < observed_timeouts[0] <= 0.5

@@ -357,16 +357,22 @@ def _stored_receipt(row: Any) -> VerificationReceipt:
     if len(row) != 11 or type(row[9]) is not int or row[9] not in (0, 1):
         raise ValueError("invalid stored verification receipt passed flag")
     if not isinstance(row[10], str) or not row[10]:
-        raise ValueError("stored verification receipt requires canonical metadata; offline conversion required")
+        raise ValueError(
+            "stored verification receipt requires canonical metadata; runtime does not convert receipts"
+        )
     details = json.loads(row[10])
     if not isinstance(details, dict):
         raise ValueError("stored verification receipt details must be an object")
     metadata = details.pop("_verification_receipt", None)
     required = {"schema", "owner", "mutation_generation", "evidence_type"}
     if not isinstance(metadata, dict) or set(metadata) != required:
-        raise ValueError("stored verification receipt requires canonical metadata; offline conversion required")
+        raise ValueError(
+            "stored verification receipt requires canonical metadata; runtime does not convert receipts"
+        )
     if metadata["schema"] != VERIFICATION_RECEIPT_METADATA_SCHEMA:
-        raise ValueError("unsupported stored verification receipt metadata; offline conversion required")
+        raise ValueError(
+            "unsupported stored verification receipt metadata; runtime does not convert receipts"
+        )
     return VerificationReceipt(
         receipt_id=row[0], task_id=row[1], criterion=row[2],
         owner=metadata["owner"], change_intent_id=row[3], evidence_id=row[4],
@@ -920,6 +926,8 @@ def _receipt_evidence_matches(
     owners = set(valid_owners) if valid_owners is not None else ({expected_owner} if expected_owner else set())
     if artifact_store is None or not expected_owner or receipt.owner not in owners:
         return False
+    if require_execution_provenance and not receipt.command_id:
+        return False
     if require_repository_revision and not receipt.repository_revision.strip():
         return False
     if receipt.evidence_type in {"test", "benchmark"} or (
@@ -1162,11 +1170,36 @@ def _receipt_evidence_matches(
             and result.get("exit_code") == 0
         )
     criteria = proof.get("criteria")
-    return bool(
+    source_review_matches = (
         proof.get("kind") == "work_source_review"
+        and "verification" not in proof
         and isinstance(criteria, list)
         and all(isinstance(item, str) for item in criteria)
         and receipt.criterion in criteria
+    )
+    if not source_review_matches or "criterion_scoped" not in proof:
+        return source_review_matches
+    scopes = proof.get("criterion_input_sha256")
+    model_review = proof.get("model_review")
+    return bool(
+        proof["criterion_scoped"] is True
+        and criteria == [receipt.criterion]
+        and isinstance(model_review, Mapping)
+        and model_review.get("criterion") == receipt.criterion
+        and model_review.get("passed") is True
+        and isinstance(scopes, Mapping)
+        and set(scopes) == {receipt.criterion}
+        and _valid_criterion_hashes(scopes[receipt.criterion])
+    )
+
+
+def _valid_criterion_hashes(inputs: Any) -> bool:
+    return isinstance(inputs, Mapping) and 0 < len(inputs) <= 512 and all(
+        type(path) is str and 0 < len(path) <= 360
+        and "\\" not in path and not path.startswith("/") and not re.match(r"^[A-Za-z]:", path)
+        and all(part not in {"", ".", ".."} for part in path.split("/"))
+        and type(digest) is str and re.fullmatch(r"[0-9a-f]{64}", digest) is not None
+        for path, digest in inputs.items()
     )
 
 
@@ -1196,7 +1229,8 @@ def _receipt_inputs_unchanged(
                 or proof.get("passed") is not True or proof.get("task_id") != receipt.task_id
                 or proof.get("owner") != receipt.owner
                 or proof.get("repository_revision") != receipt.repository_revision
-                or proof.get("mutation_generation") != receipt.mutation_generation):
+                or proof.get("mutation_generation") != receipt.mutation_generation
+                or (proof_kind == "work_source_review" and "verification" in proof)):
             return False
         if command_evidence and (
             proof.get("criterion") != receipt.criterion
@@ -1207,7 +1241,7 @@ def _receipt_inputs_unchanged(
             return False
         scopes = proof.get("criterion_input_sha256")
         inputs = scopes.get(receipt.criterion) if isinstance(scopes, Mapping) else None
-        if not isinstance(inputs, Mapping) or not inputs or len(inputs) > 512:
+        if not _valid_criterion_hashes(inputs):
             return False
         base = Path(root).resolve(strict=True)
         if not isinstance(execution_config, Mapping):
@@ -1221,11 +1255,6 @@ def _receipt_inputs_unchanged(
 
         total_bytes = 0
         for relative, expected in inputs.items():
-            if (type(relative) is not str or not relative or len(relative) > 360
-                    or "\\" in relative or relative.startswith("/")
-                    or any(part in {"", ".", ".."} for part in relative.split("/"))
-                    or type(expected) is not str or re.fullmatch(r"[0-9a-f]{64}", expected) is None):
-                return False
             candidate = base / relative
             before = RepositoryTools._resolve_inventory_path_safe_with_stat(
                 base, candidate, resolved_base=base,

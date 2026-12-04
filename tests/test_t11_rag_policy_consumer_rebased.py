@@ -119,7 +119,7 @@ def test_explicit_rag_ingestion_removes_policy_rejected_source_paths(
             stat = (root / rel).stat()
             file_hash = "hash-" + rel
             con.execute(
-                "INSERT INTO files VALUES(?,?,?,?,?)",
+                "INSERT INTO files (workspace,path,mtime_ns,size,content_hash) VALUES(?,?,?,?,?)",
                 (workspace, rel, stat.st_mtime_ns, stat.st_size, file_hash),
             )
             con.execute(
@@ -224,7 +224,7 @@ def test_rag_policy_digest_prunes_excluded_chunks_and_invalidates_identity(
             ("old-policy-digest", digest_key),
         )
         con.execute(
-            "INSERT INTO files VALUES(?,?,?,?,?)",
+            "INSERT INTO files (workspace,path,mtime_ns,size,content_hash) VALUES(?,?,?,?,?)",
             (workspace, "private/secret.py", source_stat.st_mtime_ns,
              source_stat.st_size, "secret-hash"),
         )
@@ -285,7 +285,7 @@ def test_rag_skip_phase_prunes_rows_and_advances_workspace_identity(
             )),
         )
         con.execute(
-            "INSERT INTO files VALUES(?,?,?,?,?)",
+            "INSERT INTO files (workspace,path,mtime_ns,size,content_hash) VALUES(?,?,?,?,?)",
             (workspace, "secret.py", stat.st_mtime_ns, stat.st_size, "hash"),
         )
         con.execute(

@@ -25,10 +25,17 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 from urllib.request import Request, getproxies, proxy_bypass, urlopen
 from .json_utils import dumps as json_dumps
+from .inference_route import required_inference_device
 from .llm_context_recovery import fit_recovered_context, memory_allocation_error
+from .execution_admission import admit_transport, capability_rejection, installed_policy, measured_usage, model_input_tokens
+from .monotonic_deadline import current_deadline
+from .request_budget import BudgetExceededError, current_execution_budget
 
 _ORIGINAL_URLOPEN = urlopen
 _MODEL_LOAD_FAILED: ContextVar[bool] = ContextVar("llama_model_load_failed", default=False)
+_MANAGED_ROUTE_SEND_STATE: ContextVar[dict[str, bool] | None] = ContextVar(
+    "lah_managed_route_send_state", default=None,
+)
 
 
 def _response_socket(response: Any) -> Any | None:
@@ -350,11 +357,16 @@ def _cancel_response_on_stop(response: Any, should_stop: Any | None, deadline: f
 
 
 @contextmanager
-def _open_interruptible_response(request: Request, deadline: float, should_stop: Any | None):
+def _open_interruptible_response(
+    request: Request, deadline: float, should_stop: Any | None,
+    before_send: Any | None = None,
+):
     """Open HTTP request with absolute-deadline and cancellation enforcement."""
     import urllib.request
     active_urlopen = urlopen if urlopen is not _ORIGINAL_URLOPEN else urllib.request.urlopen
     if active_urlopen is not _ORIGINAL_URLOPEN:
+        if before_send is not None:
+            raise _ManagedInferenceRouteViolation(request_sent=False)
         remaining_time = max(0.001, float(deadline) - time.monotonic())
         resp = active_urlopen(request, timeout=remaining_time)
         try:
@@ -386,6 +398,8 @@ def _open_interruptible_response(request: Request, deadline: float, should_stop:
             raise ValueError("interruptible request requires an HTTP URL")
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
         proxy_info = _http_proxy_for_url(parsed)
+        if before_send is not None and proxy_info is not None:
+            raise _ManagedInferenceRouteViolation(request_sent=False)
         connect_host, connect_port = (proxy_info[0], proxy_info[1]) if proxy_info else (parsed.hostname, port)
         target = parsed.path or "/"
         if parsed.query:
@@ -439,6 +453,8 @@ def _open_interruptible_response(request: Request, deadline: float, should_stop:
                     if key.lower() != "proxy-authorization"
                 }
             connection.sock.settimeout(remaining())
+            if before_send is not None:
+                before_send(current_url, connection.sock.getpeername())
             connection.request(method, request_target, body=body, headers=request_headers)
             connection.sock.settimeout(remaining())
             response = HTTPResponse(connection.sock, method=method)
@@ -498,6 +514,59 @@ def _open_interruptible_response(request: Request, deadline: float, should_stop:
                 pass
             connection.close()
         return
+
+
+class _ManagedInferenceRouteViolation(RuntimeError):
+    def __init__(self, *, request_sent: bool):
+        super().__init__("managed CPU inference route identity changed")
+        self.request_sent = bool(request_sent)
+
+
+@contextmanager
+def _open_managed_route_response(
+    runtime: Any, request: Request, deadline: float, should_stop: Any | None,
+):
+    """Keep the managed lifecycle locked and pin the connected socket to its owner."""
+    required_device = required_inference_device()
+    if required_device is None:
+        with _open_interruptible_response(request, deadline, should_stop) as response:
+            yield response
+        return
+    shared_send_state = _MANAGED_ROUTE_SEND_STATE.get()
+    send_state = shared_send_state if isinstance(shared_send_state, dict) else {"request_sent": False}
+    guard_factory = getattr(runtime, "inference_route_guard", None)
+    verify_endpoint = getattr(runtime, "verify_inference_endpoint", None)
+    if required_device != "none" or not callable(guard_factory) or not callable(verify_endpoint):
+        raise _ManagedInferenceRouteViolation(request_sent=bool(send_state.get("request_sent")))
+    session: dict[str, Any] | None = None
+    try:
+        with guard_factory(required_device, deadline=deadline, should_stop=should_stop) as session:
+            if not isinstance(session, dict):
+                raise _ManagedInferenceRouteViolation(request_sent=False)
+
+            def verify_before_send(url: str, peer: Any) -> None:
+                identity = session.get("identity")
+                if (not isinstance(identity, tuple)
+                        or not verify_endpoint(identity, required_device, url, peer)):
+                    raise _ManagedInferenceRouteViolation(
+                        request_sent=bool(send_state.get("request_sent")),
+                    )
+                send_state["request_sent"] = True
+
+            with _open_interruptible_response(
+                request, deadline, should_stop, before_send=verify_before_send,
+            ) as response:
+                yield response
+    except _ManagedInferenceRouteViolation as exc:
+        if send_state.get("request_sent"):
+            exc.request_sent = True
+        raise
+    except Exception as exc:
+        if isinstance(session, dict) and send_state.get("request_sent") and not session.get("stable"):
+            raise _ManagedInferenceRouteViolation(request_sent=True) from exc
+        raise
+    if not isinstance(session, dict) or not session.get("stable"):
+        raise _ManagedInferenceRouteViolation(request_sent=bool(send_state.get("request_sent")))
 
 
 def _connect_interruptibly(connection: HTTPConnection, remaining: Any) -> None:
@@ -648,6 +717,29 @@ class LlamaCppRouter:
         models = self.settings.get("models", {})
         return isinstance(models, dict) and isinstance(models.get(str(model or "").strip()), dict)
 
+    def cpu_route_device_for_model(self, model: str) -> str | None:
+        """Return CPU only for an explicitly selected managed route with CPU-only starts."""
+        ollama = self.config.get("ollama", {})
+        if (not isinstance(ollama, dict) or ollama.get("enabled") is True
+                or str(self.settings.get("mode", "auto")).strip().lower() != "on"
+                or self.settings.get("managed_with_ollama") is True
+                or self.managed_runtime is None):
+            return None
+        selected = self._entry(model)
+        port_and_url = getattr(self.managed_runtime, "_port_and_url", None)
+        if selected is None or not callable(port_and_url):
+            return None
+        try:
+            route_url = urlsplit(selected[1])
+            managed_port, _managed_url = port_and_url()
+            if (route_url.scheme != "http" or route_url.hostname != "127.0.0.1"
+                    or (route_url.port or 80) != int(managed_port)):
+                return None
+        except (TypeError, ValueError, OSError):
+            return None
+        resolver = getattr(self.managed_runtime, "guaranteed_cpu_device", None)
+        return "none" if callable(resolver) and resolver() == "none" else None
+
     def _healthy(
         self,
         url: str,
@@ -683,7 +775,7 @@ class LlamaCppRouter:
             remaining = request_deadline - time.monotonic()
             if remaining <= 0:
                 return False
-            with _open_interruptible_response(req, request_deadline, should_stop) as response, _cancel_response_on_stop(response, should_stop, request_deadline):
+            with _open_managed_route_response(self.managed_runtime, req, request_deadline, should_stop) as response, _cancel_response_on_stop(response, should_stop, request_deadline):
                 healthy = 200 <= int(getattr(response, "status", 200)) < 300
         except Exception:
             healthy = False
@@ -725,7 +817,7 @@ class LlamaCppRouter:
                 if strict:
                     raise TimeoutError("llama.cpp model inventory deadline expired")
                 return {}
-            with _open_interruptible_response(req, request_deadline, should_stop) as response, _cancel_response_on_stop(response, should_stop, request_deadline):
+            with _open_managed_route_response(self.managed_runtime, req, request_deadline, should_stop) as response, _cancel_response_on_stop(response, should_stop, request_deadline):
                 body = json.loads(_read_response_body(response, request_deadline, should_stop).decode("utf-8", errors="replace") or "{}")
             rows = body.get("data") if isinstance(body, dict) else None
             if not isinstance(rows, list):
@@ -772,6 +864,9 @@ class LlamaCppRouter:
         self, model: str, timeout: float | None = None, should_stop: Any | None = None,
         *, deadline: float | None = None,
     ) -> bool:
+        required_device = required_inference_device()
+        if required_device is not None and self.cpu_route_device_for_model(model) != required_device:
+            return False
         limit = time.monotonic() + min(300.0, max(0.05, float(timeout if timeout is not None else 60.0)))
         if deadline is not None:
             limit = min(limit, float(deadline))
@@ -793,6 +888,9 @@ class LlamaCppRouter:
             return False
         selected = self._entry(model)
         if not selected:
+            return False
+        required_device = required_inference_device()
+        if required_device is not None and self.cpu_route_device_for_model(model) != required_device:
             return False
         entry, url = selected
         total_timeout = min(max(0.05, float(timeout if timeout is not None else 60.0)), 300.0)
@@ -824,7 +922,7 @@ class LlamaCppRouter:
                     return False
                 body = json_dumps({"model": alias}).encode("utf-8")
                 req = Request(f"{url}/models/load", data=body, headers={"Content-Type": "application/json"})
-                with _open_interruptible_response(req, deadline, should_stop) as response, _cancel_response_on_stop(response, should_stop, deadline):
+                with _open_managed_route_response(self.managed_runtime, req, deadline, should_stop) as response, _cancel_response_on_stop(response, should_stop, deadline):
                     loaded = json.loads(_read_response_body(response, deadline, should_stop).decode("utf-8", errors="replace") or "{}")
                 if isinstance(loaded, dict) and loaded.get("success") is False:
                     _MODEL_LOAD_FAILED.set(True)
@@ -1102,13 +1200,13 @@ class LlamaCppRouter:
                     request_deadline = min(request_deadline, float(deadline))
                 if _stop_requested(should_stop) or request_deadline <= time.monotonic():
                     return False
-                with _open_interruptible_response(req, request_deadline, should_stop) as response, _cancel_response_on_stop(
+                with _open_managed_route_response(self.managed_runtime, req, request_deadline, should_stop) as response, _cancel_response_on_stop(
                     response, should_stop, request_deadline,
                 ):
                     raw = _read_response_body(response, request_deadline, should_stop)
                 result = json.loads(raw.decode("utf-8", errors="replace") or "{}")
             else:
-                with urlopen(req, timeout=5.0) as response:
+                with _open_managed_route_response(self.managed_runtime, req, time.monotonic() + 5.0, should_stop) as response:
                     result = json.loads(response.read().decode("utf-8", errors="replace") or "{}")
             self._models.pop(url, None)
             return bool(isinstance(result, dict) and result.get("success", False))
@@ -1117,6 +1215,28 @@ class LlamaCppRouter:
 
     @staticmethod
     def _messages(endpoint: str, payload: dict[str, Any]) -> list[dict[str, Any]]:
+        def image_message(message: dict[str, Any]) -> dict[str, Any]:
+            images = message.pop("images", None)
+            if images is None or images == []:
+                return message
+            if not isinstance(images, list):
+                raise ValueError("native image input must be a list of inline base64 images")
+            content = message.get("content", "")
+            parts = list(content) if isinstance(content, list) else [{"type": "text", "text": str(content)}]
+            for value in images:
+                if not isinstance(value, str) or not value:
+                    raise ValueError("native image input must contain nonempty base64 strings")
+                # Ollama-shaped image input is inline data, never a path/URL
+                # that would give the backend an additional file/network task.
+                try:
+                    decoded = base64.b64decode(value, validate=True)
+                except (ValueError, base64.binascii.Error) as error:
+                    raise ValueError("native image input is not valid inline base64") from error
+                if not decoded:
+                    raise ValueError("native image input is empty")
+                parts.append({"type": "image_url", "image_url": {"url": "data:image/unknown;base64," + value}})
+            return {**message, "content": parts}
+
         if endpoint == "/api/chat":
             messages = payload.get("messages", [])
             if not isinstance(messages, list):
@@ -1128,14 +1248,15 @@ class LlamaCppRouter:
                 message = dict(item)
                 if message.get("role") == "tool" and message.get("tool_name") and not message.get("name"):
                     message["name"] = message.pop("tool_name")
-                converted.append(message)
+                converted.append(image_message(message))
             return converted
         messages = []
         system = str(payload.get("system", "") or "")
         prompt = str(payload.get("prompt", "") or "")
         if system:
             messages.append({"role": "system", "content": system})
-        messages.append({"role": "user", "content": prompt})
+        messages.append(image_message({"role": "user", "content": prompt,
+                                       **({"images": payload["images"]} if "images" in payload else {})}))
         return messages
 
     @staticmethod
@@ -1161,6 +1282,8 @@ class LlamaCppRouter:
             result["reasoning_effort"] = "none"
         if isinstance(payload.get("tools"), list):
             result["tools"] = payload["tools"]
+        if "tool_choice" in payload:
+            result["tool_choice"] = payload["tool_choice"]
         fmt = payload.get("format")
         if fmt == "json":
             result["response_format"] = {"type": "json_object"}
@@ -1169,6 +1292,10 @@ class LlamaCppRouter:
                 result["response_format"] = fmt
             else:
                 result["response_format"] = {"type": "json_schema", "schema": fmt}
+        if "response_format" in payload:
+            if "response_format" in result and result["response_format"] != payload["response_format"]:
+                raise ValueError("native response_format conflicts with format")
+            result["response_format"] = payload["response_format"]
         return result
 
     @staticmethod
@@ -1209,10 +1336,30 @@ class LlamaCppRouter:
         except Exception:
             return False
 
+    def execution_identity(self, model: str, *, provider: str, payload: Any = None) -> dict[str, Any] | None:
+        from types import SimpleNamespace
+        from .backend_execution_identity import observe_llama_cpp_identity
+        identity = observe_llama_cpp_identity(SimpleNamespace(llama_cpp=self), model,
+                                              payload=payload, deadline=current_deadline())
+        return identity if identity is not None and identity.get("provider") == provider else None
+
+    def _transport_admission(self, endpoint: str, payload: dict[str, Any], deadline: float,
+                             should_stop: Any) -> dict[str, Any] | None:
+        if not installed_policy(self.config):
+            return None
+        from types import SimpleNamespace
+        from .backend_execution_identity import observe_llama_cpp_identity
+        identity = observe_llama_cpp_identity(SimpleNamespace(llama_cpp=self), str(payload.get("model", "")),
+                                              payload=payload, deadline=deadline, should_stop=should_stop)
+        provider = str(identity["provider"]) if identity is not None else "llama.cpp"
+        return admit_transport(self, endpoint, payload, provider=provider,
+                               device_kind=str(identity["device_kind"]) if identity is not None else "")
+
     def request_stream(
         self, endpoint: str, payload: dict[str, Any] | None, on_chunk: Any,
         timeout: float | None = None, should_stop: Any | None = None,
         on_thinking: Any | None = None, deadline: float | None = None,
+        work_attempt_admitted: bool = False,
     ) -> dict[str, Any] | None:
         if endpoint not in {"/api/chat", "/api/generate"} or not isinstance(payload, dict):
             return None
@@ -1220,11 +1367,19 @@ class LlamaCppRouter:
         selected = self._entry(model)
         if selected is None:
             return None
+        from .work_contracts import claim_work_model_first_attempt
+
+        first_attempt_admitted = True if work_attempt_admitted is True else claim_work_model_first_attempt()
+        if first_attempt_admitted is False:
+            return {"success": False, "error": "work model-call budget exhausted",
+                    "error_code": "work_model_call_budget_exhausted", "terminal": True,
+                    "retryable": False, "_lah_provider": "llama.cpp"}
         started = time.monotonic()
         limit = started + max(0.05, float(timeout if timeout is not None else self.config.get("server", {}).get("request_timeout_seconds", 300)))
         if deadline is not None:
             limit = min(limit, float(deadline))
         token = _MODEL_LOAD_FAILED.set(False)
+        send_state_token = _MANAGED_ROUTE_SEND_STATE.set({"request_sent": False})
         try:
             with self._managed_slot(limit, should_stop) as acquired:
                 if not acquired:
@@ -1250,6 +1405,12 @@ class LlamaCppRouter:
                     return result
                 if not (result.get("model_load_failed") or memory_allocation_error(result.get("error", ""))):
                     return result
+                if installed_policy(self.config):
+                    # A different native preset changes the measured process
+                    # allocation. It needs fresh scheduler admission; it cannot
+                    # silently inherit the current task's resource ownership.
+                    return {**result, "retryable": False,
+                            "context_recovery": {"reason": "qualified_resource_readmission_required"}}
                 if time.monotonic() >= limit or _stop_requested(should_stop):
                     return result
                 fallback = self.managed_runtime.recovery_entry(model)
@@ -1259,10 +1420,25 @@ class LlamaCppRouter:
                 adjusted, recovery = fit_recovered_context(payload, original_context, int(fallback["context_length"]))
                 if adjusted is None:
                     return {**result, "context_recovery": recovery, "retryable": False}
+                retry_ticket = None
+                budget = current_execution_budget()
+                if budget is not None:
+                    try:
+                        retry_ticket = budget.reserve(model, model_input_tokens(adjusted),
+                            max(0, int(adjusted.get("options", {}).get("num_predict", 0))), retry=True)
+                    except BudgetExceededError as error:
+                        return error.result()
                 if not self._quiesce_for_recovery(model, selected[1], limit, should_stop):
                     return {"success": False, "error": "llama.cpp recovery cannot confirm original model unload",
                             "outcome_unknown": True, "cleanup_unconfirmed": True,
                             "context_recovery": recovery, "terminal": True, "retryable": False}
+                from .work_contracts import reserve_work_model_attempt
+
+                if reserve_work_model_attempt() is False:
+                    return {"success": False, "error": "work model-call budget exhausted",
+                            "error_code": "work_model_call_budget_exhausted", "terminal": True,
+                            "retryable": False, "context_recovery": recovery,
+                            "_lah_provider": "llama.cpp"}
                 self._active_recoveries[model] = fallback
                 self._models.pop(selected[1], None)
                 self._models.pop("__loaded_details__", None)
@@ -1270,11 +1446,17 @@ class LlamaCppRouter:
                 retried = self._request_stream_once(endpoint, adjusted, on_chunk, timeout,
                                                     should_stop, on_thinking, limit, started)
                 if isinstance(retried, dict):
+                    if retry_ticket is not None:
+                        retry_ticket.complete(input_tokens=measured_usage(retried, "prompt_eval_count"),
+                            output_tokens=measured_usage(retried, "eval_count"),
+                            confirmed=retried.get("done") is True and not any(retried.get(key) for key in (
+                                "error", "outcome_unknown", "in_progress", "cleanup_unconfirmed")))
                     if retried.get("_lah_backend_unavailable") or retried.get("model_load_failed"):
                         self._active_recoveries.pop(model, None)
                     retried.update({"context_recovery": recovery, "_lah_retry_count": 1})
                 return retried
         finally:
+            _MANAGED_ROUTE_SEND_STATE.reset(send_state_token)
             _MODEL_LOAD_FAILED.reset(token)
 
     def _request_stream_once(
@@ -1325,6 +1507,11 @@ class LlamaCppRouter:
             return timed_out()
         if stopped():
             return {"success": False, "preempted": True, "error": "background request preempted before model readiness", "_lah_provider": "llama.cpp-sycl"}
+        rejection = self._transport_admission(endpoint, payload, deadline, should_stop)
+        if rejection is not None:
+            return rejection
+        if installed_policy(self.config) and payload.get("raw"):
+            return capability_rejection("The native chat adapter cannot execute a raw completion contract.")
         load_timeout = min(total_timeout, max(0.05, float(self.settings.get("model_load_timeout_seconds", 600))))
         load_deadline = min(deadline, time.monotonic() + load_timeout)
         if not self.ensure_model(
@@ -1345,15 +1532,37 @@ class LlamaCppRouter:
                 return {"success": False, "error": "llama.cpp model load failed", "model_load_failed": True,
                         "_lah_provider": "llama.cpp-sycl", "retryable": False}
             return {"_lah_backend_unavailable": "local llama.cpp SYCL server is not ready"}
+        required_device = required_inference_device()
+        if required_device is not None:
+            current_device = getattr(self.managed_runtime, "current_device", None)
+            actual_device = current_device() if callable(current_device) else None
+            if (required_device != "none"
+                    or self.cpu_route_device_for_model(str(payload.get("model", ""))) != required_device
+                    or actual_device != required_device):
+                return {
+                    "error": "admitted CPU inference route is no longer enforced",
+                    "_lah_backend_unavailable": "required CPU backend/device changed",
+                    "_lah_provider": "llama.cpp-cpu",
+                    "request_not_sent": True,
+                    "terminal": True,
+                    "retryable": False,
+                }
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return timed_out()
+        rejection = self._transport_admission(endpoint, payload, deadline, should_stop)
+        if rejection is not None:
+            return rejection
         try:
             from .ollama import RepetitionWatchdog
         except Exception:
             return {"error": "repetition watchdog unavailable"}
 
-        body = json_dumps(self._openai_payload(endpoint, payload, entry)).encode("utf-8")
+        try:
+            body = json_dumps(self._openai_payload(endpoint, payload, entry)).encode("utf-8")
+        except ValueError as error:
+            return {"success": False, "error": str(error), "error_code": "invalid_native_payload",
+                    "operation_not_started": True, "terminal": True, "retryable": False}
         req = Request(
             urljoin(f"{url.rstrip('/')}/", "v1/chat/completions"), data=body,
             headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
@@ -1372,7 +1581,9 @@ class LlamaCppRouter:
                     "retryable": False, **metadata}
 
         try:
-            with _open_interruptible_response(req, deadline, should_stop) as response, _cancel_response_on_stop(response, should_stop, deadline):
+            with _open_managed_route_response(
+                self.managed_runtime, req, deadline, should_stop,
+            ) as response, _cancel_response_on_stop(response, should_stop, deadline):
                 response_lines = iter(response)
                 while True:
                     remaining = deadline - time.monotonic()
@@ -1451,6 +1662,16 @@ class LlamaCppRouter:
                     if choice.get("finish_reason"):
                         finish_reason = str(choice["finish_reason"])
                         stream_complete = True
+        except _ManagedInferenceRouteViolation as exc:
+            return {
+                "success": False,
+                "error": "managed CPU inference route identity changed",
+                "_lah_provider": "llama.cpp-cpu",
+                "request_not_sent": not exc.request_sent,
+                "outcome_unknown": exc.request_sent,
+                "terminal": True,
+                "retryable": False,
+            }
         except HTTPError as exc:
             try:
                 remaining = deadline - time.monotonic()

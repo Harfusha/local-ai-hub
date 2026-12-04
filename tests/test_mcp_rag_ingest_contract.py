@@ -85,20 +85,69 @@ def test_document_ingest_maps_explicit_content_on_first_call(monkeypatch, tmp_pa
 
 
 @pytest.mark.parametrize(
-    ("profile", "qualified", "expected"),
-    [("low", True, True), ("balanced", False, False), ("balanced", True, True), ("high", True, True)],
+    ("operator_opt_in", "stale_qualified", "expected"),
+    [(False, True, False), (True, False, True), (True, True, True)],
 )
-def test_rag_search_only_requests_reranking_when_capability_is_available(
-    monkeypatch, tmp_path, profile, qualified, expected
+def test_rag_search_forwards_operator_opt_in_for_live_capability_check(
+    monkeypatch, tmp_path, operator_opt_in, stale_qualified, expected
 ):
     client = _CapturingClient()
     monkeypatch.setattr(mcp_server, "CLIENT", client)
     monkeypatch.setattr(mcp_server.FEATURES, "rag", True)
-    monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", profile)
-    monkeypatch.setattr(mcp_server.FEATURES, "local_reranking_qualified", qualified, raising=False)
+    monkeypatch.setattr(mcp_server.FEATURES, "local_reranking_opt_in", operator_opt_in, raising=False)
+    monkeypatch.setattr(mcp_server.FEATURES, "local_reranking_qualified", stale_qualified, raising=False)
 
     result = mcp_server.local_ai_rag(action="search", root=str(tmp_path.resolve()), query="needle")
 
     assert result["success"] is True
     assert client.calls[0][0] == "/api/rag/search"
     assert client.calls[0][1]["use_reranker"] is expected
+
+
+def test_rag_index_and_search_forward_explicit_language_provenance(monkeypatch, tmp_path):
+    client = _CapturingClient()
+    monkeypatch.setattr(mcp_server, "CLIENT", client)
+    monkeypatch.setattr(mcp_server.FEATURES, "rag", True)
+    root = str(tmp_path.resolve())
+    languages = {"docs/guide.md": "cs"}
+
+    indexed = mcp_server.local_ai_rag(
+        action="index", root=root, document_languages=languages,
+    )
+    searched = mcp_server.local_ai_rag(
+        action="search", root=root, query="setup", language="cs",
+    )
+
+    assert indexed["success"] is True and searched["success"] is True
+    index_call = next(payload for path, payload, _ in client.calls if path == "/api/rag/index")
+    search_call = next(payload for path, payload, _ in client.calls if path == "/api/rag/search")
+    assert index_call["document_languages"] == languages
+    assert search_call["language"] == "cs"
+
+
+def test_rag_language_contract_is_action_scoped_and_rejects_unqualified_values():
+    from local_ai_hub.operation_contracts import validate_operation_arguments
+
+    assert validate_operation_arguments("local_ai_rag", "index", {
+        "action": "index", "root": "C:/repo", "document_languages": {"a.txt": "en"},
+    }) is None
+    assert validate_operation_arguments("local_ai_rag", "search", {
+        "action": "search", "root": "C:/repo", "query": "text", "language": "auto",
+    }) is not None
+    assert validate_operation_arguments("local_ai_rag", "list", {
+        "action": "list", "language": "en",
+    }) is not None
+
+
+def test_http_rejects_public_embedding_qualification_and_invalid_language_maps():
+    from local_ai_hub.http_api_auth import HttpAuthorizationMixin
+    from local_ai_hub.http_server_proxy import services_module
+
+    with pytest.raises(services_module.RequestBodyError):
+        HttpAuthorizationMixin._validate_payload("/api/embed", {
+            "texts": ["body"], "_embedding_operation": "document",
+        })
+    with pytest.raises(services_module.RequestBodyError):
+        HttpAuthorizationMixin._validate_payload("/api/rag/index", {
+            "root": "C:/repo", "document_languages": {"a.txt": "unknown"},
+        })

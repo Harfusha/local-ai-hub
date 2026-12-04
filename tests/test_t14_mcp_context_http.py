@@ -7,8 +7,10 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from types import SimpleNamespace
 
 from agent_fixture_support import bootstrap_project, task_contract
+from conftest import _close_preprocessor_if_unowned
 from local_ai_hub import app as app_module, http_server, mcp_server, project_config, retrieval, services, task_context
 from local_ai_hub.agent_context import CompiledContext, ContextElement
 from local_ai_hub.agent_identity import ScopeContext
@@ -20,6 +22,18 @@ from local_ai_hub.operation_contracts import (
     operation_tool_output_schema,
     validate_operation_arguments,
 )
+
+
+def test_fixture_cleanup_skips_preprocessor_owned_by_app():
+    owned = object()
+    standalone = object()
+    app = SimpleNamespace(preprocessor=owned)
+    closed = []
+
+    _close_preprocessor_if_unowned(owned, [app], closed.append)
+    _close_preprocessor_if_unowned(standalone, [app], closed.append)
+
+    assert closed == [standalone]
 
 
 def test_registered_mcp_context_hints_reach_root_http_route(tmp_path, monkeypatch):
@@ -271,7 +285,6 @@ def test_registered_mcp_context_hints_reach_root_http_route(tmp_path, monkeypatc
         thread.join(timeout=2)
         http_server.APP = previous_app
         mcp_server.CLIENT = previous_client
-        app.close()
 
 
 def test_project_retrieval_weights_change_rank_without_removing_authoritative_candidates():
@@ -452,7 +465,6 @@ def test_slow_serena_deadline_keeps_adaptive_http_content_and_coalesces_backend(
         server_thread.join(timeout=2)
         slow_backend.finished.wait(1)
         http_server.APP = previous_app
-        app.close()
 
     assert slow_backend.finished.is_set()
     assert not slow_backend.duplicate_started_event.wait(0.2)

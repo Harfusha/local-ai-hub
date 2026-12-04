@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
+import sys
 
 import pytest
 
@@ -19,7 +22,12 @@ from local_ai_hub.generator import (
 from local_ai_hub.operation_contracts import operation_actions, validate_operation_call
 from local_ai_hub.verified_execution import contract_evidence_types
 from tools.check_provider_assets import violations
-from tools.sync_provider_docs import expected_files
+from tools.sync_provider_docs import (
+    expected_files,
+    provider_capability_manifests,
+    verify_provider_capability_cache,
+    write_provider_capability_manifests,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -34,6 +42,193 @@ def test_provider_snapshots_match_canonical_sources_without_hardware_probe(monke
     stale = [str(path.relative_to(ROOT)) for path, content in expected_files().items()
              if not path.is_file() or path.read_bytes() != content]
     assert stale == []
+
+
+def test_generation_entrypoints_keep_source_provider_assets_portable(tmp_path, monkeypatch):
+    from local_ai_hub import __main__ as app_cli
+    from local_ai_hub import config as config_module
+    from local_ai_hub import generator
+    import tools.hubctl as hubctl
+    from tools import setup
+
+    install = tmp_path / "install"
+    cfg = {"_execution_manifest": {"generation_id": "fixture", "tasks": {}},
+           "hardware": {"profile": "high"}, "setup": {"install_dir": str(install)}}
+    calls = []
+    monkeypatch.setattr(config_module, "load_config", lambda *_args: cfg)
+    monkeypatch.setattr(hubctl, "load_config", lambda *_args: cfg)
+    monkeypatch.setattr(generator, "write_all_generated", lambda *_args, **kwargs: calls.append(kwargs) or {})
+    monkeypatch.setattr(setup, "venv_python", lambda _path: Path(sys.executable))
+    monkeypatch.setattr(setup, "expand", lambda value: Path(value).expanduser())
+    monkeypatch.setattr(sys, "argv", ["hubctl.py", "generate"])
+
+    assert app_cli.main(["--generate", "--output-dir", str(ROOT)]) == 0
+    assert generator.main(["--output-dir", str(ROOT)]) == 0
+    assert hubctl.main() == 0
+    assert [call.get("include_profiled_plugin_assets", True) for call in calls] == [False, False, False, True]
+
+    calls.clear()
+    cfg["setup"]["install_dir"] = str(ROOT)
+    assert generator.main(["--output-dir", str(ROOT)]) == 0
+    assert calls[0]["include_profiled_plugin_assets"] is True
+
+
+def test_portable_source_snapshot_and_profiled_install_overlay(tmp_path):
+    import shutil
+
+    from local_ai_hub.generator import generate_global_policy, write_all_generated
+
+    source = tmp_path / "source"
+    for path, content in expected_files().items():
+        target = source / path.relative_to(ROOT)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+    for relative in (
+        "defaults.toml", "skills/local-ai-orchestrator/agents/openai.yaml",
+        "skills/plan-led-work/SKILL.md",
+    ):
+        target = source / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / relative, target)
+    cfg = {"_execution_manifest": {"generation_id": "fixture", "tasks": {}},
+           "hardware": {"profile": "high"}, "setup": {"install_dir": str(tmp_path / "install")}}
+
+    write_all_generated(cfg, source, Path(sys.executable), include_profiled_plugin_assets=False)
+    assert all(path.read_bytes() == content for path, content in expected_files(source).items())
+    for provider, policy in (
+        ("antigravity", "plugins/antigravity/local-ai-hub/capability-generation.json"),
+        ("codex", "plugins/codex/local-ai-hub/capability-generation.json"),
+    ):
+        marker = json.loads((source / policy).read_text(encoding="utf-8"))
+        assert marker["capability_generation"] == "portable"
+
+    install = tmp_path / "install"
+    shutil.copytree(source, install)
+    write_all_generated(cfg, install, Path(sys.executable), include_profiled_plugin_assets=True)
+    profiled = (generate_global_policy(cfg).rstrip() + "\n").encode()
+    assert (install / "plugins/antigravity/local-ai-hub/rules/AGENTS.md").read_bytes() == profiled
+    assert (install / "plugins/codex/local-ai-hub/AGENTS.md").read_bytes() == profiled
+
+
+def test_setup_generate_only_uses_portable_source_instructions(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from tools import setup
+
+    source = tmp_path / "source"
+    install = tmp_path / "install"
+    calls = []
+    monkeypatch.setattr(setup, "SOURCE_ROOT", source)
+    monkeypatch.setattr(setup, "configure_setup_choices", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(setup, "venv_python", lambda _path: Path(sys.executable))
+    monkeypatch.setattr(setup, "sync_packaged_defaults", lambda *_args: None)
+    monkeypatch.setattr(setup, "_verified_portable_source_root", lambda: None)
+    monkeypatch.setattr(setup, "write_all_generated", lambda *args, **kwargs: calls.append(kwargs) or {})
+    monkeypatch.setattr(setup, "generate_provider_plugin_skills", lambda: None)
+    monkeypatch.setattr(setup, "sync_generated_prompt_policies", lambda *_args: None)
+    args = SimpleNamespace(
+        generate_only=True, skip_agent_config=True, skip_companion_skills=True,
+        setup_choices=None, non_interactive=True, adopt_existing_hub_blocks=False,
+    )
+
+    assert setup.run_installation(
+        args, source / "config.toml", {"setup": {"install_dir": str(install)}}, install,
+    ) == 0
+    assert calls == [{
+        "portable_root": None,
+        "include_profiled_plugin_assets": False,
+    }]
+
+
+def test_main_generation_does_not_import_the_http_server():
+    script = r"""
+import sys
+from importlib.abc import MetaPathFinder
+from types import ModuleType
+
+class BlockRuntimeImports(MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "jsonschema" or fullname.startswith("jsonschema."):
+            raise ModuleNotFoundError("jsonschema intentionally unavailable", name=fullname)
+        if fullname == "local_ai_hub.http_server":
+            raise AssertionError("generation must not import the HTTP server")
+        return None
+
+sys.meta_path.insert(0, BlockRuntimeImports())
+from local_ai_hub import __main__ as cli
+from local_ai_hub import config, generator
+
+config.load_config = lambda _path=None: {"setup": {"install_dir": "/separate/install"}}
+generator.write_all_generated = lambda *_args, **_kwargs: {}
+assert cli.main(["--generate", "--output-dir", "."]) == 0
+assert "local_ai_hub.http_server" not in sys.modules
+
+server = ModuleType("local_ai_hub.http_server")
+dispatched = []
+server.serve = lambda config_path=None: dispatched.append(config_path)
+sys.modules["local_ai_hub.http_server"] = server
+assert cli.main(["--config", "configured.toml"]) == 0
+assert dispatched == ["configured.toml"], dispatched
+"""
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(ROOT / "src")
+    result = subprocess.run(
+        [sys.executable, "-c", script], cwd=ROOT, env=env,
+        text=True, capture_output=True, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+def test_provider_cache_markers_invalidate_on_generation_and_verify_assets(tmp_path):
+    import shutil
+
+    from tools.sync_provider_docs import PROVIDERS
+
+    root = tmp_path / "hub"
+    for relative in (
+        "defaults.toml", "AGENTS.md", "skills/local-ai-orchestrator/agents/openai.yaml",
+        "skills/plan-led-work/SKILL.md", "plugins/codex/local-ai-hub/AGENTS.md",
+        "plugins/gemini/local-ai-hub/GEMINI.md",
+    ):
+        target = root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / relative, target)
+    for provider in PROVIDERS:
+        (root / "plugins" / provider / "local-ai-hub").mkdir(parents=True, exist_ok=True)
+    for path, content in expected_files(root).items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+
+    write_provider_capability_manifests(root)
+    assert all(verify_provider_capability_cache(root, provider) for provider in PROVIDERS)
+
+    expected_markers = provider_capability_manifests(root)
+    for relative in (
+        "plugins/codex/local-ai-hub/AGENTS.md",
+        "plugins/gemini/local-ai-hub/GEMINI.md",
+    ):
+        path = root / relative
+        content = path.read_bytes().replace(b"\r\n", b"\n")
+        path.write_bytes(content.replace(b"\n", b"\r\n"))
+    assert provider_capability_manifests(root) == expected_markers
+    assert verify_provider_capability_cache(root, "codex")
+    assert verify_provider_capability_cache(root, "gemini")
+
+    codex_marker = root / "plugins/codex/local-ai-hub/capability-generation.json"
+    old_generation = json.loads(codex_marker.read_text(encoding="utf-8"))["capability_generation"]
+    generated_input = root / "skills/local-ai-orchestrator/agents/openai.yaml"
+    generated_input.write_bytes(generated_input.read_bytes() + b"\n# capability change\n")
+    new_generation = json.loads(
+        provider_capability_manifests(root)[codex_marker].decode("utf-8")
+    )["capability_generation"]
+    assert new_generation != old_generation
+    assert not verify_provider_capability_cache(root, "codex")
+
+    for path, content in expected_files(root).items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    write_provider_capability_manifests(root)
+    assert verify_provider_capability_cache(root, "codex")
+    (root / "plugins/codex/local-ai-hub/skills/local-ai-orchestrator/SKILL.md").write_bytes(b"stale")
+    assert not verify_provider_capability_cache(root, "codex")
 
 
 def test_release_provider_asset_check_matches_current_operator_prompts():

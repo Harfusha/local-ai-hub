@@ -74,6 +74,19 @@ def preprocessor_factory():
         pre.close()
 
 
+def _mark_parent_complete(pre: ProjectPreprocessor, root: str) -> None:
+    with closing(pre._connect()) as con:
+        con.execute(
+            """INSERT INTO projects(root,workspace,status,phase,registered_at,updated_at,paused,force_refresh,last_complete_at,inventory_hash,structural_hash)
+               VALUES(?, 'test-workspace', 'complete', 'complete', ?, ?, 0, 0, ?, 'inventory', 'structure')
+               ON CONFLICT(root) DO UPDATE SET status='complete',phase='complete',paused=0,
+                   force_refresh=0,last_complete_at=excluded.last_complete_at,
+                   inventory_hash=excluded.inventory_hash,structural_hash=excluded.structural_hash""",
+            (root, time.time(), time.time(), time.time()),
+        )
+        con.commit()
+
+
 def _insert_parent_ref(
     pre: ProjectPreprocessor,
     root: str,
@@ -86,6 +99,7 @@ def _insert_parent_ref(
 ) -> None:
     stat = path.stat()
     now = time.time()
+    _mark_parent_complete(pre, root)
     with closing(pre._connect()) as con:
         con.execute(
             """INSERT INTO file_refs(
@@ -176,6 +190,7 @@ def test_parent_seed_does_not_clone_whole_code_index_into_worktree(
             (child / relative).write_text(content, encoding="utf-8")
             assert code_index.update_file(str(parent), relative)["success"]
 
+        _mark_parent_complete(pre, pre._root(str(parent)))
         stats = pre._seed_from_parent(str(child), str(parent))
 
         with closing(code_index._connect()) as con:
@@ -400,7 +415,7 @@ def test_parallel_parent_seed_is_idempotent_and_preserves_existing_child_row(tmp
     assert row["rag_hash"] == "child-rag-hash"
 
 
-def test_tenant_shaped_rag_schema_requires_offline_conversion(tmp_path: Path) -> None:
+def test_tenant_shaped_rag_schema_is_rejected_and_preserved(tmp_path: Path) -> None:
     state_dir = tmp_path / "state"
     state_dir.mkdir()
     db_path = state_dir / "rag.sqlite3"
@@ -434,7 +449,7 @@ def test_tenant_shaped_rag_schema_requires_offline_conversion(tmp_path: Path) ->
         "rag": {},
         "features": {"reranker": False},
     }
-    with pytest.raises(RuntimeError, match="explicit offline conversion required"):
+    with pytest.raises(RuntimeError, match="retired tenant-shaped durable schema"):
         RAGStore(store_config)
 
     with closing(sqlite3.connect(db_path)) as con:
@@ -513,6 +528,7 @@ def test_t11_ingestion_batch_benchmark(tmp_path: Path, preprocessor_factory) -> 
         stat = parent_file.stat()
         seed_rows.append((parent_root, rel, digest, stat.st_size, stat.st_mtime_ns, 0, None, 1, f"card-{index}", now))
         source_rows.append((parent_root, rel, digest, content, now))
+    _mark_parent_complete(seed_pre, parent_root)
     with closing(seed_pre._connect()) as con:
         con.executemany(
             """INSERT INTO file_refs(

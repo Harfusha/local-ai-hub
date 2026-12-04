@@ -2,7 +2,7 @@
 
 **Datum snapshotu:** 2. prosince 2026 (Europe/Prague)
 
-**Repozitář:** místní checkout `Harfusha/local-ai-hub` v domovském adresáři uživatele.
+**Repozitář:** místní checkout `Harfusha/local-ai-hub` (`<lokální kořen repozitáře>`).
 
 **Větev a auditní základ při dokončení tohoto soupisu:** `master`, `eff61a80802c53d2da099d9d885f2cb46c992931`
 

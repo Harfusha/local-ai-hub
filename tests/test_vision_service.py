@@ -244,6 +244,11 @@ def _services(tmp_path: Path, *, models: dict[str, str] | None = None):
         repo_tools=MagicMock(),
         deterministic=None,
     )
+    # These are image/schema/output contract tests with a fake provider. The
+    # installed qualification boundary is exercised separately with v2 evidence.
+    services.config.pop("_execution_manifest", None)
+    services.config.pop("_capability_evidence_path", None)
+    services.scheduler = None
     services.artifacts.put.return_value = "art_vision_raw"
     return services, runtime, image
 

@@ -487,6 +487,8 @@ class RepoToolsWorkspaceMixin:
                     if idx < 0 or idx >= len(lines): continue
                     low = lines[idx].lower()
                     matched = self._line_matches(low, terms, literal)
+                    if not matched:
+                        continue
                     path_matches = sum(1 for t in terms if t in path_lower)
                     score = float(len(matched) * 3 + path_matches * 2 + sum(min(low.count(t), 3) * 0.5 for t in matched))
                     if expanded_terms:
@@ -587,7 +589,7 @@ class RepoToolsWorkspaceMixin:
                     low = line.lower()
                     matched = self._line_matches(low, terms, literal)
                     path_matches = sum(1 for t in terms if t in path_lower)
-                    if not matched and not path_matches:
+                    if not matched:
                         continue
                     score = float(len(matched) * 3 + path_matches * 2)
                     if phrase and len(phrase) <= 120 and phrase in low:

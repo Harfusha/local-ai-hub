@@ -62,16 +62,13 @@ def test_generated_policy_routes_match_each_supported_hardware_profile():
         config = {
             "server": {"auto_start_ollama": True},
             "models": models,
+            "features": {"local_semantic_analysis": True},
         }
 
         generated = generate_skill_markdown(config)
-        expected_tiers = (
-            f"- **Tiered local models:** `{models['background_code']}` for preprocessing, "
-            f"`{models['fast_code']}` for quick/simple requests, "
-            f"`{models['general']}` for ordinary tasks, "
-            f"`{models['heavy_code']}` for more involved work, and "
-            f"`{models['reasoning']}` for the hardest or highest-risk reasoning."
-        )
-
-        assert expected_tiers in generated, profile
-        assert f"`{models['vision']}`" in generated, profile
+        assert "Configured model roles, not task qualifications:" in generated, profile
+        for model in {models[role] for role in (
+            "background_code", "fast_code", "general", "heavy_code", "reasoning", "vision"
+        )}:
+            assert f"`{model}` (configured for " in generated, profile
+        assert "task competence and host readiness unverified" in generated, profile

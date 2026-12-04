@@ -118,7 +118,10 @@ impl Desktop {
             if missing > 0 {
                 theme::badge(
                     ui,
-                    &format!("{missing} missing folders"),
+                    &format!(
+                        "{missing} missing {}",
+                        if missing == 1 { "folder" } else { "folders" }
+                    ),
                     ui.visuals().error_fg_color,
                 );
             }
@@ -805,6 +808,22 @@ mod project_context_tests {
         assert!(labels.contains(&"Indexing disabled"));
         assert!(!labels.contains(&"Active"));
         assert!(!labels.contains(&"Find project"));
+    }
+
+    #[test]
+    fn single_missing_project_uses_singular_folder_label() {
+        let mut app = fixture();
+        app.snapshot.as_mut().unwrap()["projects"][0]["root_available"] = json!(false);
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let size = egui::vec2(800.0, 500.0);
+        let _ = frame(&mut app, &ctx, size, true, vec![]);
+        let output = frame(&mut app, &ctx, size, true, vec![]);
+
+        assert!(output.shapes.iter().any(|clipped| matches!(
+            &clipped.shape,
+            egui::Shape::Text(text) if text.galley.job.text == "1 missing folder"
+        )));
     }
 
     fn fixture() -> Desktop {

@@ -590,6 +590,82 @@ def test_canonical_memory_context_respects_task_and_branch_scopes(tmp_path: Path
     }
 
 
+def test_project_memory_reader_reuses_branch_identity_and_cannot_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    import local_ai_hub.repo_knowledge as repo_knowledge
+    import local_ai_hub.repo_plan.storage as repo_storage
+    from local_ai_hub.repo_knowledge import RepoKnowledgeStore
+    from local_ai_hub.repo_project_memory import build_project_memory_record, memory_file_path
+    from local_ai_hub.repo_plan.schema_validation import RepoPlanConflictError
+    from local_ai_hub.agent_context import _canonical_project_memory_records
+
+    root = _execution_root(tmp_path)
+    current_branch = subprocess.check_output(
+        ["git", "-C", str(root), "branch", "--show-current"], text=True, timeout=15,
+    ).strip()
+    store = RepoKnowledgeStore(root)
+    record = build_project_memory_record(store, {
+        "record_id": "mem-read-only-branch", "kind": "fact", "scope": "branch",
+        "scope_id": current_branch, "key": "branch identity", "value": "Visible on current branch.",
+    })
+    path = memory_file_path(root, record["id"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+    probes = {"store": 0, "branch": 0}
+    original_store_probe = repo_knowledge._git_checkout_generation
+    original_branch_probe = repo_storage._git_checkout_generation
+
+    def count_store_probe(*args, **kwargs):
+        probes["store"] += 1
+        return original_store_probe(*args, **kwargs)
+
+    def count_branch_probe(*args, **kwargs):
+        probes["branch"] += 1
+        return original_branch_probe(*args, **kwargs)
+
+    monkeypatch.setattr(repo_knowledge, "_git_checkout_generation", count_store_probe)
+    monkeypatch.setattr(repo_storage, "_git_checkout_generation", count_branch_probe)
+    records = _canonical_project_memory_records(ContextRequest(
+        task_id="task-one", branch=current_branch, root=str(root),
+    ))
+
+    assert {item.record_id for item in records} == {record["id"]}
+    assert probes == {"store": 0, "branch": 1}
+
+    reader = RepoKnowledgeStore(root, read_only=True)
+    with pytest.raises(RepoPlanConflictError, match="(?i)read-only"):
+        reader.bootstrap(
+            record["project_id"], mode="shared", owner="fixture", idempotency_key="read-only-bootstrap",
+            authorize_write=lambda: True,
+        )
+    with pytest.raises(RepoPlanConflictError, match="(?i)read-only"):
+        reader.save(
+            record, expected_revision="", owner="fixture", idempotency_key="read-only-save",
+            authorize_write=lambda: True,
+        )
+    mutators = (
+        lambda: reader.storage.save_plan_file(
+            "plan.json", {}, expected_revision="", owner="fixture", idempotency_key="read-only-plan",
+        ),
+        lambda: reader.storage.save_knowledge_file(
+            "knowledge.json", b"{}", expected_revision="", owner="fixture",
+            idempotency_key="read-only-knowledge", lease_check_fn=lambda: True,
+        ),
+        lambda: reader.storage.save_knowledge_batch(
+            [], owner="fixture", idempotency_key="read-only-batch", lease_check_fn=lambda: True,
+        ),
+        lambda: reader.storage.save_spec_and_plan(
+            "spec.md", "", "plan.json", {}, owner="fixture", idempotency_key="read-only-spec-plan",
+        ),
+        lambda: reader.storage.recover_pending_intents(),
+    )
+    for mutator in mutators:
+        with pytest.raises(RepoPlanConflictError, match="(?i)read-only"):
+            mutator()
+
+
 def test_confirmed_task_memory_publishes_to_git_and_is_readable_without_local_projection(tmp_path: Path):
     from local_ai_hub.repo_knowledge import RepoKnowledgeStore
     from local_ai_hub.repo_project_tasks import build_project_task_record

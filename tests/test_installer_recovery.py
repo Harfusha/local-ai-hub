@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from local_ai_hub.generated_assets import publish_generation
 from tools import setup_report, update_transaction
 
 
@@ -21,14 +22,17 @@ def payload(tmp_path):
         for root, value in ((source, "new"), (install, "old")):
             directory = root / name
             directory.mkdir(parents=True)
-            (directory / "payload.txt").write_text(value, encoding="utf-8")
+            payload = "shared package baseline" if name in {"skills", "plugins"} else value
+            (directory / "payload.txt").write_text(payload, encoding="utf-8")
     (install / "config.toml").write_text("old config", encoding="utf-8")
+    publish_generation(install, {}, capability_generation="transaction-test-baseline")
     return source, install, config
 
 
 def assert_old_payload(install):
     for name in ("src", "skills", "tools", "plugins"):
-        assert (install / name / "payload.txt").read_text(encoding="utf-8") == "old"
+        expected = "shared package baseline" if name in {"skills", "plugins"} else "old"
+        assert (install / name / "payload.txt").read_text(encoding="utf-8") == expected
     assert (install / "config.toml").read_text(encoding="utf-8") == "old config"
 
 

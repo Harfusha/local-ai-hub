@@ -1,4 +1,5 @@
 import threading
+import pytest
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
@@ -106,6 +107,67 @@ def test_completed_batch_arms_idle_release(monkeypatch):
     assert FakeTimer.instances[-1].interval == 30
     FakeTimer.instances[-1].callback()
     assert released == [True]
+
+
+def test_background_executor_propagates_request_budget_and_deadline(monkeypatch):
+    import local_ai_hub.operational_mode as mode
+    from local_ai_hub.monotonic_deadline import current_deadline
+    from local_ai_hub.request_budget import ExecutionBudget, current_execution_budget, execution_budget_scope
+    worker, _released = make_worker(monkeypatch)
+    worker.config = {"server": {"state_dir": "unused"}}
+    worker.parallel = 1
+    worker.policy = object()
+    worker._bg_config = {}
+    worker.cpu_runtime = worker.cpu_policy = object()
+    worker._cpu_config = {}
+    worker._cpu_slot = threading.Lock()
+    worker._configure_parallel_for_mode = lambda: True
+    worker._acquire_session = lambda: True
+    worker._foreground_requested = lambda: False
+    worker._stats = {"batches": 0, "submitted": 0, "completed": 0, "failed": 0}
+    ledger = ExecutionBudget.from_request({})
+    observed = []
+
+    def generate(*args, **kwargs):
+        observed.append((current_execution_budget(), current_deadline()))
+        return {"success": True}
+
+    worker._generate_one = generate
+    monkeypatch.setattr(mode, "load_operational_mode", lambda _: SimpleNamespace(mode="active", degraded=False))
+    with ThreadPoolExecutor(max_workers=1) as executor, execution_budget_scope(ledger):
+        worker._executor = executor
+        assert worker.generate_many([{"prompt": "test"}]) == [{"success": True}]
+    assert observed == [(ledger, ledger.deadline)]
+
+
+@pytest.mark.parametrize("allow_foreground", [False, True])
+def test_cpu_background_session_yields_and_stops_on_foreground_arrival(monkeypatch, allow_foreground):
+    import local_ai_hub.operational_mode as mode
+    worker, _released = make_worker(monkeypatch)
+    worker.config = {"server": {"state_dir": "unused"},
+                     "preprocessing": {"cpu_runs_during_foreground": allow_foreground}}
+    worker.parallel = 1
+    worker.policy = worker.cpu_policy = worker.cpu_runtime = object()
+    worker._bg_config = worker._cpu_config = {}
+    worker._cpu_slot = threading.Lock()
+    worker._configure_parallel_for_mode = lambda: True
+    worker._acquire_session = lambda: False
+    worker._acquire_cpu_session = lambda: True
+    busy, stopped = [False], []
+    worker._foreground_requested = lambda: busy[0]
+    worker._stop_and_release_cpu = lambda: stopped.append(True) or True
+    worker._stats = {"batches": 0, "submitted": 0, "completed": 0, "failed": 0}
+
+    def generate(*args, **kwargs):
+        busy[0] = True
+        return {"success": False, "preempted": True}
+
+    worker._generate_one = generate
+    monkeypatch.setattr(mode, "load_operational_mode", lambda _: SimpleNamespace(mode="active", degraded=False))
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        worker._executor = executor
+        assert worker.generate_many([{"prompt": "test"}])[0]["preempted"] is True
+    assert stopped == ([] if allow_foreground else [True])
 
 
 def test_idle_release_clears_real_scheduler_fence(tmp_path, monkeypatch):

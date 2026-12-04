@@ -16,18 +16,39 @@ from local_ai_hub import rag as rag_module
 from local_ai_hub.rag import RAGStore, _fragment_hash
 
 
+@pytest.fixture(autouse=True)
+def _qualified_embedding_route_for_algorithm_tests(monkeypatch):
+    monkeypatch.setattr(
+        "local_ai_hub.model_capability_matrix.current_embedding_retrieval_route",
+        lambda _config, *, operation, language=None, **_kwargs: {
+            "operation": operation,
+            "language": language,
+            "model": "test-embedding-model",
+            "backend": "test-backend",
+            "device": "cpu",
+            "model_digest": "a" * 64,
+        },
+    )
+
+
 class _Services:
     def __init__(self) -> None:
         self.calls: list[list[str]] = []
+        self.languages: list[str | None] = []
 
     def embed(self, texts, **_kwargs):
         batch = list(texts)
         self.calls.append(batch)
+        self.languages.append(_kwargs.get("language"))
         return {
             "success": True,
             "embedding_space_id": getattr(
                 self, "space_id", "test-hybrid-embedding-space-v1"
             ),
+            "model": "test-embedding-model",
+            "backend": "test-backend",
+            "device": "cpu",
+            "model_digest": "a" * 64,
             "embeddings": [[float(len(text)), 1.0] for text in batch],
         }
 
@@ -54,6 +75,26 @@ def _store(tmp_path) -> RAGStore:
     )
 
 
+def _insert_qualified_file(store, connection, workspace, path, content_hash, *, language="en"):
+    route = store._embedding_retrieval_route("document", language=language)
+    assert route is not None
+    connection.execute(
+        "INSERT INTO files(workspace,path,mtime_ns,size,content_hash,source_hash,language,route_id) "
+        "VALUES(?,?,?,?,?,?,?,?)",
+        (workspace, path, 1, 1, content_hash, content_hash, language,
+         store._document_route_id(route)),
+    )
+
+
+def _fake_embedding_identity():
+    return {
+        "model": "test-embedding-model",
+        "backend": "test-backend",
+        "device": "cpu",
+        "model_digest": "a" * 64,
+    }
+
+
 def test_hybrid_rag_search_combines_fts_and_vector(tmp_path):
     store = _store(tmp_path)
     root = tmp_path / "project"
@@ -62,16 +103,47 @@ def test_hybrid_rag_search_combines_fts_and_vector(tmp_path):
     (root / "misc.py").write_text("def unrelated_helper_function():\n    return 42\n", encoding="utf-8")
 
     # Index files
-    res = store.index_step(str(root), max_files=10)
+    res = store.index_paths_step(
+        str(root), workspace=store.workspace_id(str(root)), paths=["auth.py", "misc.py"],
+        document_languages={"auth.py": "en", "misc.py": "en"},
+    )
     assert res["success"] is True
 
     # Search with exact keyword
-    search_res = store.search("authenticate_jwt_token", top_k=5, workspace=store.workspace_id(str(root)))
+    search_res = store.search(
+        "authenticate_jwt_token", top_k=5, workspace=store.workspace_id(str(root)),
+        language="en",
+    )
     assert search_res["success"] is True
     assert len(search_res["results"]) > 0
     top = search_res["results"][0]
     assert "auth.py" in top["path"]
     assert search_res.get("hybrid") is True
+
+
+def test_explicit_query_language_reaches_embedding_request(tmp_path):
+    store = _store(tmp_path)
+    store._embedding_retrieval_route = lambda operation, *, language=None: (
+        {"operation": operation, "language": language}
+        if language == "cs" else None
+    )
+    root = tmp_path / "language-project"
+    root.mkdir()
+    (root / "auth.py").write_text("def authenticate():\n    return True\n", encoding="utf-8")
+    assert store.index_paths_step(
+        str(root), workspace=store.workspace_id(str(root)), paths=["auth.py"],
+        document_languages={"auth.py": "en"},
+    )["success"] is True
+    store.services.calls.clear()
+    store.services.languages.clear()
+
+    result = store.search(
+        "authenticate", workspace=store.workspace_id(str(root)),
+        use_reranker=False, language="cs",
+    )
+
+    assert result["success"] is True
+    assert store.services.languages == ["cs"]
 
 
 def test_public_lexical_only_search_skips_embedding_backend(tmp_path):
@@ -106,7 +178,10 @@ def test_graphrag_search_excludes_relations_from_other_repositories(tmp_path):
     (root / "auth.py").write_text(
         "def authenticate_user():\n    return True\n", encoding="utf-8"
     )
-    assert store.index_step(str(root), max_files=10)["success"] is True
+    assert store.index_paths_step(
+        str(root), workspace=store.workspace_id(str(root)), paths=["auth.py"],
+        document_languages={"auth.py": "en"},
+    )["success"] is True
 
     from local_ai_hub.project_config import resolve_project_context
 
@@ -202,6 +277,7 @@ def test_graphrag_search_excludes_relations_from_other_repositories(tmp_path):
         workspace=workspace,
         top_k=5,
         use_reranker=False,
+        language="en",
     )
     assert result["success"] is True
     relations = result["results"][0].get("graph_relations", [])
@@ -247,7 +323,10 @@ def test_workspace_chunk_presence_is_indexed_and_fast_to_check(tmp_path):
 
     assert store.has_workspace_chunks(workspace=workspace) is False
     (root / "module.py").write_text("def indexed_function(): return 1\n", encoding="utf-8")
-    assert store.index_step(str(root), max_files=10)["success"] is True
+    assert store.index_paths_step(
+        str(root), workspace=workspace, paths=["module.py"],
+        document_languages={"module.py": "en"},
+    )["success"] is True
     assert store.has_workspace_chunks(workspace=workspace) is True
 
 
@@ -258,7 +337,10 @@ def test_index_embeds_changed_chunks_without_undefined_text_list(tmp_path):
     source = root / "module.py"
     source.write_text("def indexed_value():\n    return 'fresh text'\n", encoding="utf-8")
 
-    result = store.index(str(root), workspace="index-regression")
+    result = store.index(
+        str(root), workspace="index-regression",
+        document_languages={"module.py": "en"},
+    )
 
     assert result["success"] is True
     assert result["embedded_chunks"] > 0
@@ -420,7 +502,10 @@ def test_index_paths_step_sets_embedding_space_before_nonempty_records(tmp_path)
     source = root / "module.py"
     source.write_text("def indexed_step_value():\n    return 'fresh text'\n", encoding="utf-8")
 
-    result = store.index_paths_step(str(root), workspace="path-step-regression", paths=["module.py"])
+    result = store.index_paths_step(
+        str(root), workspace="path-step-regression", paths=["module.py"],
+        document_languages={"module.py": "en"},
+    )
 
     assert result["success"] is True
     assert result["embedded_chunks"] > 0
@@ -440,14 +525,20 @@ def test_search_marks_heuristic_rerank_as_degraded_not_model_reranked(tmp_path):
     root = tmp_path / "project"
     root.mkdir()
     (root / "auth.py").write_text("def authenticate_token(token):\n    return token\n", encoding="utf-8")
-    assert store.index_step(str(root), max_files=10)["success"] is True
+    assert store.index_paths_step(
+        str(root), workspace=store.workspace_id(str(root)), paths=["auth.py"],
+        document_languages={"auth.py": "en"},
+    )["success"] is True
 
     class _FailedReranker:
         def rerank(self, *_args, **_kwargs):
             return {"success": False, "results": []}
 
     store.reranker = _FailedReranker()
-    result = store.search("authenticate token", use_reranker=True, workspace=store.workspace_id(str(root)))
+    result = store.search(
+        "authenticate token", use_reranker=True, workspace=store.workspace_id(str(root)),
+        language="en",
+    )
 
     assert result["reranked"] is False
     assert result["degraded"] is True
@@ -461,7 +552,10 @@ def test_search_uses_configured_cpu_reranker(tmp_path):
     (root / "installation.py").write_text(
         "def install_local_ai_hub():\n    return 'ready'\n", encoding="utf-8",
     )
-    assert store.index_step(str(root), max_files=10)["success"] is True
+    assert store.index_paths_step(
+        str(root), workspace=store.workspace_id(str(root)), paths=["installation.py"],
+        document_languages={"installation.py": "en"},
+    )["success"] is True
     calls = []
 
     class _CpuReranker:
@@ -480,6 +574,7 @@ def test_search_uses_configured_cpu_reranker(tmp_path):
     result = store.search(
         "install Local AI Hub", use_reranker=True,
         workspace=store.workspace_id(str(root)),
+        language="en",
     )
 
     assert calls
@@ -494,7 +589,10 @@ def test_search_propagates_embedding_backend_fallback_status(tmp_path):
     root = tmp_path / "project"
     root.mkdir()
     (root / "auth.py").write_text("def authenticate_token(token):\n    return token\n", encoding="utf-8")
-    assert store.index_step(str(root), max_files=10)["success"] is True
+    assert store.index_paths_step(
+        str(root), workspace=store.workspace_id(str(root)), paths=["auth.py"],
+        document_languages={"auth.py": "en"},
+    )["success"] is True
 
     original_embed = store.services.embed
 
@@ -504,7 +602,10 @@ def test_search_propagates_embedding_backend_fallback_status(tmp_path):
         return result
 
     store.services.embed = _fallback_embed
-    result = store.search("authenticate_token", use_reranker=False, workspace=store.workspace_id(str(root)))
+    result = store.search(
+        "authenticate_token", use_reranker=False, workspace=store.workspace_id(str(root)),
+        language="en",
+    )
 
     assert result["degraded"] is True
     assert result["fallback"] == "sentence-transformers"
@@ -515,10 +616,13 @@ def test_search_excludes_vectors_from_other_embedding_spaces(tmp_path):
     store.services.embed = lambda *_args, **_kwargs: {
         "success": True,
         "embedding_space_id": "space-a",
+        **_fake_embedding_identity(),
         "embeddings": [[1.0, 0.0]],
     }
     workspace = "mixed-spaces"
     with closing(store._connect()) as con:
+        _insert_qualified_file(store, con, workspace, "a.py", "hash-a")
+        _insert_qualified_file(store, con, workspace, "b.py", "hash-b")
         con.executemany(
             "INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) "
             "VALUES(?,?,?,?,?,?,?)",
@@ -529,7 +633,9 @@ def test_search_excludes_vectors_from_other_embedding_spaces(tmp_path):
         )
         con.commit()
 
-    result = store._search_uncached("query", workspace,  top_k=2, use_reranker=False)
+    result = store._search_uncached(
+        "query", workspace, top_k=2, use_reranker=False, embedding_language="en"
+    )
 
     assert [row["path"] for row in result["results"]] == ["a.py"]
 
@@ -539,10 +645,12 @@ def test_search_reports_degraded_when_index_has_no_matching_embedding_space(tmp_
     store.services.embed = lambda texts, *_args, **_kwargs: {
         "success": True,
         "embedding_space_id": "space-current",
+        **_fake_embedding_identity(),
         "embeddings": [[1.0, 0.0] for _ in texts],
     }
     workspace = "stale-space"
     with closing(store._connect()) as con:
+        _insert_qualified_file(store, con, workspace, "old.py", "old-hash")
         con.execute(
             "INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) "
             "VALUES(?,?,?,?,?,?,?)",
@@ -551,7 +659,9 @@ def test_search_reports_degraded_when_index_has_no_matching_embedding_space(tmp_
         store._store_workspace_embedding_space(con, workspace, "space-old")
         con.commit()
 
-    result = store.search("zebra query", workspace=workspace, top_k=2, use_reranker=False)
+    result = store.search(
+        "zebra query", workspace=workspace, top_k=2, use_reranker=False, language="en"
+    )
 
     assert result["success"] is True
     assert result["results"] == []
@@ -571,7 +681,10 @@ def test_semantic_only_search_skips_embedder_for_known_stale_index(tmp_path):
         store._store_workspace_embedding_space(con, workspace, "space-old")
         con.commit()
 
-    result = store._search_uncached("query", workspace, top_k=2, use_reranker=False, semantic_only=True)
+    result = store._search_uncached(
+        "query", workspace, top_k=2, use_reranker=False, semantic_only=True,
+        embedding_language="en",
+    )
 
     assert result["success"] is True
     assert result["results"] == []
@@ -586,17 +699,22 @@ def test_semantic_search_recovers_stale_metadata_when_vectors_match(tmp_path, ex
     if explicit_space:
         store.services.space_id = "space-current"
     store.services.embed = lambda *_args, **_kwargs: {
-        "success": True, "embedding_space_id": "space-current", "embeddings": [[1.0, 0.0]],
+        "success": True, "embedding_space_id": "space-current",
+        **_fake_embedding_identity(), "embeddings": [[1.0, 0.0]],
     }
     workspace = "stale-header"
     with closing(store._connect()) as con, con:
         store._store_workspace_embedding_space(con, workspace, "space-stale")
+        _insert_qualified_file(store, con, workspace, "matching.py", "current")
         con.execute(
             "INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) VALUES(?,?,?,?,?,?,?)",
             (workspace, "matching.py", 0, "current", "actual indexed text", "[1.0,0.0]", "space-current"),
         )
 
-    result = store._search_uncached("query", workspace, use_reranker=False, semantic_only=True)
+    result = store._search_uncached(
+        "query", workspace, use_reranker=False, semantic_only=True,
+        embedding_language="en",
+    )
 
     assert [row["path"] for row in result["results"]] == ["matching.py"]
     with closing(store._connect()) as con:
@@ -622,10 +740,12 @@ def test_semantic_only_uses_runtime_identity_when_configured_digest_is_stale(tmp
     store.services._active_cache_identity = "prior-runtime-identity"
     store.services.embed = lambda texts, **_kwargs: {
         "success": True, "embedding_space_id": "runtime-space",
+        **_fake_embedding_identity(),
         "embeddings": [[1.0, 0.0] for _ in texts],
     }
     workspace = "runtime-space-match"
     with closing(store._connect()) as con:
+        _insert_qualified_file(store, con, workspace, "target.py", "target")
         con.execute(
             "INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) "
             "VALUES(?,?,?,?,?,?,?)",
@@ -635,7 +755,8 @@ def test_semantic_only_uses_runtime_identity_when_configured_digest_is_stale(tmp
         con.commit()
 
     result = store._search_uncached("target query", workspace, top_k=2,
-                                    use_reranker=False, semantic_only=True)
+                                    use_reranker=False, semantic_only=True,
+                                    embedding_language="en")
 
     assert result["success"] is True
     assert result["results"][0]["path"] == "target.py"
@@ -647,11 +768,14 @@ def test_search_reports_pending_rebuild_for_partial_embedding_space(tmp_path, mo
     store.services.embed = lambda *_args, **_kwargs: {
         "success": True,
         "embedding_space_id": "space-current",
+        **_fake_embedding_identity(),
         "embeddings": [[1.0, 0.0]],
     }
     workspace = "partial-spaces"
     with closing(store._connect()) as con:
         store._store_workspace_embedding_space(con, workspace, "space-old")
+        _insert_qualified_file(store, con, workspace, "current.py", "current")
+        _insert_qualified_file(store, con, workspace, "old.py", "old")
         con.executemany(
             "INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) "
             "VALUES(?,?,?,?,?,?,?)",
@@ -662,7 +786,9 @@ def test_search_reports_pending_rebuild_for_partial_embedding_space(tmp_path, mo
         )
         con.commit()
 
-    result = store.search("query", workspace=workspace, top_k=2, use_reranker=False)
+    result = store.search(
+        "query", workspace=workspace, top_k=2, use_reranker=False, language="en"
+    )
 
     assert [row["path"] for row in result["results"]] == ["current.py"]
     assert result["degraded"] is True
@@ -682,7 +808,9 @@ def test_search_reports_pending_rebuild_for_partial_embedding_space(tmp_path, mo
         return con
 
     monkeypatch.setattr(store, "_connect", traced_connect)
-    repeated = store.search("query", workspace=workspace, top_k=2, use_reranker=False)
+    repeated = store.search(
+        "query", workspace=workspace, top_k=2, use_reranker=False, language="en"
+    )
     assert repeated["reindex_scheduled"] is True
     assert "BEGIN IMMEDIATE" not in statements
 
@@ -698,12 +826,15 @@ def test_search_cache_key_tracks_runtime_embedding_space(tmp_path):
         return {
             "success": True,
             "embedding_space_id": active_space["value"],
+            **_fake_embedding_identity(),
             "embeddings": [[1.0, 0.0] for _ in texts],
         }
 
     store.services.embed = embed
     workspace = "cache-spaces"
     with closing(store._connect()) as con:
+        _insert_qualified_file(store, con, workspace, "a.py", "hash-a")
+        _insert_qualified_file(store, con, workspace, "b.py", "hash-b")
         con.executemany(
             "INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) "
             "VALUES(?,?,?,?,?,?,?)",
@@ -715,11 +846,11 @@ def test_search_cache_key_tracks_runtime_embedding_space(tmp_path):
         con.commit()
     store._request_workspace_reindex(workspace, "space-a")
 
-    first = store.search("same query", use_reranker=False, workspace=workspace)
-    repeated = store.search("same query", use_reranker=False, workspace=workspace)
+    first = store.search("same query", use_reranker=False, workspace=workspace, language="en")
+    repeated = store.search("same query", use_reranker=False, workspace=workspace, language="en")
     active_space["value"] = "space-b"
     store.services.space_id = active_space["value"]
-    second = store.search("same query", use_reranker=False, workspace=workspace)
+    second = store.search("same query", use_reranker=False, workspace=workspace, language="en")
 
     assert [row["path"] for row in first["results"]] == ["a.py"]
     assert repeated["search_cache"]["hit"] is True
@@ -737,6 +868,7 @@ def test_metadata_repair_rechecks_vectors_when_index_changes_after_read(tmp_path
     )
     with closing(store._connect()) as con, con:
         store._store_workspace_embedding_space(con, workspace, "space-old")
+        _insert_qualified_file(store, con, workspace, "first.py", "a")
         con.execute(insert_chunk, (workspace, "first.py", 0, "a", "first result", "[1.0,0.0]", "space-current"))
 
     read_metadata = store._stored_workspace_embedding_space
@@ -747,13 +879,16 @@ def test_metadata_repair_rechecks_vectors_when_index_changes_after_read(tmp_path
         value = read_metadata(connection, workspace_key)
         if not changed and connection.in_transaction:
             with closing(store._connect()) as writer, writer:
+                _insert_qualified_file(store, writer, workspace, "new.py", "b")
                 writer.execute(insert_chunk, (workspace, "new.py", 0, "b", "new result", "[1.0,0.0]", "space-new"))
                 store._store_workspace_embedding_space(writer, workspace, "space-new")
             changed = True
         return value
 
     monkeypatch.setattr(store, "_stored_workspace_embedding_space", publish_during_read)
-    result = store._search_uncached("query", workspace, use_reranker=False)
+    result = store._search_uncached(
+        "query", workspace, use_reranker=False, embedding_language="en"
+    )
 
     assert changed
     assert [row["path"] for row in result["results"]] == ["first.py"]
@@ -789,7 +924,9 @@ def test_warm_search_skips_embedding_space_write_lock(tmp_path, monkeypatch):
     monkeypatch.setattr(store, "_connect", lambda: _TrackingConnection(original_connect()))
 
     for query in ("first query", "second query"):
-        result = store._search_uncached(query, workspace,  use_reranker=False)
+        result = store._search_uncached(
+            query, workspace, use_reranker=False, embedding_language="en"
+        )
         assert result["success"] is True
     assert begin_immediate_calls == []
 
@@ -803,6 +940,7 @@ def test_warm_search_reads_embedding_space_from_vector_snapshot(tmp_path, monkey
     workspace = "snapshot-space-metadata"
     with closing(store._connect()) as con:
         store._store_workspace_embedding_space(con, workspace, "space-a")
+        _insert_qualified_file(store, con, workspace, "known.py", "known")
         con.execute(
             "INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) "
             "VALUES(?,?,?,?,?,?,?)",
@@ -818,7 +956,9 @@ def test_warm_search_reads_embedding_space_from_vector_snapshot(tmp_path, monkey
         return read_metadata(connection, observed_workspace)
 
     monkeypatch.setattr(store, "_stored_workspace_embedding_space", observe_snapshot)
-    result = store._search_uncached("query", workspace,  use_reranker=False)
+    result = store._search_uncached(
+        "query", workspace, use_reranker=False, embedding_language="en"
+    )
 
     assert result["success"] is True
     assert [row["path"] for row in result["results"]] == ["known.py"]
@@ -1003,9 +1143,12 @@ def test_public_search_cache_isolated_by_workspace(tmp_path):
     store.services.embed = lambda *_args, **_kwargs: {
         "success": True,
         "embedding_space_id": "shared-runtime-space",
+        **_fake_embedding_identity(),
         "embeddings": [[1.0, 0.0]],
     }
     with closing(store._connect()) as con:
+        _insert_qualified_file(store, con, "workspace-a", "same.py", "same-metadata")
+        _insert_qualified_file(store, con, "workspace-b", "same.py", "same-metadata")
         con.executemany(
             "INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) "
             "VALUES(?,?,?,?,?,?,?)",
@@ -1016,8 +1159,8 @@ def test_public_search_cache_isolated_by_workspace(tmp_path):
         )
         con.commit()
 
-    first = store.search("same query", use_reranker=False, workspace="workspace-a")
-    second = store.search("same query", use_reranker=False, workspace="workspace-b")
+    first = store.search("same query", use_reranker=False, workspace="workspace-a", language="en")
+    second = store.search("same query", use_reranker=False, workspace="workspace-b", language="en")
 
     assert [row["text"] for row in first["results"]] == ["workspace a"]
     assert [row["text"] for row in second["results"]] == ["workspace b"]
@@ -1071,14 +1214,18 @@ def test_public_search_rekeys_when_runtime_embedding_identity_changes_during_que
             return {
                 "success": True,
                 "embedding_space_id": store.services.space_id,
+                **_fake_embedding_identity(),
                 "embeddings": [[1.0] * dimension for _ in texts],
             }
-        return {"success": True, "embedding_space_id": store.services.space_id, "embeddings": []}
+        return {
+            "success": True, "embedding_space_id": store.services.space_id,
+            **_fake_embedding_identity(), "embeddings": [],
+        }
 
     store.services.embed = embed
 
-    first = store.search("same query", use_reranker=False, workspace="same-workspace")
-    second = store.search("same query", use_reranker=False, workspace="same-workspace")
+    first = store.search("same query", use_reranker=False, workspace="same-workspace", language="en")
+    second = store.search("same query", use_reranker=False, workspace="same-workspace", language="en")
 
     assert first["success"] is True
     assert second["search_cache"]["hit"] is True
@@ -1091,6 +1238,7 @@ def test_hybrid_fts_excludes_foreign_and_empty_embedding_spaces(tmp_path):
     store.services.embed = lambda texts, *_args, **_kwargs: {
         "success": True,
         "embedding_space_id": "space-current",
+        **_fake_embedding_identity(),
         "embeddings": [[1.0, 0.0] for _ in texts],
     }
     root = tmp_path / "project"
@@ -1099,7 +1247,10 @@ def test_hybrid_fts_excludes_foreign_and_empty_embedding_spaces(tmp_path):
     (root / "foreign.py").write_text("# sharedprobe foreign\ndef foreign():\n    return 2\n", encoding="utf-8")
     (root / "legacy.py").write_text("# sharedprobe legacy\ndef legacy():\n    return 3\n", encoding="utf-8")
     workspace = "hybrid-spaces"
-    indexed = store.index(str(root), workspace=workspace)
+    indexed = store.index(
+        str(root), workspace=workspace,
+        document_languages={"current.py": "en", "foreign.py": "en", "legacy.py": "en"},
+    )
     assert indexed["success"] is True, indexed
     with closing(store._connect()) as con:
         con.execute(
@@ -1120,13 +1271,24 @@ def test_hybrid_fts_excludes_foreign_and_empty_embedding_spaces(tmp_path):
         )
         con.commit()
 
-    result = store._search_uncached("sharedprobe", workspace, use_reranker=False)
+    result = store._search_uncached(
+        "sharedprobe", workspace, use_reranker=False, embedding_language="en"
+    )
 
     assert [row["path"] for row in result["results"]] == ["current.py"]
 
-    store.services.embed = lambda *_args, **_kwargs: {"success": False, "error": "offline"}
-    lexical = store._search_uncached("sharedprobe", workspace, use_reranker=False)
+    embed_calls = []
 
+    def fail_embed(*_args, **_kwargs):
+        embed_calls.append(True)
+        return {"success": False, "error": "offline"}
+
+    store.services.embed = fail_embed
+    lexical = store._search_uncached(
+        "sharedprobe", workspace, use_reranker=False, embedding_language="en"
+    )
+
+    assert embed_calls
     assert {row["path"] for row in lexical["results"]} == {"current.py", "foreign.py", "legacy.py"}
     assert lexical["retrieval_mode"] == "lexical_fallback"
     assert lexical["lexical_backend"] == "fts5"
@@ -1254,7 +1416,7 @@ def test_project_policy_identity_does_not_commit_stale_concurrent_snapshot(
     stat = source.stat()
     with closing(store._connect()) as con:
         con.execute(
-            "INSERT INTO files VALUES(?,?,?,?,?)",
+            "INSERT INTO files (workspace, path, mtime_ns, size, content_hash) VALUES(?,?,?,?,?)",
             (workspace, "vendor/old.py", stat.st_mtime_ns, stat.st_size, "old-hash"),
         )
         con.execute(
@@ -1337,7 +1499,7 @@ def test_project_policy_identity_does_not_prune_on_transient_stat_error(
     stat = source.stat()
     with closing(store._connect()) as con:
         con.execute(
-            "INSERT INTO files VALUES(?,?,?,?,?)",
+            "INSERT INTO files (workspace, path, mtime_ns, size, content_hash) VALUES(?,?,?,?,?)",
             (workspace, "denied.py", stat.st_mtime_ns, stat.st_size, "file-hash"),
         )
         con.execute(
@@ -1395,7 +1557,7 @@ def test_project_policy_identity_prunes_confirmed_missing_path(tmp_path):
     store._sync_workspace_project_policy_identity(root, workspace, old_context)
     with closing(store._connect()) as con:
         con.execute(
-            "INSERT INTO files VALUES(?,?,?,?,?)",
+            "INSERT INTO files (workspace, path, mtime_ns, size, content_hash) VALUES(?,?,?,?,?)",
             (workspace, "missing.py", 1, 1, "missing-hash"),
         )
         con.execute(
@@ -1439,7 +1601,7 @@ def test_project_policy_identity_rejects_workspace_bound_to_another_root(tmp_pat
     stat = source.stat()
     with closing(store._connect()) as con:
         con.execute(
-            "INSERT INTO files VALUES(?,?,?,?,?)",
+            "INSERT INTO files (workspace, path, mtime_ns, size, content_hash) VALUES(?,?,?,?,?)",
             (workspace, "from-a.py", stat.st_mtime_ns, stat.st_size, "root-a-hash"),
         )
         con.execute(
@@ -1540,7 +1702,9 @@ def test_rag_index_retries_transient_publish_lock(tmp_path, monkeypatch):
     original_connect = store._connect
     monkeypatch.setattr(store, "_connect", lambda: _FlakyConnection(original_connect()))
 
-    result = store.index(str(root), workspace=workspace)
+    result = store.index(
+        str(root), workspace=workspace, document_languages={"locked.py": "en"}
+    )
 
     assert result["success"] is True
     assert state["begins"] == 2
@@ -1579,14 +1743,22 @@ def test_cross_workspace_legacy_embeddings_are_recomputed_in_every_index_path(tm
         (root / "shared.py").write_text(text, encoding="utf-8")
         calls_before = len(services.calls)
         if mode == "index":
-            result = store.index(str(root), workspace="target-workspace")
+            result = store.index(
+                str(root), workspace="target-workspace",
+                document_languages={"shared.py": "en"},
+            )
             workspace = "target-workspace"
         elif mode == "index_step":
-            result = store.index_step(str(root), max_files=2)
+            result = store.index_step(
+                str(root), max_files=2, document_languages={"shared.py": "en"}
+            )
             workspace = result["workspace"]
         else:
             workspace = "target-workspace"
-            result = store.index_paths_step(str(root), workspace=workspace, paths=["shared.py"])
+            result = store.index_paths_step(
+                str(root), workspace=workspace, paths=["shared.py"],
+                document_languages={"shared.py": "en"},
+            )
         assert result["success"] is True, result
         embedded_texts = [
             item
@@ -1641,7 +1813,10 @@ def test_rag_index_paths_step_retries_publish_lock_without_reembedding(tmp_path,
     original_connect = store._connect
     monkeypatch.setattr(store, "_connect", lambda: _FlakyConnection(original_connect()))
 
-    result = store.index_paths_step(str(root), workspace=workspace, paths=["locked.py"])
+    result = store.index_paths_step(
+        str(root), workspace=workspace, paths=["locked.py"],
+        document_languages={"locked.py": "en"},
+    )
 
     assert result["success"] is True
     assert state["begins"] == 2

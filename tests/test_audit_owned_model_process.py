@@ -1,6 +1,7 @@
 import sys
 import threading
 import time
+from unittest.mock import Mock
 
 import pytest
 
@@ -95,6 +96,17 @@ def test_failed_worker_cleanup_preserves_owner_for_retry(kind):
     owner._encoder_lock = threading.Lock()
     owner._predict_lock = threading.Lock()
     owner.model_name = "fake"
+    pin = Mock() if kind == "embedding" else None
+    if pin is not None:
+        owner._snapshot_pin = pin
+    if kind == "reranker":
+        # This test deliberately bypasses __init__ to control the model state.
+        # Seed the release coordination state used by the real Reranker.release().
+        owner._release_state_lock = threading.Lock()
+        owner._release_pending = False
+        owner._deferred_cleanup_state = "idle"
+        owner._prewarm_request_lock = threading.Lock()
+        owner._prewarm_waiting_release = None
     model = Model()
     owner._model = model_lifecycle.load_model(owner, uses_cuda=True, factory=lambda: model)
     owner.active_backend, owner.active_device = "torch", "cuda"
@@ -103,7 +115,13 @@ def test_failed_worker_cleanup_preserves_owner_for_retry(kind):
             owner.release()
         assert owner._model is model
         assert owner.active_device == "cuda"
+        if pin is not None:
+            assert owner._snapshot_pin is pin
+            pin.close.assert_not_called()
         assert owner.release() is True
+        if pin is not None:
+            assert owner._snapshot_pin is None
+            pin.close.assert_called_once_with()
     finally:
         model_lifecycle.release_model(owner, used_cuda=True)
 
@@ -125,12 +143,41 @@ def test_real_owned_worker_loads_and_runs_isolated_fake_model(tmp_path, monkeypa
         assert model.config._commit_hash == "b" * 40
         if kind == "embedding":
             assert model.max_seq_length == 64
+            assert model.prompts == {"query": "q"}
+            assert model.default_prompt_name is None
             assert model.encode(["hello"], normalize_embeddings=True) == [[5.0, 1.0]]
         else:
             assert model.predict([["query", "document"]]) == [0.5]
     finally:
         model.close()
     assert model._transport.process.poll() is not None
+
+
+@pytest.mark.parametrize("prompt_size,accepted", [(65527, True), (65528, False)])
+def test_owned_model_prompt_metadata_limit_keeps_original_json_byte_count(monkeypatch, prompt_size, accepted):
+    from types import SimpleNamespace
+    from local_ai_hub.owned_model import _load
+
+    class Model:
+        max_seq_length = 128
+        config = SimpleNamespace(_commit_hash="a" * 40)
+
+        def __init__(self):
+            self.prompts = {"x": "a" * prompt_size}
+            self.default_prompt_name = None
+
+    model = Model()
+    fake_library = SimpleNamespace(SentenceTransformer=lambda *args, **kwargs: model,
+                                   CrossEncoder=lambda *args, **kwargs: model)
+    monkeypatch.setitem(sys.modules, "sentence_transformers", fake_library)
+    spec = {"kind": "embedding", "kwargs": {}, "model_name": "synthetic", "max_length": 128}
+
+    if accepted:
+        loaded, _metadata = _load(spec)
+        assert loaded is model
+    else:
+        with pytest.raises(ValueError, match="prompt metadata exceeds its bounded contract"):
+            _load(spec)
 
 
 def test_owned_worker_returns_protocol_error_for_nonfinite_model_output(tmp_path, monkeypatch):
@@ -190,6 +237,9 @@ def test_cuda_nlp_candidate_uses_worker_without_importing_models_in_parent(monke
     owner._candidate_specs = lambda **_kwargs: [("torch", "cuda")]
     owner.model_name, owner.config = "example", {"models": {"allow_hf_downloads": False}}
     owner.trust_remote_code, owner.max_seq_length, owner.max_length = False, 512, 512
+    if kind == "reranker":
+        # _runtime_fingerprint() consumes the normal constructor's batch_size.
+        owner.batch_size = 16
     owner._record_model_provenance = lambda *args, **kwargs: None
     try:
         assert owner._load_candidate(0) is True

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import closing
+import time
 
 import pytest
 from local_ai_hub.sqlite_support import compact_sqlite_database, incremental_vacuum, optimize_db
@@ -76,14 +77,74 @@ def test_compaction_requires_offline_confirmation(tmp_path):
 def test_incremental_vacuum_consumes_the_bounded_page_batch(tmp_path):
     path = tmp_path / "derived-index.sqlite3"
     _make_fragmented_database(path)
+    with closing(sqlite3.connect(path)) as con:
+        freelist_before = con.execute("PRAGMA freelist_count").fetchone()[0]
 
     result = incremental_vacuum(path, pages=8)
 
     assert result["success"] is True
+    assert 0 < result["pages_freed"] <= 8
+    assert result["freelist_count"] == freelist_before
+    assert result["freelist_count_after"] == freelist_before - 8
+    with closing(sqlite3.connect(path)) as con:
+        remaining = con.execute("PRAGMA freelist_count").fetchone()[0]
+        assert result["freelist_count"] - remaining == result["pages_freed"]
+        assert con.execute("SELECT count(*) FROM records").fetchone() == (100,)
     assert result["pages_freed"] == 8
 
 
-def test_optimize_db_consumes_the_bounded_page_batch(tmp_path):
+def test_incremental_vacuum_does_not_run_below_freelist_threshold(tmp_path):
+    path = tmp_path / "below-threshold.sqlite3"
+    _make_fragmented_database(path)
+    with closing(sqlite3.connect(path)) as con:
+        freelist_before = con.execute("PRAGMA freelist_count").fetchone()[0]
+
+    result = incremental_vacuum(path, pages=8, freelist_threshold=freelist_before + 1)
+
+    assert result["success"] is True
+    assert result["pages_freed"] == 0
+    assert result["freelist_count"] == freelist_before
+    assert result["freelist_count_after"] == freelist_before
+    assert result["vacuumed"] is False
+
+
+def test_incremental_vacuum_reports_zero_freelist_without_running(tmp_path):
+    path = tmp_path / "empty-freelist.sqlite3"
+    with closing(sqlite3.connect(path)) as con:
+        con.execute("PRAGMA auto_vacuum=INCREMENTAL")
+        con.execute("CREATE TABLE records(id INTEGER PRIMARY KEY, payload TEXT NOT NULL)")
+        con.execute("INSERT INTO records(payload) VALUES('retained')")
+        con.commit()
+
+    result = incremental_vacuum(path, pages=8)
+
+    assert result["success"] is True
+    assert result["freelist_count"] == result["freelist_count_after"] == 0
+    assert result["pages_freed"] == 0
+    assert result["vacuumed"] is False
+
+
+def test_incremental_vacuum_lock_wait_stays_within_timeout(tmp_path):
+    path = tmp_path / "contended.sqlite3"
+    _make_fragmented_database(path)
+    with closing(sqlite3.connect(path, timeout=1)) as con:
+        freelist_before = con.execute("PRAGMA freelist_count").fetchone()[0]
+        con.execute("BEGIN IMMEDIATE")
+        started = time.monotonic()
+
+        result = incremental_vacuum(path, pages=8, timeout_seconds=0.1)
+
+        elapsed = time.monotonic() - started
+        con.rollback()
+
+    assert result["success"] is False
+    assert "locked" in result["error"].lower() or "busy" in result["error"].lower()
+    assert elapsed < 2.0
+    with closing(sqlite3.connect(path)) as con:
+        assert con.execute("PRAGMA freelist_count").fetchone()[0] == freelist_before
+
+
+def test_optimize_db_reclaims_up_to_the_bounded_page_batch(tmp_path):
     path = tmp_path / "derived-index.sqlite3"
     _make_fragmented_database(path)
 
@@ -93,4 +154,6 @@ def test_optimize_db_consumes_the_bounded_page_batch(tmp_path):
     with closing(sqlite3.connect(path)) as con:
         after = con.execute("PRAGMA freelist_count").fetchone()[0]
         assert con.execute("SELECT COUNT(*) FROM records").fetchone() == (100,)
-    assert result["freelist_pages"] - after == 8
+    pages_freed = result["freelist_pages"] - after
+    assert 0 < pages_freed <= 8
+    assert pages_freed == 8

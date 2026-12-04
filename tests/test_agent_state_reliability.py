@@ -356,9 +356,24 @@ def test_disabled_agent_state_keeps_stateless_context_useful(tmp_path: Path) -> 
     assert compiled.to_dict(compact=True)["etag"]
 
 
-def test_rag_embedder_queue_exception_handling(tmp_path: Path) -> None:
+def test_rag_embedder_queue_exception_handling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "local_ai_hub.model_capability_matrix.current_embedding_retrieval_route",
+        lambda _config, *, operation, language=None, **_kwargs: (
+            {
+                "operation": operation,
+                "language": language,
+                "model": "test-embedding-model",
+                "backend": "test-backend",
+                "device": "cpu",
+                "model_digest": "a" * 64,
+            }
+            if operation == "document" and language == "en" else None
+        ),
+    )
     services = MagicMock()
-    # Mock services.embed to raise QueueFullError
     services.embed.side_effect = QueueFullError("queue full")
 
     config = {
@@ -371,11 +386,11 @@ def test_rag_embedder_queue_exception_handling(tmp_path: Path) -> None:
     f1 = root / "code.py"
     f1.write_text("def hello():\n    return 'world'\n", encoding="utf-8")
 
-    res = store.index(str(root))
+    res = store.index(str(root), document_languages={"code.py": "en"})
+    services.embed.assert_called_once()
     assert res["success"] is False
     assert res["retryable"] is True
-    assert "busy or timed out" in res["error"]
-
+    assert res["error"] == "embedder busy or timed out: queue full"
 
 def test_http_and_mcp_coordination_endpoints(tmp_path: Path) -> None:
     from local_ai_hub.client import HubClient

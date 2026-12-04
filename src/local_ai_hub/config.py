@@ -196,21 +196,23 @@ def validate_config(data: dict[str, Any]) -> None:
         _number(agent_state, "max_payload_bytes", minimum=1024, maximum=10 * 1024 * 1024)
         _number(agent_state, "snapshot_interval_events", minimum=1, maximum=10000)
         _number(agent_state, "cleanup_batch_size", minimum=1, maximum=10000)
-        problem_reviewers = agent_state.get("problem_reviewers", {})
-        if not isinstance(problem_reviewers, dict) or len(problem_reviewers) > 64:
-            raise ConfigError("agent_state.problem_reviewers must map at most 64 reviewer IDs to Ed25519 public keys")
-        seen_reviewer_keys: set[bytes] = set()
-        for reviewer_id, encoded_key in problem_reviewers.items():
-            if (not isinstance(reviewer_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", reviewer_id)
-                    or not isinstance(encoded_key, str)):
-                raise ConfigError("agent_state.problem_reviewers requires canonical reviewer IDs and base64 Ed25519 keys")
-            try:
-                public_key = base64.b64decode(encoded_key, validate=True)
-            except (ValueError, TypeError) as exc:
-                raise ConfigError("agent_state.problem_reviewers contains invalid base64") from exc
-            if len(public_key) != 32 or public_key in seen_reviewer_keys:
-                raise ConfigError("agent_state.problem_reviewers keys must be unique 32-byte Ed25519 keys")
-            seen_reviewer_keys.add(public_key)
+        for reviewer_kind in ("problem_reviewers", "learning_reviewers"):
+            reviewers = agent_state.get(reviewer_kind, {})
+            field = f"agent_state.{reviewer_kind}"
+            if not isinstance(reviewers, dict) or len(reviewers) > 64:
+                raise ConfigError(f"{field} must map at most 64 reviewer IDs to Ed25519 public keys")
+            seen_reviewer_keys: set[bytes] = set()
+            for reviewer_id, encoded_key in reviewers.items():
+                if (not isinstance(reviewer_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", reviewer_id)
+                        or not isinstance(encoded_key, str)):
+                    raise ConfigError(f"{field} requires canonical reviewer IDs and base64 Ed25519 keys")
+                try:
+                    public_key = base64.b64decode(encoded_key, validate=True)
+                except (ValueError, TypeError) as exc:
+                    raise ConfigError(f"{field} contains invalid base64") from exc
+                if len(public_key) != 32 or public_key in seen_reviewer_keys:
+                    raise ConfigError(f"{field} keys must be unique 32-byte Ed25519 keys")
+                seen_reviewer_keys.add(public_key)
 
     from .automation import validate_config as validate_automation_config
     try:
@@ -240,6 +242,15 @@ def validate_config(data: dict[str, Any]) -> None:
     if isinstance(port, bool) or not isinstance(port, int) or not (1 <= port <= 65535):
         raise ConfigError("server.port must be an integer between 1 and 65535")
     _number(server, "request_timeout_seconds", minimum=1, maximum=86400)
+    if "execution_budget" in data:
+        from .request_budget import ExecutionBudget
+        configured_budget = data["execution_budget"]
+        if not isinstance(configured_budget, dict) or set(configured_budget) - {"limits"}:
+            raise ConfigError("[execution_budget] accepts only the limits table")
+        try:
+            ExecutionBudget.from_request(data)
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from exc
     _number(server, "request_body_timeout_seconds", minimum=1, maximum=3600)
     _number(server, "max_concurrent_requests", minimum=4, maximum=4096)
     _number(server, "overload_wait_seconds", minimum=0, maximum=10)
@@ -691,6 +702,13 @@ def load_config(path: str | os.PathLike[str] | None = None, *, probe_hardware: b
     data = _expand(deep_merge(deep_merge(defaults, user), runtime))
     validate_config(data)
     data["_hardware"] = detected
+    # One reviewed installation projection drives discovery and live admission.
+    # Merely naming a model or enabling a rollout flag never qualifies a task.
+    from .model_capability_matrix import capability_evidence_path, load_assist_manifest, load_execution_manifest
+    data["_capability_evidence_path"] = str(capability_evidence_path(data) or "")
+    data["_execution_manifest"] = load_execution_manifest(data)
+    data["_assist_evidence_path"] = data["_capability_evidence_path"]
+    data["_assist_manifest"] = load_assist_manifest(data)
     data["_config_path"] = str(config_path.resolve(strict=False))
     data["_defaults_path"] = str(defaults_path.resolve())
     data["_runtime_override_path"] = str(runtime_path)
@@ -698,8 +716,62 @@ def load_config(path: str | os.PathLike[str] | None = None, *, probe_hardware: b
 
 
 def load_mcp_config(path: str | os.PathLike[str] | None = None) -> dict[str, Any]:
-    """Resolve the tool catalog's profile without starting the Hub daemon."""
+    """Resolve MCP policy and one host snapshot without starting the Hub daemon.
+
+    MCP capability evidence is host-bound. Explicit profile selection skips the
+    normal full config probe, so capture the physical host once at MCP startup
+    while retaining the operator-selected profile and its feature gates.
+    """
     config = load_config(path, probe_hardware=False)
     if config["_hardware"]["profile"] == "auto":
         return load_config(path)
+    config["_mcp_host_snapshot_attempted"] = False
+    refresh_mcp_host_snapshot(config)
     return config
+
+
+def refresh_mcp_host_snapshot(config: dict[str, Any]) -> bool:
+    """Take one host snapshot once host-bound evidence is present.
+
+    This supports evidence added after MCP startup without probing on every
+    request/list refresh. The selected profile is retained; no profile tuning
+    or model selection is applied here.
+    """
+    if not isinstance(config, dict) or config.get("_mcp_host_snapshot_attempted") is True:
+        return False
+    hardware = config.get("_hardware", {})
+    if not isinstance(hardware, dict) or hardware.get("inventory_deferred") is not True:
+        config["_mcp_host_snapshot_attempted"] = True
+        return False
+    import json
+
+    evidence_path = config.get("_assist_evidence_path")
+    needs_host_identity = False
+    try:
+        evidence_file = Path(evidence_path) if isinstance(evidence_path, str) and evidence_path else None
+        if evidence_file is not None and evidence_file.is_file() and evidence_file.stat().st_size <= 1024 * 1024:
+            evidence = json.loads(evidence_file.read_text(encoding="utf-8"))
+            needs_host_identity = isinstance(evidence, dict) and any(
+                isinstance(evidence.get(key), list) and bool(evidence[key])
+                for key in ("qualifications", "reranker_qualifications")
+            )
+    except (OSError, ValueError, UnicodeError):
+        needs_host_identity = False
+    if not needs_host_identity:
+        return False
+    config["_mcp_host_snapshot_attempted"] = True
+    try:
+        from .hardware import detect_hardware
+
+        snapshot = detect_hardware(str(hardware["profile"]))
+        if not isinstance(snapshot, dict):
+            return False
+        config["_hardware"] = snapshot
+        from .model_capability_matrix import load_assist_manifest, load_execution_manifest
+
+        config["_execution_manifest"] = load_execution_manifest(config)
+        config["_assist_manifest"] = load_assist_manifest(config)
+        return True
+    except Exception:
+        # A missing/failed host inventory must leave host-bound evidence grey.
+        return False

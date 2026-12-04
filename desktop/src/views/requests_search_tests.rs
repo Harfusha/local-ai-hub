@@ -332,3 +332,26 @@ fn reading_stored_trace_content_still_requires_explicit_confirmation() {
     );
     assert!(app.operations.is_empty(), "Read must wait for confirmation");
 }
+
+#[test]
+fn request_action_choices_count_exact_actions_on_the_current_records_page() {
+    let snapshot = json!({
+        "timeline": [
+            {"action": "/api/reason"},
+            {"action": "/api/status"},
+            {"action": "/api/reason"},
+            {"action": ""},
+        ],
+        "unrelated": [{"action": "/api/ignored"}],
+    });
+    let (total, counts) = super::request_action_counts(&snapshot);
+
+    assert_eq!(total, 4);
+    assert_eq!(
+        counts.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["/api/reason", "/api/status"]
+    );
+    assert_eq!(counts.get("/api/reason"), Some(&2));
+    assert_eq!(counts.get("/api/status"), Some(&1));
+    assert!(!counts.contains_key("/api/ignored"));
+}

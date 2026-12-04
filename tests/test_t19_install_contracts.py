@@ -189,12 +189,14 @@ def test_dry_install_copy_keeps_portable_toml_version_models_policy_and_schemas(
 
     effective = deep_merge(defaults, config)
     setup.write_generated_agent_manifests(install_dir, Path(sys.executable), None, effective)
-    expected_schemas = generate_mcp_tool_schemas(effective)
+    from local_ai_hub.model_capability_matrix import load_execution_manifest
+    generated_config = {**effective, "_execution_manifest": load_execution_manifest(effective)}
+    expected_schemas = generate_mcp_tool_schemas(generated_config)
     schema_dir = install_dir / "generated" / "schemas"
     actual_schema_names = {path.stem for path in schema_dir.glob("*.json")}
     assert actual_schema_names == set(expected_schemas)
     assert len(list(schema_dir.glob("*.json"))) == len(expected_schemas)
-    features = FeatureSet.from_config(effective)
+    features = FeatureSet.from_config(generated_config)
     expected_actions = {
         "local_ai_repo": features.supported_repo_actions(),
         "local_ai_task": features.supported_task_actions(),
@@ -209,9 +211,52 @@ def test_dry_install_copy_keeps_portable_toml_version_models_policy_and_schemas(
         assert expected_schemas[tool]["parameters"]["properties"]["action"]["enum"] == actions
     for name, expected in expected_schemas.items():
         serialized_expected = json.loads(json.dumps(expected))
+        serialized_expected["x-capability-generation"] = features.capability_generation
         assert json.loads((schema_dir / f"{name}.json").read_text(encoding="utf-8")) == serialized_expected
     policy = (install_dir / "generated" / "agent-policy.md").read_text(encoding="utf-8")
-    assert policy == generate_global_policy(effective) + "\n"
+    assert policy == generate_global_policy(generated_config) + "\n"
+
+
+def test_setup_generated_work_surface_tracks_effective_capability_profile(tmp_path, monkeypatch):
+    from capability_evidence_support import execution_manifest_for_operations
+    from local_ai_hub import model_capability_matrix
+
+    defaults = tomllib.loads((ROOT / "src" / "local_ai_hub" / "defaults.toml").read_text(encoding="utf-8"))
+    base = deep_merge(defaults, {})
+    base["_hardware"] = {"profile": "balanced"}
+    base["features"].update(bounded_local_work=True, work_orchestrator=True)
+    base["work_orchestrator"]["enabled"] = True
+
+    manifest = execution_manifest_for_operations((("local_ai_work", "submit"),))
+    load_manifest = model_capability_matrix.load_execution_manifest
+    monkeypatch.setattr(model_capability_matrix, "load_execution_manifest",
+                        lambda cfg: cfg.get("_execution_manifest") or load_manifest(cfg))
+    profile_configs = [
+        (profile, {**base, "_hardware": {"profile": profile}, "_execution_manifest": manifest})
+        for profile in ("high", "max")
+    ]
+
+    generated = {}
+    for label, config in [("base", base), *profile_configs]:
+        install_dir = tmp_path / label
+        install_dir.mkdir()
+        setup.write_generated_agent_manifests(install_dir, Path(sys.executable), None, config)
+        schemas = generate_mcp_tool_schemas(config)
+        schema_path = install_dir / "generated" / "schemas" / "local_ai_work.json"
+        generated[label] = (
+            schemas["local_ai_work"]["parameters"]["properties"]["action"]["enum"],
+            json.loads(schema_path.read_text(encoding="utf-8"))["parameters"]["properties"]["action"]["enum"],
+            (install_dir / "generated" / "agent-policy.md").read_text(encoding="utf-8"),
+        )
+
+    assert "submit" not in generated["base"][0]
+    assert generated["base"][0] == generated["base"][1]
+    for profile in ("high", "max"):
+        assert "submit" in generated[profile][0]
+        assert generated[profile][0] == generated[profile][1]
+        assert 'local_ai_work(action="submit")' in generated[profile][2]
+    assert generated["high"][0] == generated["max"][0]
+    assert "submission requires a current qualified bounded-work route" in generated["base"][2]
 
 
 def test_install_update_security_prompts_match_current_http_contract() -> None:

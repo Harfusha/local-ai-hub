@@ -2,14 +2,11 @@ from pathlib import Path
 import tomllib
 
 from local_ai_hub.generator import generate_skill_references
+from work_qualification_support import qualified_work_config
 
 
 ROOT = Path(__file__).resolve().parents[1]
-QUALIFIED_WORK_CONFIG = {
-    "ollama": {"enabled": True},
-    "hardware": {"profile": "high"},
-    "features": {"bounded_local_work": True},
-}
+QUALIFIED_WORK_CONFIG = qualified_work_config()
 
 
 def test_install_update_prompts_link_qualified_bounded_work_guidance():
@@ -24,7 +21,7 @@ def test_install_update_prompts_link_qualified_bounded_work_guidance():
     for required in (
         "the user explicitly requests closed delegation",
         "profile `high` or `max`",
-        "task/model quality has been evaluated",
+        "a current qualified bounded-work route exists",
         "`allowed_paths`",
         "`approved_commands`",
         "the primary agent checks the diff, actual test results and integration",

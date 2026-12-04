@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+from .monotonic_deadline import current_deadline
+from .scheduler import SchedulerCancelledError
+from .execution_admission import (admit_generation, generation_boundary, installed_policy,
+                                 measured_usage, model_input_tokens, request_budgeted)
+from .request_budget import BudgetExceededError, current_execution_budget
+
 from .json_utils import dumps as json_dumps
 
-from . import __version__
 import copy
 import json
 import math
@@ -458,6 +463,7 @@ class ToolAwareLocalAgent:
             return None
         return None
 
+    @request_budgeted
     def run(
         self,
         model: str,
@@ -476,7 +482,9 @@ class ToolAwareLocalAgent:
         max_model_steps: int | None = None,
         allowed_tool_names: list[str] | None = None,
         laya_tool_output_callback: Callable[[str, dict[str, Any]], None] | None = None,
+        preference: str = "adaptive",
     ) -> dict[str, Any]:
+        deadline = current_deadline()
         if cancel_event is None:
             from .client import CURRENT_REQUEST_CANCEL_EVENT
             cancel_event = CURRENT_REQUEST_CANCEL_EVENT.get()
@@ -484,7 +492,70 @@ class ToolAwareLocalAgent:
             return {"success": False, "cancelled": True, "reason": "cancelled", "model": model}
 
         def stopped() -> bool:
-            return cancel_event is not None and cancel_event.is_set()
+            if cancel_event is not None and cancel_event.is_set():
+                return True
+            if deadline is not None:
+                deadline.check("local tool agent")
+            return False
+
+        def deadline_kwargs() -> dict[str, float]:
+            if deadline is None:
+                return {}
+            deadline.check("local tool agent backend")
+            return {"timeout": deadline.remaining_seconds, "deadline": deadline.deadline}
+
+        def request_model(payload: dict[str, Any], trace_observer: Any) -> dict[str, Any]:
+            system_text = "\n".join(str(message.get("content", "")) for message in payload.get("messages", ())
+                                    if isinstance(message, dict) and message.get("role") == "system")
+            if installed_policy(self.config):
+                allowed = admit_generation(
+                    self.config, self.services.runtime, model=model, prompt=task, system=system_text,
+                    max_tokens=int(payload.get("options", {}).get("num_predict", max_tokens)),
+                    source=f"pipeline:{role}", payload=payload, check_backend=True,
+                    route={"preference": preference, "recipe_version": "bounded-tool-loop-v1"},
+                )
+                if not allowed.get("success"):
+                    return allowed
+            budget = current_execution_budget()
+            ticket = None
+            if budget is not None:
+                try:
+                    ticket = budget.reserve(model, model_input_tokens(payload),
+                                            int(payload.get("options", {}).get("num_predict", max_tokens)))
+                except BudgetExceededError as error:
+                    return error.result()
+            with generation_boundary(self.config, f"pipeline:{role}",
+                                     {"preference": preference, "recipe_version": "bounded-tool-loop-v1"}):
+                if trace_observer is not None:
+                    trace_observer.model_request(payload)
+                    result = self.services.runtime.request_stream(
+                        "/api/chat", payload, trace_observer.output_delta,
+                        on_thinking=getattr(trace_observer, "thinking_delta", None),
+                        **({"should_stop": cancel_event.is_set} if cancel_event is not None else {}),
+                        **deadline_kwargs(),
+                    )
+                elif cancel_event is not None:
+                    result = self.services.runtime.request_interruptible(
+                        "/api/chat", payload, should_stop=cancel_event.is_set, **deadline_kwargs())
+                else:
+                    result = self.services.runtime.request("/api/chat", payload, **deadline_kwargs())
+            if ticket is not None:
+                ticket.complete(
+                    input_tokens=measured_usage(result, "prompt_eval_count"),
+                    output_tokens=measured_usage(result, "eval_count"),
+                    confirmed=result.get("done") is True and not result.get("_lah_retry_count") and not any(result.get(key) for key in
+                        ("outcome_unknown", "cleanup_unconfirmed", "in_progress")),
+                )
+            return result
+
+        def uncertain_result(response: Any) -> dict[str, Any] | None:
+            if isinstance(response, dict) and any(
+                response.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress", "_lah_partial_response")
+            ):
+                terminal = not response.get("in_progress") and response.get("terminal") is not False
+                return {**response, "success": False, "model": model, "terminal": terminal,
+                        "retryable": False, "_cacheable": False}
+            return None
 
         if stopped():
             return cancelled()
@@ -535,65 +606,12 @@ class ToolAwareLocalAgent:
         # Expensive deterministic/Serena bootstrap work happens exclusively
         # inside the cache-miss computation below.
         try:
-            state = self.services._repo_cache_state(root)
-        except Exception:
-            state = self.services.repo_state.fingerprint(root)
-        try:
             context_revision = self.preprocessor.context_revision(root)
         except Exception:
             context_revision = "cold"
-        execution_hint = self.model_policy.profile(
-            model, role=role, input_tokens=max(1, (len(task) + len(seed_context)) // 4), output_tokens=int(max_tokens)
-        ).cache_scope()
         tool_capability = self._tool_capability(self.services.runtime, model)
         if stopped():
             return cancelled()
-        # A tag alone is not a model identity. Do not reuse answers when the
-        # backend cannot provide its exact digest or an external route may win.
-        model_digest = None
-        llama_cfg = self.config.get("llama_cpp", {})
-        llama_cfg = llama_cfg if isinstance(llama_cfg, dict) else {}
-        llama_models = llama_cfg.get("models", {})
-        llama_models = llama_models if isinstance(llama_models, dict) else {}
-        llama_active = str(llama_cfg.get("mode", "off")).strip().lower() in {"auto", "on"}
-        model_name = str(model).strip().casefold()
-        external_route = llama_active and any(
-            str(key).strip().casefold() == model_name
-            or (isinstance(value, dict) and any(
-                str(value.get(field, "")).strip().casefold() == model_name
-                for field in ("served_model", "served_id", "model", "name")
-            ))
-            for key, value in llama_models.items()
-        )
-        digest_reader = getattr(self.services.runtime, "model_digest", None)
-        if cancel_event is None and not external_route and callable(digest_reader):
-            try:
-                digest = digest_reader(model)
-                if isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdefABCDEF" for c in digest):
-                    model_digest = digest.lower()
-            except Exception:
-                pass
-        cache_key = stable_hash({
-            "app_version": __version__, "model": model, "model_digest": model_digest,
-            "role": role, "profile": profile.name if profile else "", "task": task,
-            "root": root, "workspace": workspace, "state": state.get("fingerprint"),
-            "context_revision": context_revision, "seed": stable_hash(seed_context),
-            "system_suffix": stable_hash(system_suffix), "bootstrap": stable_hash(bootstrap_snapshot),
-            "profile_contract": stable_hash(profile) if profile else "",
-            "selected_tool_contract": stable_hash(selected_tools),
-            "parent_tool_scope": stable_hash(allowed_snapshot) if allowed_snapshot is not None else "",
-            "local_tools_config": stable_hash({"config": tools_config_snapshot, "max_calls": self.max_calls,
-                                                "max_tool_chars": self.max_tool_chars,
-                                                "pre_context_chars": self.pre_context_chars,
-                                                "bootstrap": self.bootstrap_deterministic_tools,
-                                                "semantic_bypass_confidence": self.semantic_bypass_confidence}),
-            "max_tokens": int(max_tokens), "max_model_steps": max_steps,
-            "execution": execution_hint, "tool_capability": tool_capability,
-            "tool_evidence_version": 2,
-            "tool_completion_version": 1,
-        })
-        wrapped_key = stable_hash({"tool-agent": cache_key})
-
         def compute() -> dict[str, Any]:
             if stopped():
                 return cancelled()
@@ -707,20 +725,13 @@ class ToolAwareLocalAgent:
                     output_tokens=int(max_tokens), preserve_explicit_think=False,
                 )
                 trace_observer = observer()
-                if trace_observer is not None:
-                    trace_observer.model_request(request_payload)
-                    response = self.services.runtime.request_stream(
-                        "/api/chat", request_payload, trace_observer.output_delta,
-                        on_thinking=getattr(trace_observer, "thinking_delta", None),
-                        **({"should_stop": cancel_event.is_set} if cancel_event is not None else {}),
-                    )
-                elif cancel_event is not None:
-                    response = self.services.runtime.request_interruptible(
-                        "/api/chat", request_payload, should_stop=cancel_event.is_set,
-                    )
-                else:
-                    response = self.services.runtime.request("/api/chat", request_payload)
+                response = request_model(request_payload, trace_observer)
+                if response.get("error_code") in {"execution_budget_exceeded", "model_task_not_qualified"}:
+                    return response
                 self._record_model_response(role, model, response)
+                interrupted = uncertain_result(response)
+                if interrupted is not None:
+                    return interrupted
                 if stopped():
                     return cancelled()
                 if "error" in response or response.get("_lah_repetition_loop_detected"):
@@ -828,20 +839,13 @@ class ToolAwareLocalAgent:
                 role=role, input_tokens=max(1, len(json_dumps(final_messages, ensure_ascii=False, default=str)) // 4), output_tokens=int(max_tokens), preserve_explicit_think=False,
             )
             trace_observer = observer()
-            if trace_observer is not None:
-                trace_observer.model_request(request_payload)
-                response = self.services.runtime.request_stream(
-                    "/api/chat", request_payload, trace_observer.output_delta,
-                    on_thinking=getattr(trace_observer, "thinking_delta", None),
-                    **({"should_stop": cancel_event.is_set} if cancel_event is not None else {}),
-                )
-            elif cancel_event is not None:
-                response = self.services.runtime.request_interruptible(
-                    "/api/chat", request_payload, should_stop=cancel_event.is_set,
-                )
-            else:
-                response = self.services.runtime.request("/api/chat", request_payload)
+            response = request_model(request_payload, trace_observer)
+            if response.get("error_code") in {"execution_budget_exceeded", "model_task_not_qualified"}:
+                return response
             self._record_model_response(role, model, response)
+            interrupted = uncertain_result(response)
+            if interrupted is not None:
+                return interrupted
             if stopped():
                 return cancelled()
             if "error" in response:
@@ -866,32 +870,54 @@ class ToolAwareLocalAgent:
 
         def scheduled_compute() -> dict[str, Any]:
             try:
+                wait_timeout = float(self.config.get("resilience", {}).get("scheduler_wait_timeout_seconds", 330))
+                if deadline is not None:
+                    deadline.check("local tool agent queue")
+                    wait_timeout = min(wait_timeout, deadline.remaining_seconds)
                 return self.services.scheduler.submit(
                     model, source=f"tool-agent:{role}", execute=compute, priority=priority,
-                    wait_timeout=float(self.config.get("resilience", {}).get("scheduler_wait_timeout_seconds", 330)),
+                    wait_timeout=wait_timeout,
                     **({"cancel_event": cancel_event} if cancel_event is not None else {}),
                 )
+            except BudgetExceededError as exc:
+                return exc.result()
+            except SchedulerCancelledError as exc:
+                done = exc.job.done.is_set()
+                return {"success": False, "error": str(exc), "model": model,
+                        "cancelled": True, "terminal": done, "retryable": False,
+                        "in_progress": not done, "outcome_unknown": not done,
+                        "cleanup_unconfirmed": not done,
+                        "scheduler_job_id": exc.job_id, "scheduler_state": exc.state}
+            except TimeoutError as exc:
+                result = {"success": False, "error": str(exc), "model": model,
+                          "timed_out": True, "retryable": False,
+                          "error_code": getattr(exc, "error_code", "request_deadline_exceeded")}
+                if getattr(exc, "job_id", None) is not None:
+                    result.update({"scheduler_job_id": exc.job_id, "scheduler_state": getattr(exc, "state", "unknown"),
+                                   "terminal": False, "in_progress": True, "outcome_unknown": True})
+                else:
+                    result["terminal"] = True
+                return result
             except Exception as exc:
                 return {"success": False, "error": str(exc), "model": model}
 
-        # A cold preprocessing revision means context identity could not be read.
-        # Do not reuse a generation cached under another transient cold read.
-        if cancel_event is not None or model_digest is None or context_revision == "cold":
-            raw, hit, coalesced = scheduled_compute(), False, False
-        else:
-            raw, hit, coalesced = self.services.generation_cache.get_or_compute(wrapped_key, scheduled_compute)
+        # Tool execution is a request-specific assessment. Its tools observe
+        # mutable repository state; only the underlying pure model inference may
+        # be coalesced, never an entire tool loop or an independent review.
+        raw, hit, coalesced = scheduled_compute(), False, False
+        interrupted = uncertain_result(raw)
+        if interrupted is not None:
+            return interrupted
         if stopped():
             return cancelled()
         result = copy.deepcopy(raw) if isinstance(raw, dict) else {"success": False, "error": "invalid cached local-agent result"}
         if hit:
             self.cache_hits += 1
         result["tool_agent_cache"] = {"hit": bool(hit), "coalesced": bool(coalesced), "revision": context_revision}
-        if cancel_event is None and model_digest is None:
-            result["tool_agent_cache"]["bypass_reason"] = "model_identity_unavailable"
-        elif cancel_event is None and context_revision == "cold":
-            result["tool_agent_cache"]["bypass_reason"] = "context_revision_unavailable"
+        result["tool_agent_cache"]["bypass_reason"] = "request_specific_tools"
         return result
 
+    @request_budgeted
     def run_profile(
         self,
         profile_name: str,

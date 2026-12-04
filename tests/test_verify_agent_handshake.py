@@ -5,6 +5,7 @@ import sys
 import textwrap
 from pathlib import Path
 
+from provider_generation_support import seal_plugin
 from tools import verify_agent_handshake
 
 
@@ -260,7 +261,7 @@ def test_codex_plugin_cache_accepts_newer_provider_snapshot(tmp_path):
 
     status, detail = verify_agent_handshake.check_codex_plugin_cache(codex_home, "8.2.0")
 
-    assert status == "PLUGIN_CACHE_CURRENT"
+    assert status == "PLUGIN_CACHE_NEWER_PRESERVED"
     assert "newer" in detail.lower()
     assert "8.2.1" in detail
 
@@ -296,7 +297,7 @@ def test_claude_plugin_cache_accepts_newer_active_user_install(tmp_path):
 
     status, detail = verify_agent_handshake.check_claude_plugin_cache(claude_home, "8.2.0")
 
-    assert status == "PLUGIN_CACHE_CURRENT"
+    assert status == "PLUGIN_CACHE_NEWER_PRESERVED"
     assert "8.2.1" in detail
 
 
@@ -334,7 +335,7 @@ def test_codex_runtime_distinguishes_current_process_from_no_observed_process(tm
 
     assert verify_agent_handshake.check_codex_active_mcp_processes(
         codex_home, "8.1.0", process_commands=[current_command],
-    )[0] == "ACTIVE_MCP_PROCESS_CURRENT"
+    )[0] == "ACTIVE_MCP_GENERATION_UNVERIFIED"
     assert verify_agent_handshake.check_codex_active_mcp_processes(
         codex_home, "8.1.0", process_commands=[],
     )[0] == "RUNTIME_NOT_OBSERVED"
@@ -374,11 +375,29 @@ def test_antigravity_plugin_bundle_check_requires_generated_runtime_files(tmp_pa
     }}), encoding="utf-8")
     (plugin / "scripts" / "run_hub.py").write_text("# runner\n", encoding="utf-8")
     (plugin / "skills" / "local-ai-orchestrator" / "SKILL.md").write_text("# skill\n", encoding="utf-8")
+    seal_plugin(plugin)
 
     status, detail = verify_agent_handshake.check_antigravity_plugin_bundle(gemini)
 
     assert status == "PLUGIN_MANIFEST_PRESENT"
-    assert "MCP route" in detail
+    assert "bundled orchestrator skill verified" in detail
+    (plugin / "capability-generation.json").unlink()
+    status, detail = verify_agent_handshake.check_antigravity_plugin_bundle(gemini)
+    assert status == "INVALID_CONFIG"
+    assert "capability payload is unverified" in detail
+
+    (plugin / "skills" / "local-ai-orchestrator" / "SKILL.md").unlink()
+    seal_plugin(plugin)
+    status, detail = verify_agent_handshake.check_antigravity_plugin_bundle(gemini)
+    assert status == "PLUGIN_MANIFEST_PRESENT"
+    assert "optional profile skill absent" in detail
+    external_skill = gemini / "skills" / "local-ai-orchestrator" / "SKILL.md"
+    external_skill.parent.mkdir(parents=True)
+    external_skill.write_text("# profile skill\n", encoding="utf-8")
+    status, detail = verify_agent_handshake.check_antigravity_plugin_bundle(gemini)
+    assert status == "PLUGIN_MANIFEST_PRESENT"
+    assert "separate profile skill present" in detail
+
     (plugin / "mcp_config.json").write_text('{"mcpServers":{}}', encoding="utf-8")
     status, detail = verify_agent_handshake.check_antigravity_plugin_bundle(gemini)
     assert status == "INVALID_CONFIG"
@@ -405,6 +424,7 @@ def test_configuration_check_reports_each_multigravity_profile(tmp_path, monkeyp
     }}), encoding="utf-8")
     (plugin / "scripts" / "run_hub.py").write_text("# runner\n", encoding="utf-8")
     (plugin / "skills" / "local-ai-orchestrator" / "SKILL.md").write_text("# skill\n", encoding="utf-8")
+    seal_plugin(plugin)
     monkeypatch.setenv("MULTIGRAVITY_PROFILES", str(profiles))
     monkeypatch.setattr(Path, "home", lambda: tmp_path / "empty-home")
     monkeypatch.setattr(sys, "argv", ["verify_agent_handshake.py"])
@@ -504,5 +524,5 @@ def test_codex_runtime_accepts_newer_live_plugin_process(tmp_path):
         codex_home, "8.2.0", process_commands=[newer_command]
     )
 
-    assert status == "ACTIVE_MCP_PROCESS_CURRENT"
+    assert status == "ACTIVE_MCP_GENERATION_UNVERIFIED"
     assert "newer" in detail.lower()

@@ -432,9 +432,11 @@ def test_completed_preprocess_draft_truncation_uses_configured_primary_once():
     from contextlib import nullcontext
 
     services = _offline_services()
+    draft_model = "qwen2.5-coder-prep-v3:0.5b"
+    primary_model = "qwen2.5-coder-prep-v4:3b"
     services.config["preprocessing"] = {
-        "model": "prep-primary",
-        "draft_model": "prep-draft",
+        "model": primary_model,
+        "draft_model": draft_model,
     }
     services.model_policy = ModelExecutionPolicy(services.config)
     requested_models = []
@@ -446,7 +448,7 @@ def test_completed_preprocess_draft_truncation_uses_configured_primary_once():
         def request_stream(self, _endpoint, payload, _on_chunk, **_kwargs):
             model = str(payload.get("model", ""))
             requested_models.append(model)
-            if model == "prep-draft":
+            if model == draft_model:
                 return {"response": '{"purpose":', "done": True, "done_reason": "length"}
             return {"response": '{"purpose":"grounded"}', "done": True, "done_reason": "stop"}
 
@@ -459,23 +461,25 @@ def test_completed_preprocess_draft_truncation_uses_configured_primary_once():
     services.inference_admission = lambda _action: nullcontext(None)
 
     result = LocalAIServices._generate(
-        services, "prep-draft", "bounded facts", "", 64, 0.0,
+        services, draft_model, "bounded facts", "", 64, 0.0,
         source="preprocess:draft-card", priority=0, allow_model_fallback=True,
     )
 
     assert result["success"] is True
-    assert result["model"] == "prep-primary"
+    assert result["model"] == primary_model
     assert result["fallback_used"] is True
-    assert requested_models == ["prep-draft", "prep-primary"]
+    assert requested_models == [draft_model, primary_model]
 
 
 def test_preprocess_truncation_without_confirmed_backend_completion_does_not_fallback():
     from contextlib import nullcontext
 
     services = _offline_services()
+    draft_model = "qwen2.5-coder-prep-v3:0.5b"
+    primary_model = "qwen2.5-coder-prep-v4:3b"
     services.config["preprocessing"] = {
-        "model": "prep-primary",
-        "draft_model": "prep-draft",
+        "model": primary_model,
+        "draft_model": draft_model,
     }
     services.model_policy = ModelExecutionPolicy(services.config)
     requested_models = []
@@ -497,14 +501,14 @@ def test_preprocess_truncation_without_confirmed_backend_completion_does_not_fal
     services.inference_admission = lambda _action: nullcontext(None)
 
     result = LocalAIServices._generate(
-        services, "prep-draft", "bounded facts", "", 64, 0.0,
+        services, draft_model, "bounded facts", "", 64, 0.0,
         source="preprocess:draft-card", priority=0, allow_model_fallback=True,
     )
 
     assert result["success"] is False
     assert result["output_truncated"] is True
     assert result.get("_lah_backend_completed") is not True
-    assert requested_models == ["prep-draft"]
+    assert requested_models == [draft_model]
 
 
 @pytest.mark.parametrize("reason", ["stop", None])
@@ -543,7 +547,7 @@ def test_length_without_boolean_completion_does_not_claim_backend_completed(done
     assert result.get("_lah_backend_completed") is not True
 
 
-def test_generate_exposes_retryable_scheduler_timeout_metadata() -> None:
+def test_generate_preserves_unresolved_scheduler_timeout_metadata() -> None:
     services = _offline_services()
     services.runtime = type("OnlineRuntime", (), {"is_online": lambda self: True})()
     services.scheduler = _TimeoutScheduler()
@@ -560,10 +564,14 @@ def test_generate_exposes_retryable_scheduler_timeout_metadata() -> None:
     )
 
     assert result["success"] is False
-    assert result["retryable"] is True
+    assert result["retryable"] is False
     assert result["terminal"] is False
-    assert result["error_code"] == "model_request_timeout"
-    assert "scheduler_job_id" not in result  # final failure stays compact and safe
+    assert result["error_code"] == "scheduler_caller_timeout"
+    assert result["scheduler_job_id"] == 17
+    assert result["scheduler_state"] == "running"
+    assert result["outcome_unknown"] is True
+    assert result["in_progress"] is True
+    assert "job 17 did not finish" in result["error"]
     assert services.scheduler.calls == 1  # do not start a fallback beside a timed-out job
     assert len(services.scheduler.cancel_events) == 1
     assert services.scheduler.cancel_events[0].is_set()
@@ -572,11 +580,13 @@ def test_generate_exposes_retryable_scheduler_timeout_metadata() -> None:
 @pytest.mark.parametrize("allow_model_fallback", [True, False])
 def test_generate_fallback_does_not_downgrade_model_tier(allow_model_fallback) -> None:
     services = _offline_services()
+    requested_model = "qwen2.5-coder:7b"
+    fallback_model = "qwen2.5-coder:14b"
     services.config["models"] = {
-        "fast_code": "fast",
-        "general": "general",
-        "heavy_code": "heavy",
-        "reasoning": "reasoning",
+        "fast_code": "qwen2.5-coder:3b",
+        "general": "qwen2.5-coder:3b",
+        "heavy_code": requested_model,
+        "reasoning": fallback_model,
     }
     services.model_policy = ModelExecutionPolicy(services.config)
     requested_models: list[str] = []
@@ -588,11 +598,12 @@ def test_generate_fallback_does_not_downgrade_model_tier(allow_model_fallback) -
         def request_stream(self, _endpoint, payload, _on_chunk, **_kwargs):
             model = str(payload.get("model", ""))
             requested_models.append(model)
-            if model == "heavy":
+            if model == requested_model:
                 return {
                     "_lah_repetition_loop_detected": True,
                     "_lah_partial_response": True,
-                    "outcome_unknown": True,
+                    "_lah_backend_completed": True,
+                    "outcome_unknown": False,
                     "error": "model output repetition loop detected",
                 }
             return {"response": "No actionable defects found."}
@@ -606,7 +617,7 @@ def test_generate_fallback_does_not_downgrade_model_tier(allow_model_fallback) -
 
     result = LocalAIServices._generate(
         services,
-        "heavy",
+        requested_model,
         "Review this large patch for correctness and evidence.",
         "",
         64,
@@ -617,10 +628,10 @@ def test_generate_fallback_does_not_downgrade_model_tier(allow_model_fallback) -
     )
 
     assert result["success"] is allow_model_fallback
-    assert requested_models == (["heavy", "reasoning"] if allow_model_fallback else ["heavy"])
+    assert requested_models == ([requested_model, fallback_model] if allow_model_fallback else [requested_model])
     if allow_model_fallback:
         assert result["fallback_used"] is True
-        assert result["model"] == "reasoning"
+        assert result["model"] == fallback_model
 
 
 def _scheduler_harness(*, max_queue: int = 4) -> AffinityScheduler:

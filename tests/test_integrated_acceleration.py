@@ -16,6 +16,24 @@ from local_ai_hub.ollama import OllamaRuntime
 from local_ai_hub.reranker import Reranker
 
 
+def _synthetic_reranker_route(reranker: Reranker, backend: str, device: str) -> dict[str, object]:
+    """Synthetic route identity for focused cache/dispatch tests; not evidence."""
+    qualification = {
+        "generation_id": "synthetic-test-generation",
+        "model": reranker.model_name,
+        "model_digest": "a" * 64,
+        "receipt_id": "synthetic-test-receipt",
+        "host_fingerprint": "synthetic-test-host",
+        "runtime_fingerprint": reranker._runtime_fingerprint(backend, device),
+        "backend": backend,
+        "device": device,
+        "max_candidates": 8,
+        "max_length": reranker.max_length,
+    }
+    reranker._configured_qualification = lambda: qualification
+    return qualification
+
+
 @pytest.mark.skipif(os.name != 'nt', reason='Windows Job Object API')
 def test_sandbox_job_enforces_memory_limit():
     import win32job
@@ -243,27 +261,8 @@ def test_embedding_openvino_falls_from_npu_to_gpu(monkeypatch: pytest.MonkeyPatc
     assert attempts[:2] == [("openvino", "cpu", "npu"), ("openvino", "cpu", "gpu.0")]
 
 
-def test_reranker_openvino_falls_from_npu_to_gpu(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    attempts: list[tuple[str, str, str]] = []
-
-    class FakeCrossEncoder:
-        def __init__(self, _model: str, **kwargs):
-            self.device = kwargs.get("device")
-            self.backend = kwargs.get("backend", "torch")
-            self.ov_device = str(kwargs.get("model_kwargs", {}).get("device", self.device))
-            attempts.append((self.backend, str(self.device), self.ov_device))
-
-        def predict(self, pairs, **_kwargs):
-            if self.ov_device == "npu":
-                raise RuntimeError("dynamic pair shape rejected")
-            return [float(len(right)) for _left, right in pairs]
-
-    fake = types.ModuleType("sentence_transformers")
-    fake.CrossEncoder = FakeCrossEncoder
-    monkeypatch.setitem(sys.modules, "sentence_transformers", fake)
-    monkeypatch.setattr("local_ai_hub.reranker.openvino_device_candidates", lambda *_args, **_kwargs: ["NPU", "GPU.0", "CPU"])
-    monkeypatch.setattr("local_ai_hub.reranker.openvino_cache_dir", lambda _cfg: None)
-
+def test_reranker_openvino_npu_failure_does_not_load_unqualified_gpu(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    attempts: list[str] = []
     reranker = Reranker({
         "server": {"state_dir": str(tmp_path)},
         "models": {"reranker": "test", "reranker_backend": "openvino", "reranker_device": "auto"},
@@ -271,11 +270,25 @@ def test_reranker_openvino_falls_from_npu_to_gpu(monkeypatch: pytest.MonkeyPatch
         "features": {"reranker": True},
         "cache": {"reranker": False},
     })
-    result = reranker.rerank("q", ["a", "longer"])
-    assert result["success"] is True
-    assert result["backend"] == "openvino"
-    assert result["device"] == "GPU.0"
-    assert attempts[:2] == [("openvino", "cpu", "npu"), ("openvino", "cpu", "gpu.0")]
+    monkeypatch.setattr(reranker, "_candidate_specs", lambda: [("openvino", "NPU"), ("openvino", "GPU.0")])
+    qualification = _synthetic_reranker_route(reranker, "openvino", "NPU")
+
+    class NpuModel:
+        def predict(self, _pairs, **_kwargs):
+            attempts.append("NPU")
+            raise RuntimeError("dynamic pair shape rejected")
+
+    reranker._model = NpuModel()
+    reranker.active_backend, reranker.active_device = "openvino", "NPU"
+    reranker._snapshot_digest_value = qualification["model_digest"]
+    reranker._runtime_fingerprint_value = qualification["runtime_fingerprint"]
+    loads: list[str] = []
+    reranker._load_candidate = lambda index, **_kwargs: loads.append(("NPU", "GPU.0")[index]) and False
+
+    result = reranker.rerank("q", ["a", "longer"], qualification=qualification)
+    assert result["success"] is False
+    assert attempts == ["NPU"]
+    assert loads == ["NPU"]
 
 
 @pytest.mark.parametrize("allow_downloads", [False, True])
@@ -325,12 +338,15 @@ def test_reranker_uses_only_current_device_qualified_cache_key(tmp_path: Path, m
             return [0.42 for _ in pairs]
 
     reranker._model = Model()
+    qualification = _synthetic_reranker_route(reranker, "torch", "cpu")
     reranker.active_backend = "torch"
     reranker.active_device = "cpu"
+    reranker._snapshot_digest_value = qualification["model_digest"]
+    reranker._runtime_fingerprint_value = qualification["runtime_fingerprint"]
     unrelated_key = __import__("local_ai_hub.cache", fromlist=["stable_hash"]).stable_hash({"q": "q", "d": "doc"})
     reranker.cache.set(unrelated_key, 0.75)
 
-    result = reranker.rerank("q", ["doc"])
+    result = reranker.rerank("q", ["doc"], qualification=qualification)
 
     assert result["success"] is True
     assert result["cache_hits"] == 0
@@ -454,7 +470,7 @@ def test_embedding_openvino_npu_accepts_mapping_preprocess_features() -> None:
     assert torch.allclose(torch.linalg.vector_norm(torch.from_numpy(encoded), dim=1), torch.ones(1))
 
 
-def test_reranker_device_switch_restarts_before_cache_write(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_reranker_device_switch_to_unqualified_gpu_fails_before_cache_write(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     class SwitchingModel:
         config = type("Config", (), {"_commit_hash": "d" * 40})()
 
@@ -474,12 +490,15 @@ def test_reranker_device_switch_restarts_before_cache_write(monkeypatch: pytest.
         "cache": {"reranker": True},
     })
     monkeypatch.setattr(reranker, "_candidate_specs", lambda: [("openvino", "NPU"), ("openvino", "GPU.0")])
+    qualification = _synthetic_reranker_route(reranker, "openvino", "NPU")
 
     loads: list[str] = []
 
-    def load_candidate(index: int) -> bool:
+    def load_candidate(index: int, **_kwargs) -> bool:
         device = ["NPU", "GPU.0"][index]
         loads.append(device)
+        if loads.count("NPU") > 1:
+            return False
         reranker._candidates = [("openvino", "NPU"), ("openvino", "GPU.0")]
         reranker._candidate_index = index
         reranker._model = SwitchingModel(device)
@@ -487,14 +506,15 @@ def test_reranker_device_switch_restarts_before_cache_write(monkeypatch: pytest.
         reranker.active_device = device
         return True
 
+    reranker._model = SwitchingModel("NPU")
+    reranker.active_backend = "openvino"
+    reranker.active_device = "NPU"
+    reranker._snapshot_digest_value = qualification["model_digest"]
+    reranker._runtime_fingerprint_value = qualification["runtime_fingerprint"]
     monkeypatch.setattr(reranker, "_load_candidate", load_candidate)
-    assert reranker._load_candidate(0) is True
 
-    result = reranker.rerank("q", ["doc"])
+    result = reranker.rerank("q", ["doc"], qualification=qualification)
 
-    assert result["success"] is True
-    assert result["device"] == "GPU.0"
-    assert result["computed"] == 1
     monkeypatch.setattr(reranker, "active_device", "NPU")
     npu_key = __import__("local_ai_hub.cache", fromlist=["stable_hash"]).stable_hash(
         {"identity": reranker._cache_identity(allow_cpu_fallback=False), "q": "q", "d": "doc"}
@@ -504,5 +524,6 @@ def test_reranker_device_switch_restarts_before_cache_write(monkeypatch: pytest.
         {"identity": reranker._cache_identity(allow_cpu_fallback=False), "q": "q", "d": "doc"}
     )
     assert reranker.cache.get(npu_key) is None
-    assert reranker.cache.get(gpu_key) == pytest.approx(2.0)
-    assert loads == ["NPU", "GPU.0"]
+    assert reranker.cache.get(gpu_key) is None
+    assert result["success"] is False
+    assert loads == ["NPU", "NPU"]

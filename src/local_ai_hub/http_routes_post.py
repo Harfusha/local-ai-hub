@@ -6,6 +6,37 @@ from uuid import uuid4
 from .http_server_proxy import services_module
 
 
+def _verified_reranker_qualification(app: Any) -> dict[str, Any] | None:
+    try:
+        from .features import FeatureSet
+        from .model_capability_matrix import load_assist_manifest
+
+        manifest = load_assist_manifest(app.config)
+        feature_set = FeatureSet({**app.config, "_assist_manifest": manifest})
+        route = feature_set.reranker_qualification
+        reranker = getattr(getattr(app, "rag", None), "reranker", None)
+        active_digest = getattr(reranker, "active_model_digest", None)
+        active_digest = active_digest() if callable(active_digest) else None
+        active_runtime = getattr(reranker, "active_runtime_fingerprint", None)
+        active_runtime = active_runtime() if callable(active_runtime) else None
+        if not (feature_set.local_reranking_qualified and isinstance(route, dict)):
+            return None
+        runtime_ready = bool(
+            active_digest == route.get("model_digest")
+            and active_runtime == route.get("runtime_fingerprint")
+            and getattr(reranker, "active_backend", None) == route.get("backend")
+            and str(getattr(reranker, "active_device", "") or "").casefold()
+            == str(route.get("device") or "").casefold()
+        )
+        if not runtime_ready:
+            request_prewarm = getattr(reranker, "request_qualified_prewarm", None)
+            if callable(request_prewarm):
+                request_prewarm(route)
+        return route
+    except Exception:
+        return None
+
+
 class HTTPPostRoutesMixin:
     def _handle_post_opencode_gateway(self, payload: Any) -> None:
         """Run OpenAI chat requests only through Hub policy and scheduler."""
@@ -904,10 +935,24 @@ class HTTPPostRoutesMixin:
                 self._send(200, services_module.APP.services.embed([str(x) for x in texts], query=bool(payload.get("query", False)))); return
             if 'post_rerank_1' in post_route_ids:
                 docs = payload.get("documents", [])
-                self._send(200, services_module.APP.reranker.rerank(str(payload.get("query", "")), [str(x) for x in docs], payload.get("top_k"))); return
+                route = _verified_reranker_qualification(services_module.APP)
+                if route is None:
+                    self._send(200, {"success": False, "error_code": "reranker_unqualified",
+                                     "error": "reranker lacks a prewarmed exact model/host/retrieval qualification",
+                                     "results": []}); return
+                if not isinstance(docs, list) or len(docs) > int(route.get("max_candidates", 0)):
+                    self._send(200, {"success": False, "error_code": "reranker_qualification_envelope_exceeded",
+                                     "error": "document count exceeds the qualified candidate limit", "results": []}); return
+                self._send(200, services_module.APP.reranker.rerank(
+                    str(payload.get("query", "")), [str(x) for x in docs], payload.get("top_k"),
+                    qualification=route,
+                )); return
             if 'post_rag_index_1' in post_route_ids:
                 root = str(payload.get("root", "."))
-                result = services_module.APP.rag.index(root, workspace=payload.get("workspace"))
+                result = services_module.APP.rag.index(
+                    root, workspace=payload.get("workspace"),
+                    document_languages=payload.get("document_languages"),
+                )
                 if isinstance(result, dict) and result.get("success") is True:
                     services_module.APP.services._touch_project(root)
                 status, result = services_module._api_result_http_response(result)
@@ -919,10 +964,8 @@ class HTTPPostRoutesMixin:
                 root = payload["root"]
                 services_module.APP.rag.require_workspace_root(workspace=workspace, root=root)
                 services_module.APP.services._touch_project(str(root))
-                try:
-                    reranking_available = services_module.FeatureSet(services_module.APP.config).capability_status().get("reranking", {}).get("available") is True
-                except Exception:
-                    reranking_available = False
+                reranker_qualification = _verified_reranker_qualification(services_module.APP)
+                reranking_available = reranker_qualification is not None
                 use_reranker = payload.get("use_reranker") is True and reranking_available
                 query = str(payload.get("query", ""))
                 connection = getattr(self, "connection", None) if getattr(self, "headers", {}).get("X-LocalAI-Cancel-On-Disconnect") == "1" else None
@@ -941,6 +984,10 @@ class HTTPPostRoutesMixin:
                            "use_reranker": use_reranker,
                            "semantic_only": laya_strategy != "lexical_bm25",
                            "deadline": deadline}
+                if "language" in payload:
+                    options["language"] = payload["language"]
+                if use_reranker and isinstance(reranker_qualification, dict):
+                    options["reranker_qualification"] = reranker_qualification
                 if laya_strategy == "lexical_bm25":
                     options["lexical_only"] = True
 
@@ -979,7 +1026,11 @@ class HTTPPostRoutesMixin:
                     if not (
                         isinstance(semantic_result, dict)
                         and semantic_result.get("success") is True
-                        and semantic_result.get("fallback") == "embedding_backend"
+                        and semantic_result.get("fallback") in (
+                            "embedding_backend",
+                            "embedding_qualification_unavailable",
+                            "document_embedding_qualification_unavailable",
+                        )
                     ):
                         return semantic_result
 
@@ -997,12 +1048,24 @@ class HTTPPostRoutesMixin:
                         and lexical_result.get("results")
                     ):
                         return semantic_result
+                    fallback_code = semantic_result["fallback"]
+                    fallback_reason = semantic_result.get(
+                        "reason",
+                        "embedding_backend_unavailable"
+                        if fallback_code == "embedding_backend" else fallback_code,
+                    )
                     return {
                         **lexical_result,
+                        **{
+                            key: semantic_result[key]
+                            for key in ("reindex_required", "embedding_retrieval_available")
+                            if key in semantic_result
+                        },
                         "degraded": True,
+                        "semantic_fallback": fallback_code,
                         "semantic_fallback_used": True,
-                        "semantic_fallback_reason": semantic_result.get("reason", "embedding_backend_unavailable"),
-                        "reason": semantic_result.get("reason", "embedding_backend_unavailable"),
+                        "semantic_fallback_reason": fallback_reason,
+                        "reason": fallback_reason,
                     }
 
                 if connection is None:
@@ -1017,7 +1080,7 @@ class HTTPPostRoutesMixin:
                 if laya_strategy is not None and isinstance(result, dict):
                     result["laya_retrieval_strategy"] = laya_strategy
                     if laya_strategy == "dense_rag" and result.get("semantic_fallback_used") is True:
-                        result["laya_retrieval_fallback"] = "embedding_backend"
+                        result["laya_retrieval_fallback"] = result.get("semantic_fallback", "embedding_backend")
                 self._send(200, result); return
             if 'post_speculative_draft_1' in post_route_ids:
                 connection = getattr(self, "connection", None) if getattr(self, "headers", {}).get("X-LocalAI-Cancel-On-Disconnect") == "1" else None
@@ -1099,12 +1162,16 @@ class HTTPPostRoutesMixin:
             if 'post_rag_docset_index_1' in post_route_ids:
                 name = str(payload.get("name", ""))
                 root = str(payload.get("root", "."))
-                self._send(200, services_module.APP.rag.docset_index(name, root=root)); return
+                self._send(200, services_module.APP.rag.docset_index(
+                    name, root=root, document_languages=payload.get("document_languages"),
+                )); return
             if 'post_rag_docset_search_1' in post_route_ids:
                 name = str(payload.get("name", ""))
                 query = str(payload.get("query", ""))
                 top_k = int(payload.get("top_k", 8))
-                self._send(200, services_module.APP.rag.docset_search(name, query=query, top_k=top_k)); return
+                self._send(200, services_module.APP.rag.docset_search(
+                    name, query=query, top_k=top_k, language=payload.get("language"),
+                )); return
             if 'post_task_transcribe_1' in post_route_ids:
                 from .process_utils import ProcessCleanupUnverifiedError
                 token, cancel_event = services_module._ACTIVE_TRANSCRIPTIONS.begin()

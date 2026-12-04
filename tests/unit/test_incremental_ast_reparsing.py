@@ -100,3 +100,20 @@ def test_timeout_cleanup_terminates_owned_worker(monkeypatch):
     assert ts._reset_worker_pool() is True
     assert worker.terminated
     assert ts._WORKER_POOL is None
+
+
+def test_timeout_cleanup_uses_public_process_pool_termination(monkeypatch):
+    class Pool:
+        terminated = False
+
+        def terminate_workers(self):
+            self.terminated = True
+
+        def shutdown(self, *, wait, cancel_futures):
+            raise AssertionError("3.14 cleanup must use the coordinated public API")
+
+    pool = Pool()
+    monkeypatch.setattr(ts, "_WORKER_POOL", pool)
+    assert ts._reset_worker_pool() is True
+    assert pool.terminated
+    assert ts._WORKER_POOL is None

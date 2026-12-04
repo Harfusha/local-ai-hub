@@ -129,7 +129,38 @@ def _load_cuda_models(config: dict, embedding=None, reranker=None):
     reranker._candidate_specs = lambda: [("torch", "cuda:0")]
     assert embedding._load_candidate(0)
     assert reranker._load_candidate(0)
+    qualification = {
+        "generation_id": "synthetic-test-generation",
+        "model": reranker.model_name,
+        "model_digest": "a" * 64,
+        "receipt_id": "synthetic-test-receipt",
+        "host_fingerprint": "synthetic-test-host",
+        "runtime_fingerprint": reranker._runtime_fingerprint("torch", "cuda:0"),
+        "backend": "torch",
+        "device": "cuda:0",
+        "max_candidates": 8,
+        "max_length": reranker.max_length,
+    }
+    reranker._test_qualification = qualification
+    reranker._configured_qualification = lambda: qualification
+    reranker._snapshot_digest_value = qualification["model_digest"]
+    reranker._runtime_fingerprint_value = qualification["runtime_fingerprint"]
     return embedding, reranker
+
+
+def _reload_synthetic_qualified_candidate(reranker, index: int, *, qualification=None) -> bool:
+    if index != 0 or qualification is not reranker._test_qualification:
+        return False
+    from local_ai_hub.owned_model import OwnedNLPModel
+
+    reranker._model = OwnedNLPModel(
+        "reranker", reranker.model_name, {"device": "cuda:0"}, max_length=reranker.max_length,
+    )
+    reranker._snapshot_digest_value = reranker._test_qualification["model_digest"]
+    reranker._runtime_fingerprint_value = reranker._test_qualification["runtime_fingerprint"]
+    reranker.active_backend = "torch"
+    reranker.active_device = "cuda:0"
+    return True
 
 
 def test_embedding_release_waits_for_inference_and_cache_waits_for_other_cuda_model(
@@ -189,6 +220,9 @@ def test_reranker_release_waits_for_inference_and_embedding_can_reload(
     monkeypatch.setitem(sys.modules, "torch", torch)
     monkeypatch.setitem(sys.modules, "sentence_transformers", sentence_transformers)
     embedding, reranker = _load_cuda_models(_config(tmp_path / "state"))
+    monkeypatch.setattr(reranker, "_load_candidate",
+                        lambda index, *, qualification=None: _reload_synthetic_qualified_candidate(
+                            reranker, index, qualification=qualification))
     release_started = threading.Event()
     original_release = reranker.release
 
@@ -199,7 +233,8 @@ def test_reranker_release_waits_for_inference_and_embedding_can_reload(
     monkeypatch.setattr(reranker, "release", release_while_inference_runs)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        inference = pool.submit(reranker._predict, [("query", "document")], priority=1)
+        inference = pool.submit(reranker._predict, [("query", "document")], priority=1,
+                                qualification=reranker._test_qualification)
         assert entered.wait(timeout=5)
         release = pool.submit(reranker.release)
         assert release_started.wait(timeout=5)
@@ -212,7 +247,8 @@ def test_reranker_release_waits_for_inference_and_embedding_can_reload(
     assert reranker._model is None
     assert embedding._model is not None
     assert torch.empty_cache_calls == 0
-    assert reranker._predict([("query", "reload")], priority=1) == [0.5]
+    assert reranker._predict([("query", "reload")], priority=1,
+                             qualification=reranker._test_qualification) == [0.5]
     assert reranker._model is not None
     assert torch.empty_cache_calls == 0
     reranker.release()
@@ -288,7 +324,11 @@ def test_release_timeout_preserves_models_until_inference_can_finish(
 
     assert embedding.release()
     assert torch.empty_cache_calls == 0
-    assert reranker.release()
+    reranker_released_now = reranker.release()
+    if not reranker_released_now:
+        # The deferred owner may win the race after the lock holder exits.
+        assert reranker._model is None
+        assert reranker.deferred_cleanup_status() == "released"
     assert torch.empty_cache_calls == 0
     assert torch.worker_close_calls == 2
 
@@ -329,6 +369,10 @@ def test_reranker_rechecks_model_after_release_races_with_prediction(
     ensured = threading.Event()
     resume = threading.Event()
     original_ensure = reranker._ensure_model
+    qualification = reranker._test_qualification
+    monkeypatch.setattr(reranker, "_load_candidate",
+                        lambda index, *, qualification=None: _reload_synthetic_qualified_candidate(
+                            reranker, index, qualification=qualification))
     pause_once = {"pending": True}
     ensure_results = []
 
@@ -344,7 +388,8 @@ def test_reranker_rechecks_model_after_release_races_with_prediction(
     monkeypatch.setattr(reranker, "_ensure_model", ensure_then_pause)
 
     with ThreadPoolExecutor(max_workers=1) as pool:
-        prediction = pool.submit(reranker._predict, [("query", "document")], priority=1)
+        prediction = pool.submit(reranker._predict, [("query", "document")], priority=1,
+                                 qualification=reranker._test_qualification)
         assert ensured.wait(timeout=5)
         assert reranker.release(timeout_seconds=0.1)
         assert reranker._model is None

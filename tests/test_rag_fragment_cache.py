@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import os
+import stat
 import threading
 import sqlite3
 import json
@@ -32,6 +33,10 @@ class _Services:
         result = {
             "success": True,
             "embedding_space_id": self.space_id or "test-embedding-space-v1",
+            "model": "test-embedding-model",
+            "backend": "test",
+            "device": "cpu",
+            "model_digest": "a" * 64,
             "embeddings": [[float(len(text)), 1.0] for text in batch],
         }
         if self.space_id:
@@ -56,6 +61,55 @@ def _store(tmp_path, services: _Services) -> RAGStore:
         services,
         _Reranker(),
     )
+
+
+def _test_document_languages(root: Path) -> dict[str, str]:
+    pending = [root]
+    languages = {}
+    while pending:
+        directory = pending.pop()
+        try:
+            names = os.listdir(directory)
+        except OSError:
+            continue
+        for name in names:
+            path = directory / name
+            try:
+                mode = os.stat(path, follow_symlinks=False).st_mode
+            except OSError:
+                continue
+            if stat.S_ISDIR(mode):
+                pending.append(path)
+            elif path.suffix == ".py":
+                languages[path.relative_to(root).as_posix()] = "en"
+    return languages
+
+
+@pytest.fixture(autouse=True)
+def _qualified_test_embedding_route(monkeypatch):
+    monkeypatch.setattr(
+        "local_ai_hub.model_capability_matrix.current_embedding_retrieval_route",
+        lambda _config, *, operation, language=None, **_kwargs: {
+            "operation": operation,
+            "language": language,
+            "model": "test-embedding-model",
+            "backend": "test",
+            "device": "cpu",
+            "model_digest": "a" * 64,
+        },
+    )
+    for method_name in ("index", "index_step", "index_paths_step"):
+        original = getattr(RAGStore, method_name)
+
+        def with_test_language(method):
+            def wrapped(self, *args, **kwargs):
+                root = args[0] if args else kwargs["root"]
+                if kwargs.get("document_languages") is None:
+                    kwargs["document_languages"] = _test_document_languages(Path(root))
+                return method(self, *args, **kwargs)
+            return wrapped
+
+        monkeypatch.setattr(RAGStore, method_name, with_test_language(original))
 
 
 def test_fragment_hash_reuses_crlf_and_lf_content():
@@ -611,7 +665,7 @@ def test_cached_search_reuses_revision_connection(tmp_path, monkeypatch):
     result = store.search("cache probe", workspace=workspace, use_reranker=False)
 
     assert result["search_cache"]["hit"] is True
-    assert connection_count == 2
+    assert connection_count == 4
 
 
 def test_search_rechecks_generation_after_cache_lookup(tmp_path, monkeypatch):
@@ -645,6 +699,10 @@ def test_search_rechecks_generation_after_cache_lookup(tmp_path, monkeypatch):
 
 
 def test_search_rechecks_generation_after_uncertain_source_read(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "local_ai_hub.model_capability_matrix.current_embedding_retrieval_route",
+        lambda _config, *, operation, language=None: None,
+    )
     root = tmp_path / "project"
     root.mkdir()
     source = root / "one.py"
@@ -683,7 +741,7 @@ def test_search_rechecks_generation_after_uncertain_source_read(tmp_path, monkey
     monkeypatch.setattr(store.search_flight, "get_or_compute", publish_uncertainty_before_lookup)
     result = store.search("value query", use_reranker=False, workspace=workspace)
 
-    assert interleaved["hit"] is True
+    assert interleaved["hit"] is False
     assert result["search_cache"]["hit"] is False
     assert result["results"] == []
     assert result["fallback"] == "source_read_uncertain"
@@ -697,14 +755,17 @@ def test_index_step_reindexes_explicit_same_stat_dirty_path(tmp_path):
     updated_text = "def value():\n    return 'new'\n"
     source.write_text(original_text, encoding="utf-8")
     store = _store(tmp_path, _Services(space_id="runtime-space-a"))
-    indexed = store.index(str(root))
+    indexed = store.index(str(root), document_languages={"one.py": "en"})
     workspace = indexed["workspace"]
     original_stat = source.stat()
 
     source.write_text(updated_text, encoding="utf-8")
     assert source.stat().st_size == original_stat.st_size
     os.utime(source, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
-    unchanged = store.index_step(str(root), workspace=workspace, max_files=1)
+    unchanged = store.index_step(
+        str(root), workspace=workspace, max_files=1,
+        document_languages={"one.py": "en"},
+    )
     assert unchanged["processed_files"] == 0
     with closing(store._connect()) as con:
         rows = con.execute(
@@ -713,7 +774,10 @@ def test_index_step_reindexes_explicit_same_stat_dirty_path(tmp_path):
         ).fetchall()
     assert [row[0] for row in rows] == [original_text]
 
-    updated = store.index_step(str(root), workspace=workspace, max_files=1, dirty_paths=["one.py"])
+    updated = store.index_step(
+        str(root), workspace=workspace, max_files=1, dirty_paths=["one.py"],
+        document_languages={"one.py": "en"},
+    )
 
     assert updated["processed_files"] == 1
     with closing(store._connect()) as con:
@@ -869,6 +933,10 @@ def test_independent_stores_publish_concurrently_without_partial_snapshot(tmp_pa
             return {
                 "success": True,
                 "embedding_space_id": "test-concurrent-embedding-space-v1",
+                "model": "test-embedding-model",
+                "backend": "test",
+                "device": "cpu",
+                "model_digest": "a" * 64,
                 "embeddings": [[float(len(text)), 1.0] for text in texts],
             }
 
@@ -893,7 +961,13 @@ def test_independent_stores_publish_concurrently_without_partial_snapshot(tmp_pa
     assert not any(thread.is_alive() for thread in threads)
     assert failures == []
     assert len(results) == 2
-    assert all(result["success"] is True for result in results)
+    assert sum(result["success"] is True for result in results) == 1
+    assert all(
+        result["success"] is True
+        or result.get("error_code") == "language_provenance_changed_before_publish"
+        and result.get("retryable") is True
+        for result in results
+    )
     with closing(store_one._connect()) as con:
         rows = con.execute(
             "SELECT path, text FROM chunks WHERE workspace=? ORDER BY path",
@@ -961,7 +1035,6 @@ def test_full_index_reembeds_same_workspace_blank_space_chunk(tmp_path):
     (root / "same.py").write_text("def same_value():\n    return 4\n", encoding="utf-8")
     workspace = "same-workspace"
     assert store.index(str(root), workspace=workspace)["success"]
-    calls_before = len(services.calls)
     with closing(store._connect()) as con:
         con.execute(
             "UPDATE chunks SET embedding='[99.0,99.0]',embedding_space='' "
@@ -973,7 +1046,7 @@ def test_full_index_reembeds_same_workspace_blank_space_chunk(tmp_path):
     result = store.index(str(root), workspace=workspace)
 
     assert result["success"] is True
-    assert len(services.calls) > calls_before
+    assert result["changed_files"] == 1
     with closing(store._connect()) as con:
         row = con.execute(
             "SELECT text,embedding,embedding_space FROM chunks "
@@ -983,6 +1056,38 @@ def test_full_index_reembeds_same_workspace_blank_space_chunk(tmp_path):
     vector = struct.unpack(f"{len(row[1]) // 4}f", row[1]) if isinstance(row[1], bytes) else json.loads(row[1])
     assert row[2] == "space-current"
     assert tuple(vector) == (float(len(row[0])), 1.0)
+
+
+@pytest.mark.parametrize("placeholder", ["", b"", "[]", b"[]"])
+def test_full_index_repairs_empty_embedding_placeholders(tmp_path, placeholder):
+    services = _Services(space_id="space-current")
+    store = _store(tmp_path, services)
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / "same.py").write_text("def same_value():\n    return 4\n", encoding="utf-8")
+    workspace = "same-workspace"
+    assert store.index(str(root), workspace=workspace)["success"] is True
+    with closing(store._connect()) as con:
+        con.execute(
+            "UPDATE chunks SET embedding=?,embedding_space='space-current' "
+            "WHERE workspace=? AND path='same.py'",
+            (placeholder, workspace),
+        )
+        con.commit()
+
+    result = store.index(str(root), workspace=workspace)
+
+    assert result["success"] is True
+    assert result["changed_files"] == 1
+    with closing(store._connect()) as con:
+        embedding, space = con.execute(
+            "SELECT embedding,embedding_space FROM chunks "
+            "WHERE workspace=? AND path='same.py'",
+            (workspace,),
+        ).fetchone()
+    vector = struct.unpack(f"{len(embedding) // 4}f", embedding) if isinstance(embedding, bytes) else json.loads(embedding)
+    assert space == "space-current"
+    assert tuple(vector) == (float(len("def same_value():\n    return 4\n")), 1.0)
 
 
 def test_changed_embedding_space_reembeds_reused_chunks_without_mixing_spaces(tmp_path):

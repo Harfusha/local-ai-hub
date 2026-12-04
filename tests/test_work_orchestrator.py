@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import concurrent.futures
 import json
 import subprocess
 import threading
@@ -19,6 +20,17 @@ from local_ai_hub.app import LocalAIApp
 from local_ai_hub import http_server
 from local_ai_hub.services import LocalAIServices
 from local_ai_hub.work_orchestrator import WorkOrchestrator, _patch_changes, _patch_paths, _stable_toposort_steps
+from local_ai_hub.work_contracts import _WORK_CANCEL_EVENT, _WORK_DEADLINE, WorkModelCallBudget, effective_work_deadline
+from local_ai_hub.work_contracts import _certain_work_model_response
+from local_ai_hub.work_contracts import monotonic_deadline_from_epoch
+
+
+def test_truncated_model_input_cannot_be_a_certain_work_response():
+    assert not _certain_work_model_response({"success": True, "prompt_budget": {"truncated": True}})
+    assert not _certain_work_model_response({"success": True, "prompt_budget": {"truncated": "false"}})
+    assert _certain_work_model_response({"success": True, "prompt_budget": {"truncated": False}})
+import local_ai_hub.work_orchestrator as work_orchestrator_module
+from local_ai_hub.execution_pool import ExecutionPool
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub.agent_tasks import GoalContract, TaskStatus, TaskStore
@@ -205,7 +217,7 @@ class FakeServices:
     def repo_diff(self, root, base="HEAD", staged=False, max_tokens=5000):
         cp = subprocess.run(["git", "-C", root, "diff"], capture_output=True, text=True, check=False)
         return {"success": True, "diff": cp.stdout}
-    def delegate_repo(self, args):
+    def delegate_repo(self, args, *, cancel_event=None):
         self.delegate_calls += 1
         self.delegate_requests.append(dict(args))
         self.delegate_complexities.append(args.get("complexity"))
@@ -223,7 +235,7 @@ class FakeServices:
             }
             return {"success": True, "text": json.dumps(plan)}
         return {"success": True, "text": self.patch}
-    def second_opinion(self, args):
+    def second_opinion(self, args, *, cancel_event=None):
         self.verify_calls += 1
         return {"success": True, "text": json.dumps({
             "passed": True, "summary": "verified", "criteria": [{"criterion":"a.txt contains new","passed":True}], "risks": []
@@ -313,9 +325,8 @@ def test_work_order_records_criterion_scoped_source_review_receipt(tmp_path: Pat
             "checks": [{"name": "review"}],
         }},
     )
-
     class ReviewServices(FakeServices):
-        def second_opinion(self, args):
+        def second_opinion(self, args, *, cancel_event=None):
             self.verify_calls += 1
             if "Review exactly one acceptance obligation" in args["question"]:
                 result = {"criterion": criterion, "passed": True, "summary": "scoped review"}
@@ -357,6 +368,7 @@ def test_work_order_records_criterion_scoped_source_review_receipt(tmp_path: Pat
                 for path in (".gitignore", "a.txt")
             },
         }
+        assert "verification" not in proof
     finally:
         wo.close()
 
@@ -401,7 +413,7 @@ def test_planner_dag_is_stably_toposorted_and_cycles_fail_closed():
 
 def test_planner_rejects_unknown_step_kind_and_missing_acceptance(tmp_path):
     class UnknownKindServices(FakeServices):
-        def delegate_repo(self, args):
+        def delegate_repo(self, args, *, cancel_event=None):
             return {"success": True, "text": json.dumps({
                 "summary": "unknown planner kind",
                 "steps": [{"id": "s1", "kind": "unknown", "task": "inspect", "depends_on": [], "acceptance": []}],
@@ -419,7 +431,7 @@ def test_planner_rejects_unknown_step_kind_and_missing_acceptance(tmp_path):
 
 def test_planner_enforces_edit_and_command_budgets_and_retains_acceptance(tmp_path):
     class BudgetPlanServices(FakeServices):
-        def delegate_repo(self, args):
+        def delegate_repo(self, args, *, cancel_event=None):
             return {"success": True, "text": json.dumps({
                 "summary": "bounded plan",
                 "steps": [
@@ -465,7 +477,7 @@ def test_planner_enforces_edit_and_command_budgets_and_retains_acceptance(tmp_pa
 
 def test_planner_rejects_duplicate_ids_instead_of_sanitizing(tmp_path):
     class OddPlanServices(FakeServices):
-        def delegate_repo(self, args):
+        def delegate_repo(self, args, *, cancel_event=None):
             return {"success": True, "text": json.dumps({
                 "summary": "odd planner output",
                 "steps": [
@@ -754,8 +766,10 @@ def test_work_order_executes_patch_validates_and_handoffs(tmp_path):
     try:
         sub = wo.submit({"root": str(root.resolve()), "task": "change old to new", "task_id": task_id, "acceptance_criteria": ["a.txt contains new"], "response_profile": "compact"})
         res = wait_terminal(wo, sub["work_id"], timeout=30)
-        assert res["status"] == "complete", res
+        assert res["status"] == "needs_agent", res
         assert (root / "a.txt").read_text(encoding="utf-8") == "new\n"
+        assert res["verification_receipts"] == []
+        assert res["verification"]["receipt_gate"]["complete"] is False
         assert res["changed_files"] == ["a.txt"]
         assert res["validation"]["passed"] is True
         assert res["artifact_id"] in artifacts.data
@@ -781,15 +795,15 @@ def test_execute_missing_receipt_preserves_patch_for_primary_review(tmp_path):
         def __init__(self):
             super().__init__("--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n")
 
-        def delegate_repo(self, args):
-            response = super().delegate_repo(args)
+        def delegate_repo(self, args, *, cancel_event=None):
+            response = super().delegate_repo(args, cancel_event=cancel_event)
             if self.delegate_calls == 1:
                 plan = json.loads(response["text"])
                 plan["validation_commands"] = ["pytest -q tests"]
                 response["text"] = json.dumps(plan)
             return response
 
-        def second_opinion(self, args):
+        def second_opinion(self, args, *, cancel_event=None):
             return {"success": True, "text": json.dumps({"passed": True, "summary": "checked",
                     "criteria": [{"criterion": "pytest suite", "passed": True}], "risks": []})}
 
@@ -906,6 +920,702 @@ def test_edit_retries_stop_at_configured_attempt_limit(tmp_path):
         wo.close()
 
 
+def test_execute_mode_shares_deadline_cancellation_with_nested_model_call(tmp_path, monkeypatch):
+    root = init_repo(tmp_path)
+    services = FakeServices("")
+    wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), FakeArtifacts())
+    observed = {}
+
+    def intercept_execution(row, attempt, attempt_ttl):
+        observed["deadline"] = _WORK_DEADLINE.get()
+        observed["cancel_event"] = _WORK_CANCEL_EVENT.get()
+        response = wo._ask(str(root), "nested call", "context")
+        observed["response"] = response
+        raise RuntimeError("intercepted after nested call")
+
+    def nested_model_call(args, *, cancel_event=None):
+        observed["nested_cancel_event"] = cancel_event
+        return {"success": True, "text": "ok"}
+
+    monkeypatch.setattr(wo, "_execute_fenced", intercept_execution)
+    monkeypatch.setattr(services, "delegate_repo", nested_model_call)
+    try:
+        submitted = wo.submit({
+            "root": str(root.resolve()),
+            "task": "bounded duration example",
+            "acceptance_criteria": ["request completes"],
+            "mode": "execute",
+            "budget": {"max_seconds": 30, "max_llm_calls": 1},
+        })
+        result = wait_terminal(wo, submitted["work_id"])
+
+        assert result["status"] == "failed"
+        assert observed["deadline"] is not None
+        assert observed["cancel_event"] is not None
+        assert observed["nested_cancel_event"] is observed["cancel_event"]
+    finally:
+        wo.close()
+
+
+def test_cancel_during_edit_context_prevents_nested_retry_call(tmp_path, monkeypatch):
+    root = init_repo(tmp_path)
+    services = FakeServices("--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n")
+    wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), FakeArtifacts())
+    submitted = {}
+    work_id_ready = threading.Event()
+
+    def cancel_during_context(request):
+        assert work_id_ready.wait(timeout=10)
+        wo.cancel(submitted["work_id"])
+        return {"success": True, "evidence": []}
+
+    monkeypatch.setattr(services, "fast_context", cancel_during_context)
+    try:
+        submitted.update(wo.submit({
+            "root": str(root.resolve()),
+            "task": "change old to new",
+            "acceptance_criteria": ["a.txt contains new"],
+            "mode": "execute",
+            "budget": {"max_seconds": 30, "max_llm_calls": 4},
+        }))
+        work_id_ready.set()
+        result = wait_terminal(wo, submitted["work_id"])
+
+        assert result["status"] == "cancelled"
+        assert services.delegate_calls == 1  # planning only; cancelled edit was never retried
+    finally:
+        wo.close()
+
+
+@pytest.mark.parametrize("parallel", [1, 2])
+@pytest.mark.parametrize("shared_pool", [False, True])
+def test_cancel_during_inspection_does_not_wait_for_nested_future(tmp_path, monkeypatch, parallel, shared_pool):
+    root = init_repo(tmp_path)
+    services = FakeServices("")
+    inspect_started = threading.Event()
+    release_inspect = threading.Event()
+    observed_context = {}
+
+    def blocked_query(root, query, limit=24):
+        observed_context["cancel_event"] = _WORK_CANCEL_EVENT.get()
+        observed_context["deadline"] = _WORK_DEADLINE.get()
+        inspect_started.set()
+        release_inspect.wait(timeout=20)
+        return {"success": True, "facts": []}
+
+    monkeypatch.setattr(services, "deterministic_query", blocked_query)
+    cfg = config(tmp_path)
+    cfg["work_orchestrator"]["parallel_deterministic_steps"] = parallel
+    pool = ExecutionPool(cpu_workers=1, io_workers=1, inference_workers=1) if shared_pool else None
+    wo = WorkOrchestrator(cfg, tmp_path / "state", services, None, FakeLeases(), FakeArtifacts(), execution_pool=pool)
+    try:
+        submitted = wo.submit({
+            "root": str(root.resolve()),
+            "task": "inspect before editing",
+            "acceptance_criteria": ["inspection completes"],
+            "mode": "execute",
+            "budget": {"max_seconds": 30, "max_llm_calls": 4},
+        })
+        assert inspect_started.wait(timeout=10)
+        assert observed_context["cancel_event"] is not None
+        assert observed_context["deadline"] is not None
+        assert wo.cancel(submitted["work_id"])["status"] == "cancelling"
+        result = wait_terminal(wo, submitted["work_id"], timeout=5)
+
+        assert result["status"] == "cancelled"
+    finally:
+        release_inspect.set()
+        wo.close()
+        if pool is not None:
+            pool.shutdown(wait=True, cancel_futures=True)
+
+
+def test_parallel_inspection_preserves_timeout_raised_by_query(tmp_path, monkeypatch):
+    root = init_repo(tmp_path)
+    services = FakeServices("")
+
+    def failed_query(root, query, limit=24):
+        raise TimeoutError("inspection query timed out")
+
+    monkeypatch.setattr(services, "deterministic_query", failed_query)
+    wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), FakeArtifacts())
+    try:
+        submitted = wo.submit({
+            "root": str(root.resolve()),
+            "task": "inspect before editing",
+            "acceptance_criteria": ["inspection completes"],
+            "mode": "execute",
+            "budget": {"max_seconds": 30, "max_llm_calls": 4},
+        })
+        result = wait_terminal(wo, submitted["work_id"])
+
+        assert result["status"] == "failed"
+        assert "inspection query timed out" in result["error"]
+    finally:
+        wo.close()
+
+
+def test_cancel_during_initial_context_retrieval_does_not_block_worker(tmp_path, monkeypatch):
+    root = init_repo(tmp_path)
+    services = FakeServices("")
+    profile_started = threading.Event()
+    work_id_ready = threading.Event()
+    release_profile = threading.Event()
+
+    def blocked_profile(root):
+        profile_started.set()
+        assert work_id_ready.wait(timeout=10)
+        release_profile.wait(timeout=20)
+        return {"success": True}
+
+    monkeypatch.setattr(services, "repo_profile", blocked_profile)
+    wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), FakeArtifacts())
+    try:
+        submitted = wo.submit({
+            "root": str(root.resolve()),
+            "task": "inspect before editing",
+            "acceptance_criteria": ["inspection completes"],
+            "mode": "execute",
+            "budget": {"max_seconds": 30, "max_llm_calls": 4},
+        })
+        work_id_ready.set()
+        assert profile_started.wait(timeout=10)
+        assert wo.cancel(submitted["work_id"])["status"] == "cancelling"
+        assert wo._active_cancellations[submitted["work_id"]].is_set()
+        result = wait_terminal(wo, submitted["work_id"], timeout=5)
+
+        assert result["status"] == "cancelled"
+        assert services.delegate_calls == 0
+    finally:
+        release_profile.set()
+        wo.close()
+
+
+@pytest.mark.parametrize("shared_pool", [False, True])
+def test_budgeted_context_query_inherits_deadline_context(tmp_path, monkeypatch, shared_pool):
+    root = init_repo(tmp_path)
+    services = FakeServices("")
+    observed = {}
+
+    def capture_context(root):
+        observed["cancel_event"] = _WORK_CANCEL_EVENT.get()
+        observed["deadline"] = _WORK_DEADLINE.get()
+        return {"success": True}
+
+    monkeypatch.setattr(services, "repo_profile", capture_context)
+    pool = ExecutionPool(cpu_workers=1, io_workers=1, inference_workers=1) if shared_pool else None
+    wo = WorkOrchestrator(
+        config(tmp_path), tmp_path / "state", services, None, FakeLeases(), FakeArtifacts(), execution_pool=pool,
+    )
+    try:
+        submitted = wo.submit({
+            "root": str(root.resolve()),
+            "task": "plan inspection",
+            "acceptance_criteria": ["inspection completes"],
+            "mode": "plan",
+            "budget": {"max_seconds": 30, "max_llm_calls": 4},
+        })
+        result = wait_terminal(wo, submitted["work_id"])
+
+        assert result["status"] == "complete"
+        assert observed["cancel_event"] is not None
+        assert observed["deadline"] is not None
+    finally:
+        wo.close()
+        if pool is not None:
+            pool.shutdown(wait=True, cancel_futures=True)
+
+
+@pytest.mark.parametrize("mode", ["bounded", "execute", "plan", "plan_only", "dry_run"])
+def test_effective_work_deadline_preserves_ingress_deadline_for_every_mode(mode):
+    del mode  # all valid modes share the work-order ingress deadline
+    ingress_deadline = 42.0
+    assert effective_work_deadline(started=30.0, max_seconds=30, inherited=ingress_deadline) == ingress_deadline
+    assert effective_work_deadline(started=30.0, max_seconds=30, inherited=70.0) == 60.0
+    assert effective_work_deadline(started=30.0, max_seconds=30, inherited=None) == 60.0
+
+
+def test_model_call_budget_persists_across_attempt_instances_and_concurrent_reservations(tmp_path):
+    state = tmp_path / "state"
+    wo = WorkOrchestrator(config(tmp_path), state, FakeServices(""), None, FakeLeases(), FakeArtifacts())
+    work_id = "durable-model-budget"
+    try:
+        now = time.time()
+        with closing(wo._connect()) as con:
+            con.execute(
+                "INSERT INTO work_orders(work_id,root,task,state,payload_json,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (work_id, str(tmp_path), "task", "queued", "{}", now, now),
+            )
+
+        reserve = lambda count: wo._reserve_work_model_calls(work_id, 2, count)
+        release = lambda count: wo._release_work_model_calls(work_id, count)
+        first_attempt = WorkModelCallBudget(2, reserve_callback=reserve, release_callback=release)
+        assert first_attempt.reserve()
+        row = wo._row(work_id)
+        stored = json.loads(row["payload_json"])
+        assert stored["_work_model_calls_used"] == 1
+
+        resumed_attempt = WorkModelCallBudget(
+            2, initial_used=stored["_work_model_calls_used"],
+            reserve_callback=reserve, release_callback=release,
+        )
+        assert resumed_attempt.reserve()
+        assert resumed_attempt.release()
+        stored = json.loads(wo._row(work_id)["payload_json"])
+        assert stored["_work_model_calls_used"] == 1
+        assert resumed_attempt.reserve()
+        assert not resumed_attempt.reserve()
+
+        other_id = "concurrent-model-budget"
+        with closing(wo._connect()) as con:
+            con.execute(
+                "INSERT INTO work_orders(work_id,root,task,state,payload_json,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (other_id, str(tmp_path), "task", "queued", "{}", now, now),
+            )
+        concurrent_budgets = [
+            WorkModelCallBudget(1, reserve_callback=lambda count: wo._reserve_work_model_calls(other_id, 1, count))
+            for _ in range(2)
+        ]
+        gate = threading.Barrier(3)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(lambda budget=budget: (gate.wait(), budget.reserve())[1]) for budget in concurrent_budgets]
+            gate.wait()
+            results = [future.result(timeout=5) for future in futures]
+        assert sorted(results) == [False, True]
+        concurrent_payload = json.loads(wo._row(other_id)["payload_json"])
+        assert concurrent_payload["_work_model_calls_used"] == 1
+    finally:
+        wo.close()
+
+
+def test_work_deadline_survives_retry_and_reanchors_to_monotonic_clock(tmp_path, monkeypatch):
+    state = tmp_path / "state"
+    wo = WorkOrchestrator(config(tmp_path), state, FakeServices(""), None, FakeLeases(), FakeArtifacts())
+    work_id = "durable-work-deadline"
+    wall = [1000.0]
+    monkeypatch.setattr(work_orchestrator_module, "time", SimpleNamespace(time=lambda: wall[0]))
+    try:
+        now = wall[0]
+        with closing(wo._connect()) as con:
+            con.execute(
+                "INSERT INTO work_orders(work_id,root,task,state,payload_json,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (work_id, str(tmp_path), "task", "queued", "{}", now, now),
+            )
+        deadline_first_attempt = wo._ensure_work_deadline_epoch(work_id, 30)
+        first_monotonic_deadline = monotonic_deadline_from_epoch(
+            deadline_first_attempt, wall_time=1000.0, monotonic_time=10.0,
+        )
+
+        wall[0] = 1015.0  # later retry/recovery must reuse, not recreate, deadline
+        deadline_recovered_attempt = wo._ensure_work_deadline_epoch(work_id, 30)
+        recovered_monotonic_deadline = monotonic_deadline_from_epoch(
+            deadline_recovered_attempt, wall_time=1015.0, monotonic_time=50.0,
+        )
+
+        assert deadline_recovered_attempt == deadline_first_attempt == 1030.0
+        assert first_monotonic_deadline - 10.0 == 30.0
+        assert recovered_monotonic_deadline - 50.0 == 15.0
+        assert recovered_monotonic_deadline == 65.0
+    finally:
+        wo.close()
+
+
+@pytest.mark.parametrize(
+    ("finalizer", "initial_state"),
+    [("_complete_if_not_cancelled", "verifying"), ("_set_terminal_if_not_cancelled", "planning")],
+)
+def test_final_handoff_timeout_commits_failure_without_discarding_work(
+    tmp_path, monkeypatch, finalizer, initial_state,
+):
+    root = init_repo(tmp_path)
+    (root / "a.txt").write_text("already changed\n", encoding="utf-8")
+    wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", FakeServices(""), None,
+                          FakeLeases(), FakeArtifacts())
+    monkeypatch.setattr(
+        work_orchestrator_module, "time",
+        SimpleNamespace(time=lambda: 2000.0, monotonic=lambda: 11.0),
+    )
+    work_id = "final-handoff-deadline"
+    try:
+        with closing(wo._connect()) as con:
+            con.execute(
+                "INSERT INTO work_orders(work_id,root,task,state,payload_json,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (work_id, str(root), "finish handoff", initial_state, "{}", 2000.0, 2000.0),
+            )
+
+        finalize = getattr(wo, finalizer)
+        result = {"summary": "work complete"}
+        budget_result = {"deadline_at": 10.0, "timeout_result": {"summary": "timed out", "timed_out": True}}
+        committed = (
+            finalize(work_id, result, expected_state=initial_state, **budget_result)
+            if finalizer == "_complete_if_not_cancelled" else
+            finalize(work_id, "needs_agent", result, **budget_result)
+        )
+        assert committed
+
+        result = wo.get(work_id, profile="debug")
+        assert result["status"] == "failed"
+        assert result["timed_out"] is True
+        assert (root / "a.txt").read_text(encoding="utf-8") == "already changed\n"
+    finally:
+        wo.close()
+
+
+@pytest.mark.parametrize("fault_point", ["none", "task_commit", "result_update", "retry_once", "retry_exhausted", "retry_race", "journal_clear"])
+def test_bounded_task_fence_releases_before_timeout_waiters_are_notified(
+    tmp_path, monkeypatch, fault_point,
+):
+    from local_ai_hub.execution_inventory import repository_resources
+
+    root = init_repo(tmp_path)
+    task_id = "bounded-handoff-deadline"
+    criterion = "review: a.txt"
+    criteria = tuple(f"review: {path}" for path in repository_resources(str(root)))
+    deadline_advance = [0.0]
+    original_monotonic = time.monotonic()
+    monkeypatch.setattr(
+        work_orchestrator_module, "time",
+        SimpleNamespace(
+            time=time.time,
+            monotonic=lambda: original_monotonic + deadline_advance[0],
+            perf_counter=time.perf_counter,
+        ),
+    )
+
+    class SlowHandoffArtifacts(FakeArtifacts):
+        def put(self, text, *, kind):
+            artifact_id = super().put(text, kind=kind)
+            if kind == "work-handoff":
+                deadline_advance[0] += 31.0
+            return artifact_id
+
+    artifacts = SlowHandoffArtifacts()
+    verification_store = owned_verification_context(
+        tmp_path, root, artifacts, task_id,
+        acceptance_criteria=criteria,
+        evidence_types={item: "source_review" for item in criteria},
+        verified_execution={"inventory": {
+            "scope": "repository", "resources": list(repository_resources(str(root))),
+            "checks": [{"name": "review"}],
+        }},
+    )
+    from local_ai_hub.agent_verification import VerificationReceipt
+    task_owner = verification_store.task_store.get(task_id).owner
+    prior_receipt = VerificationReceipt.create(
+        task_id=task_id, criterion=criterion, passed=False, owner=task_owner,
+        evidence_type="source_review", mutation_generation=0,
+        details={"summary": "prior verification attempt"},
+    )
+    verification_store.record(prior_receipt, update_task=False)
+
+    class ScopedReviewServices(FakeServices):
+        def second_opinion(self, args, *, cancel_event=None):
+            self.verify_calls += 1
+            if "Review exactly one acceptance obligation" in args.get("question", ""):
+                result = {"criterion": criterion, "passed": True, "summary": "source reviewed", "risks": []}
+            else:
+                result = {"passed": True, "summary": "verified",
+                          "criteria": [{"criterion": criterion, "passed": True}], "risks": []}
+            return {"success": True, "text": json.dumps(result)}
+
+        def repo_diff(self, root, base="HEAD", staged=False, max_tokens=5000, *, path=None):
+            result = super().repo_diff(root, base, staged, max_tokens)
+            result.update(truncated=False, paths_complete=True)
+            return result
+
+    wo = WorkOrchestrator(
+        config(tmp_path), tmp_path / "state",
+        ScopedReviewServices("--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n"),
+        None, FakeLeases(), artifacts, verification_store=verification_store,
+    )
+    if fault_point == "result_update":
+        import local_ai_hub.work_executor as work_executor_module
+
+        dump = work_executor_module.json_dumps
+
+        def fail_released_handoff_dump(value, *args, **kwargs):
+            if isinstance(value, dict) and value.get("task_barrier_status") == "released" and value.get("timed_out"):
+                raise RuntimeError("simulated post-barrier result update interruption")
+            return dump(value, *args, **kwargs)
+
+        monkeypatch.setattr(work_executor_module, "json_dumps", fail_released_handoff_dump)
+    scheduled_retries = []
+    retry_scheduled = threading.Event()
+    if fault_point in {"retry_once", "retry_exhausted", "retry_race"}:
+        from local_ai_hub.work_fencing import LeaseUnavailableError
+
+        claim_attempt = wo.fencing_store.claim_attempt
+        failures_left = [2 if fault_point in {"retry_exhausted", "retry_race"} else 1]
+
+        def claim_with_one_transient_failure(*args, **kwargs):
+            owner_id = str(args[2] if len(args) > 2 else kwargs.get("owner_id", ""))
+            if owner_id.startswith("terminal-recovery:") and failures_left[0]:
+                failures_left[0] -= 1
+                raise LeaseUnavailableError("injected transient terminal-recovery lease conflict")
+            return claim_attempt(*args, **kwargs)
+
+        monkeypatch.setattr(wo.fencing_store, "claim_attempt", claim_with_one_transient_failure)
+        monkeypatch.setattr(
+            wo, "_schedule_terminal_task_recovery_retry_once",
+            lambda work_id: (scheduled_retries.append(work_id), retry_scheduled.set()),
+        )
+    if fault_point == "journal_clear":
+        clear_journal = wo._clear_journal
+        clear_failed = [False]
+
+        def fail_journal_clear_once(work_id, *, attempt=None):
+            if not clear_failed[0]:
+                clear_failed[0] = True
+                raise OSError("simulated journal cleanup failure")
+            return clear_journal(work_id, attempt=attempt)
+
+        monkeypatch.setattr(wo, "_clear_journal", fail_journal_clear_once)
+    barrier_entered = threading.Event()
+    release_barrier = threading.Event()
+    recovery_entered = threading.Event()
+    release_recovery = threading.Event()
+    task_store = verification_store.task_store
+    commit_update = task_store._commit_update
+    target_work = {"id": ""}
+    failed_once = [False]
+
+    def pause_final_barrier(current, updated, event, **kwargs):
+        if event.kind == "task.fenced_work_finalized" and target_work["id"]:
+            row = wo._row(target_work["id"])
+            result = json.loads(str(row["result_json"] or "{}")) if row is not None else {}
+            if row is not None and row["state"] in {"failed", "needs_agent"} and result.get("task_barrier_status") == "pending_finalization":
+                barrier_entered.set()
+                if fault_point in {"task_commit", "retry_once", "retry_exhausted", "retry_race"}:
+                    if not failed_once[0]:
+                        failed_once[0] = True
+                        raise RuntimeError("simulated task barrier commit interruption")
+                elif fault_point in {"none", "journal_clear"}:
+                    assert release_barrier.wait(timeout=20)
+        return commit_update(current, updated, event, **kwargs)
+
+    monkeypatch.setattr(task_store, "_commit_update", pause_final_barrier)
+    report_barriers = wo._report_terminal_task_barriers
+
+    def pause_recovery(**kwargs):
+        if fault_point != "none" and not recovery_entered.is_set():
+            recovery_entered.set()
+            assert release_recovery.wait(timeout=20)
+        return report_barriers(**kwargs)
+
+    monkeypatch.setattr(wo, "_report_terminal_task_barriers", pause_recovery)
+    try:
+        submitted = wo.submit({
+            "root": str(root.resolve()), "task": "change old to new", "task_id": task_id,
+            "acceptance_criteria": [criterion], "mode": "bounded",
+            "allowed_paths": ["a.txt"], "approved_commands": ["git diff --check"],
+            "permissions": {"edit": True, "tests": True, "build": True},
+            "budget": {"max_steps": 4, "max_edits": 1, "max_commands": 1,
+                       "max_llm_calls": 8, "max_seconds": 30},
+            "response_profile": "debug",
+        })
+        target_work["id"] = submitted["work_id"]
+        event = wo._event(submitted["work_id"])
+        assert barrier_entered.wait(timeout=40), wo.get(submitted["work_id"], profile="debug")
+        event.clear()  # Ignore queued/planning wakeups; observe only terminal publication.
+
+        intermediate = wo.get(submitted["work_id"], profile="debug")
+        task_state = task_store.get(task_id).checkpoint.state_data
+        assert intermediate["status"] == "finalizing", intermediate
+        assert intermediate["timed_out"] is True
+        assert intermediate["task_barrier_status"] == "pending_finalization"
+        assert "_pending_fenced_work" in task_state
+        if fault_point not in {"none", "journal_clear"}:
+            assert recovery_entered.wait(timeout=20)
+            row = wo._row(submitted["work_id"])
+            pending_result = json.loads(str(row["result_json"] or "{}"))
+            journal = wo._load_journal(submitted["work_id"])
+            assert journal
+            manifest = wo._handoff_postimage_manifest(journal)
+            assert manifest == pending_result["_task_handoff_manifest"]
+            assert hashlib.sha256((root / "a.txt").read_bytes()).hexdigest() == manifest["files"][0]["sha256"]
+            if fault_point in {"task_commit", "retry_once", "retry_exhausted", "retry_race"}:
+                assert "_pending_fenced_work" in task_store.get(task_id).checkpoint.state_data
+            else:
+                assert "_pending_fenced_work" not in task_store.get(task_id).checkpoint.state_data
+            release_recovery.set()
+        else:
+            assert not event.is_set()
+            release_barrier.set()
+            if fault_point == "journal_clear":
+                assert recovery_entered.wait(timeout=20)
+                released_result = wo.get(submitted["work_id"], profile="debug")
+                assert released_result["status"] == "failed"
+                assert released_result["task_barrier_status"] == "released"
+                assert wo._load_journal(submitted["work_id"])
+                release_recovery.set()
+                worker_deadline = time.monotonic() + 20
+                while wo._load_journal(submitted["work_id"]) and time.monotonic() < worker_deadline:
+                    time.sleep(0.01)
+        if fault_point in {"retry_once", "retry_exhausted", "retry_race"}:
+            assert retry_scheduled.wait(timeout=10), {
+                "status": wo.get(submitted["work_id"], profile="debug"),
+                "retry_requested": wo._recovery_retry_requested,
+                "task_state": task_store.get(task_id).checkpoint.state_data,
+            }
+            assert scheduled_retries == [submitted["work_id"]]
+            assert "_pending_fenced_work" in task_store.get(task_id).checkpoint.state_data
+            if fault_point == "retry_once":
+                report_barriers(work_ids={submitted["work_id"]})  # one bounded retry, as the timer callback would do
+            elif fault_point == "retry_exhausted":
+                wo._retry_terminal_task_recovery_once(submitted["work_id"])
+            else:
+                mark_started = threading.Event()
+                resume_mark = threading.Event()
+                mark_reconciliation = wo._mark_terminal_barrier_reconciliation_required
+
+                def synchronized_mark(work_id):
+                    mark_started.set()
+                    assert resume_mark.wait(timeout=20)
+                    return mark_reconciliation(work_id)
+
+                monkeypatch.setattr(wo, "_mark_terminal_barrier_reconciliation_required", synchronized_mark)
+                retry_thread = threading.Thread(
+                    target=wo._retry_terminal_task_recovery_once,
+                    args=(submitted["work_id"],), daemon=True,
+                )
+                retry_thread.start()
+                assert mark_started.wait(timeout=20)
+                report_barriers(work_ids={submitted["work_id"]})  # concurrent successful recovery wins
+                resume_mark.set()
+                retry_thread.join(timeout=20)
+                assert not retry_thread.is_alive()
+        result = wait_terminal(wo, submitted["work_id"])
+        task_state = task_store.get(task_id).checkpoint.state_data
+        assert result["status"] == "failed"
+        assert result["timed_out"] is True
+        if fault_point == "retry_exhausted":
+            assert result["task_barrier_status"] == "reconciliation_required", result
+            assert result["task_barrier_error"] == "terminal_recovery_attempt_exhausted"
+            assert wo.status(submitted["work_id"])["status"] == "failed"
+            waited = wo.wait(submitted["work_id"], timeout_seconds=1)
+            assert waited["status"] == "failed"
+            assert waited["task_barrier_status"] == "reconciliation_required"
+            assert "_pending_fenced_work" in task_state
+            journal = wo._load_journal(submitted["work_id"])
+            assert journal
+            manifest = wo._handoff_postimage_manifest(journal)
+            assert manifest == result["_task_handoff_manifest"]
+            assert hashlib.sha256((root / "a.txt").read_bytes()).hexdigest() == manifest["files"][0]["sha256"]
+        else:
+            assert result["task_barrier_status"] == "released", result
+            assert "_pending_fenced_work" not in task_state
+        receipt_history = verification_store.receipt_history_page(task_id, offset=0, limit=10)
+        assert prior_receipt.receipt_id in {item["receipt_id"] for item in receipt_history["receipts"]}
+        assert (root / "a.txt").read_text(encoding="utf-8") == "new\n"
+    finally:
+        release_barrier.set()
+        release_recovery.set()
+        wo.close()
+
+
+def test_work_deadline_counts_submit_validation_overhead(tmp_path, monkeypatch):
+    root = init_repo(tmp_path)
+    wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", FakeServices(""), None, FakeLeases(), FakeArtifacts())
+    wall = [3000.0]
+    monkeypatch.setattr(work_orchestrator_module, "time", SimpleNamespace(time=lambda: wall[0]))
+    real_begin = work_orchestrator_module.begin_write_transaction
+
+    def delayed_admission(*args, **kwargs):
+        wall[0] += 7.0  # time used for validation/transaction entry is pre-acceptance
+        return real_begin(*args, **kwargs)
+
+    monkeypatch.setattr(work_orchestrator_module, "begin_write_transaction", delayed_admission)
+    monkeypatch.setattr(wo, "_ensure_workers", lambda: None)
+    try:
+        submitted = wo.submit({
+            "root": str(root.resolve()), "task": "inspect only", "mode": "plan",
+            "acceptance_criteria": ["inspection completes"],
+            "budget": {"max_seconds": 30, "max_llm_calls": 4},
+        })
+        assert submitted["success"] is True
+        row = wo._row(submitted["work_id"])
+        assert row is not None
+        assert row["created_at"] == 3000.0
+        assert wo._ensure_work_deadline_epoch(submitted["work_id"], 30) == 3030.0
+        assert 3030.0 - wall[0] == 23.0
+    finally:
+        wo.close()
+
+
+def test_work_order_expiring_in_queue_dispatches_no_context_or_model_calls(tmp_path, monkeypatch):
+    root = init_repo(tmp_path)
+    services = FakeServices("")
+    profile_calls = []
+    monkeypatch.setattr(services, "repo_profile", lambda *_args, **_kwargs: profile_calls.append(True))
+    wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), FakeArtifacts())
+    wall = [2000.0]
+    monotonic = [100.0]
+    monkeypatch.setattr(
+        work_orchestrator_module, "time",
+        SimpleNamespace(time=lambda: wall[0], monotonic=lambda: monotonic[0]),
+    )
+    monkeypatch.setattr(wo, "_ensure_workers", lambda: None)
+    try:
+        submitted = wo.submit({
+            "root": str(root.resolve()), "task": "inspect only", "mode": "execute",
+            "acceptance_criteria": ["inspection completes"],
+            "budget": {"max_seconds": 30, "max_llm_calls": 4},
+        })
+        assert submitted["status"] == "queued"
+        wall[0] = 2031.0  # time spent queued consumes the work-order deadline
+        monotonic[0] = 131.0
+        with closing(wo._connect()) as con:
+            con.execute("UPDATE work_orders SET state='planning' WHERE work_id=?", (submitted["work_id"],))
+
+        wo._execute(wo._row(submitted["work_id"]))
+        result = wo.get(submitted["work_id"], profile="debug")
+
+        assert result["status"] == "failed"
+        assert profile_calls == []
+        assert services.delegate_calls == 0
+    finally:
+        wo.close()
+
+
+def test_cancel_during_review_diff_does_not_dispatch_nested_verifier(tmp_path, monkeypatch):
+    root = init_repo(tmp_path)
+    services = FakeServices("--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n")
+    diff_started = threading.Event()
+    work_id_ready = threading.Event()
+    release_diff = threading.Event()
+
+    def blocked_diff(root, base="HEAD", staged=False, max_tokens=5000, *, path=None):
+        diff_started.set()
+        assert work_id_ready.wait(timeout=10)
+        release_diff.wait(timeout=20)
+        return {"success": True, "diff": ""}
+
+    monkeypatch.setattr(services, "repo_diff", blocked_diff)
+    wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), FakeArtifacts())
+    try:
+        submitted = wo.submit({
+            "root": str(root.resolve()),
+            "task": "change old to new",
+            "acceptance_criteria": ["a.txt contains new"],
+            "mode": "execute",
+            "budget": {"max_seconds": 30, "max_llm_calls": 4},
+        })
+        work_id_ready.set()
+        assert diff_started.wait(timeout=10)
+        assert wo.cancel(submitted["work_id"])["status"] == "cancelling"
+        result = wait_terminal(wo, submitted["work_id"], timeout=5)
+
+        assert result["status"] == "cancelled"
+        assert services.verify_calls == 0
+    finally:
+        release_diff.set()
+        wo.close()
+
+
 def test_patch_failure_retry_includes_exact_current_file_contents(tmp_path):
     root = init_repo(tmp_path)
     bad_patch = "--- a/a.txt\n+++ b/a.txt\n@@ -4 +4 @@\n-nope\n+new\n"
@@ -944,7 +1654,7 @@ def test_failed_patch_source_skips_private_key_material(tmp_path):
     assert source == ""
 
 
-def test_cancel_after_receipt_collection_preserves_receipts_and_rolls_back(tmp_path):
+def test_cancel_after_receipt_collection_preserves_receipts_and_rolls_back(tmp_path, monkeypatch):
     root = init_repo(tmp_path)
     patch = "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n"
 
@@ -954,12 +1664,8 @@ def test_cancel_after_receipt_collection_preserves_receipts_and_rolls_back(tmp_p
             self.verification_started = threading.Event()
             self.release_verification = threading.Event()
 
-        def second_opinion(self, args):
+        def second_opinion(self, args, *, cancel_event=None):
             self.verify_calls += 1
-            if self.verify_calls >= 2:
-                self.verification_started.set()
-                if not self.release_verification.wait(timeout=20):
-                    return {"success": False, "text": "verification wait expired"}
             return {"success": True, "text": json.dumps({
                 "passed": True, "summary": "verified",
                 "criteria": [{"criterion": "a.txt contains new", "passed": True}], "risks": [],
@@ -973,6 +1679,15 @@ def test_cancel_after_receipt_collection_preserves_receipts_and_rolls_back(tmp_p
         acceptance_criteria=("a.txt contains new",),
     )
     wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), artifacts, verification_store=verification_store)
+    persist_receipts = wo._persist_handoff_receipts
+
+    def block_after_receipt_collection(work_id, receipts, validation, *, attempt=None):
+        services.verification_started.set()
+        if not services.release_verification.wait(timeout=20):
+            raise AssertionError("receipt handoff wait expired")
+        return persist_receipts(work_id, receipts, validation, attempt=attempt)
+
+    monkeypatch.setattr(wo, "_persist_handoff_receipts", block_after_receipt_collection)
     try:
         submitted = wo.submit({
             "root": str(root.resolve()),
@@ -994,7 +1709,7 @@ def test_cancel_after_receipt_collection_preserves_receipts_and_rolls_back(tmp_p
         assert result["status"] == "cancelled", result
         assert (root / "a.txt").read_text(encoding="utf-8") == "old\n"
         assert result.get("rolled_back") is True
-        assert result.get("verification_receipts")
+        assert result.get("verification_receipts") == []
     finally:
         services.release_verification.set()
         wo.close()
@@ -1008,7 +1723,7 @@ def test_final_validation_cannot_create_receipt_from_command_id_alone(tmp_path):
             super().__init__("")
             self.validation_runs = []
 
-        def delegate_repo(self, args):
+        def delegate_repo(self, args, *, cancel_event=None):
             self.delegate_calls += 1
             if self.delegate_calls == 1:
                 return {"success": True, "text": json.dumps({
@@ -1022,7 +1737,7 @@ def test_final_validation_cannot_create_receipt_from_command_id_alone(tmp_path):
                 })}
             return {"success": True, "text": "{}"}
 
-        def second_opinion(self, args):
+        def second_opinion(self, args, *, cancel_event=None):
             return {"success": True, "text": json.dumps({
                 "passed": True,
                 "summary": "suite verified",
@@ -1117,7 +1832,9 @@ def test_idle_worker_retires_cleanly_and_can_restart(tmp_path):
             assert not wo._workers
         sub = wo.submit({"root": str(root.resolve()), "task": "change old to new", "task_id": task_id, "acceptance_criteria": ["a.txt contains new"]})
         final = wait_terminal(wo, sub["work_id"])
-        assert final["status"] == "complete"
+        assert final["status"] == "needs_agent"
+        assert final["verification_receipts"] == []
+        assert (root / "a.txt").read_text(encoding="utf-8") == "new\n"
     finally:
         wo.close()
 
@@ -1128,7 +1845,7 @@ class BlockingReviewServices(FakeServices):
         self.prompts = []
         self.block_once = True
 
-    def delegate_repo(self, args):
+    def delegate_repo(self, args, *, cancel_event=None):
         self.prompts.append(str(args.get("task", "")))
         if "PLAN A CODING WORK ORDER" in str(args.get("task", "")):
             self.delegate_calls += 1
@@ -1145,14 +1862,14 @@ class BlockingReviewServices(FakeServices):
         self.delegate_calls += 1
         return {"success": True, "text": self.patch}
 
-    def second_opinion(self, args):
+    def second_opinion(self, args, *, cancel_event=None):
         if self.block_once:
             self.block_once = False
             return {"success": True, "text": json.dumps({
                 "passed": False, "summary": "need API-shape decision", "criteria": [], "risks": [],
                 "needs_agent": True, "question": "Preserve API shape?",
             })}
-        return super().second_opinion(args)
+        return super().second_opinion(args, cancel_event=cancel_event)
 
 
 def test_needs_agent_rolls_back_then_continue_replans_with_answer(tmp_path):
@@ -1174,7 +1891,8 @@ def test_needs_agent_rolls_back_then_continue_replans_with_answer(tmp_path):
         resumed = wo.continue_work(sub["work_id"], "Yes, preserve API shape")
         assert resumed["success"] is True
         final = wait_terminal(wo, sub["work_id"])
-        assert final["status"] == "complete", final
+        assert final["status"] == "needs_agent", final
+        assert final["verification"]["receipt_gate"]["complete"] is False
         assert (root / "a.txt").read_text(encoding="utf-8") == "new\n"
         assert any("AGENT ANSWER TO PRIOR BLOCKER" in prompt and "preserve API shape" in prompt for prompt in services.prompts)
     finally:
@@ -1220,7 +1938,7 @@ class RepairServices(FakeServices):
         super().__init__("")
         self.run_calls = 0
 
-    def delegate_repo(self, args):
+    def delegate_repo(self, args, *, cancel_event=None):
         self.delegate_calls += 1
         if self.delegate_calls == 1:
             return {"success": True, "text": json.dumps({
@@ -1243,7 +1961,7 @@ class RepairServices(FakeServices):
             return {"success": False, "exit_code": 1, "error": "new evidence: expected fixed"}
         return {"success": True, "exit_code": 0, "error": ""}
 
-    def second_opinion(self, args):
+    def second_opinion(self, args, *, cancel_event=None):
         return {"success": True, "text": json.dumps({
             "passed": True, "summary": "verified after bounded repair",
             "criteria": [{"criterion":"a.txt contains fixed","passed":True}], "risks": []
@@ -1262,7 +1980,7 @@ def test_validation_failure_uses_bounded_repair_then_revalidates(tmp_path):
     try:
         sub = wo.submit({"root": str(root.resolve()), "task": "make a.txt fixed", "task_id": task_id, "acceptance_criteria": ["a.txt contains fixed"], "response_profile": "debug"})
         final = wait_terminal(wo, sub["work_id"])
-        assert final["status"] == "complete", final
+        assert final["status"] == "needs_agent", final
         assert (root / "a.txt").read_text(encoding="utf-8") == "fixed\n"
         assert services.delegate_calls >= 3
         assert services.run_calls >= 2
@@ -1357,14 +2075,22 @@ def test_work_order_http_schema_rejects_oversized_identifier():
         Handler._validate_payload("/api/work-orders", {"action": "status", "work_id": "x" * 129})
 
 
-def test_direct_http_model_routes_share_capability_tier_registry():
+def test_direct_http_model_routes_share_capability_tier_registry(monkeypatch):
+    from capability_evidence_support import execution_manifest_for_operations
+    from local_ai_hub import model_capability_matrix
     from local_ai_hub.http_server import _http_hardware_capability_error
 
+    manifest = execution_manifest_for_operations((
+        ("local_ai_task", "reason"), ("local_ai_repo", "delegate"),
+        ("local_ai_repo", "solve"), ("local_ai_repo", "review_diff"),
+    ))
+    monkeypatch.setattr(model_capability_matrix, "load_execution_manifest", lambda _config: manifest)
     low = {"hardware": {"profile": "low"}}
     balanced = {"features": {"local_semantic_analysis": True}, "hardware": {"profile": "balanced"}}
 
     assert _http_hardware_capability_error("/api/reason", {}, low)["minimum_profile"] == "balanced"
     assert _http_hardware_capability_error("/api/reason", {}, balanced) is None
+    assert _http_hardware_capability_error("/api/second-opinion", {}, balanced)["error_code"] == "semantic_action_not_qualified"
     assert _http_hardware_capability_error("/api/delegate/repo", {}, balanced) is None
     assert _http_hardware_capability_error("/api/delegate/repo", {}, low)["minimum_profile"] == "balanced"
     high = {"features": {"local_semantic_analysis": True}, "hardware": {"profile": "high"}}
@@ -1400,6 +2126,7 @@ def test_stale_verification_receipt_cannot_complete_work_order(tmp_path):
 
     root = init_repo(tmp_path)
     patch = "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n"
+    criterion = "review: a.txt"
 
     class RevisionServices(FakeServices):
         def __init__(self, patch):
@@ -1417,6 +2144,22 @@ def test_stale_verification_receipt_cannot_complete_work_order(tmp_path):
                     check=True,
                 ).stdout.strip()
                 result.update(execution_id="cmd-test-1", repository_revision=revision)
+            return result
+
+        def second_opinion(self, args, *, cancel_event=None):
+            if "Review exactly one acceptance obligation" in args.get("question", ""):
+                return {"success": True, "text": json.dumps({
+                    "criterion": criterion, "passed": True,
+                    "summary": "scoped source review", "risks": [],
+                })}
+            return {"success": True, "text": json.dumps({
+                "passed": True, "summary": "whole task verified",
+                "criteria": [{"criterion": criterion, "passed": True}], "risks": [],
+            })}
+
+        def repo_diff(self, root, base="HEAD", staged=False, max_tokens=5000, *, path=None):
+            result = super().repo_diff(root, base, staged, max_tokens)
+            result.update(truncated=False, paths_complete=True)
             return result
 
     class RecordingVerificationStore:
@@ -1443,7 +2186,10 @@ def test_stale_verification_receipt_cannot_complete_work_order(tmp_path):
                 task_id=task_id,
                 owner=task_owner,
                 contract=SimpleNamespace(slo_profile={"verified_execution": {"version": 1, "units": {
-                    "a.txt contains new": {"evidence_type": "source_review"},
+                    criterion: {"evidence_type": "source_review"},
+                }, "inventory": {
+                    "scope": "repository", "resources": ["a.txt"],
+                    "checks": [{"name": "review"}],
                 }}}),
                 checkpoint=SimpleNamespace(state_data={
                     "_agent_task_scope": {
@@ -1468,15 +2214,11 @@ def test_stale_verification_receipt_cannot_complete_work_order(tmp_path):
     def stale_receipts(work_id, receipts, validation, *, attempt=None):
         transformed = []
         for receipt in receipts:
-            proof = {
-                "kind": "work_source_review",
-                "passed": True,
-                "task_id": receipt.task_id,
-                "owner": receipt.owner,
-                "repository_revision": receipt.repository_revision,
-                "mutation_generation": 0,
-                "criteria": [receipt.criterion],
+            proof = json.loads(artifacts.data[receipt.evidence_id]["text"])
+            assert proof["criterion_input_sha256"] == {
+                criterion: {"a.txt": hashlib.sha256((root / "a.txt").read_bytes()).hexdigest()},
             }
+            proof["mutation_generation"] = 0
             evidence_id = artifacts.put(json.dumps(proof), kind="source_review")
             transformed.append(VerificationReceipt.create(
                 task_id=receipt.task_id,
@@ -1497,7 +2239,7 @@ def test_stale_verification_receipt_cannot_complete_work_order(tmp_path):
             "root": str(root.resolve()),
             "task": "change old to new",
             "task_id": task_id,
-            "acceptance_criteria": ["a.txt contains new"],
+            "acceptance_criteria": [criterion],
             "response_profile": "debug",
         })
         result = wait_terminal(wo, submitted["work_id"])
@@ -1505,15 +2247,19 @@ def test_stale_verification_receipt_cannot_complete_work_order(tmp_path):
 
         assert result["status"] != "complete", result
         assert "receipt" in result.get("error", "").lower()
-        assert "a.txt contains new" in result.get("error", "")
+        assert criterion in result.get("error", "")
         assert receipt_gate["complete"] is False
-        assert receipt_gate["stale_criteria"] == ["a.txt contains new"]
+        assert receipt_gate["stale_criteria"] == [criterion]
         stale_review_receipts = [
             item for item in result["verification_receipts"]
             if item.get("evidence_type") == "source_review"
         ]
         assert stale_review_receipts
         assert stale_receipt_generations == [0]
+        for item in stale_review_receipts:
+            proof = json.loads(artifacts.data[item["evidence_id"]]["text"])
+            assert set(proof["criterion_input_sha256"][criterion]) == {"a.txt"}
+            assert len(proof["criterion_input_sha256"][criterion]["a.txt"]) == 64
         assert verification_store.records
         assert all(update_task is False for _receipt, update_task in verification_store.records)
         assert services.run_args
@@ -1600,3 +2346,57 @@ def test_work_order_claim_uses_bounded_write_transaction(tmp_path, monkeypatch):
             "SELECT state FROM work_orders WHERE work_id = ?", ("work-1",)
         ).fetchone()[0]
     assert state == "planning"
+
+
+@pytest.mark.parametrize("mode", ["bounded", "execute", "plan", "plan_only", "dry_run"])
+def test_work_planner_rejects_uncertain_model_output_in_every_mode(tmp_path, mode):
+    services = FakeServices("")
+    services.delegate_repo = lambda *_args, **_kwargs: {
+        "success": True,
+        "prompt_budget": {"truncated": True},
+        "text": json.dumps({"steps": [{"id": "s1", "kind": "inspect", "task": "inspect"}]}),
+    }
+    wo = WorkOrchestrator(config(tmp_path), tmp_path / f"state-{mode}", services, None, FakeLeases(), FakeArtifacts())
+    try:
+        with pytest.raises(ValueError, match="uncertain response: prompt_budget.truncated"):
+            wo._plan(
+                str(tmp_path), "inspect repository",
+                {
+                    "mode": mode,
+                    "acceptance_criteria": ["inspection is complete"],
+                    "budget": {"max_steps": 4, "max_tokens": 350},
+                    "permissions": {"edit": False},
+                },
+                {},
+            )
+    finally:
+        wo.close()
+
+
+def test_execute_does_not_apply_uncertain_edit_response(tmp_path):
+    root = init_repo(tmp_path)
+
+    class TruncatedEditServices(FakeServices):
+        def delegate_repo(self, args, *, cancel_event=None):
+            response = super().delegate_repo(args, cancel_event=cancel_event)
+            if self.delegate_calls > 1:
+                response["prompt_budget"] = {"truncated": True}
+            return response
+
+    services = TruncatedEditServices("--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n")
+    wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), FakeArtifacts())
+    try:
+        submitted = wo.submit({
+            "root": str(root.resolve()),
+            "task": "change old to new",
+            "acceptance_criteria": ["a.txt contains new"],
+            "mode": "execute",
+            "budget": {"max_seconds": 30, "max_llm_calls": 8},
+        })
+        result = wait_terminal(wo, submitted["work_id"], timeout=30)
+
+        assert result["status"] == "failed", result
+        assert "prompt_budget.truncated" in result.get("error", "")
+        assert (root / "a.txt").read_text(encoding="utf-8") == "old\n"
+    finally:
+        wo.close()

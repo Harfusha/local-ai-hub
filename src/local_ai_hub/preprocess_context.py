@@ -24,6 +24,7 @@ class NeighborSummary:
     relation: str  # "imports" or "imported_by"
     purpose: str
     key_symbols: tuple[str, ...]
+    epistemic_class: str = "unknown"
 
 
 def find_file_neighbors(
@@ -34,6 +35,7 @@ def find_file_neighbors(
 ) -> list[NeighborSummary]:
     """Retrieve top neighboring files and their summarized purpose from cards."""
     norm_path = str(file_rel_path).replace("\\", "/").strip("/")
+    from .preprocess_card_store import path_file_card_identity_matches
     neighbors: list[NeighborSummary] = []
 
     try:
@@ -46,24 +48,29 @@ def find_file_neighbors(
         for r in imported_rows:
             imp_name = str(r[0]).strip()
             # Look up card for module
-            card_row = db_con.execute(
+            card_rows = db_con.execute(
                 """
-                SELECT c.card_json FROM content_cards c
+                SELECT c.card_json,f.path,f.content_hash,c.card_key,c.model FROM content_cards c
                 JOIN file_refs f ON c.card_key = f.card_key
                 WHERE f.root=? AND (f.path LIKE ? OR f.path LIKE ?)
-                LIMIT 1
+                LIMIT 32
                 """,
                 (root, f"%/{imp_name}.py", f"%/{imp_name}/__init__.py"),
-            ).fetchone()
+            ).fetchall()
+            card_row = next((candidate for candidate in card_rows if path_file_card_identity_matches(
+                str(candidate[3]), str(candidate[2]), str(candidate[4]), root, str(candidate[1]),
+            )), None)
 
             purpose = f"Module {imp_name}"
             syms: tuple[str, ...] = ()
+            epistemic_class = "deterministic_fact"
             if card_row:
                 import json
                 try:
                     cdata = json.loads(card_row[0])
                     purpose = str(cdata.get("purpose", purpose))
                     syms = tuple(cdata.get("symbols", [])[:5])
+                    epistemic_class = str(cdata.get("epistemic_class") or "unknown")
                 except Exception:
                     pass
 
@@ -72,6 +79,7 @@ def find_file_neighbors(
                 relation="imports",
                 purpose=purpose[:200],
                 key_symbols=syms,
+                epistemic_class=epistemic_class,
             ))
 
         # 2. Files that import this file (reverse lookup)
@@ -89,6 +97,7 @@ def find_file_neighbors(
                     relation="imported_by",
                     purpose="Upstream caller module",
                     key_symbols=(),
+                    epistemic_class="deterministic_fact",
                 ))
     except Exception as exc:
         logger.debug("Neighborhood lookup failed for %s: %s", norm_path, exc)
@@ -101,12 +110,15 @@ def format_neighborhood_prompt_section(neighbors: Sequence[NeighborSummary]) -> 
     if not neighbors:
         return ""
 
-    lines = ["ARCHITECTURAL NEIGHBORHOOD CONTEXT:"]
+    lines = [
+        "ARCHITECTURAL NEIGHBORHOOD CONTEXT:",
+        "Only deterministic_fact and source_verified_fact are verified; all other epistemic classes are unverified.",
+    ]
     for n in neighbors:
         if n.relation == "imports":
             sym_str = f" (exports: {', '.join(n.key_symbols)})" if n.key_symbols else ""
-            lines.append(f"- Imports '{n.rel_path}': {n.purpose}{sym_str}")
+            lines.append(f"- Imports '{n.rel_path}': {n.purpose}{sym_str} [epistemic_class={n.epistemic_class}]")
         else:
-            lines.append(f"- Imported by upstream caller '{n.rel_path}'")
+            lines.append(f"- Imported by upstream caller '{n.rel_path}' [epistemic_class={n.epistemic_class}]")
 
     return "\n".join(lines)

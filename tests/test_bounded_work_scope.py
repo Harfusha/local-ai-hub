@@ -671,12 +671,32 @@ def test_mcp_forwards_bounded_scope(monkeypatch, tmp_path):
 def test_bounded_scope_reaches_work_endpoint_through_mcp(monkeypatch, tmp_path):
     import asyncio
     from types import SimpleNamespace
+    from typing import Literal
     from local_ai_hub import mcp_server
+    from local_ai_hub.features import FeatureSet
+    from capability_evidence_support import execution_manifest_for_operations
+
+    features = FeatureSet.from_config({
+        "_execution_manifest": execution_manifest_for_operations((("local_ai_work", "submit"),)),
+        "features": {"bounded_local_work": True},
+        "hardware": {"profile": "high"},
+        "_hardware": {"profile": "high"},
+        "work_orchestrator": {"enabled": True},
+    })
+    assert features.bounded_work_qualified is True
+    monkeypatch.setattr(mcp_server, "FEATURES", features)
+    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda: False)
+    actions = mcp_server.operation_actions("local_ai_work", features)
+    assert "submit" in actions
+    monkeypatch.setattr(mcp_server, "WorkAction", Literal.__getitem__(actions))
+    registered_tool = mcp_server._ALL_REGISTERED_TOOLS["local_ai_work"]
+    monkeypatch.setattr(
+        registered_tool,
+        "parameters",
+        mcp_server.operation_tool_input_schema("local_ai_work", features),
+    )
+
     calls = []
-    monkeypatch.setattr(mcp_server.FEATURES, "work_orchestrator", True)
-    monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "high")
-    monkeypatch.setattr(mcp_server.FEATURES, "bounded_work_tier", True)
-    monkeypatch.setattr(mcp_server.FEATURES, "bounded_work_qualified", True)
     monkeypatch.setattr(mcp_server, "CLIENT", SimpleNamespace(post=lambda path, payload, **kwargs: calls.append((path, payload)) or {"success": True, "status": "queued", "work_id": "w1"}))
     monkeypatch.setattr(mcp_server, "_client_root", lambda root: root)
     monkeypatch.setattr(mcp_server, "_record_adoption", lambda *args, **kwargs: None)
@@ -687,7 +707,7 @@ def test_bounded_scope_reaches_work_endpoint_through_mcp(monkeypatch, tmp_path):
         "acceptance_criteria": ["tests pass"], "budget": {"max_steps": 8, "max_seconds": 60},
         "permissions": {"edit": True, "tests": True, "build": True},
     }))
-    assert calls and calls[0][0] == "/api/work-orders", result
+    assert calls and calls[0][0] == "/api/work-orders", result[0][0].text
     assert calls[0][1]["allowed_paths"] == ["a.py"]
     assert calls[0][1]["approved_commands"] == ["python -m pytest"]
 

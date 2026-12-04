@@ -1023,27 +1023,41 @@ fn confirmation_includes_exact_mutation_identity_and_excludes_binary_or_secrets(
 
 #[test]
 fn all_native_views_render_offline_without_spawning_adapter() {
-    let mut app = Desktop::new();
-    app.auto_probe = false;
-    app.repo = "/repo".into();
-    let ctx = egui::Context::default();
-    for (page, (_, views)) in PAGES.iter().enumerate() {
-        for (view, name) in views.iter().enumerate() {
-            app.navigate(page, view);
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(800.0, 500.0),
-                )),
-                ..Default::default()
-            };
-            let output = crate::run_ui_frame(&ctx, input, |ui| app.render_ui(ui));
-            assert!(!output.shapes.is_empty(), "No shapes rendered for {name}");
-            assert!(
-                app.busy.is_none() && app.operations.is_empty(),
-                "Unexpected adapter for {name}"
-            );
-            assert!(app.pending.is_none(), "Unexpected confirmation for {name}");
+    for (layout, size) in [
+        ("compact", egui::vec2(800.0, 500.0)),
+        ("standard", egui::vec2(1200.0, 760.0)),
+    ] {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.repo = "/repo".into();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::install(&ctx);
+        for (page, (_, views)) in PAGES.iter().enumerate() {
+            for (view, name) in views.iter().enumerate() {
+                app.navigate(page, view);
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                };
+                let output = crate::run_ui_frame(&ctx, input, |ui| app.render_ui(ui));
+                assert!(
+                    !output.shapes.is_empty(),
+                    "No {layout} rendering for {name}"
+                );
+                assert!(
+                    output.platform_output.accesskit_update.is_some(),
+                    "No {layout} accessibility tree for {name}"
+                );
+                assert!(
+                    app.busy.is_none() && app.operations.is_empty(),
+                    "Unexpected adapter for {name} in the {layout} layout"
+                );
+                assert!(
+                    app.pending.is_none(),
+                    "Unexpected confirmation for {name} in the {layout} layout"
+                );
+            }
         }
     }
 }

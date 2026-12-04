@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from .http_server_proxy import services_module
@@ -385,6 +386,30 @@ class HttpAuthorizationMixin:
                 or not minimum <= value <= maximum
             ):
                 raise services_module.RequestBodyError(f"{name} must be a finite number from {minimum:g} to {maximum:g}")
+
+        if path == "/api/embed" and "_embedding_operation" in payload:
+            raise services_module.RequestBodyError("_embedding_operation is internal to qualified RAG calls")
+        if path in {"/api/rag/index", "/api/rag/docset/index"} and "document_languages" in payload:
+            languages = payload["document_languages"]
+            if not isinstance(languages, dict) or len(languages) > 4096:
+                raise services_module.RequestBodyError("document_languages must be a mapping with at most 4096 paths")
+            for path_key, language in languages.items():
+                if type(path_key) is not str or not path_key or len(path_key) > 4096:
+                    raise services_module.RequestBodyError("document_languages keys must be non-empty paths of at most 4096 characters")
+                if language is not None and (
+                    type(language) is not str or len(language) > 64
+                    or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}", language)
+                    or language.casefold() in {"*", "auto", "default", "unknown", "unspecified", "none"}
+                ):
+                    raise services_module.RequestBodyError("document_languages values must be explicit language identifiers or null")
+        if path in {"/api/rag/search", "/api/rag/docset/search"} and "language" in payload:
+            language = payload["language"]
+            if (
+                type(language) is not str or len(language) > 64
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}", language)
+                or language.casefold() in {"*", "auto", "default", "unknown", "unspecified", "none"}
+            ):
+                raise services_module.RequestBodyError("language must be an explicit language identifier")
 
         if path == "/api/laya/decision":
             if set(payload) != {"action", "root", "laya_operation"} or payload.get("action") != "laya_decision":

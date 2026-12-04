@@ -220,6 +220,10 @@ def test_bundle_roundtrip_current_schema_and_binary_embedding(tmp_path: Path):
         with zipfile.ZipFile(io.BytesIO(archive)) as zf:
             payload = json.loads(zf.read("bundle.json"))
         assert payload["version"] == __version__ and payload["tables_sha256"]
+        assert payload["tables"]["deterministic_facts"] == [{
+            "root": root, "path": "a.py", "kind": "route", "name": "x", "value": "/x",
+            "line": 1, "extra_json": '{"method":"GET"}',
+        }]
         with closing(app.deterministic._connect()) as con:
             for table in ("files","facts","dependencies","scripts"):
                 con.execute(f"DELETE FROM {table} WHERE root=?", (root,))
@@ -229,7 +233,8 @@ def test_bundle_roundtrip_current_schema_and_binary_embedding(tmp_path: Path):
         restored = app.import_bundle(archive, root)
         assert restored["success"] is True and restored["version"] == __version__
         with closing(app.deterministic._connect()) as con:
-            assert con.execute("SELECT COUNT(*) FROM facts WHERE root=?", (root,)).fetchone()[0] == 1
+            native_root = str(repo.resolve())
+            assert con.execute("SELECT COUNT(*) FROM facts WHERE root=?", (native_root,)).fetchone()[0] == 1
         with closing(app.rag._connect()) as con:
             raw = con.execute("SELECT embedding FROM chunks WHERE workspace=?", (workspace,)).fetchone()[0]
         assert isinstance(raw, (bytes, bytearray, memoryview))
@@ -391,7 +396,7 @@ mode="full"
         assert status==413
         import hashlib
         from local_ai_hub.process_utils import canonical_workspace_id
-        tables={"rag_files":[],"rag_chunks":[],"rag_project_file_owners":[]}; canonical=json.dumps(tables,sort_keys=True,separators=(",",":")).encode()
+        tables={"rag_files":[],"rag_chunks":[],"rag_documents":[],"rag_project_file_owners":[]}; canonical=json.dumps(tables,sort_keys=True,separators=(",",":")).encode()
         payload={"format":"local-ai-hub-project-bundle","version":__version__,"root":str(repo),"workspace":canonical_workspace_id(str(repo)),"tables":tables,"tables_sha256":hashlib.sha256(canonical).hexdigest()}
         buf=io.BytesIO()
         with zipfile.ZipFile(buf,"w",zipfile.ZIP_DEFLATED) as zf: zf.writestr("bundle.json",json.dumps(payload,separators=(",",":")))

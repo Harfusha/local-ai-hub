@@ -25,6 +25,7 @@ from local_ai_hub.automation import AutomationBroker
 from local_ai_hub.background_gpu import IdleGPUWorker
 from local_ai_hub.benchmark import HardwareBenchmarkRunner
 from local_ai_hub.pipeline import LocalAgentPipeline
+from local_ai_hub.planner import AdaptivePlanner
 from local_ai_hub.preprocess import ProjectPreprocessor
 from local_ai_hub.repo_tools import RepositoryTools
 from local_ai_hub.static_exports import named_export_status
@@ -151,7 +152,6 @@ def test_t6_02_critic_failure_in_quality_mode(tmp_path: Path):
         repo_impact=lambda *a, **kw: {"success": True, "changed_files": [], "suggested_tests": [], "risk": {"score": 2.0}},
         _hybrid_context=lambda *a, **kw: {"success": True, "root": str(tmp_path), "context": "test context", "evidence": []},
         _generate=MagicMock(side_effect=[
-            {"success": True, "text": "Explorer output", "structured": {"symbols": ["s"]}},
             {"success": True, "text": "Worker output", "structured": {"summary": "done"}},
             {"success": False, "error": "model request timed out"},  # Critic fails!
         ]),
@@ -159,7 +159,6 @@ def test_t6_02_critic_failure_in_quality_mode(tmp_path: Path):
     )
     cache = SimpleNamespace(cache=SimpleNamespace(stats=lambda: {}))
     pipeline = LocalAgentPipeline({"server": {"state_dir": str(tmp_path)}}, services, cache)
-    pipeline.planner = SimpleNamespace(plan=lambda *a, **kw: {"explorer": True, "worker": True, "critic": True, "confidence": 0.8})
 
     res = pipeline.solve_repo({"task": "Refactor pipeline", "root": str(tmp_path), "mode": "quality"})
     assert res.get("success") is False
@@ -167,6 +166,23 @@ def test_t6_02_critic_failure_in_quality_mode(tmp_path: Path):
     assert res["pipeline"]["degraded"] is True
     assert res["pipeline"]["failed_stage"] == "critic"
     assert "critic" not in res["pipeline"]["stages"]
+    assert services._generate.call_count == 2
+
+
+def test_quality_review_plans_critic_only_when_worker_is_required():
+    planner = AdaptivePlanner()
+
+    review = planner.plan({"complexity": "heavy", "task_type": "review"}, 2, {}, 0, mode="quality")
+    assert review["worker"] is True
+    assert review["critic"] is True
+
+    assert planner.plan({"complexity": "heavy", "task_type": "review"}, 2, {}, 0)["critic"] is False
+    assert planner.plan({"complexity": "heavy", "task_type": "code"}, 2, {}, 0, mode="quality")["critic"] is False
+    assert planner.plan({"task_type": "review"}, 0, {}, 0, mode="quality")["critic"] is False
+
+    exact = planner.plan({"task_type": "review", "exact_complete": True}, 4, {}, 0, mode="quality")
+    assert exact["worker"] is False
+    assert exact["critic"] is False
 
 
 # ==============================================================================
@@ -258,7 +274,11 @@ def test_t6_06_preprocess_transient_error_leaves_card_null(tmp_path: Path):
 )
 def test_t6_07_background_gpu_parses_generated_json(tmp_path: Path, output: str, expected_success: bool):
     """Background GPU accepts complete JSON fences and rejects malformed output."""
-    scheduler = SimpleNamespace(acquire_background_gpu=lambda _: True, release_background_gpu=lambda: None)
+    scheduler = SimpleNamespace(
+        acquire_background_gpu=lambda _: True,
+        release_background_gpu=lambda: None,
+        foreground_busy=lambda: False,
+    )
     worker = IdleGPUWorker(
         {"server": {"state_dir": str(tmp_path)}, "models": {"background_code": "model"}},
         scheduler,
