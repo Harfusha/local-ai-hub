@@ -1457,11 +1457,27 @@ impl Desktop {
                 let label = ui.label(translations::text(self.locale, "Project UUID"));
                 ui.text_edit_singleline(&mut self.knowledge_project_id).labelled_by(label.id);
                 ui.label(translations::text(self.locale, "Mode"));
-                egui::ComboBox::from_label("Knowledge mode")
-                    .selected_text(&self.knowledge_mode)
+                let modes = [
+                    ("shared", "Shared"),
+                    ("review_only", "Review only"),
+                    ("read_only", "Read only"),
+                ];
+                let selected_mode = modes
+                    .iter()
+                    .find_map(|(value, label)| {
+                        (*value == self.knowledge_mode.as_str())
+                            .then_some(translations::text(self.locale, label))
+                    })
+                    .unwrap_or(self.knowledge_mode.as_str());
+                egui::ComboBox::from_label(translations::text(self.locale, "Knowledge mode"))
+                    .selected_text(selected_mode)
                     .show_ui(ui, |ui| {
-                        for mode in ["shared", "review_only", "read_only"] {
-                            ui.selectable_value(&mut self.knowledge_mode, mode.into(), mode);
+                        for (mode, label) in modes {
+                            ui.selectable_value(
+                                &mut self.knowledge_mode,
+                                mode.into(),
+                                translations::text(self.locale, label),
+                            );
                         }
                     });
             });
@@ -1535,10 +1551,10 @@ impl Desktop {
                 .and_then(|result| result["report"]["findings"].as_array())
             {
                 ui.label(translations::text(self.locale, "Findings returned: {count}").replace("{count}", &findings.len().to_string()));
-                egui::ComboBox::from_label("Finding inbox")
+                egui::ComboBox::from_label(translations::text(self.locale, "Finding inbox"))
                     .height(300.0)
                     .selected_text(if self.knowledge_finding.is_empty() {
-                        "Select a finding"
+                        translations::text(self.locale, "Select a finding")
                     } else {
                         self.knowledge_finding.as_str()
                     })
@@ -1578,11 +1594,29 @@ impl Desktop {
             });
             ui.horizontal_wrapped(|ui| {
                 ui.label(translations::text(self.locale, "Decision"));
-                egui::ComboBox::from_label("Knowledge decision")
-                    .selected_text(&self.knowledge_decision)
+                let decisions = [
+                    ("acceptable", "Acceptable"),
+                    ("expected", "Expected"),
+                    ("confirmed_issue", "Confirmed issue"),
+                    ("false_positive", "False positive"),
+                    ("deferred", "Deferred"),
+                ];
+                let selected_decision = decisions
+                    .iter()
+                    .find_map(|(value, label)| {
+                        (*value == self.knowledge_decision.as_str())
+                            .then_some(translations::text(self.locale, label))
+                    })
+                    .unwrap_or(self.knowledge_decision.as_str());
+                egui::ComboBox::from_label(translations::text(self.locale, "Knowledge decision"))
+                    .selected_text(selected_decision)
                     .show_ui(ui, |ui| {
-                        for decision in ["acceptable", "expected", "confirmed_issue", "false_positive", "deferred"] {
-                            ui.selectable_value(&mut self.knowledge_decision, decision.into(), decision);
+                        for (decision, label) in decisions {
+                            ui.selectable_value(
+                                &mut self.knowledge_decision,
+                                decision.into(),
+                                translations::text(self.locale, label),
+                            );
                         }
                     });
                 let label = ui.label(translations::text(self.locale, "Expected revision"));
@@ -1909,6 +1943,90 @@ mod tests {
         assert_eq!(draft.revision, "b".repeat(64));
         assert!(app.knowledge_workflow.section == Section::Records);
         assert!(app.operations.is_empty() && app.pending.is_none());
+    }
+
+    #[test]
+    fn advanced_review_controls_localize_labels_without_changing_values() {
+        let mut app = browse_fixture();
+        app.locale = crate::settings::Locale::Czech;
+        app.knowledge_workflow.section = Section::Advanced;
+        app.knowledge_mode = "review_only".into();
+        app.knowledge_decision = "confirmed_issue".into();
+        app.snapshot_view = "Knowledge audit".into();
+        app.snapshot = Some(json!({
+            "success":true,
+            "exit_code":0,
+            "report":{"findings":[{
+                "id":"finding-1",
+                "subject_digest":"subject-1",
+                "type":"missing_source"
+            }]}
+        }));
+
+        let context = egui::Context::default();
+        for (mode, mode_label) in [
+            ("shared", "Sdílený"),
+            ("review_only", "Pouze pro kontrolu"),
+            ("read_only", "Pouze pro čtení"),
+        ] {
+            for (decision, decision_label) in [
+                ("acceptable", "Přijatelné"),
+                ("expected", "Očekávané"),
+                ("confirmed_issue", "Potvrzený problém"),
+                ("false_positive", "Falešně pozitivní"),
+                ("deferred", "Odložené"),
+            ] {
+                app.knowledge_mode = mode.into();
+                app.knowledge_decision = decision.into();
+                let output = crate::run_ui_frame(
+                    &context,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1100.0, 1800.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let key = ui
+                            .scope_id()
+                            .with(("knowledge_advanced_panel", app.scope_id));
+                        ui.data_mut(|data| data.insert_temp(key, 1_usize));
+                        app.knowledge(ui, &context);
+                    },
+                );
+
+                let text = rendered_text(&output);
+                for expected in [
+                    "Režim znalostní báze",
+                    mode_label,
+                    "Doručená pošta nálezů",
+                    "Vyberte nález",
+                    "Rozhodnutí o znalostní bázi",
+                    decision_label,
+                ] {
+                    assert!(text.contains(expected), "Missing {expected}: {text}");
+                }
+                assert!(!text.contains(mode), "{text}");
+                assert!(!text.contains(decision), "{text}");
+                assert_eq!(app.knowledge_mode, mode);
+                assert_eq!(app.knowledge_decision, decision);
+            }
+        }
+
+        app.knowledge_mode = "future_mode".into();
+        app.knowledge_decision = "future_decision".into();
+        let output = crate::run_ui_frame(&context, Default::default(), |ui| {
+            let key = ui
+                .scope_id()
+                .with(("knowledge_advanced_panel", app.scope_id));
+            ui.data_mut(|data| data.insert_temp(key, 1_usize));
+            app.knowledge(ui, &context);
+        });
+        let text = rendered_text(&output);
+        assert!(text.contains("future_mode") && text.contains("future_decision"));
+        assert_eq!(app.knowledge_mode, "future_mode");
+        assert_eq!(app.knowledge_decision, "future_decision");
     }
 
     #[test]
