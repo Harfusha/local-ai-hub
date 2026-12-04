@@ -278,13 +278,45 @@ fn task_title(locale: crate::settings::Locale, task: &Value) -> String {
         .unwrap_or_else(|| translations::text(locale, "Selected task").into())
 }
 
-fn task_state_label(state: &str) -> String {
-    let text = state.replace('_', " ");
-    let mut characters = text.chars();
-    characters.next().map_or_else(
-        || "Unknown state".into(),
-        |first| first.to_uppercase().collect::<String>() + characters.as_str(),
-    )
+pub(crate) fn task_state_label(locale: crate::settings::Locale, state: &str) -> String {
+    let label = match state {
+        "draft" => "Draft",
+        "planned" => "Planned",
+        "active" => "Active",
+        "verifying" => "Verifying",
+        "completed" => "Completed",
+        "waiting" => "Waiting",
+        "blocked" => "Blocked",
+        "failed" => "Failed",
+        "cancelled" => "Cancelled",
+        "abandoned" => "Abandoned",
+        _ => "Unknown status",
+    };
+    translations::text(locale, label).into()
+}
+
+fn task_state_tooltip(locale: crate::settings::Locale, state: &str) -> String {
+    if matches!(
+        state,
+        "draft"
+            | "planned"
+            | "active"
+            | "verifying"
+            | "completed"
+            | "waiting"
+            | "blocked"
+            | "failed"
+            | "cancelled"
+            | "abandoned"
+    ) {
+        task_state_label(locale, state)
+    } else {
+        format!(
+            "{}\n{}: {state}",
+            task_state_label(locale, state),
+            translations::text(locale, "Raw status")
+        )
+    }
 }
 
 fn task_inventory_text(ui: &mut egui::Ui, text: &str, heading: bool, rows: usize) {
@@ -357,7 +389,7 @@ fn task_inventory_card(
         translations::text(locale, "Task"),
         identity.unwrap_or(translations::text(locale, "Identity not reported")),
         translations::text(locale, "Reported state"),
-        task_state_label(state)
+        task_state_tooltip(locale, state)
     );
     if !metadata.is_empty() {
         tooltip.push('\n');
@@ -375,7 +407,11 @@ fn task_inventory_card(
             ui.spacing_mut().item_spacing.y = 5.0;
             task_inventory_text(ui, title, true, 2);
             ui.horizontal(|ui| {
-                theme::badge(ui, &task_state_label(state), theme::state_color(ui, state));
+                theme::badge(
+                    ui,
+                    &task_state_label(locale, state),
+                    theme::state_color(ui, state),
+                );
                 if !metadata.is_empty() {
                     ui.add(
                         egui::Label::new(
@@ -2904,7 +2940,7 @@ impl Desktop {
                     .selected_text(if self.task_status.is_empty() {
                         translations::text(self.locale, "All states").to_owned()
                     } else {
-                        task_state_label(&self.task_status)
+                        task_state_label(self.locale, &self.task_status)
                     })
                     .show_ui(ui, |ui| {
                         ui.add_enabled_ui(!server_loading, |ui| {
@@ -2927,7 +2963,7 @@ impl Desktop {
                                     if state.is_empty() {
                                         translations::text(self.locale, "All states").into()
                                     } else {
-                                        task_state_label(state)
+                                        task_state_label(self.locale, state)
                                     },
                                 );
                             }
@@ -3243,6 +3279,29 @@ mod tests {
     use eframe::egui;
     use serde_json::json;
     use std::sync::mpsc;
+
+    #[test]
+    fn task_status_labels_localize_known_values_and_keep_unknown_details() {
+        use crate::settings::Locale;
+
+        assert_eq!(
+            super::task_state_label(Locale::English, "in_progress"),
+            "Unknown status"
+        );
+        assert_eq!(super::task_state_label(Locale::Czech, "active"), "Aktivní");
+        assert_eq!(
+            super::task_state_label(Locale::Czech, "vendor_state"),
+            "Neznámý stav"
+        );
+        assert_eq!(
+            super::task_state_tooltip(Locale::Czech, "vendor_state"),
+            "Neznámý stav\nSurový stav: vendor_state"
+        );
+        assert_eq!(
+            super::task_state_label(Locale::Czech, "completed"),
+            "Dokončeno"
+        );
+    }
 
     fn observed_task() -> serde_json::Value {
         json!({"task_id":"task_exact","status":"completed","owner":"Desktop team",

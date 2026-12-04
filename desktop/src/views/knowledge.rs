@@ -4,6 +4,70 @@ use crate::knowledge_workflow::{choice_labels, editor, Section, RESUMED_TASK_LAB
 #[path = "i18n/knowledge.rs"]
 mod translations;
 
+#[derive(Clone, Copy)]
+enum KnowledgeEnum {
+    RecordKind,
+    Layer,
+    Freshness,
+    EditorMode,
+}
+
+fn knowledge_enum_copy(group: KnowledgeEnum, raw: &str) -> Option<&'static str> {
+    let pairs: &[(&str, &str)] = match group {
+        KnowledgeEnum::RecordKind => &[
+            ("requirement", "Requirement"),
+            ("process", "Process"),
+            ("entity", "Entity"),
+            ("feature", "Feature"),
+            ("business_rule", "Business rule"),
+            ("observation", "Observation"),
+            ("integration", "Integration"),
+            ("glossary", "Glossary term"),
+            ("runbook", "Runbook"),
+            ("finding", "Finding"),
+            ("review", "Review record"),
+            ("handoff", "Task handoff"),
+            ("task", "Task record"),
+            ("memory", "Memory record"),
+            ("incident", "Incident record"),
+            ("question", "Question record"),
+        ],
+        KnowledgeEnum::Layer => &[
+            ("intended", "Intended behavior"),
+            ("observed", "Observed behavior"),
+            ("interpretation", "Interpretation"),
+        ],
+        KnowledgeEnum::Freshness => &[
+            ("fresh", "Fresh"),
+            ("stale", "Stale"),
+            ("unknown", "Unknown"),
+            ("matching_sources", "Matching sources"),
+        ],
+        KnowledgeEnum::EditorMode => &[
+            ("shared", "Shared"),
+            ("review_only", "Review only"),
+            ("read_only", "Read only"),
+        ],
+    };
+    pairs
+        .iter()
+        .find_map(|(value, label)| (*value == raw).then_some(*label))
+}
+
+fn knowledge_enum_label(
+    locale: crate::settings::Locale,
+    group: KnowledgeEnum,
+    raw: &str,
+) -> String {
+    knowledge_enum_copy(group, raw)
+        .map(|copy| translations::text(locale, copy).to_owned())
+        .unwrap_or_else(|| raw.to_owned())
+}
+
+fn knowledge_enum_tooltip(locale: crate::settings::Locale, raw: &str) -> String {
+    format!("{}: {raw}", translations::text(locale, "Stored value"))
+}
+
 fn knowledge_heading(
     locale: crate::settings::Locale,
     ui: &mut egui::Ui,
@@ -118,19 +182,27 @@ fn knowledge_sources(
     {
         return;
     }
-    ui.small(
-        translations::text(
-            locale,
-            "{sources} source references · {relationships} relationships{freshness}",
-        )
-        .replace("{sources}", &sources.len().to_string())
-        .replace("{relationships}", &links.len().to_string())
-        .replace(
-            "{freshness}",
-            &freshness
-                .map(|state| format!(" · {}", state.replace('_', " ")))
-                .unwrap_or_default(),
-        ),
+    let summary = translations::text(
+        locale,
+        "{sources} source references · {relationships} relationships{freshness}",
+    )
+    .replace("{sources}", &sources.len().to_string())
+    .replace("{relationships}", &links.len().to_string())
+    .replace(
+        "{freshness}",
+        &freshness
+            .map(|state| {
+                format!(
+                    " · {}",
+                    knowledge_enum_label(locale, KnowledgeEnum::Freshness, state)
+                )
+            })
+            .unwrap_or_default(),
+    );
+    ui.small(summary).on_hover_text(
+        freshness
+            .map(|state| knowledge_enum_tooltip(locale, state))
+            .unwrap_or_default(),
     );
     if !sources.is_empty() || !links.is_empty() || record["payload"]["source_assertion"].is_object()
     {
@@ -355,9 +427,17 @@ impl Desktop {
                         )
                         .replace(
                             "{mode}",
-                            &self.knowledge_workflow.editor.mode.replace('_', " "),
+                            &knowledge_enum_label(
+                                self.locale,
+                                KnowledgeEnum::EditorMode,
+                                &self.knowledge_workflow.editor.mode,
+                            ),
                         ),
-                );
+                )
+                .on_hover_text(knowledge_enum_tooltip(
+                    self.locale,
+                    &self.knowledge_workflow.editor.mode,
+                ));
             }
         });
         if !self.knowledge_workflow.editor.loaded {
@@ -502,15 +582,18 @@ impl Desktop {
                                 .selected_text(editor::KINDS.iter().find(|(value, _)| *value == kind).map(|(_, label)| translations::text(self.locale, label)).unwrap_or(translations::text(self.locale, "Record type")))
                                 .show_ui(ui, |ui| { for (value, label) in editor::KINDS { ui.selectable_value(&mut kind, (*value).into(), translations::text(self.locale, label)); } });
                             if kind != before { draft.record["kind"] = json!(kind); edited = true; }
-                        } else { ui.strong(kind.replace('_', " ")); }
+                        } else {
+                            ui.strong(knowledge_enum_label(self.locale, KnowledgeEnum::RecordKind, &kind))
+                                .on_hover_text(knowledge_enum_tooltip(self.locale, &kind));
+                        }
                         let before = draft.layer.clone();
-                        egui::ComboBox::from_id_salt("knowledge_record_layer").selected_text(match draft.layer.as_str() {
-                            "intended" => translations::text(self.locale, "Intended behavior"), "observed" => translations::text(self.locale, "Observed behavior"), _ => translations::text(self.locale, "Interpretation"),
-                        }).show_ui(ui, |ui| {
+                        egui::ComboBox::from_id_salt("knowledge_record_layer")
+                            .selected_text(knowledge_enum_label(self.locale, KnowledgeEnum::Layer, &draft.layer))
+                            .show_ui(ui, |ui| {
                             for (value, label) in [("intended", translations::text(self.locale, "Intended behavior")), ("observed", translations::text(self.locale, "Observed behavior")), ("interpretation", translations::text(self.locale, "Interpretation"))] {
                                 ui.selectable_value(&mut draft.layer, value.into(), label);
                             }
-                        });
+                        }).response.on_hover_text(knowledge_enum_tooltip(self.locale, &draft.layer));
                         edited |= before != draft.layer;
                     });
                     let label = ui.label(translations::text(self.locale, "Title"));
@@ -730,28 +813,46 @@ impl Desktop {
                         let color = theme::accent(ui);
                         theme::badge(
                             ui,
-                            &record["kind"]
-                                .as_str()
-                                .unwrap_or(translations::text(self.locale, "Record"))
-                                .replace('_', " "),
+                            &knowledge_enum_label(
+                                self.locale,
+                                KnowledgeEnum::RecordKind,
+                                record["kind"].as_str().unwrap_or("unknown"),
+                            ),
                             color,
-                        );
+                        )
+                        .on_hover_text(knowledge_enum_tooltip(
+                            self.locale,
+                            record["kind"].as_str().unwrap_or("unknown"),
+                        ));
                         let color = theme::muted(ui);
                         theme::badge(
                             ui,
-                            record["payload"]["layer"]
-                                .as_str()
-                                .unwrap_or(translations::text(self.locale, "Unknown layer")),
+                            &knowledge_enum_label(
+                                self.locale,
+                                KnowledgeEnum::Layer,
+                                record["payload"]["layer"].as_str().unwrap_or("unknown"),
+                            ),
                             color,
-                        );
+                        )
+                        .on_hover_text(knowledge_enum_tooltip(
+                            self.locale,
+                            record["payload"]["layer"].as_str().unwrap_or("unknown"),
+                        ));
                         if let Some(freshness) = item["freshness"].as_str() {
                             let color = theme::state_color(ui, freshness);
                             theme::badge(
                                 ui,
-                                &translations::text(self.locale, "Sources: {state}")
-                                    .replace("{state}", &freshness.replace('_', " ")),
+                                &translations::text(self.locale, "Sources: {state}").replace(
+                                    "{state}",
+                                    &knowledge_enum_label(
+                                        self.locale,
+                                        KnowledgeEnum::Freshness,
+                                        freshness,
+                                    ),
+                                ),
                                 color,
-                            );
+                            )
+                            .on_hover_text(knowledge_enum_tooltip(self.locale, freshness));
                         }
                     });
                     let statement = record["payload"]["statement"].as_str().unwrap_or_default();
@@ -1479,7 +1580,9 @@ impl Desktop {
                                 translations::text(self.locale, label),
                             );
                         }
-                    });
+                    })
+                    .response
+                    .on_hover_text(knowledge_enum_tooltip(self.locale, &self.knowledge_mode));
             });
             ui.horizontal_wrapped(|ui| {
                 let label = ui.label(translations::text(self.locale, "Initialization operation ID (reuse only to retry)"));
@@ -1698,6 +1801,76 @@ impl Desktop {
 mod tests {
     use super::*;
     use crate::knowledge_workflow::{ExportPreview, Outcome, ResumePreview};
+
+    #[test]
+    fn known_knowledge_enums_have_ui_copy_and_unknown_values_stay_raw() {
+        for (group, raw, expected) in [
+            (KnowledgeEnum::RecordKind, "requirement", "Requirement"),
+            (KnowledgeEnum::RecordKind, "process", "Process"),
+            (KnowledgeEnum::RecordKind, "entity", "Entity"),
+            (KnowledgeEnum::RecordKind, "feature", "Feature"),
+            (KnowledgeEnum::RecordKind, "business_rule", "Business rule"),
+            (KnowledgeEnum::RecordKind, "observation", "Observation"),
+            (KnowledgeEnum::RecordKind, "integration", "Integration"),
+            (KnowledgeEnum::RecordKind, "glossary", "Glossary term"),
+            (KnowledgeEnum::RecordKind, "runbook", "Runbook"),
+            (KnowledgeEnum::RecordKind, "finding", "Finding"),
+            (KnowledgeEnum::RecordKind, "review", "Review record"),
+            (KnowledgeEnum::RecordKind, "handoff", "Task handoff"),
+            (KnowledgeEnum::RecordKind, "task", "Task record"),
+            (KnowledgeEnum::RecordKind, "memory", "Memory record"),
+            (KnowledgeEnum::RecordKind, "incident", "Incident record"),
+            (KnowledgeEnum::RecordKind, "question", "Question record"),
+            (KnowledgeEnum::Layer, "intended", "Intended behavior"),
+            (KnowledgeEnum::Layer, "observed", "Observed behavior"),
+            (KnowledgeEnum::Layer, "interpretation", "Interpretation"),
+            (KnowledgeEnum::Freshness, "fresh", "Fresh"),
+            (KnowledgeEnum::Freshness, "stale", "Stale"),
+            (KnowledgeEnum::Freshness, "unknown", "Unknown"),
+            (
+                KnowledgeEnum::Freshness,
+                "matching_sources",
+                "Matching sources",
+            ),
+            (KnowledgeEnum::EditorMode, "shared", "Shared"),
+            (KnowledgeEnum::EditorMode, "review_only", "Review only"),
+            (KnowledgeEnum::EditorMode, "read_only", "Read only"),
+        ] {
+            assert_eq!(knowledge_enum_copy(group, raw), Some(expected));
+        }
+        assert_eq!(
+            knowledge_enum_label(
+                crate::settings::Locale::Czech,
+                KnowledgeEnum::RecordKind,
+                "business_rule"
+            ),
+            "Obchodní pravidlo"
+        );
+        assert_eq!(
+            knowledge_enum_label(
+                crate::settings::Locale::English,
+                KnowledgeEnum::EditorMode,
+                "review_only"
+            ),
+            "Review only"
+        );
+        for group in [
+            KnowledgeEnum::RecordKind,
+            KnowledgeEnum::Layer,
+            KnowledgeEnum::Freshness,
+            KnowledgeEnum::EditorMode,
+        ] {
+            assert_eq!(knowledge_enum_copy(group, "future_value"), None);
+            assert_eq!(
+                knowledge_enum_label(crate::settings::Locale::Czech, group, "future_value"),
+                "future_value"
+            );
+        }
+        assert_eq!(
+            knowledge_enum_tooltip(crate::settings::Locale::Czech, "future_value"),
+            "Uložená hodnota: future_value"
+        );
+    }
 
     fn browse_fixture() -> Desktop {
         let mut app = Desktop::new();
@@ -2451,7 +2624,7 @@ mod tests {
         let checked_text = rendered_text(&checked);
         assert!(checked_text.contains("Created task checked in this repository."));
         assert!(checked_text.contains("Goal: Continue the desktop review"));
-        assert!(checked_text.contains("Current state: blocked."));
+        assert!(checked_text.contains("Current state: Blocked."));
         assert!(!checked_text.contains("Resume was confirmed."));
         assert!(checked_text.contains("Export was confirmed."));
         assert!(!checked_text.contains("use of") || !checked_text.contains(" ID "));

@@ -384,8 +384,10 @@ impl Workflow {
                             ));
                         }
                         let status = nonempty(&body["task"]["status"])
-                            .unwrap_or("not reported")
-                            .replace('_', " ");
+                            .map(|status| crate::views::task_state_label(self.locale, status))
+                            .unwrap_or_else(|| {
+                                translations::text(self.locale, "Not reported").into()
+                            });
                         message.push_str(&format!(
                             "\n{}: {status}.",
                             translations::text(self.locale, "Current state")
@@ -823,7 +825,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .message
-            .contains("Current state: not reported."));
+            .contains("Current state: Not reported."));
         state.observe_error(3, "/project", RESUMED_TASK_LABEL, "Task read timed out");
         assert!(!state.resume_outcome.as_ref().unwrap().confirmed);
         assert!(state
@@ -839,6 +841,27 @@ mod tests {
             .message
             .contains("Task creation outcome is unknown"));
         assert_eq!(state.resumed_task_id(), Some(task_id.as_str()));
+    }
+
+    #[test]
+    fn resumed_task_summary_localizes_known_status() {
+        let mut state = populated();
+        state.locale = crate::settings::Locale::Czech;
+        state.begin_resume_preview().unwrap();
+        state.observe(3, "/project", "Handoff resume preview", &resume(true));
+        let task_id = state.resumed_task_id().unwrap().to_owned();
+        state.observe(
+            3,
+            "/project",
+            RESUMED_TASK_LABEL,
+            &json!({"success":true,"task":{"task_id":task_id,"status":"blocked"}}),
+        );
+        assert!(state
+            .resume_outcome
+            .as_ref()
+            .unwrap()
+            .message
+            .contains("Aktuální stav: Blokováno."));
     }
 
     #[test]

@@ -14,6 +14,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Resume preview is unavailable or does not match the selected handoff. Refresh and preview again.", "Náhled obnovení není dostupný nebo neodpovídá vybranému předání. Obnovte seznam a zobrazte náhled znovu."),
     ("Goal", "Cíl"),
     ("Current state", "Aktuální stav"),
+    ("Not reported", "Nebylo nahlášeno"),
 ];
 
 pub(super) fn text(locale: crate::settings::Locale, english: &'static str) -> &'static str {

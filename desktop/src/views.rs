@@ -19,6 +19,7 @@ mod requests;
 mod service_health;
 mod settings;
 mod tasks;
+pub(crate) use tasks::task_state_label;
 mod transfers;
 #[path = "i18n/views.rs"]
 mod translations;

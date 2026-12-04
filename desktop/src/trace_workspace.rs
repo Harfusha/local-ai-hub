@@ -962,6 +962,38 @@ fn event_kind(event: &Value) -> &str {
         .unwrap_or("Event")
 }
 
+fn event_label(locale: crate::settings::Locale, kind: &str) -> (String, String) {
+    let label = match kind {
+        "request_received" => "Request received",
+        "request_body_captured" => "Request body captured",
+        "model_request" => "Model request",
+        "output_delta" => "Output update",
+        "thinking" => "Thinking",
+        "tool_call" => "Tool call",
+        "tool_result" => "Tool result",
+        "scheduled" => "Scheduled",
+        "async_job_submitted" => "Async job submitted",
+        "handler_started" => "Handler started",
+        "prewarm_attempt_failed" => "Prewarm attempt failed",
+        "progress" => "Progress",
+        "queued" => "Queued",
+        "running" => "Running",
+        "retry" => "Retry",
+        "recovered" => "Recovered",
+        "done" => "Done",
+        "failed" => "Failed",
+        "cancelled" => "Cancelled",
+        "expired" => "Expired",
+        "outcome_unknown" => "Outcome unknown",
+        "state" => "State update",
+        _ => "Event",
+    };
+    (
+        translations::text(locale, label).to_owned(),
+        translations::text(locale, "Event type: {}").replace("{}", kind),
+    )
+}
+
 fn render_events<'a>(
     ui: &mut egui::Ui,
     locale: crate::settings::Locale,
@@ -996,6 +1028,7 @@ fn render_events<'a>(
             theme::card(ui).inner_margin(12).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 let kind = event_kind(event);
+                let (event_label, event_tooltip) = event_label(locale, kind);
                 ui.horizontal_wrapped(|ui| {
                     theme::badge(ui, &records::display(&event["seq"]), theme::muted(ui));
                     let label = trace::retry_attempt_label(event)
@@ -1006,8 +1039,8 @@ fn render_events<'a>(
                                 retry.strip_prefix("Retry · ").unwrap_or(&retry)
                             )
                         })
-                        .unwrap_or_else(|| kind.replace('_', " "));
-                    ui.strong(label);
+                        .unwrap_or(event_label);
+                    ui.strong(label).on_hover_text(event_tooltip);
                     if let Some(name) = event["payload"]["name"].as_str() {
                         ui.label(name);
                     }
@@ -1838,6 +1871,18 @@ mod content_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn event_labels_translate_known_kinds_and_keep_raw_identifiers() {
+        let (known, known_tooltip) = event_label(crate::settings::Locale::Czech, "tool_call");
+        assert_eq!(known, "Volání nástroje");
+        assert_eq!(known_tooltip, "Typ události: tool_call");
+
+        let (unknown, unknown_tooltip) =
+            event_label(crate::settings::Locale::Czech, "vendor_specific_event");
+        assert_eq!(unknown, "Událost");
+        assert_eq!(unknown_tooltip, "Typ události: vendor_specific_event");
+    }
 
     #[test]
     fn focused_trace_tabs_move_with_arrows_home_and_end() {
