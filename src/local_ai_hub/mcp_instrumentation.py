@@ -461,7 +461,7 @@ def _agent_output(
             key: result[key] for key in services_module._HARDWARE_BENCHMARK_PROTECTED_KEYS
             if key in result
         })
-        if "response_budget" in result:
+        if detail_enabled and "response_budget" in result:
             projected["response_budget"] = result["response_budget"]
     projected = services_module._reconcile_existing_budget(projected) or projected
     if source_slice and isinstance(value, dict) and isinstance(projected, dict):
@@ -470,7 +470,7 @@ def _agent_output(
     if (tool == "local_ai_task" and arguments.get("action") == "hardware_benchmark"
             and isinstance(result, dict) and isinstance(projected, dict)):
         projected.update({key: result[key] for key in services_module._HARDWARE_BENCHMARK_PROTECTED_KEYS if key in result})
-        if "response_budget" in result:
+        if detail_enabled and "response_budget" in result:
             projected["response_budget"] = result["response_budget"]
     if isinstance(value, dict) and isinstance(projected, dict):
         if task_state and isinstance(value.get("attempt_fence"), dict):
@@ -503,7 +503,16 @@ def _agent_output(
         projected.update(recovery_fields)
     if truncated and isinstance(projected, dict):
         projected["truncated"] = True
-    return services_module._reconcile_existing_budget(projected) or projected
+    projected = services_module._reconcile_existing_budget(projected) or projected
+    if not detail_enabled and not retain_internal_metadata and isinstance(projected, dict):
+        budget = projected.pop("response_budget", None)
+        if isinstance(budget, dict):
+            if budget.get("truncated") is True:
+                projected.setdefault("truncated", True)
+            required = budget.get("required_tokens")
+            if type(required) is int and required >= 0:
+                projected.setdefault("required_tokens", required)
+    return projected
 
 def _instrumented_tool(services_module: Any = None):
     if services_module is None:

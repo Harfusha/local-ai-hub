@@ -348,7 +348,7 @@ def test_registered_code_index_wire_keeps_prefix_and_final_wire_accounting(
     assert payload["success"] is True
     assert not (payload.get("success") is True and payload.get("status_code") == 413)
     assert "failure_kind" not in payload
-    assert payload["response_budget"].get("rejected") is not True
+    assert "response_budget" not in payload
     assert payload["returned_count"] == len(payload["symbols"])
     assert "returned_limit" not in payload  # The wire omits identical count aliases.
     assert payload["total_matches"] == 100
@@ -370,8 +370,8 @@ def test_registered_code_index_wire_keeps_prefix_and_final_wire_accounting(
     assert payload["has_more"] is True
     assert payload["next_offset"] == 40 + len(payload["symbols"])
     assert wire_tokens <= requested
-    assert payload["response_budget"]["returned_tokens"] == wire_tokens
-    assert structured["response_budget"]["returned_tokens"] == wire_tokens
+    assert "response_budget" not in payload
+    assert "response_budget" not in structured
 
 
 @pytest.mark.parametrize("limit,offset", [(MAX_PAGE_SIZE + 1, 0), (24, MAX_PAGE_WINDOW)])
@@ -676,8 +676,8 @@ def test_registered_search_wire_keeps_prefix_and_final_wire_accounting(
     assert payload["has_more"] is True
     assert payload["next_offset"] == 40 + len(payload["results"])
     assert wire_tokens <= requested
-    assert payload["response_budget"]["returned_tokens"] == wire_tokens
-    assert structured["response_budget"]["returned_tokens"] == wire_tokens
+    assert "response_budget" not in payload
+    assert "response_budget" not in structured
 
 
 def test_mcp_bounded_error_preserves_pagination_metadata() -> None:

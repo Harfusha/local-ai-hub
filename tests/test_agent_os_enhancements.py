@@ -308,7 +308,8 @@ allowed_roots = ["{tmp_path.as_posix()}"]
         assert budget_error["error_code"] == "response_budget_too_small"
         assert budget_error["mutation_applied"] is False
         assert budget_error["operation_not_started"] is True
-        assert budget_error["response_budget"]["required_tokens"] > 128
+        assert "response_budget" not in budget_error
+        assert budget_error["required_tokens"] > 128
         missing_status, missing_task = post_json_status(
             "/api/agent-state/tasks", {"action": "get", "task_id": "budget-too-small"}
         )

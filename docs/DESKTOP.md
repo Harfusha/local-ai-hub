@@ -6,7 +6,7 @@ This guide describes the native application's checked-in UI and operation contra
 
 The Rust/egui desktop is a separate local operator application. The Hub continues to provide the existing Python service, HTTP and MCP APIs. Closing the desktop does not stop the Hub; use explicit Start, Stop or Restart controls. Reads never start the Hub implicitly.
 
-When the window is focused and the Hub is online, the desktop prepares the first page of Projects, Search indexes, Tasks and Run history one at a time. Opening a prepared page reuses its data. Desktop writes invalidate cached inventories immediately. The desktop checks local Hub data files for changes every two seconds and refreshes the affected open inventory. After 30 seconds, reopening a cached view checks for updates even when no file change was observed. Refresh requests a new read or joins a matching read already in flight. Changing projects or installations clears prepared data.
+When the window is focused and the Hub is online, the desktop prepares the first page of Projects, then Run history, Search indexes and Tasks one at a time. Opening a prepared page reuses its data. Desktop writes invalidate cached inventories immediately. The desktop checks local Hub data files for changes every two seconds and refreshes the affected open inventory. After 30 seconds, reopening a cached view checks for updates even when no file change was observed. Refresh requests a new read or joins a matching read already in flight. Changing projects or installations clears prepared data.
 
 ## Build and launch
 

@@ -279,6 +279,38 @@ def test_rootless_task_get_never_reads_global_inventory(live_api, monkeypatch) -
     assert calls == []
 
 
+def test_http_task_history_skips_projection_refresh_and_current_snapshot(
+    live_api, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from urllib.parse import urlencode
+
+    app, client = live_api
+    root = str(tmp_path / "project")
+    created = client.create_task(
+        _contract("Keep recorded task history").to_dict(), task_id="history-task", root=root
+    )
+    assert created["success"], created
+
+    calls = []
+    original_list_tasks = app.agent_tasks.list_tasks
+
+    def capture_list_tasks(**kwargs):
+        calls.append(kwargs.copy())
+        return original_list_tasks(**kwargs)
+
+    monkeypatch.setattr(app.agent_tasks, "list_tasks", capture_list_tasks)
+
+    query = urlencode({"root": root, "history": "true"})
+    result = client.get(f"/api/agent-state/tasks?{query}")
+
+    assert result.get("success") is True, result
+    assert [task["task_id"] for task in result["tasks"]] == ["history-task"]
+    assert len(calls) == 1
+    assert calls[0]["repo_root"] == root
+    assert calls[0]["refresh_projection"] is False
+    assert calls[0]["require_current_snapshot"] is False
+
+
 def test_http_task_query_skips_stale_matches_before_page_limit(live_api) -> None:
     from local_ai_hub.sqlite_support import connect_sqlite
 

@@ -47,7 +47,7 @@ def test_lease_mutation_wire_budget_keeps_identity_and_outcome(tmp_path, monkeyp
         tokens, parsed, structured = _wire_measure(result)
         assert tokens <= 512
         assert parsed == structured
-        assert parsed["response_budget"]["returned_tokens"] == tokens
+        assert "response_budget" not in parsed
         assert parsed["mutation_applied"] is True
         if arguments["action"] == "claim":
             assert parsed["lease_id"] == lease_id
@@ -230,8 +230,7 @@ def test_plan_edit_budget_fallback_reports_applied_partial_success(monkeypatch) 
     assert parsed["plan_id"] == "plan_example"
     assert parsed["task_id"] == "task_example"
     assert parsed["file_revision"] == "a" * 64
-    assert parsed["response_budget"]["truncated"] is True
-    assert parsed["response_budget"]["returned_tokens"] == wire_tokens
+    assert "response_budget" not in parsed
 
 
 def test_wire_budget_preserves_context_file_line_evidence(monkeypatch) -> None:
