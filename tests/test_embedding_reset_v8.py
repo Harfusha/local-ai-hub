@@ -248,7 +248,9 @@ def test_indexed_paths_marks_vectorless_files_as_missing_after_embedding_reset(t
     }
     rag = RAGStore(config)
     with closing(rag._connect()) as con:
-        con.execute("INSERT INTO files VALUES('w','a.py',1,14,'h')")
+        con.execute(
+            "INSERT INTO files(workspace,path,mtime_ns,size,content_hash) VALUES('w','a.py',1,14,'h')"
+        )
         con.execute("INSERT INTO chunks VALUES('w','a.py',0,'h','source','[]','')")
         con.commit()
 
@@ -261,3 +263,13 @@ def test_v8_embedding_migration_is_release_gated() -> None:
     assert _release_crosses_embedding_reset_boundary("7.9.9", "7.9.9") is False
     assert _release_crosses_embedding_reset_boundary("7.9.9", "8.0.0") is True
     assert _release_crosses_embedding_reset_boundary("8.0.0", "8.0.1") is False
+
+
+def test_embedding_reset_opt_out_skips_database_backup(tmp_path):
+    _state(tmp_path)
+
+    result = apply_embedding_reset(tmp_path, index_fingerprint="a" * 64, create_backup=False)
+
+    assert result == {"status": "migrated", "backup": None}
+    assert not list(tmp_path.parent.glob("state.embedding-reset-v8-*"))
+    assert verify_embedding_reset(tmp_path)

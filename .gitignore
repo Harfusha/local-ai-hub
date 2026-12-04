@@ -31,6 +31,8 @@ config.toml.bak*
 config.toml.local-ai-hub-backup-*
 config*.backup-*
 state.backup-*
+/.state.migration-*/
+/.state.pre-migration-*/
 state.embedding-reset-*
 *.embedding-reset-*
 *.backup-config-v*

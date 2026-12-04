@@ -319,8 +319,10 @@ def _reset_marker_present(state_dir: Path, index_fingerprint: str) -> bool:
     return bool(marker and fingerprint == (index_fingerprint,))
 
 
-def apply_embedding_reset(state_dir: Path | str, *, index_fingerprint: str) -> dict[str, Any]:
-    """Clear stored vectors with a verified backup for rollback."""
+def apply_embedding_reset(
+    state_dir: Path | str, *, index_fingerprint: str, create_backup: bool = True,
+) -> dict[str, Any]:
+    """Clear stored vectors, optionally retaining a scoped rollback copy."""
     state = Path(state_dir).absolute()
     if not state.is_dir() or state.is_symlink():
         raise ValueError("embedding reset requires an existing, unlinked state directory")
@@ -338,7 +340,7 @@ def apply_embedding_reset(state_dir: Path | str, *, index_fingerprint: str) -> d
     if _reset_marker_present(state, index_fingerprint):
         return {"status": "already_applied", "backup": None}
     databases = _embedding_databases(state)
-    backup = _backup(state, databases)
+    backup = _backup(state, databases) if create_backup else None
     try:
         if active_rag.exists():
             with closing(_connect(active_rag)) as con:
@@ -362,6 +364,8 @@ def apply_embedding_reset(state_dir: Path | str, *, index_fingerprint: str) -> d
         if not verify_embedding_reset(state) or (active_rag.exists() and not _reset_marker_present(state, index_fingerprint)):
             raise RuntimeError("embedding reset postcondition failed")
     except Exception as exc:
+        if backup is None:
+            raise RuntimeError(f"embedding reset failed without a backup; state may be partially migrated: {exc}") from exc
         try:
             restore_embedding_reset_backup(state, backup)
         except Exception as restore_error:
@@ -369,4 +373,4 @@ def apply_embedding_reset(state_dir: Path | str, *, index_fingerprint: str) -> d
                 f"migration failed ({exc}); automatic rollback failed ({restore_error})"
             )) from exc
         raise EmbeddingResetMigrationError(backup, exc) from exc
-    return {"status": "migrated", "backup": str(backup)}
+    return {"status": "migrated", "backup": str(backup) if backup else None}

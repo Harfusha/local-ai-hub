@@ -213,6 +213,19 @@ def test_linked_runtime_is_refused_without_touching_external_files(tmp_path):
     assert not transaction.recovery.exists()
 
 
+def test_opt_out_does_not_duplicate_reusable_runtime(installed_runtime, monkeypatch):
+    monkeypatch.setattr(setup_runtime, "_can_reuse_runtime", lambda *_: True)
+    transaction = setup_runtime.SetupRuntimeTransaction(installed_runtime, copy_reusable_runtime=False)
+
+    transaction.prepare()
+
+    assert transaction.backup.is_dir()
+    assert not transaction.venv.exists()
+    assert transaction.rollback()[0] is True
+    assert transaction.venv.is_dir()
+    assert transaction.cleanup()[0] is True
+
+
 def test_normal_posix_venv_python_link_survives_copy_and_rollback(installed_runtime):
     if os.name == "nt":
         pytest.skip("stdlib POSIX venv interpreter symlinks")

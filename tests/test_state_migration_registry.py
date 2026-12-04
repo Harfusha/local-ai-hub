@@ -1465,6 +1465,27 @@ def test_update_restores_only_proven_scoped_blackboard_rows(tmp_path: Path, monk
         assert con.execute("SELECT count(*) FROM agent_blackboard").fetchone() == (5,)
 
 
+def test_v20_to_v23_migration_can_run_without_backups(tmp_path: Path):
+    state = tmp_path / "state"
+    _state_with_v6_agent_schema(state)
+
+    initial = run_state_migrations(state, target_version=20, create_backup=False)
+    assert initial["status"] == "migrated"
+    assert initial["backups"] == []
+
+    result = run_state_migrations(
+        state, target_version=23, create_backup=False, backup_current=False,
+    )
+
+    assert result["status"] == "migrated"
+    assert result["version"] == 23
+    assert result["backups"] == []
+    assert read_state_version(state) == 23
+    assert not list(tmp_path.glob("state.backup-v*"))
+    assert not list(tmp_path.glob(".state.migration-*"))
+    assert not list(tmp_path.glob(".state.pre-migration-*"))
+
+
 def test_update_migrates_only_legacy_agent_state_filename_to_canonical_path(tmp_path: Path):
     database = _state_with_v6_agent_schema(tmp_path / "state")
     state = database.parent
