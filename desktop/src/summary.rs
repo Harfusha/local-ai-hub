@@ -2288,6 +2288,12 @@ fn render_metric_comparison(
     );
 }
 
+fn project_display_name(root: &str) -> &str {
+    root.rsplit(['/', '\\'])
+        .find(|part| !part.is_empty())
+        .unwrap_or(root)
+}
+
 fn render_projects(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings::Locale) {
     if let Some(projects) = snapshot.get("projects").and_then(Value::as_array) {
         section_card(
@@ -2300,22 +2306,14 @@ fn render_projects(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings:
                     ui.weak(translations::text(locale, "No projects returned"));
                 }
                 for project in projects.iter().take(100) {
+                    let root = project["root"]
+                        .as_str()
+                        .unwrap_or(translations::text(locale, "Unknown project"));
                     ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(
-                                project["root"]
-                                    .as_str()
-                                    .unwrap_or(translations::text(locale, "Unknown project")),
-                            )
-                            .strong(),
-                        )
-                        .truncate(),
+                        egui::Label::new(egui::RichText::new(project_display_name(root)).strong())
+                            .truncate(),
                     )
-                    .on_hover_text(
-                        project["root"]
-                            .as_str()
-                            .unwrap_or(translations::text(locale, "Unknown project")),
-                    );
+                    .on_hover_text(root);
                     if let Some(progress) = project_progress(project) {
                         ui.add(egui::ProgressBar::new(progress).show_percentage());
                     } else {
@@ -2873,6 +2871,13 @@ pub fn render(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn project_display_name_uses_last_path_component() {
+        assert_eq!(project_display_name(r"C:\Users\Adam\repo\"), "repo");
+        assert_eq!(project_display_name("/Users/Adam/repo/"), "repo");
+        assert_eq!(project_display_name("relative"), "relative");
+    }
 
     #[test]
     fn metric_translation_preserves_dynamic_values() {
