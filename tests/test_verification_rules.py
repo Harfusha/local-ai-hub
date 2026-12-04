@@ -107,10 +107,12 @@ def _bind_execution_record(
     record["record_sha256"] = hashlib.sha256(
         json.dumps(record, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
+    records = getattr(verification, "_test_execution_records", {})
+    records[receipt.command_id] = record
+    verification._test_execution_records = records
     verification.set_command_execution_record_lookup(
-        lambda command_id, **kwargs: record
-        if command_id == receipt.command_id
-        and kwargs.get("task_id") == receipt.task_id
+        lambda command_id, **kwargs: records.get(command_id)
+        if kwargs.get("task_id") == receipt.task_id
         and kwargs.get("repository_root") == canonical_root
         else None
     )
@@ -533,18 +535,6 @@ def test_completion_handler_uses_persisted_receipts_and_completes_task(tmp_path:
         repo_root=str(root),
     )
 
-    source_evidence = artifact_store.put_json(
-        {
-            "kind": "work_source_review",
-            "passed": True,
-            "task_id": "task-live",
-            "owner": "agent",
-            "repository_revision": "rev-live",
-            "mutation_generation": 0,
-            "criteria": ["required_commands"],
-        },
-        kind="source_review",
-    )
     project = resolve_project_context(root, state_dir)
     command = "python -m pytest -q"
     command_digest = hashlib.sha256(command.encode("utf-8")).hexdigest()
@@ -561,6 +551,36 @@ def test_completion_handler_uses_persisted_receipts_and_completes_task(tmp_path:
     execution_binding_digest = hashlib.sha256(
         json.dumps(binding, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
+    review_command = "python -m ruff check src"
+    review_proof = {
+        "kind": "work_command_verification",
+        "passed": True,
+        "task_id": "task-live",
+        "owner": "agent",
+        "repository_revision": "rev-live",
+        "mutation_generation": 0,
+        "criterion": "required_commands",
+        "command_id": "cmd-review",
+        "command_classification": "source_review",
+        "command": review_command,
+        "command_sha256": hashlib.sha256(review_command.encode("utf-8")).hexdigest(),
+        "exit_code": 0,
+        "result": {"success": True, "exit_code": 0},
+        "cached": False,
+    }
+    review_evidence = artifact_store.put_json(review_proof, kind="command_verification")
+    review_receipt = VerificationReceipt.create(
+        "task-live",
+        "required_commands",
+        evidence_id=review_evidence,
+        command_id="cmd-review",
+        owner="agent",
+        repository_revision="rev-live",
+        mutation_generation=0,
+        evidence_type="source_review",
+    )
+    _bind_execution_record(verification_store, review_receipt, review_proof, root)
+    verification_store.record(review_receipt)
     command_proof = {
             "kind": "work_command_verification",
             "passed": True,
@@ -582,16 +602,6 @@ def test_completion_handler_uses_persisted_receipts_and_completes_task(tmp_path:
         command_proof,
         kind="command_verification",
     )
-    verification_store.record(
-        VerificationReceipt.create(
-            "task-live",
-            "required_commands",
-            evidence_id=source_evidence,
-            owner="agent",
-            repository_revision="rev-live",
-            evidence_type="source_review",
-        )
-    )
     command_receipt = VerificationReceipt.create(
         "task-live",
         "test",
@@ -602,8 +612,8 @@ def test_completion_handler_uses_persisted_receipts_and_completes_task(tmp_path:
         mutation_generation=0,
         evidence_type="test",
     )
-    verification_store.record(command_receipt)
     _bind_execution_record(verification_store, command_receipt, command_proof, root)
+    verification_store.record(command_receipt)
 
     task = complete_task_with_project_rules(
         task_store,

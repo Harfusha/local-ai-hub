@@ -22,6 +22,11 @@ def isolated_review_diff_environment(monkeypatch):
     )))
     monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "balanced")
     monkeypatch.setattr(mcp_server.FEATURES, "local_semantic_analysis", True)
+    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda: False)
+    # FastMCP captured its action enum before this fixture installed its route.
+    mcp_server._ALL_REGISTERED_TOOLS["local_ai_repo"].parameters = mcp_server.operation_tool_input_schema(
+        "local_ai_repo", mcp_server.FEATURES,
+    )
 
 
 def test_review_diff_mcp_forwards_explicit_path(monkeypatch, tmp_path):

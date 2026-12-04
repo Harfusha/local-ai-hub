@@ -224,6 +224,8 @@ def test_content_card_reuse_preserves_linking_for_scoped_batch(isolated_preproce
     digest = prep.repo_tools._hash_file_only(file_0)
 
     from local_ai_hub.preprocess import PREPROCESS_ANALYZER_VERSION
+    from local_ai_hub.preprocess_card_store import path_file_card_key
+    card_key = path_file_card_key(digest, "deterministic", root, "src/file_0.py")
     con = connect_sqlite(prep.db_path)
     try:
         con.execute(
@@ -231,7 +233,7 @@ def test_content_card_reuse_preserves_linking_for_scoped_batch(isolated_preproce
             INSERT INTO content_cards(card_key, content_hash, model, analyzer_version, card_json, created_at, accessed_at, hits)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            ("card_key_file_0", digest, "deterministic", PREPROCESS_ANALYZER_VERSION, "{}", 1000.0, 1000.0, 1),
+            (card_key, digest, "deterministic", PREPROCESS_ANALYZER_VERSION, "{}", 1000.0, 1000.0, 1),
         )
         con.execute(
             "INSERT INTO file_refs(root,path,content_hash,size,needs_hash,generation,updated_at) VALUES(?,?,?,?,0,1,0)",
@@ -252,7 +254,7 @@ def test_content_card_reuse_preserves_linking_for_scoped_batch(isolated_preproce
             (root, "src/file_0.py"),
         ).fetchone()
         assert r is not None
-        assert r[0] == "card_key_file_0", "Content card was not linked for scoped batch!"
+        assert r[0] == card_key, "Content card was not linked for scoped batch!"
         outside_batch = con.execute(
             "SELECT card_key FROM file_refs WHERE root=? AND path=?", (root, "src/zz_outside_batch.py"),
         ).fetchone()

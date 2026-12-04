@@ -27,7 +27,7 @@ def local_ai_status(
         raw_capabilities = services_module.FEATURES.capability_status()
     else:
         raw_capabilities = services_module._effective_mcp_capabilities(raw_capabilities, services_module.FEATURES.capability_status())
-    compact_profile = response_profile in ("compact", "minimal")
+    compact_profile = not response_profile or response_profile in ("compact", "minimal")
     if compact_profile and isinstance(raw_capabilities, dict):
         capabilities = {}
         for name, item in raw_capabilities.items():

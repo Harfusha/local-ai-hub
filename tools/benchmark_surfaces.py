@@ -3559,12 +3559,15 @@ def run_benchmark(
                 "embeddings": [[0.0, 1.0] for _ in texts],
                 "backend": "synthetic",
                 "model": "t02-deterministic-embedding-fixture",
+                "device": "cpu",
+                "model_digest": "b" * 64,
                 "embedding_space_id": "t02-deterministic-embedding-fixture-v1",
             }
 
         def index_rag_batch(workspace: str) -> dict[str, Any]:
             result = app.rag.index_paths_step(
                 str(rag_batch_root), workspace=workspace, paths=[rag_batch_rel],
+                document_languages={rag_batch_rel: "en"},
             )
             if result.get("success") is not True or result.get("preempted") is True:
                 raise RuntimeError("RAGStore.index_paths_step failed synthetic batch")
@@ -3622,6 +3625,24 @@ def run_benchmark(
             return result
 
         app.rag._chunks = benchmark_chunks
+        # Benchmarks use deterministic vectors to measure the RAG code path,
+        # not a host-installed embedding model. Supply an explicit fixture route
+        # whose identity is checked against every generated vector batch.
+        original_embedding_retrieval_route = app.rag._embedding_retrieval_route
+
+        def benchmark_embedding_retrieval_route(
+            operation: str, *, language: str | None = None,
+        ) -> dict[str, Any]:
+            return {
+                "operation": operation,
+                "language": language,
+                "model": "t02-deterministic-embedding-fixture",
+                "backend": "synthetic",
+                "device": "cpu",
+                "model_digest": "b" * 64,
+            }
+
+        app.rag._embedding_retrieval_route = benchmark_embedding_retrieval_route
         app.services.embed = benchmark_embed
         app.services.space_id = rag_embedder_contract
         try:
@@ -3792,7 +3813,7 @@ def run_benchmark(
                 calls_before = rag_query_embedding_calls
                 result = app.rag.search(
                     query, workspace=rag_search_workspaces[regime], top_k=10,
-                    use_reranker=False, priority=3,
+                    use_reranker=False, priority=3, language="en",
                 )
                 if result.get("success") is True:
                     quality_by_regime[regime].append(retrieval_quality(result))
@@ -3819,7 +3840,7 @@ def run_benchmark(
                 case = rag_search_cases[index]
                 result = app.rag.search(
                     case["query"], workspace=rag_search_workspaces["warm"],
-                    top_k=10, use_reranker=False, priority=3,
+                    top_k=10, use_reranker=False, priority=3, language="en",
                 )
                 if result.get("success") is not True:
                     raise RuntimeError("RAG search warm preparation failed synthetic case")
@@ -3839,6 +3860,10 @@ def run_benchmark(
                 with closing(app.rag._connect()) as con:
                     generation = app.rag._workspace_index_generation(con, workspace)
                     stored_chunker_version = app.rag._stored_workspace_chunker_version(con, workspace)
+                query_route = app.rag._embedding_retrieval_route("query", language="en")
+                _document_routes, document_route_evidence, _has_document_routes = (
+                    app.rag._qualified_document_routes_for_query(workspace, query_route)
+                )
                 cache_identity_known = app.rag._embedding_space_cache_identity_known()
                 embedding_space = app.rag._embedding_space_id()
                 embedding_dimension = app.rag._embedding_dimension_cache_identity()
@@ -3853,6 +3878,9 @@ def run_benchmark(
                     "reranker_digest": None,
                     "semantic_only": False,
                     "lexical_only": False,
+                    "language": "en",
+                    "embedding_retrieval_route": cache_stable_hash(query_route),
+                    "document_route_evidence": document_route_evidence,
                     "semantic_query": clean_query,
                     "scope_path": None,
                     "chunker_version": RAG_CHUNKER_VERSION,
@@ -3946,6 +3974,7 @@ def run_benchmark(
             })
         finally:
             app.rag._chunks = original_rag_chunks
+            app.rag._embedding_retrieval_route = original_embedding_retrieval_route
             app.services.embed = original_embed
             if had_original_service_space_id:
                 app.services.space_id = original_service_space_id

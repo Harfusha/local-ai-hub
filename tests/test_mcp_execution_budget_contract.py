@@ -7,9 +7,9 @@ import math
 from jsonschema import Draft202012Validator
 import pytest
 
-from capability_evidence_support import config, model, perf, receipt
+from capability_evidence_support import config, model, perf, receipt, sync_host_result_task_identity
 from local_ai_hub.features import FeatureSet
-from local_ai_hub.model_capability_matrix import resolve_assist_manifest
+from local_ai_hub.model_capability_matrix import ASSIST_OUTPUT_SCHEMAS, resolve_assist_manifest
 from local_ai_hub.operation_contracts import (
     operation_action_guide,
     operation_input_schema,
@@ -28,12 +28,20 @@ def manifest():
                      "receipt_id": "other-reviewed-set", "purpose": "incident_label", "language": "cs",
                      "max_input_tokens": 768, "max_output_tokens": 128, "max_labels": 3}
     extracted = {**receipt(), "receipt_id": "extract-set", "task_kind": "extract",
-                 "purpose": "counter_value", "max_fields": 2}
+                 "purpose": "counter_value", "output_schema_id": ASSIST_OUTPUT_SCHEMAS["extract"],
+                 "max_fields": 2}
     summarized = {**receipt(), "receipt_id": "summary-set", "task_kind": "summarize",
-                  "purpose": "brief_note", "max_output_tokens": 128}
+                  "purpose": "brief_note", "output_schema_id": ASSIST_OUTPUT_SCHEMAS["summarize"],
+                  "max_output_tokens": 128}
+    qualifications = [receipt(), other_receipt, extracted, summarized]
+    host_results = []
+    for qualification in qualifications:
+        host_result = perf()
+        host_result.update(model=qualification["model"], model_digest=qualification["model_digest"])
+        sync_host_result_task_identity({"qualifications": [qualification], "host_results": [host_result]})
+        host_results.append(host_result)
     return resolve_assist_manifest(config(), installed=[model(), other_model],
-                                   qualifications=[receipt(), other_receipt, extracted, summarized],
-                                   host_results=[perf(), {**perf(), "model": "other:3b", "model_digest": "e" * 64}])
+                                   qualifications=qualifications, host_results=host_results)
 
 
 def installed_features():
