@@ -92,6 +92,20 @@ fn section_views(page: usize, query: &str, locale: crate::settings::Locale) -> V
         .collect()
 }
 
+fn quick_navigation(page: usize, short: bool) -> &'static [&'static str] {
+    match page {
+        0 => &["Activity", "Agent event stream"],
+        1 => &["Search workspaces", "Project config"],
+        2 if short => &["Tasks", "Run history", "Plan board"],
+        2 => &["Tasks", "Run history", "Plan board", "Requests"],
+        3 => &["Memory"],
+        4 => &["Models & search", "Model inventory", "Hardware"],
+        5 => &["Runtime health", "Service health", "Recent errors"],
+        6 => &["Client integrations", "Updates"],
+        _ => &[],
+    }
+}
+
 fn sync_navigation_search(
     state: &mut State,
     page: usize,
@@ -446,7 +460,7 @@ impl Desktop {
                                 if theme::nav_button(ui, label, page, self.page == page, compact)
                                     .on_hover_text(label)
                                     .clicked()
-                                    && self.page != page
+                                    && (self.page != page || self.view != default_view(page))
                                 {
                                     self.open_destination(ctx, page, default_view(page));
                                 }
@@ -461,17 +475,7 @@ impl Desktop {
         let short = ctx.input(|i| i.content_rect().height() < 650.0);
         let inline_tools =
             short || ((self.current() == "Overview" || self.is_task_result()) && !self.raw_view);
-        let quick: &[&str] = match self.page {
-            0 => &["Overview", "Activity", "Agent event stream"],
-            1 => &["Projects", "Search workspaces", "Project config"],
-            2 if short => &["Tasks", "Run history", "Plan board"],
-            2 => &["Tasks", "Run history", "Plan board", "Requests"],
-            3 => &["Knowledge", "Memory"],
-            4 => &["Models & search", "Model inventory", "Hardware"],
-            5 => &["Runtime health", "Service health", "Recent errors"],
-            6 => &["Settings", "Client integrations", "Updates"],
-            _ => &[],
-        };
+        let quick = quick_navigation(self.page, short);
         fn quick_label(view: &'static str) -> &'static str {
             match view {
                 "Models & search" => "Overview",
@@ -499,7 +503,8 @@ impl Desktop {
                         }
                     }
                     if PAGES[self.page].1.len() > quick.len() {
-                        let active_advanced = !quick.contains(&self.current());
+                        let active_advanced = !quick.contains(&self.current())
+                            && self.view != default_view(self.page);
                         let label = if active_advanced {
                             localized_view_label(self.locale, self.current()).to_owned()
                         } else {
@@ -1175,13 +1180,71 @@ mod tests {
     }
 
     #[test]
+    fn clicking_the_current_section_returns_to_its_primary_view() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.repo = "/repo".into();
+        (app.page, app.view) = view_destination("Optimization").unwrap();
+        app.shell.navigation_page = app.page;
+        app.shell.navigation_view = app.view;
+        let frame = |app: &mut Desktop, events| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 900.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            )
+        };
+        let _ = frame(&mut app, vec![]);
+        let output = frame(&mut app, vec![]);
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let bounds = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == egui::Role::Button && node.label() == Some("Models section")
+            })
+            .and_then(|(_, node)| node.bounds())
+            .expect("Models section is accessible");
+        let pos = egui::pos2(
+            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+        );
+        for pressed in [true, false] {
+            let _ = frame(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert_eq!(app.current(), "Models & search");
+    }
+
+    #[test]
     fn more_views_opens_a_searchable_advanced_destination_list() {
         for (page, (_, destinations)) in PAGES.iter().enumerate() {
             let quick_count = match page {
-                0 | 1 => 3,
+                0 | 1 => 2,
                 2 => 4,
-                3 => 2,
-                4..=6 => 3,
+                3 => 1,
+                4..=5 => 3,
+                6 => 2,
                 _ => 0,
             };
             if destinations.len() <= quick_count {
@@ -1259,6 +1322,18 @@ mod tests {
                 PAGES[page].0
             );
             assert!(app.pending.is_none());
+        }
+    }
+
+    #[test]
+    fn quick_navigation_does_not_repeat_the_primary_destination() {
+        for (page, (section, _)) in PAGES.iter().enumerate() {
+            for short in [false, true] {
+                assert!(
+                    !quick_navigation(page, short).contains(section),
+                    "page {page} repeats its primary destination"
+                );
+            }
         }
     }
 
