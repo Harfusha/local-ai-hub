@@ -67,6 +67,12 @@ def test_plan_board_view_keeps_all_cards_below_response_budget(monkeypatch, tmp_
     assert result["success"] is True, result
     assert result["total_items"] == 60
     assert len(result["columns"]["planned"]) == 60
+    assert "response_budget" not in result
+    assert mcp_server.json_tokens({
+        "content": [{"type": "text", "text": content.text}],
+        "structuredContent": result,
+        "isError": False,
+    }) <= 8192
 
 
 def test_plan_list_does_not_report_omitted_fields_for_a_continuation_page(monkeypatch, tmp_path):
@@ -131,16 +137,10 @@ def test_plan_list_returns_truthful_partial_page_within_response_budget(
     assert result.get("next_offset") == (len(result["plans"]) if result["has_more"] else None)
     assert [item["id"] for item in result["plans"]] == [
         plan["id"] for plan in plans[:len(result["plans"])]]
-    budget = result["response_budget"]
-    assert budget["requested_tokens"] == requested
-    assert budget.get("rejected", False) is False
-    if diagnostics_enabled:
-        assert isinstance(budget["original_tokens"], int)
-    else:
-        assert "original_tokens" not in budget
+    assert ("response_budget" in result) is diagnostics_enabled
     wire = {
         "content": [item.model_dump(mode="json", exclude_none=True) for item in content],
         "structuredContent": result,
         "isError": False,
     }
-    assert budget["returned_tokens"] == mcp_server.json_tokens(wire) <= requested
+    assert mcp_server.json_tokens(wire) <= requested

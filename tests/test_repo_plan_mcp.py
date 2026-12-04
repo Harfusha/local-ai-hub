@@ -17,7 +17,7 @@ def test_mcp_plan_list_accepts_omitted_unrelated_fields(monkeypatch, tmp_path):
     monkeypatch.setattr(mcp_server, "CLIENT", FakeClient())
     monkeypatch.setattr(mcp_server, "_compact", lambda value, *_args: value)
 
-    _, result = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
+    content, result = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
         "action": "plan_list", "root": str(tmp_path), "extra_fields": ["plans"],
     }))
 
@@ -51,7 +51,7 @@ def test_mcp_plan_list_returns_partial_page_when_response_budget_is_small(monkey
 
     monkeypatch.setattr(mcp_server.FEATURES, "coord", True)
     monkeypatch.setattr(mcp_server, "CLIENT", FakeClient())
-    _, result = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
+    content, result = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
         "action": "plan_list", "root": str(tmp_path), "limit": 50,
         "max_response_tokens": 1024, "response_profile": "minimal",
     }))
@@ -60,7 +60,12 @@ def test_mcp_plan_list_returns_partial_page_when_response_budget_is_small(monkey
     assert result["plans"]
     assert result["partial"] is True and result["has_more"] is True, result
     assert result["next_offset"] == len(result["plans"])
-    assert result["response_budget"]["returned_tokens"] <= 1024
+    assert "response_budget" not in result
+    assert mcp_server.json_tokens({
+        "content": [item.model_dump(mode="json", exclude_none=True) for item in content],
+        "structuredContent": result,
+        "isError": False,
+    }) <= 1024
     first_ids = {plan["id"] for plan in result["plans"]}
 
     _, next_page = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {

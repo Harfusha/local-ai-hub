@@ -206,6 +206,8 @@ def test_registered_mcp_pubsub_returns_bounded_complete_message_pages(tmp_path, 
         response = result[1] if isinstance(result, tuple) else json.loads(content[0].text)
         visible = json.loads(next(item.text for item in content if item.type == "text"))
         assert response["success"] is True, response
+        assert "response_budget" not in response
+        assert "response_budget" not in visible
         assert visible["messages"] == response["messages"]
         assert response["messages"]
         wire_tokens = json_tokens({
@@ -213,7 +215,6 @@ def test_registered_mcp_pubsub_returns_bounded_complete_message_pages(tmp_path, 
             "structuredContent": response, "isError": False,
         })
         assert wire_tokens <= 512
-        assert response["response_budget"]["returned_tokens"] == wire_tokens
         received.extend(item["payload"] for item in response["messages"])
         cursor = response["cursor"]
         assert isinstance(cursor, int) and cursor > after_seq

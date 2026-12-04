@@ -285,7 +285,7 @@ def test_registered_mcp_task_list_summarizes_bulky_metadata_without_dropping_tas
         assert response["success"] is True
         assert [task["task_id"] for task in response["tasks"]] == ["large-task"]
         assert response["has_more"] is True and response["next_offset"] == 1
-        assert response["response_budget"]["returned_tokens"] <= 512
+        assert "response_budget" not in response
 
 
 def test_task_without_memory_context_still_preflights_full_response_budget(tmp_path, monkeypatch):
@@ -806,14 +806,14 @@ def test_registered_task_mutation_wire_preflights_full_memory_and_preserves_erro
         contents = result[0] if isinstance(result, tuple) else result
         visible = json.loads(next(item.text for item in contents if item.type == "text"))
         structured = result[1] if isinstance(result, tuple) else visible
-        return visible, structured
+        return visible, structured, next(item.text for item in contents if item.type == "text")
 
-    rejected_at_512, rejected_512_structured = invoke(512)
+    rejected_at_512, rejected_512_structured, _ = invoke(512)
     assert client.requests[-1]["response_budget_tokens"] == 512
     assert rejected_512_structured.get("mutation_applied") is False
     assert rejected_512_structured["operation_not_started"] is True
 
-    rejected, rejected_structured = invoke(128)
+    rejected, rejected_structured, _ = invoke(128)
     assert len(client.requests) == 1  # Transport is never called below the mutation floor.
     assert rejected_structured.get("mutation_applied") is False, {
         key: rejected_structured.get(key)
@@ -822,15 +822,20 @@ def test_registered_task_mutation_wire_preflights_full_memory_and_preserves_erro
     assert rejected_structured["operation_not_started"] is True
     assert rejected_structured["next_action"] == "request_larger_response_budget"
 
-    accepted, accepted_structured = invoke(adequate_budget)
+    accepted, accepted_structured, accepted_text = invoke(adequate_budget)
     assert client.requests[-1]["response_budget_tokens"] == adequate_budget
     assert accepted_structured["task_id"] == "wire-task"
     assert accepted_structured["context_id"] == "context-wire"
     assert accepted_structured["request_id"] == "request-wire"
     assert accepted["task"]["checkpoint"]["state_data"]["memory_context"] == memory_bundle
-    assert "original_tokens" not in accepted["response_budget"]
+    assert "response_budget" not in accepted
+    assert "response_budget" not in accepted_structured
     assert accepted["task"]["checkpoint"]["state_data"]["memory_audit"] == task["checkpoint"]["state_data"]["memory_audit"]
-    assert accepted["response_budget"]["returned_tokens"] <= adequate_budget
+    assert mcp_server.json_tokens({
+        "content": [{"type": "text", "text": accepted_text}],
+        "structuredContent": accepted_structured,
+        "isError": False,
+    }) <= adequate_budget
 
 
 @pytest.mark.parametrize("action", ["fail", "transition", "complete"])

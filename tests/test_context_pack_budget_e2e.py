@@ -155,17 +155,14 @@ def test_mcp_adaptive_context_pack_crosses_http_with_bounded_provenance(
     assert result["evidence_ids"] == ["E-T14-1"]
     assert http_responses[0]["task_context"]["provenance"]["status"] == "success"
     assert result["contract"]["goal"] == "inspect route"
-    assert result["response_budget"]["requested_tokens"] == 8192
-    if detailed_diagnostics:
-        assert result["response_budget"]["original_tokens"] > 512
-    else:
-        assert "original_tokens" not in result["response_budget"]
+    assert ("response_budget" in result) is detailed_diagnostics
+    assert "response_budget" not in http_responses[0]
     wire = {
         "content": [item.model_dump(mode="json", exclude_none=True) for item in content],
         "structuredContent": result,
         "isError": False,
     }
-    assert result["response_budget"]["returned_tokens"] == json_tokens(wire) <= 8192
+    assert json_tokens(wire) <= 8192
     assert "private source detail" not in repr(result)
 
 

@@ -320,8 +320,8 @@ def test_hardware_benchmark_projection_keeps_measurements_inside_response_budget
     assert result["prefill_tokens_per_second"] == 32768.0
     assert result["peak_vram_bytes"] == 987654
     assert result["loaded_model_vram_bytes"] == 123456
-    assert result["response_budget"]["returned_tokens"] <= 512
-    assert result["response_budget"]["truncated"] is True
+    assert "response_budget" not in result
+    assert mcp_server.json_tokens(result) <= 512
 
 
 def test_vision_contract_keeps_distinct_artifact_inputs():

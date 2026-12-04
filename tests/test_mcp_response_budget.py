@@ -444,6 +444,7 @@ def test_call_tool_identity_rejection_keeps_retry_contract_without_budget_envelo
 
 
 def test_http_mcp_response_budget_visibility_obeys_explicit_profile(monkeypatch, mcp_diagnostics_enabled) -> None:
+    import copy
     from starlette.testclient import TestClient
     from local_ai_hub.mcp_http import create_app
 
@@ -455,8 +456,10 @@ def test_http_mcp_response_budget_visibility_obeys_explicit_profile(monkeypatch,
         "success": True, "hub_online": True, "version": "test",
         "response_budget": {"requested_tokens": 640, "returned_tokens": 20},
     })
+    isolated_server = copy.copy(mcp_server.mcp)
+    isolated_server._session_manager = None
     headers = {"Accept": "application/json, text/event-stream"}
-    with TestClient(create_app(), base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000)) as client:
+    with TestClient(create_app(server=isolated_server), base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000)) as client:
         initialized = client.post("/mcp", headers=headers, json={
             "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
                 "protocolVersion": "2025-03-26", "capabilities": {},
