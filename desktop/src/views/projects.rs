@@ -604,7 +604,7 @@ impl Desktop {
                         ui.label(
                             egui::RichText::new(format!(
                                 "{} · {progress:.0}%",
-                                phase.replace('_', " ")
+                                preprocessing_phase_label(self.locale, phase)
                             ))
                             .strong(),
                         );
@@ -1052,6 +1052,27 @@ fn render_project_group(
     }
 }
 
+fn preprocessing_phase_label(locale: crate::settings::Locale, phase: &str) -> String {
+    let label = match phase {
+        "inventory" => "Inventory",
+        "hash" => "File hashing",
+        "code_index" => "Code indexing",
+        "deterministic" => "Deterministic processing",
+        "lexical" => "Lexical indexing",
+        "rag" => "RAG indexing",
+        "files" => "File processing",
+        "serena_optional" => "Optional Serena integration",
+        "modules" => "Module summaries",
+        "project" => "Project summary",
+        "hot_queries" => "Hot queries",
+        "file_card_enrichment" => "File card enrichment",
+        "diagnostics" => "Diagnostics",
+        "complete" => "Complete",
+        _ => return phase.replace('_', " "),
+    };
+    translations::text(locale, label).to_owned()
+}
+
 fn project_filter_label(locale: crate::settings::Locale, value: &str) -> &'static str {
     match value {
         "running" => translations::text(locale, "Indexing"),
@@ -1067,6 +1088,52 @@ fn project_filter_label(locale: crate::settings::Locale, value: &str) -> &'stati
 #[cfg(test)]
 mod project_context_tests {
     use super::*;
+
+    #[test]
+    fn preprocessing_phase_labels_are_localized_and_unknown_phases_remain_visible() {
+        let phases = [
+            ("inventory", "Inventory", "Inventář"),
+            ("hash", "File hashing", "Hašování souborů"),
+            ("code_index", "Code indexing", "Indexování kódu"),
+            (
+                "deterministic",
+                "Deterministic processing",
+                "Deterministické zpracování",
+            ),
+            ("lexical", "Lexical indexing", "Lexikální indexování"),
+            ("rag", "RAG indexing", "Indexování RAG"),
+            ("files", "File processing", "Zpracování souborů"),
+            (
+                "serena_optional",
+                "Optional Serena integration",
+                "Volitelná integrace Serena",
+            ),
+            ("modules", "Module summaries", "Souhrny modulů"),
+            ("project", "Project summary", "Souhrn projektu"),
+            ("hot_queries", "Hot queries", "Často používané dotazy"),
+            (
+                "file_card_enrichment",
+                "File card enrichment",
+                "Obohacení karet souborů",
+            ),
+            ("diagnostics", "Diagnostics", "Diagnostika"),
+            ("complete", "Complete", "Dokončeno"),
+        ];
+        for (phase, english, czech) in phases {
+            assert_eq!(
+                preprocessing_phase_label(crate::settings::Locale::English, phase),
+                english
+            );
+            assert_eq!(
+                preprocessing_phase_label(crate::settings::Locale::Czech, phase),
+                czech
+            );
+        }
+        assert_eq!(
+            preprocessing_phase_label(crate::settings::Locale::Czech, "future_phase"),
+            "future phase"
+        );
+    }
 
     #[test]
     fn search_indexes_opens_live_workspace_search_in_the_selected_scope() {
@@ -1382,7 +1449,7 @@ mod project_context_tests {
         }));
         assert!(output.shapes.iter().any(|clipped| {
             matches!(&clipped.shape, egui::Shape::Text(text)
-                if text.galley.job.text == "files · 40%"
+                if text.galley.job.text == "File processing · 40%"
                     && clipped.clip_rect.contains_rect(text.galley.rect.translate(text.pos.to_vec2())))
         }));
         assert!(app.operations.is_empty());
