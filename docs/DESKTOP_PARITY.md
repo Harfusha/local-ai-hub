@@ -600,3 +600,12 @@ ancestor, and its duplicate-destination regression passed on this head.
 The shared Hub remains frozen. Installed Windows journeys, real project data,
 physical GPU/model/Laya behavior and cross-platform native interaction remain
 unverified; source and headless tests do not close those acceptance items.
+
+### Capability task label localization follow-up (2026-12-04)
+
+Commit `4d595486` localizes all 17 known execution-capability task IDs in
+English and Czech. Unknown future IDs use a localized generic label; the exact
+source ID remains available in the hover detail. The focused label regression
+passed, then the full desktop Rust suite passed **662 tests, 1 ignored**.
+Clippy (`-D warnings`), formatting and `git diff --check` passed. Native GUI,
+screen-reader and live manifest behavior were not exercised.
