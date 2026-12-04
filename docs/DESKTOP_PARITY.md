@@ -428,3 +428,16 @@ for these distinct requirements:
 
 Unverified platform requirements stay explicit in the canonical audit. Neither
 this matrix nor the presence of a button is a completion receipt.
+
+## Local master consolidation checkpoint (2026-12-04)
+
+Code checkpoint: checkout `desktop-master-polish` was clean on `master` at `c5b82298aeac23c0b1b9878a4b0aa610ff74df64`, 74 commits ahead of its recorded `origin/master`. This is a local integration only; no remote refs, PRs, release or live Hub were changed.
+
+- PR #20 (`d700a391`) and PR #23 (`db41cb69`) are merged upstream and are ancestors of local `master`.
+- Current heads for open draft PR #24 (`395ecb21`), #25 (`8c2d6a20`) and #26 (`b2668fac`) are ancestors of local `master`. Their GitHub PRs remain open; local ancestry does not close or merge them remotely.
+- On exact current PR heads, #24 CI and Native desktop checks are still running; Documentation passed. #25 CI failed in its full integration suite on the PR merge ref, while Documentation and Native desktop passed. The run reported 140/145/140 failures across Ubuntu 3.14 and Windows 3.11/3.14; its targeted `test_task_canonical_inputs.py` failure is fixed on local `master` (86 passed), but the full matrix has not been rerun on this candidate. #26 CI is still running; Documentation and Native desktop passed.
+- Of 84 local branches, only three old archived snapshots are not ancestors of `master`: `archived/codex/pr10-preserve-history-fde90376` (`fde90376`), `archived/codex/pr9-v4-completion` (`7cdbcf46`) and `archived/codex/preserve-original-history-20261201` (`7a12f2e9`). Their desktop changes were reviewed as superseded; merging those divergent snapshots wholesale would remove current desktop files. No `origin/*` ref is outside local `master`.
+
+Candidate-local verification after the current merge: desktop Rust suite **645 passed, 1 ignored**; merge-specific Python cohort **455 passed, 3 skipped**; canonical task-input tests **86 passed**; Rust format, Clippy (`-D warnings`) and `git diff --check` passed. The ignored/live-Hub and opt-in benchmark cases were not run.
+
+Commit `c5b82298` removes repeated section destinations from the top quick-navigation row, keeps every route in the searchable `More views` menu, and lets clicking the active sidebar section return to its primary view. Regression checks cover duplicate destinations, the default-route click and all shell navigation tests. A real Windows GUI journey, live Hub/model/GPU/Laya behavior and the full Python integration suite on this candidate remain **NOT VERIFIED**.
