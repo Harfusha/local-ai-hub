@@ -1258,6 +1258,69 @@ mod project_context_tests {
         )
     }
 
+    fn click_project_button(app: &mut Desktop, ctx: &egui::Context, size: egui::Vec2, label: &str) {
+        let _ = frame(app, ctx, size, false, vec![]);
+        let output = frame(app, ctx, size, false, vec![]);
+        let bounds = output
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .into_iter()
+            .find(|(_, node)| {
+                node.role() == egui::accesskit::Role::Button && node.label() == Some(label)
+            })
+            .and_then(|(_, node)| node.bounds())
+            .unwrap_or_else(|| panic!("Missing project action {label}"));
+        let pos = egui::pos2(
+            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+        );
+        for pressed in [true, false] {
+            let _ = frame(
+                app,
+                ctx,
+                size,
+                false,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn cleanup_missing_is_accessible_and_waits_for_confirmation() {
+        let mut app = fixture();
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let size = egui::vec2(1000.0, 700.0);
+
+        click_project_button(&mut app, &ctx, size, "Indexing controls");
+        click_project_button(&mut app, &ctx, size, "Cleanup missing");
+
+        let pending = app
+            .pending
+            .as_ref()
+            .expect("Cleanup must request confirmation");
+        assert_eq!(pending.label, "Cleanup missing");
+        assert_eq!(
+            pending.payload,
+            json!({
+                "op":"global_preprocess",
+                "args":{"action":"cleanup_deleted", "confirmed":true}
+            })
+        );
+        assert!(app.operations.is_empty());
+    }
+
     #[test]
     fn compact_project_library_keeps_first_workspace_action_and_path_visible() {
         let mut app = fixture();

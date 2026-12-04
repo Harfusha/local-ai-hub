@@ -315,8 +315,10 @@ The December 4 local desktop checkpoint reduces duplicate section navigation,
 keeps every advanced destination searchable, groups Home and Projects only by
 explicit repository identity, keeps related roots on one Projects page, and
 separates unavailable folders. Home shows skeleton loading only when a first
-snapshot is expected. The candidate passed the complete desktop Rust suite,
-formatting and Clippy locally. These results establish source and headless UI
+snapshot is expected. Projects also has an interaction regression proving the
+bulk “Cleanup missing” control is accessible, produces the exact reviewed
+action, and does not dispatch before confirmation. The candidate passed 643
+desktop Rust tests (1 ignored), formatting and Clippy locally. These results establish source and headless UI
 coverage only; native Windows interaction with real Hub data, screen readers,
 GPU/model/Laya workflows, and other supported platforms remain unverified.
 On the same local master candidate, all 48 changed Python test files from PRs
