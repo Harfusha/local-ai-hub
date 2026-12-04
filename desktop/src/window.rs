@@ -1015,6 +1015,7 @@ impl eframe::App for Desktop {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         save_pricing_profile(storage, &self.selected_pricing_profile);
+        self.locale.save(storage);
         self.shell.save(storage);
     }
 }

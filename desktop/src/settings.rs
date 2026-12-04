@@ -3,6 +3,43 @@
 use eframe::egui;
 use serde_json::{Map, Value};
 
+const LOCALE_STORAGE_KEY: &str = "local-ai-hub.desktop.locale";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Locale {
+    #[default]
+    English,
+    Czech,
+}
+
+impl Locale {
+    pub fn from_storage(value: Option<&str>) -> Self {
+        match value {
+            Some("cs") => Self::Czech,
+            _ => Self::English,
+        }
+    }
+
+    pub fn storage_value(self) -> &'static str {
+        match self {
+            Self::English => "en",
+            Self::Czech => "cs",
+        }
+    }
+
+    pub fn load(storage: Option<&dyn eframe::Storage>) -> Self {
+        Self::from_storage(
+            storage
+                .and_then(|store| store.get_string(LOCALE_STORAGE_KEY))
+                .as_deref(),
+        )
+    }
+
+    pub fn save(self, storage: &mut dyn eframe::Storage) {
+        storage.set_string(LOCALE_STORAGE_KEY, self.storage_value().to_owned());
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Appearance {
     Light,
@@ -376,6 +413,15 @@ impl Draft {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn locale_defaults_to_english_and_round_trips_supported_values() {
+        assert_eq!(Locale::from_storage(None), Locale::English);
+        assert_eq!(Locale::from_storage(Some("unknown")), Locale::English);
+        for locale in [Locale::English, Locale::Czech] {
+            assert_eq!(Locale::from_storage(Some(locale.storage_value())), locale);
+        }
+    }
 
     #[test]
     fn failed_or_changed_reload_preserves_edits_without_stale_save_authority() {

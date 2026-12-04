@@ -6,6 +6,7 @@ mod drafts;
 mod execution;
 mod feedback;
 mod history;
+mod i18n;
 mod inspector;
 mod inventory_prefetch;
 mod knowledge_workflow;
@@ -473,6 +474,7 @@ struct Desktop {
     evaluation_duration_ms: i64,
     mode: String,
     appearance: settings::Appearance,
+    locale: settings::Locale,
     shell: shell::State,
     history: history::History,
     drafts: drafts::State,
@@ -727,6 +729,7 @@ impl Desktop {
             evaluation_duration_ms: 0,
             mode: "active".into(),
             appearance: settings::Appearance::System,
+            locale: settings::Locale::English,
             shell: shell::State::default(),
             history: history::History::default(),
             drafts: drafts::State::default(),
@@ -942,6 +945,7 @@ impl Desktop {
         desktop.appearance = settings::Appearance::from_preference(
             cc.egui_ctx.options(|options| options.theme_preference),
         );
+        desktop.locale = settings::Locale::load(cc.storage);
         cc.egui_ctx.set_theme(desktop.appearance.preference());
         desktop.read_after_navigation(&cc.egui_ctx);
         desktop
