@@ -10,11 +10,12 @@
 
 ## Work items
 
-- [ ] Add persistent locale state, Settings control, shared catalog lookup, and fallback tests.
-- [ ] Translate navigation, Home, Projects, Tasks, and operational screens with screen-scoped catalogs.
-- [ ] Translate model, evaluation, trace, log, diagnostic, archive, and transfer screens with screen-scoped catalogs.
-- [ ] Verify all native view destinations and controls in both locales at compact and wide widths.
-- [ ] Run Rust formatting, full desktop tests, Clippy, and a native-window check when the running-binary ownership blocker is cleared.
+- [x] Add persistent locale state, Settings control, shared catalog lookup, and fallback tests.
+- [x] Translate navigation, Home, Projects, Tasks, operational screens, and the Home summary with screen-scoped catalogs.
+- [x] Translate model, evaluation, trace, log, diagnostic, archive, and transfer screens with screen-scoped catalogs.
+- [x] Verify all native view destinations and controls in both locales at compact and wide widths.
+- [x] Run Rust formatting, full desktop tests, and Clippy.
+- [ ] Verify the rebuilt app in a native window after the existing desktop process releases the locked executable.
 
 ## Review risks
 
@@ -26,3 +27,5 @@
 ## Execution boundary
 
 Work is local to the existing master checkout. Shared Hub/MCP, the live installation, runtime state, and runtime migration are excluded. The Hub plan interface is unavailable under the active ownership boundary; this Markdown plan is only a contributor-facing implementation breakdown, not a Hub task record or verification receipt.
+
+**Local verification (2026-12-04):** `cargo fmt --manifest-path desktop/Cargo.toml --check` passed; `cargo test --locked --offline --manifest-path desktop/Cargo.toml` passed (624 passed, 1 ignored); `cargo clippy --all-targets --locked --offline --manifest-path desktop/Cargo.toml -- -D warnings` passed. A native-window check remains blocked because existing desktop PID 28608 owns the build executable; that process was not stopped. Live Hub, GPU, model, and Laya scenarios were not run under the active ownership restriction.

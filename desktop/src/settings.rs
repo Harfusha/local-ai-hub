@@ -3,6 +3,9 @@
 use eframe::egui;
 use serde_json::{Map, Value};
 
+#[path = "i18n/settings_draft.rs"]
+mod translations;
+
 const LOCALE_STORAGE_KEY: &str = "local-ai-hub.desktop.locale";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -275,34 +278,51 @@ impl Draft {
             .collect()
     }
 
-    pub fn render(&mut self, ui: &mut egui::Ui) -> bool {
+    pub fn render(&mut self, ui: &mut egui::Ui, locale: Locale) -> bool {
         if self.original.is_empty() {
-            ui.label("Load configuration first. Unknown values cannot be edited.");
+            ui.label(translations::text(
+                locale,
+                "Load configuration first. Unknown values cannot be edited.",
+            ));
             return false;
         }
-        ui.small("Edit loaded settings. Saving writes only changed overrides; server validates the batch. Telemetry changes use separate live controls.");
+        ui.small(translations::text(
+            locale,
+            "Edit loaded settings. Saving writes only changed overrides; server validates the batch. Telemetry changes use separate live controls.",
+        ));
         let pane_id = ui.scope_id().with("settings_draft_pane");
         let mut show_sources = ui
             .data(|data| data.get_temp::<bool>(pane_id))
             .unwrap_or(false);
         ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut show_sources, false, "Feature switches");
-            ui.selectable_value(&mut show_sources, true, "Defaults and active sources");
+            ui.selectable_value(
+                &mut show_sources,
+                false,
+                translations::text(locale, "Feature switches"),
+            );
+            ui.selectable_value(
+                &mut show_sources,
+                true,
+                translations::text(locale, "Defaults and active sources"),
+            );
         });
         ui.data_mut(|data| data.insert_temp(pane_id, show_sources));
         ui.add_space(8.0);
         if self.revision.is_empty() {
             ui.colored_label(
                 ui.visuals().warn_fg_color,
-                "This draft has no current save revision. Refresh to recheck; if the source changed, review your edits, discard them, and refresh again.",
+                translations::text(
+                    locale,
+                    "This draft has no current save revision. Refresh to recheck; if the source changed, review your edits, discard them, and refresh again.",
+                ),
             );
         }
         if show_sources {
             if self.provenance.is_empty() {
                 crate::theme::empty_state(
                     ui,
-                    "No source details",
-                    "Setting source details are unavailable.",
+                    translations::text(locale, "No source details"),
+                    translations::text(locale, "Setting source details are unavailable."),
                 );
             } else {
                 for (key, default, effective, source) in &self.provenance {
@@ -310,12 +330,22 @@ impl Draft {
                         ui.set_width(ui.available_width());
                         ui.add(egui::Label::new(egui::RichText::new(key).strong()).wrap());
                         ui.horizontal_wrapped(|ui| {
-                            ui.small(format!("Default: {default}"));
-                            ui.strong(format!("Effective: {effective}"));
+                            ui.small(format!(
+                                "{}: {default}",
+                                translations::text(locale, "Default")
+                            ));
+                            ui.strong(format!(
+                                "{}: {effective}",
+                                translations::text(locale, "Effective")
+                            ));
                         });
                         ui.add(
                             egui::Label::new(
-                                egui::RichText::new(format!("Source: {source}")).small(),
+                                egui::RichText::new(format!(
+                                    "{}: {source}",
+                                    translations::text(locale, "Source")
+                                ))
+                                .small(),
                             )
                             .wrap(),
                         );
@@ -325,8 +355,8 @@ impl Draft {
         } else {
             if let Some(Value::String(profile)) = self.edited.get_mut("hardware.profile") {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("Hardware profile");
-                    egui::ComboBox::from_label("Draft profile")
+                    ui.label(translations::text(locale, "Hardware profile"));
+                    egui::ComboBox::from_label(translations::text(locale, "Draft profile"))
                         .selected_text(profile.as_str())
                         .show_ui(ui, |ui| {
                             for candidate in PROFILES {
@@ -335,7 +365,7 @@ impl Draft {
                         });
                 });
             } else {
-                ui.label("Hardware profile: unavailable");
+                ui.label(translations::text(locale, "Hardware profile: unavailable"));
             }
             for (title, group) in [
                 ("Indexing & retrieval", 0),
@@ -343,7 +373,7 @@ impl Draft {
                 ("Agent workflows", 2),
             ] {
                 ui.add_space(10.0);
-                crate::theme::section(ui, title);
+                crate::theme::section(ui, translations::text(locale, title));
                 ui.horizontal_wrapped(|ui| {
                     for (key, label) in FLAGS.iter().filter(|(key, _)| {
                         let category = if key.starts_with("preprocessing.")
@@ -372,13 +402,18 @@ impl Draft {
                         if let Some(Value::Bool(value)) = self.edited.get_mut(*key) {
                             ui.add_sized(
                                 egui::vec2(240.0_f32.min(ui.available_width()), 32.0),
-                                egui::Checkbox::new(value, *label),
+                                egui::Checkbox::new(value, translations::text(locale, label)),
                             );
                         } else {
                             ui.add_sized(
                                 egui::vec2(240.0_f32.min(ui.available_width()), 32.0),
                                 egui::Label::new(
-                                    egui::RichText::new(format!("{label}: unavailable")).small(),
+                                    egui::RichText::new(format!(
+                                        "{}: {}",
+                                        translations::text(locale, label),
+                                        translations::text(locale, "unavailable")
+                                    ))
+                                    .small(),
                                 ),
                             );
                         }
@@ -391,9 +426,15 @@ impl Draft {
         let count = self.patch().len();
         let mut save = false;
         ui.horizontal_wrapped(|ui| {
-            ui.label(format!("{count} changed fields"));
+            ui.label(format!(
+                "{}: {count}",
+                translations::text(locale, "Changed fields")
+            ));
             if ui
-                .add_enabled(count > 0, egui::Button::new("Discard edits"))
+                .add_enabled(
+                    count > 0,
+                    egui::Button::new(translations::text(locale, "Discard edits")),
+                )
                 .clicked()
             {
                 self.edited = self.original.clone();
@@ -401,7 +442,7 @@ impl Draft {
             save = ui
                 .add_enabled(
                     count > 0 && !self.revision.is_empty(),
-                    egui::Button::new("Review and save overrides"),
+                    egui::Button::new(translations::text(locale, "Review and save overrides")),
                 )
                 .clicked();
         });

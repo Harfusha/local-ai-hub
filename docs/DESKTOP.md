@@ -33,7 +33,9 @@ The desktop has seven sections in one sidebar, which switches to icons in narrow
 | Knowledge | Search sources, edit supported declarations, review records and transfer task context |
 | Models | Configured routes, installed/loaded models, embeddings and reranking, adaptive optimization, hardware and evaluation |
 | Diagnostics | Health, logs, recovery, storage, maintenance and exports |
-| Settings | Appearance, runtime preferences, activity mode, updates and client integrations |
+| Settings | Language and appearance, runtime preferences, activity mode, updates and client integrations |
+
+The interface starts in English regardless of the operating-system language. Choose **Čeština** under **Settings → Appearance** to switch to Czech; the choice is saved on this device. Translation changes presentation only: project paths, model/provider names, operation IDs, backend values and user-authored content remain unchanged.
 
 Use **Find a view** (**Ctrl/Cmd+K**) to search by name or by what you want to do, such as “restore archive”. Use **Ctrl/Cmd+L** to choose a project, **Ctrl/Cmd+F** to filter the current inventory, and **F5** to refresh the current view. In Tasks, **Ctrl/Cmd+F** focuses the project task search. Press **Enter** to submit it. **Back / Forward** and **Alt+Left / Alt+Right** revisit this project's views and restore their filters, selected records and drafts. In the project chooser, paste a folder path and press **Enter**, use **Browse…** to pick a folder, or choose a recent project. **Browse projects** opens the registered repository list with indexing progress and search counts. Next to the list, **Search indexes** opens the complete search workspace inventory. Both views work with detailed diagnostics off. A missing project folder stays in the inventory, marked **Folder missing**. In **Search indexes**, registered indexes show their project and its folder availability. The chooser retains up to eight recent paths and shows the full path when project names repeat.
 

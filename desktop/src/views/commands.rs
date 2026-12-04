@@ -1,4 +1,6 @@
 use super::super::*;
+#[path = "i18n/commands.rs"]
+mod translations;
 use std::collections::BTreeMap;
 
 fn approved_operation_fields(operation: &Value, values: &BTreeMap<String, Value>) -> Value {
@@ -88,7 +90,7 @@ fn command_metrics(snapshot: &Value) -> Vec<(&'static str, String)> {
     metrics
 }
 
-fn command_active_rows(snapshot: &Value) -> Option<Vec<String>> {
+fn command_active_rows(snapshot: &Value, locale: crate::settings::Locale) -> Option<Vec<String>> {
     let active = snapshot.get("commands")?.get("active")?.as_array()?;
     Some(
         active
@@ -97,7 +99,7 @@ fn command_active_rows(snapshot: &Value) -> Option<Vec<String>> {
                 let class: String = entry
                     .get("class")
                     .and_then(Value::as_str)
-                    .unwrap_or("command")
+                    .unwrap_or(translations::text(locale, "command"))
                     .chars()
                     .take(40)
                     .collect();
@@ -105,7 +107,7 @@ fn command_active_rows(snapshot: &Value) -> Option<Vec<String>> {
                     .get("age_ms")
                     .and_then(Value::as_u64)
                     .map(|age| format!("{age} ms"))
-                    .unwrap_or_else(|| "age unavailable".into());
+                    .unwrap_or_else(|| translations::text(locale, "age unavailable").into());
                 format!("{class} · running · {age}")
             })
             .collect(),
@@ -137,7 +139,7 @@ fn command_blocked_reasons(snapshot: &Value) -> Option<Vec<String>> {
     )
 }
 
-fn command_recent_rows(snapshot: &Value) -> Option<Vec<String>> {
+fn command_recent_rows(snapshot: &Value, locale: crate::settings::Locale) -> Option<Vec<String>> {
     let recent = snapshot.get("commands")?.get("recent")?.as_array()?;
     Some(
         recent
@@ -147,7 +149,7 @@ fn command_recent_rows(snapshot: &Value) -> Option<Vec<String>> {
                 let class: String = entry
                     .get("class")
                     .and_then(Value::as_str)
-                    .unwrap_or("command")
+                    .unwrap_or(translations::text(locale, "command"))
                     .chars()
                     .take(40)
                     .collect();
@@ -162,22 +164,28 @@ fn command_recent_rows(snapshot: &Value) -> Option<Vec<String>> {
                     .get("duration_ms")
                     .and_then(Value::as_u64)
                     .map(|ms| format!("{ms} ms"))
-                    .unwrap_or_else(|| "duration unavailable".into());
+                    .unwrap_or_else(|| translations::text(locale, "duration unavailable").into());
                 let age = entry
                     .get("age_ms")
                     .and_then(Value::as_u64)
-                    .map(|ms| format!("{ms} ms ago"))
-                    .unwrap_or_else(|| "age unavailable".into());
+                    .map(|ms| {
+                        if locale == crate::settings::Locale::Czech {
+                            format!("před {ms} ms")
+                        } else {
+                            format!("{ms} ms ago")
+                        }
+                    })
+                    .unwrap_or_else(|| translations::text(locale, "age unavailable").into());
                 format!("{class} · {outcome} · {duration} · {age}")
             })
             .collect(),
     )
 }
 
-fn path_picker_label(kind: &str) -> Option<&'static str> {
+fn path_picker_label(kind: &str, locale: crate::settings::Locale) -> Option<&'static str> {
     match kind {
-        "file" => Some("Choose file…"),
-        "directory" => Some("Choose folder…"),
+        "file" => Some(translations::text(locale, "Choose file…")),
+        "directory" => Some(translations::text(locale, "Choose folder…")),
         _ => None,
     }
 }
@@ -189,6 +197,7 @@ fn command_feed(
     rows: Option<Vec<String>>,
     empty: &str,
     unavailable: &str,
+    locale: crate::settings::Locale,
 ) {
     theme::card(ui).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -212,7 +221,15 @@ fn command_feed(
                                 "running" => theme::accent(ui),
                                 _ => theme::muted(ui),
                             };
-                            theme::badge(ui, status, color);
+                            let label = match *status {
+                                "succeeded" => translations::text(locale, "succeeded"),
+                                "failed" => translations::text(locale, "failed"),
+                                "cancelled" => translations::text(locale, "cancelled"),
+                                "timed out" => translations::text(locale, "timed out"),
+                                "running" => translations::text(locale, "running"),
+                                _ => *status,
+                            };
+                            theme::badge(ui, label, color);
                         }
                         for detail in parts.iter().skip(2) {
                             ui.small(*detail);
@@ -232,11 +249,16 @@ impl Desktop {
         if self.current() == "Commands" {
             theme::section_heading(
                 ui,
-                "Command broker activity",
-                "Running work, execution history and the reasons commands were blocked.",
+                translations::text(self.locale, "Command broker activity"),
+                translations::text(
+                    self.locale,
+                    "Running work, execution history and the reasons commands were blocked.",
+                ),
             );
             if catalog_has_operation(&self.operator_catalog, "Supervisor status")
-                && ui.button("Read supervisor status").clicked()
+                && ui
+                    .button(translations::text(self.locale, "Read supervisor status"))
+                    .clicked()
             {
                 self.run_operator_operation(
                     ctx,
@@ -252,8 +274,11 @@ impl Desktop {
             if metrics.is_empty() {
                 theme::empty_state(
                     ui,
-                    "Waiting for command counters",
-                    "Command counters unavailable in the current snapshot.",
+                    translations::text(self.locale, "Waiting for command counters"),
+                    translations::text(
+                        self.locale,
+                        "Command counters unavailable in the current snapshot.",
+                    ),
                 );
             } else {
                 let metric_columns = if ui.available_width() >= 600.0 {
@@ -269,28 +294,44 @@ impl Desktop {
                         } else {
                             theme::accent(ui)
                         };
-                        theme::metric(ui, label, &count, "Reported by the command broker", color);
+                        theme::metric(
+                            ui,
+                            translations::text(self.locale, label),
+                            &count,
+                            translations::text(self.locale, "Reported by the command broker"),
+                            color,
+                        );
                     }
                 });
             }
             command_feed(
                 ui,
-                "Running commands",
-                "Commands currently executing",
-                snapshot.and_then(command_active_rows),
-                "No commands running.",
-                "Running command details unavailable in the current snapshot.",
+                translations::text(self.locale, "Running commands"),
+                translations::text(self.locale, "Commands currently executing"),
+                snapshot.and_then(|snapshot| command_active_rows(snapshot, self.locale)),
+                translations::text(self.locale, "No commands running."),
+                translations::text(
+                    self.locale,
+                    "Running command details unavailable in the current snapshot.",
+                ),
+                self.locale,
             );
             theme::card(ui).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 theme::section_heading(
                     ui,
-                    "Blocked command reasons",
-                    "Share of the reported blocked commands, grouped by reason.",
+                    translations::text(self.locale, "Blocked command reasons"),
+                    translations::text(
+                        self.locale,
+                        "Share of the reported blocked commands, grouped by reason.",
+                    ),
                 );
                 match snapshot.and_then(command_blocked_reasons) {
                     Some(rows) if rows.is_empty() => {
-                        ui.small("No blocked commands reported.");
+                        ui.small(translations::text(
+                            self.locale,
+                            "No blocked commands reported.",
+                        ));
                     }
                     Some(rows) => {
                         let counts: Vec<_> = rows
@@ -322,17 +363,24 @@ impl Desktop {
                         }
                     }
                     None => {
-                        ui.small("Blocked command reasons unavailable in the current snapshot.");
+                        ui.small(translations::text(
+                            self.locale,
+                            "Blocked command reasons unavailable in the current snapshot.",
+                        ));
                     }
                 }
             });
             command_feed(
                 ui,
-                "Recent executions",
-                "Latest retained command results",
-                snapshot.and_then(command_recent_rows),
-                "No recent command executions.",
-                "Command execution history unavailable in the current snapshot.",
+                translations::text(self.locale, "Recent executions"),
+                translations::text(self.locale, "Latest retained command results"),
+                snapshot.and_then(|snapshot| command_recent_rows(snapshot, self.locale)),
+                translations::text(self.locale, "No recent command executions."),
+                translations::text(
+                    self.locale,
+                    "Command execution history unavailable in the current snapshot.",
+                ),
+                self.locale,
             );
         }
         if self.current() == "Worktrees" {
@@ -348,15 +396,18 @@ impl Desktop {
             ui.set_width(ui.available_width());
             theme::section_heading(
                 ui,
-                "Run an action",
-                "Choose an operation, fill its inputs and review the result.",
+                translations::text(self.locale, "Run an action"),
+                translations::text(
+                    self.locale,
+                    "Choose an operation, fill its inputs and review the result.",
+                ),
             );
             self.approved_action_form(ui, ctx);
         });
     }
 
     fn approved_action_form(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.small("Run named local operator actions from the fixed catalog. No shell or executable input.");
+        ui.small(translations::text(self.locale, "Run named local operator actions from the fixed catalog. No shell or executable input."));
         if self.operator_catalog.is_empty() {
             let catalog_response = self
                 .snapshot
@@ -368,15 +419,24 @@ impl Desktop {
                         && response["operations"].as_array().is_some_and(Vec::is_empty) =>
                 {
                     (
-                        Some("No approved operations are currently available."),
-                        "Reload approved actions",
+                        Some(translations::text(
+                            self.locale,
+                            "No approved operations are currently available.",
+                        )),
+                        translations::text(self.locale, "Reload approved actions"),
                     )
                 }
                 Some(_) => (
-                    Some("Approved actions could not be loaded."),
-                    "Retry loading approved actions",
+                    Some(translations::text(
+                        self.locale,
+                        "Approved actions could not be loaded.",
+                    )),
+                    translations::text(self.locale, "Retry loading approved actions"),
                 ),
-                None => (None, "Load approved actions"),
+                None => (
+                    None,
+                    translations::text(self.locale, "Load approved actions"),
+                ),
             };
             if let Some(message) = message {
                 ui.label(message);
@@ -399,7 +459,7 @@ impl Desktop {
                 .to_owned();
         }
         let previous_operation = self.operator_operation.clone();
-        egui::ComboBox::from_label("Approved operation")
+        egui::ComboBox::from_label(translations::text(self.locale, "Approved operation"))
             .selected_text(&self.operator_operation)
             .show_ui(ui, |ui| {
                 for operation in &operations {
@@ -415,12 +475,18 @@ impl Desktop {
             .iter()
             .find(|operation| operation["name"].as_str() == Some(&self.operator_operation))
         else {
-            ui.label("No approved operations are available.");
+            ui.label(translations::text(
+                self.locale,
+                "No approved operations are available.",
+            ));
             return;
         };
         let required_root = operation["requires_root"].as_bool().unwrap_or(false);
         if required_root && self.repo.trim().is_empty() {
-            ui.label("Select the repository root in the toolbar first.");
+            ui.label(translations::text(
+                self.locale,
+                "Select the repository root in the toolbar first.",
+            ));
         }
 
         let fields = operation["fields"].as_array().cloned().unwrap_or_default();
@@ -506,7 +572,7 @@ impl Desktop {
                                     .desired_width(ui.available_width().min(240.0)),
                             )
                             .labelled_by(label.id);
-                            if let Some(button_label) = path_picker_label(kind) {
+                            if let Some(button_label) = path_picker_label(kind, self.locale) {
                                 if ui.button(button_label).clicked() {
                                     let selected = if kind == "file" {
                                         rfd::FileDialog::new().pick_file()
@@ -546,13 +612,19 @@ impl Desktop {
         let required_fields_complete =
             approved_operation_fields_complete(operation, &self.operator_values);
         if !required_fields_complete {
-            ui.label("Fill in the required fields before running this operation.");
+            ui.label(translations::text(
+                self.locale,
+                "Fill in the required fields before running this operation.",
+            ));
         }
         let enabled = required_fields_complete
             && !self.operation_conflicts("mutation")
             && (!required_root || !self.repo.trim().is_empty());
         if ui
-            .add_enabled(enabled, egui::Button::new("Run approved action"))
+            .add_enabled(
+                enabled,
+                egui::Button::new(translations::text(self.locale, "Run approved action")),
+            )
             .clicked()
         {
             let name = self.operator_operation.clone();
@@ -718,7 +790,7 @@ mod tests {
             "blocked_by_reason": {"policy denied": 2, "unsafe path": 1}
         }});
         assert_eq!(
-            command_active_rows(&snapshot),
+            command_active_rows(&snapshot, crate::settings::Locale::English),
             Some(vec!["write · running · 1200 ms".to_owned()])
         );
         assert_eq!(
@@ -728,9 +800,12 @@ mod tests {
                 "unsafe path: 1".to_owned()
             ])
         );
-        assert!(command_active_rows(&json!({"commands": {"active": []}}))
-            .unwrap()
-            .is_empty());
+        assert!(command_active_rows(
+            &json!({"commands": {"active": []}}),
+            crate::settings::Locale::English
+        )
+        .unwrap()
+        .is_empty());
         assert!(
             command_blocked_reasons(&json!({"commands": {"blocked_by_reason": {}}}))
                 .unwrap()
@@ -745,7 +820,7 @@ mod tests {
             "duration_ms": 83, "age_ms": 2300, "command": "secret --token value"
         }]}});
         assert_eq!(
-            command_recent_rows(&snapshot),
+            command_recent_rows(&snapshot, crate::settings::Locale::English),
             Some(vec![
                 "validation · succeeded · 83 ms · 2300 ms ago".to_owned()
             ])
@@ -820,8 +895,17 @@ mod tests {
 
     #[test]
     fn approved_file_and_directory_fields_use_native_picker_actions() {
-        assert_eq!(path_picker_label("file"), Some("Choose file…"));
-        assert_eq!(path_picker_label("directory"), Some("Choose folder…"));
-        assert_eq!(path_picker_label("text"), None);
+        assert_eq!(
+            path_picker_label("file", crate::settings::Locale::English),
+            Some("Choose file…")
+        );
+        assert_eq!(
+            path_picker_label("directory", crate::settings::Locale::English),
+            Some("Choose folder…")
+        );
+        assert_eq!(
+            path_picker_label("text", crate::settings::Locale::English),
+            None
+        );
     }
 }

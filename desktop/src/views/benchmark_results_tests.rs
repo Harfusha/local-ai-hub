@@ -129,17 +129,26 @@ fn suite_preserves_quality_denominators_execution_failures_partial_output_and_un
         assert!(text.contains(label), "Missing case evidence: {label}");
     }
     assert_eq!(
-        ratio(&json!({"total":0,"passed":0}), "passed"),
+        ratio(
+            &json!({"total":0,"passed":0}),
+            "passed",
+            crate::settings::Locale::English
+        ),
         "Not reported"
     );
     assert_eq!(
-        ratio(&json!({"total":2,"passed":3}), "passed"),
+        ratio(
+            &json!({"total":2,"passed":3}),
+            "passed",
+            crate::settings::Locale::English
+        ),
         "Not reported"
     );
     assert_eq!(
         ratio(
             &json!({"total":2,"passed":0,"benchmark_valid":false}),
-            "passed"
+            "passed",
+            crate::settings::Locale::English
         ),
         "Not graded"
     );

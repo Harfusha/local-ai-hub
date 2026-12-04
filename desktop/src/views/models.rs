@@ -1,40 +1,67 @@
 use super::super::*;
 
+#[path = "i18n/models.rs"]
+mod translations;
+
 #[path = "model_library.rs"]
 mod model_library;
 
 const WORKSPACE_REVIEW_LABEL: &str = "Review this page";
 
+#[cfg(test)]
 fn ollama_inventory_status(snapshot: Option<&Value>) -> &'static str {
+    ollama_inventory_status_for(crate::settings::Locale::English, snapshot)
+}
+
+fn ollama_inventory_status_for(
+    locale: crate::settings::Locale,
+    snapshot: Option<&Value>,
+) -> &'static str {
     match snapshot {
-        None => "Model inventory has not been loaded. Refresh to check installed models.",
-        Some(data) if data["snapshot_stale"] == true => {
-            "Ollama inventory needs a refresh. The last observation is out of date."
-        }
-        Some(data) if data["success"] != true => {
-            "Model inventory is unavailable. Check the Hub and Ollama connection, then refresh."
-        }
+        None => translations::text(
+            locale,
+            "Model inventory has not been loaded. Refresh to check installed models.",
+        ),
+        Some(data) if data["snapshot_stale"] == true => translations::text(
+            locale,
+            "Ollama inventory needs a refresh. The last observation is out of date.",
+        ),
+        Some(data) if data["success"] != true => translations::text(
+            locale,
+            "Model inventory is unavailable. Check the Hub and Ollama connection, then refresh.",
+        ),
         Some(data) => match data["models"].as_array() {
-            Some(models) if models.is_empty() => "No models are installed in Ollama.",
-            Some(_) => {
-                "Installed-model inventory loaded. Configured routes do not confirm availability."
+            Some(models) if models.is_empty() => {
+                translations::text(locale, "No models are installed in Ollama.")
             }
-            None => "Installed-model inventory is unknown. Refresh to retrieve model data.",
+            Some(_) => translations::text(
+                locale,
+                "Installed-model inventory loaded. Configured routes do not confirm availability.",
+            ),
+            None => translations::text(
+                locale,
+                "Installed-model inventory is unknown. Refresh to retrieve model data.",
+            ),
         },
     }
 }
 
-fn evaluation_result_select(ui: &mut egui::Ui, label: &str, value: &mut Option<bool>) {
-    egui::ComboBox::from_label(label)
+fn evaluation_result_select(
+    ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
+    label: &'static str,
+    value: &mut Option<bool>,
+) {
+    egui::ComboBox::from_label(translations::text(locale, label))
         .selected_text(match *value {
-            None => "Not reported",
-            Some(true) => "Passed",
-            Some(false) => "Failed",
+            None => translations::text(locale, "Not reported"),
+            Some(true) => translations::text(locale, "Passed"),
+            Some(false) => translations::text(locale, "Failed"),
         })
         .show_ui(ui, |ui| {
-            ui.selectable_value(value, None, "Not reported");
-            ui.selectable_value(value, Some(true), "Passed");
-            ui.selectable_value(value, Some(false), "Failed");
+            ui.selectable_value(value, None, translations::text(locale, "Not reported"));
+            ui.selectable_value(value, Some(true), translations::text(locale, "Passed"));
+            ui.selectable_value(value, Some(false), translations::text(locale, "Failed"));
         });
 }
 
@@ -58,6 +85,7 @@ fn workspace_status(item: &Value) -> &'static str {
     crate::records::workspace_availability(item)
 }
 
+#[cfg(test)]
 fn workspace_root_label(item: &Value) -> &str {
     item["root"]
         .as_str()
@@ -66,6 +94,23 @@ fn workspace_root_label(item: &Value) -> &str {
             Some("unknown") => "Project root unknown",
             _ => "Root not reported",
         })
+}
+
+fn workspace_root_label_for(
+    locale: crate::settings::Locale,
+    item: &Value,
+) -> std::borrow::Cow<'_, str> {
+    match item["root"].as_str() {
+        Some(root) => std::borrow::Cow::Borrowed(root),
+        None => {
+            let label = match item["registration_status"].as_str() {
+                Some("unregistered") => "Unregistered project (RAG index only)",
+                Some("unknown") => "Project root unknown",
+                _ => "Root not reported",
+            };
+            std::borrow::Cow::Borrowed(translations::text(locale, label))
+        }
+    }
 }
 
 fn workspace_inventory_state(snapshot: Option<&Value>) -> &'static str {
@@ -146,16 +191,29 @@ const MODEL_WORKSPACES: &[ModelWorkspace] = &[
     ),
 ];
 
+#[cfg(test)]
 fn model_overview_metric(snapshot: Option<&Value>, path: &str) -> String {
+    model_overview_metric_for(crate::settings::Locale::English, snapshot, path)
+}
+
+fn model_overview_metric_for(
+    locale: crate::settings::Locale,
+    snapshot: Option<&Value>,
+    path: &str,
+) -> String {
     snapshot
         .filter(|snapshot| snapshot["success"] != false)
         .and_then(|snapshot| snapshot.pointer(path))
         .and_then(Value::as_u64)
-        .map_or_else(|| "Not reported".into(), |value| value.to_string())
+        .map_or_else(
+            || translations::text(locale, "Not reported").into(),
+            |value| value.to_string(),
+        )
 }
 
 fn model_workspace_card(
     ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
     group: &ModelWorkspace,
     icon: usize,
 ) -> Option<&'static str> {
@@ -167,14 +225,17 @@ fn model_workspace_card(
             let (rect, _) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
             theme::icon(ui.painter(), rect.shrink(2.0), icon, theme::accent(ui));
             ui.label(theme::title(
-                if *title == "Models" {
-                    "Model library"
-                } else {
-                    title
-                },
+                translations::text(
+                    locale,
+                    if *title == "Models" {
+                        "Model library"
+                    } else {
+                        title
+                    },
+                ),
                 16.0,
             ))
-            .on_hover_text(*description);
+            .on_hover_text(translations::text(locale, description));
         });
         ui.add_space(3.0);
         for (label, target) in *links {
@@ -183,8 +244,8 @@ fn model_workspace_card(
                 continue;
             }
             ui.horizontal(|ui| {
-                if theme::quiet_button(ui, label)
-                    .on_hover_text(view_description(target))
+                if theme::quiet_button(ui, translations::text(locale, label))
+                    .on_hover_text(translations::text(locale, view_description(target)))
                     .clicked()
                 {
                     destination = Some(*target);
@@ -206,7 +267,9 @@ impl Desktop {
     fn model_overview(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let mut destination = None;
         ui.horizontal_wrapped(|ui| {
-            if theme::primary_button(ui, "Installed models").clicked() {
+            if theme::primary_button(ui, translations::text(self.locale, "Installed models"))
+                .clicked()
+            {
                 destination = view_destination("Model inventory");
             }
         });
@@ -226,9 +289,9 @@ impl Desktop {
                     theme::badge(
                         ui,
                         match self.service {
-                            Some(true) => "Hub online",
-                            Some(false) => "Hub offline",
-                            None => "Connection not checked",
+                            Some(true) => translations::text(self.locale, "Hub online"),
+                            Some(false) => translations::text(self.locale, "Hub offline"),
+                            None => translations::text(self.locale, "Connection not checked"),
                         },
                         color,
                     );
@@ -237,13 +300,14 @@ impl Desktop {
                         ("Queued", "/scheduler/pending_jobs_total"),
                         ("Running", "/scheduler/inflight"),
                     ] {
-                        let value = model_overview_metric(snapshot, path);
-                        let compact = if value == "Not reported" { "—" } else { &value };
+                        let label = translations::text(self.locale, label);
+                        let value = model_overview_metric_for(self.locale, snapshot, path);
+                        let compact = if value == translations::text(self.locale, "Not reported") { "—" } else { &value };
                         ui.label(egui::RichText::new(format!("{label}: {compact}")).size(12.0))
                             .on_hover_text(format!("{label}: {value} · last loaded Hub observation"));
                     }
-                    ui.small(if snapshot.is_some() { "Last observed" } else { "Not loaded" })
-                        .on_hover_text("Refresh to load runtime activity. A dash means the Hub has not reported this value.");
+                    ui.small(if snapshot.is_some() { translations::text(self.locale, "Last observed") } else { translations::text(self.locale, "Not loaded") })
+                        .on_hover_text(translations::text(self.locale, "Refresh to load runtime activity. A dash means the Hub has not reported this value."));
                 });
             });
         ui.add_space(12.0);
@@ -251,7 +315,9 @@ impl Desktop {
         ui.columns(count, |columns| {
             for (index, group) in MODEL_WORKSPACES.iter().enumerate() {
                 let ui = &mut columns[index % count];
-                if let Some(target) = model_workspace_card(ui, group, [4, 3, 1, 5, 2, 0][index]) {
+                if let Some(target) =
+                    model_workspace_card(ui, self.locale, group, [4, 3, 1, 5, 2, 0][index])
+                {
                     destination = view_destination(target);
                 }
                 ui.add_space(10.0);
@@ -282,26 +348,35 @@ impl Desktop {
                     if self.current_read_is_pending() {
                         ui.horizontal(|ui| {
                             ui.spinner();
-                            ui.label("Loading search indexes…");
+                            ui.label(translations::text(self.locale, "Loading search indexes…"));
                         });
                     } else {
                         theme::empty_state(
                             ui,
-                            "Search indexes not loaded",
-                            "Use Refresh to check the Hub’s index inventory.",
+                            translations::text(self.locale, "Search indexes not loaded"),
+                            translations::text(
+                                self.locale,
+                                "Use Refresh to check the Hub’s index inventory.",
+                            ),
                         );
                     }
                 }
                 "unavailable" => {
                     ui.colored_label(
                         ui.visuals().error_fg_color,
-                        "Workspace inventory is unavailable. Check the Hub, then refresh.",
+                        translations::text(
+                            self.locale,
+                            "Workspace inventory is unavailable. Check the Hub, then refresh.",
+                        ),
                     );
                 }
                 "unknown" => {
                     ui.colored_label(
                         ui.visuals().warn_fg_color,
-                        "Workspace inventory is unknown; the Hub returned no workspace list.",
+                        translations::text(
+                            self.locale,
+                            "Workspace inventory is unknown; the Hub returned no workspace list.",
+                        ),
                     );
                 }
                 _ => {
@@ -312,7 +387,7 @@ impl Desktop {
                         if total > 0 && self.workspace_page_offset >= total {
                             ui.colored_label(
                                 ui.visuals().warn_fg_color,
-                                "This page is beyond the current inventory. Use Previous to return.",
+                                translations::text(self.locale, "This page is beyond the current inventory. Use Previous to return."),
                             );
                         } else {
                             let (first, last) = workspace_page_bounds(
@@ -320,41 +395,53 @@ impl Desktop {
                                 workspaces.len(),
                                 total,
                             );
-                            ui.label(format!("Showing {first}–{last} of {total} workspaces"));
+                            ui.label(format!(
+                                "{} {first}–{last} {} {total}",
+                                translations::text(self.locale, "Showing"),
+                                translations::text(self.locale, "of workspaces")
+                            ));
                         }
                     } else {
                         ui.label(format!(
-                            "{} workspaces on this page; total unknown",
-                            workspaces.len()
+                            "{} {}; {}",
+                            workspaces.len(),
+                            translations::text(self.locale, "workspaces on this page"),
+                            translations::text(self.locale, "total unknown")
                         ));
                     }
                     ui.horizontal_wrapped(|ui| {
-                        let label = ui.label("Search this page");
+                        let label = ui.label(translations::text(self.locale, "Search this page"));
                         ui.text_edit_singleline(&mut self.filter)
                             .labelled_by(label.id);
-                        egui::ComboBox::from_label("Project status")
-                            .selected_text(if self.workspace_availability_filter.is_empty() {
-                                "All reported states"
-                            } else {
-                                &self.workspace_availability_filter
-                            })
-                            .show_ui(ui, |ui| {
-                                for (value, label) in [
-                                    ("", "All reported states"),
-                                    ("available", "Available"),
-                                    ("missing", "Missing"),
-                                    ("unverified", "Unverified"),
-                                    ("unknown", "Unknown"),
-                                    ("unregistered", "Unregistered"),
-                                ] {
-                                    ui.selectable_value(
-                                        &mut self.workspace_availability_filter,
-                                        value.into(),
-                                        label,
-                                    );
-                                }
-                            });
-                        if ui.button(WORKSPACE_REVIEW_LABEL).clicked() {
+                        egui::ComboBox::from_label(translations::text(
+                            self.locale,
+                            "Project status",
+                        ))
+                        .selected_text(if self.workspace_availability_filter.is_empty() {
+                            translations::text(self.locale, "All reported states")
+                        } else {
+                            &self.workspace_availability_filter
+                        })
+                        .show_ui(ui, |ui| {
+                            for (value, label) in [
+                                ("", "All reported states"),
+                                ("available", "Available"),
+                                ("missing", "Missing"),
+                                ("unverified", "Unverified"),
+                                ("unknown", "Unknown"),
+                                ("unregistered", "Unregistered"),
+                            ] {
+                                ui.selectable_value(
+                                    &mut self.workspace_availability_filter,
+                                    value.into(),
+                                    translations::text(self.locale, label),
+                                );
+                            }
+                        });
+                        if ui
+                            .button(translations::text(self.locale, WORKSPACE_REVIEW_LABEL))
+                            .clicked()
+                        {
                             self.record_detail = crate::records::workspace_review(data);
                         }
                     });
@@ -367,17 +454,18 @@ impl Desktop {
                         .collect();
                     if rows.is_empty() {
                         ui.label(if workspaces.is_empty() && total == Some(0) {
-                            "No RAG workspaces are reported."
+                            translations::text(self.locale, "No RAG workspaces are reported.")
                         } else if workspaces.is_empty() {
-                            "No workspaces are returned on this page. Refresh to update the inventory."
+                            translations::text(self.locale, "No workspaces are returned on this page. Refresh to update the inventory.")
                         } else {
-                            "No workspaces match these filters."
+                            translations::text(self.locale, "No workspaces match these filters.")
                         });
                     } else {
                         for item in &rows {
                             theme::card(ui).show(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                let path = workspace_root_label(item);
+                                let path = workspace_root_label_for(self.locale, item);
+                                let path = path.as_ref();
                                 ui.strong(
                                     item["project"]
                                         .as_str()
@@ -394,14 +482,25 @@ impl Desktop {
                                         "missing" => ui.visuals().error_fg_color,
                                         _ => theme::muted(ui),
                                     };
-                                    theme::badge(ui, status, color);
+                                    let status_label = translations::text(
+                                        self.locale,
+                                        match status {
+                                            "available" => "Available",
+                                            "missing" => "Missing",
+                                            "unverified" => "Unverified",
+                                            "unknown" => "Unknown",
+                                            "unregistered" => "Unregistered",
+                                            _ => "Unknown",
+                                        },
+                                    );
+                                    theme::badge(ui, status_label, color);
                                     let presentation_color = theme::accent(ui);
                                     theme::badge(
                                         ui,
                                         item["status"]
                                             .as_str()
                                             .or_else(|| item["state"].as_str())
-                                            .unwrap_or("Unknown"),
+                                            .unwrap_or(translations::text(self.locale, "Unknown")),
                                         presentation_color,
                                     );
                                 });
@@ -409,20 +508,23 @@ impl Desktop {
                                     ui.strong(crate::records::display(
                                         item.get("files").unwrap_or(&item["documents"]),
                                     ));
-                                    ui.small("Files");
+                                    ui.small(translations::text(self.locale, "Files"));
                                     ui.add_space(10.0);
                                     ui.strong(crate::records::display(&item["chunks"]));
-                                    ui.small("Chunks");
+                                    ui.small(translations::text(self.locale, "Chunks"));
                                 });
                                 ui.horizontal_wrapped(|ui| {
-                                    ui.small("Embedding model");
+                                    ui.small(translations::text(self.locale, "Embedding model"));
                                     ui.add(
                                         egui::Label::new(
                                             egui::RichText::new(
                                                 item["embedding_model"]
                                                     .as_str()
                                                     .or_else(|| item["model"].as_str())
-                                                    .unwrap_or("Unknown"),
+                                                    .unwrap_or(translations::text(
+                                                        self.locale,
+                                                        "Unknown",
+                                                    )),
                                             )
                                             .monospace(),
                                         )
@@ -438,13 +540,19 @@ impl Desktop {
                     let mut page_change = None;
                     ui.horizontal(|ui| {
                         if ui
-                            .add_enabled(page_offset > 0, egui::Button::new("Previous"))
+                            .add_enabled(
+                                page_offset > 0,
+                                egui::Button::new(translations::text(self.locale, "Previous")),
+                            )
                             .clicked()
                         {
                             page_change = Some(page_offset.saturating_sub(100));
                         }
                         if ui
-                            .add_enabled(can_next, egui::Button::new("Next"))
+                            .add_enabled(
+                                can_next,
+                                egui::Button::new(translations::text(self.locale, "Next")),
+                            )
                             .clicked()
                         {
                             page_change = Some(page_offset + 100);
@@ -461,10 +569,13 @@ impl Desktop {
         if self.current() == "Model configuration" {
             theme::section_heading(
                 ui,
-                "Configured model routes and providers",
-                "Review which models and providers serve each kind of work.",
+                translations::text(self.locale, "Configured model routes and providers"),
+                translations::text(
+                    self.locale,
+                    "Review which models and providers serve each kind of work.",
+                ),
             );
-            ui.small("These are redacted configuration values and model defaults. Hardware selection can change the active route; installed and resident models are shown separately.");
+            ui.small(translations::text(self.locale, "These are redacted configuration values and model defaults. Hardware selection can change the active route; installed and resident models are shown separately."));
             if let Some(snapshot) = self
                 .snapshot
                 .as_ref()
@@ -475,14 +586,17 @@ impl Desktop {
                     if snapshot["success"] == true && snapshot["config"].is_object() {
                         theme::empty_state(
                             ui,
-                            "No model configuration values reported",
-                            "The Hub returned configuration, but no displayable model settings were present.",
+                            translations::text(self.locale, "No model configuration values reported"),
+                            translations::text(self.locale, "The Hub returned configuration, but no displayable model settings were present."),
                         );
                     } else {
                         theme::empty_state(
                             ui,
-                            "Model configuration unavailable",
-                            "Refresh to try loading the current configuration.",
+                            translations::text(self.locale, "Model configuration unavailable"),
+                            translations::text(
+                                self.locale,
+                                "Refresh to try loading the current configuration.",
+                            ),
                         );
                     }
                 } else {
@@ -502,7 +616,7 @@ impl Desktop {
                                 theme::section_heading(
                                     ui,
                                     &crate::records::column_label(category),
-                                    "Configured values",
+                                    translations::text(self.locale, "Configured values"),
                                 );
                                 for (index, (key, value)) in entries.iter().enumerate() {
                                     if index > 0 {
@@ -529,7 +643,7 @@ impl Desktop {
                     });
                 }
             } else {
-                ui.small("Configuration has not been loaded for this view. Use Refresh to read the current values.");
+                ui.small(translations::text(self.locale, "Configuration has not been loaded for this view. Use Refresh to read the current values."));
             }
             return;
         }
@@ -542,40 +656,43 @@ impl Desktop {
         }
         theme::section_heading(
             ui,
-            "Benchmarks and evaluations",
-            "Measure speed, inspect quality and compare your model routes.",
+            translations::text(self.locale, "Benchmarks and evaluations"),
+            translations::text(
+                self.locale,
+                "Measure speed, inspect quality and compare your model routes.",
+            ),
         );
         self.benchmark_operation_chooser(ui);
         theme::card(ui).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(egui::RichText::new(super::benchmark_results::operation_title(&self.benchmark_operation)).size(18.0).strong());
+        ui.label(egui::RichText::new(super::benchmark_results::operation_title(self.locale, &self.benchmark_operation)).size(18.0).strong());
         ui.add_space(6.0);
         match self.benchmark_operation.as_str() {
             "Hardware benchmark" => {
-                ui.small("The prompt is sent to the configured model provider after confirmation.");
-                let label = ui.label("Model (empty uses the configured default)");
-                ui.add(egui::TextEdit::singleline(&mut self.benchmark_model).char_limit(160).desired_width(f32::INFINITY).hint_text("Configured default"))
+                ui.small(translations::text(self.locale, "The prompt is sent to the configured model provider after confirmation."));
+                let label = ui.label(translations::text(self.locale, "Model (empty uses the configured default)"));
+                ui.add(egui::TextEdit::singleline(&mut self.benchmark_model).char_limit(160).desired_width(f32::INFINITY).hint_text(translations::text(self.locale, "Configured default")))
                     .labelled_by(label.id);
-                let label = ui.label("Prompt sent to the benchmark model");
+                let label = ui.label(translations::text(self.locale, "Prompt sent to the benchmark model"));
                 ui.add(egui::TextEdit::multiline(&mut self.benchmark_prompt).char_limit(12000).desired_rows(5).desired_width(f32::INFINITY))
                     .labelled_by(label.id);
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("Output token limit");
+                    ui.label(translations::text(self.locale, "Output token limit"));
                     ui.add(egui::DragValue::new(&mut self.benchmark_num_tokens).range(1..=1000));
-                    ui.label("Requested context tokens");
+                    ui.label(translations::text(self.locale, "Requested context tokens"));
                     ui.add(
                         egui::DragValue::new(&mut self.benchmark_context_tokens)
                             .range(4096..=32768),
                     );
                 });
-                ui.small("The Hub checks the requested context against its current memory budget.");
+                ui.small(translations::text(self.locale, "The Hub checks the requested context against its current memory budget."));
                 let enabled = self.can_edit_context() && !self.benchmark_prompt.trim().is_empty();
                 if ui
-                    .add_enabled(enabled, egui::Button::new("Run hardware benchmark"))
+                    .add_enabled(enabled, egui::Button::new(translations::text(self.locale, "Run hardware benchmark")))
                     .clicked()
                 {
                     self.confirm(
-                        "Run hardware benchmark",
+                        translations::text(self.locale, "Run hardware benchmark"),
                         request(
                             "benchmark_run",
                             json!({
@@ -588,49 +705,49 @@ impl Desktop {
                 }
             }
             "Evaluation suite" => {
-                ui.small("Runs the built-in add and is-even completion cases. The result separates expected-text checks, style checks and execution failures.");
-                let label = ui.label("History label for the built-in evaluation suite");
+                ui.small(translations::text(self.locale, "Runs the built-in add and is-even completion cases. The result separates expected-text checks, style checks and execution failures."));
+                let label = ui.label(translations::text(self.locale, "History label for the built-in evaluation suite"));
                 ui.add(egui::TextEdit::singleline(&mut self.benchmark_suite_name).char_limit(64).desired_width(f32::INFINITY))
                     .labelled_by(label.id);
-                let label = ui.label("Model override (empty uses configured default)");
-                ui.add(egui::TextEdit::singleline(&mut self.benchmark_model).char_limit(160).desired_width(f32::INFINITY).hint_text("Configured default"))
+                let label = ui.label(translations::text(self.locale, "Model override (empty uses configured default)"));
+                ui.add(egui::TextEdit::singleline(&mut self.benchmark_model).char_limit(160).desired_width(f32::INFINITY).hint_text(translations::text(self.locale, "Configured default")))
                     .labelled_by(label.id);
                 let enabled =
                     self.can_edit_context() && !self.benchmark_suite_name.trim().is_empty();
                 if ui
-                    .add_enabled(enabled, egui::Button::new("Run evaluation suite"))
+                    .add_enabled(enabled, egui::Button::new(translations::text(self.locale, "Run evaluation suite")))
                     .clicked()
                 {
-                    self.confirm("Run evaluation suite", request("eval_suite", json!({
+                    self.confirm(translations::text(self.locale, "Run evaluation suite"), request("eval_suite", json!({
                         "suite_name": self.benchmark_suite_name, "model": self.benchmark_model,
                         "confirmed": true,
                     })));
                 }
             }
             "Prompt evaluation" => {
-                let label = ui.label("Prompt template");
+                let label = ui.label(translations::text(self.locale, "Prompt template"));
                 ui.add(egui::TextEdit::multiline(&mut self.benchmark_prompt).char_limit(12000).desired_rows(5).desired_width(f32::INFINITY))
                     .labelled_by(label.id);
-                ui.small("Use {name} or {{name}} for a variable named name.");
-                let label = ui.label("Variables (JSON)");
+                ui.small(translations::text(self.locale, "Use {name} or {{name}} for a variable named name."));
+                let label = ui.label(translations::text(self.locale, "Variables (JSON)"));
                 ui.add(egui::TextEdit::multiline(&mut self.prompt_eval_variables).desired_rows(4).desired_width(f32::INFINITY).code_editor())
                     .labelled_by(label.id);
                 let variables_error = super::benchmark_results::prompt_variables_error(&self.prompt_eval_variables);
                 if let Some(error) = variables_error {
                     ui.colored_label(
                         ui.visuals().warn_fg_color,
-                        error,
+                        translations::text(self.locale, error),
                     );
                 }
                 let enabled = self.can_edit_context()
                     && !self.benchmark_prompt.trim().is_empty()
                     && variables_error.is_none();
                 if ui
-                    .add_enabled(enabled, egui::Button::new("Preview prompt template"))
+                    .add_enabled(enabled, egui::Button::new(translations::text(self.locale, "Preview prompt template")))
                     .clicked()
                 {
                     self.confirm(
-                        "Evaluate prompt template",
+                        translations::text(self.locale, "Evaluate prompt template"),
                         request(
                             "prompt_eval",
                             json!({
@@ -642,18 +759,18 @@ impl Desktop {
                 }
             }
             "Evaluation drift" => {
-                let label = ui.label("History label for the built-in evaluation suite");
+                let label = ui.label(translations::text(self.locale, "History label for the built-in evaluation suite"));
                 ui.add(egui::TextEdit::singleline(&mut self.benchmark_suite_name).char_limit(64).desired_width(f32::INFINITY))
                     .labelled_by(label.id);
-                ui.small("Reuse the same label to compare with its previous saved run. The configured default model runs the two built-in cases.");
+                ui.small(translations::text(self.locale, "Reuse the same label to compare with its previous saved run. The configured default model runs the two built-in cases."));
                 let enabled =
                     self.can_edit_context() && !self.benchmark_suite_name.trim().is_empty();
                 if ui
-                    .add_enabled(enabled, egui::Button::new("Run drift evaluation"))
+                    .add_enabled(enabled, egui::Button::new(translations::text(self.locale, "Run drift evaluation")))
                     .clicked()
                 {
                     self.confirm(
-                        "Run evaluation drift",
+                        translations::text(self.locale, "Run evaluation drift"),
                         request(
                             "eval_drift",
                             json!({
@@ -664,17 +781,17 @@ impl Desktop {
                 }
             }
             "Compare model routes" => {
-                ui.small("Sends the prompt through the automatic and high-complexity routes (two inference requests).");
-                let label = ui.label("Comparison prompt");
+                ui.small(translations::text(self.locale, "Sends the prompt through the automatic and high-complexity routes (two inference requests)."));
+                let label = ui.label(translations::text(self.locale, "Comparison prompt"));
                 ui.add(egui::TextEdit::multiline(&mut self.benchmark_prompt).desired_rows(5).desired_width(f32::INFINITY))
                     .labelled_by(label.id);
                 let enabled = self.can_edit_context() && !self.benchmark_prompt.trim().is_empty();
                 if ui
-                    .add_enabled(enabled, egui::Button::new("Compare model routes"))
+                    .add_enabled(enabled, egui::Button::new(translations::text(self.locale, "Compare model routes")))
                     .clicked()
                 {
                     self.confirm(
-                        "Compare two model routes",
+                        translations::text(self.locale, "Compare two model routes"),
                         request(
                             "compare",
                             json!({
@@ -685,51 +802,51 @@ impl Desktop {
                 }
             }
             "Evaluation report" => {
-                ui.label("Report period (days)");
+                ui.label(translations::text(self.locale, "Report period (days)"));
                 ui.add(egui::DragValue::new(&mut self.evaluation_days).range(1..=365));
-                ui.small("The Hub applies its configured telemetry-retention cap.");
+                ui.small(translations::text(self.locale, "The Hub applies its configured telemetry-retention cap."));
                 if ui
                     .add_enabled(
                         self.can_edit_context(),
-                        egui::Button::new("Load evaluation report"),
+                        egui::Button::new(translations::text(self.locale, "Load evaluation report")),
                     )
                     .clicked()
                 {
                     self.submit(
                         ctx,
-                        "Evaluation report".into(),
+                        translations::text(self.locale, "Evaluation report").into(),
                         request("evaluation_report", json!({"days": self.evaluation_days})),
                     );
                 }
             }
             "Record evaluation result" => {
-                ui.small("Use the same task ID for Hub-on and Hub-off outcomes so the report can match them.");
-                let label = ui.label("Existing task ID");
+                ui.small(translations::text(self.locale, "Use the same task ID for Hub-on and Hub-off outcomes so the report can match them."));
+                let label = ui.label(translations::text(self.locale, "Existing task ID"));
                 ui.text_edit_singleline(&mut self.evaluation_task_id)
                     .labelled_by(label.id);
-                egui::ComboBox::from_label("Evaluation cohort")
+                egui::ComboBox::from_label(translations::text(self.locale, "Evaluation cohort"))
                     .selected_text(&self.evaluation_cohort)
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.evaluation_cohort, "hub_on".into(), "Hub on");
+                        ui.selectable_value(&mut self.evaluation_cohort, "hub_on".into(), translations::text(self.locale, "Hub on"));
                         ui.selectable_value(
                             &mut self.evaluation_cohort,
                             "hub_off".into(),
-                            "Hub off",
+                            translations::text(self.locale, "Hub off"),
                         );
                     });
-                evaluation_result_select(ui, "Quality result", &mut self.evaluation_quality_pass);
-                evaluation_result_select(ui, "Test result", &mut self.evaluation_test_pass);
-                ui.label("Measured duration (ms)");
+                evaluation_result_select(ui, self.locale, "Quality result", &mut self.evaluation_quality_pass);
+                evaluation_result_select(ui, self.locale, "Test result", &mut self.evaluation_test_pass);
+                ui.label(translations::text(self.locale, "Measured duration (ms)"));
                 ui.add(
                     egui::DragValue::new(&mut self.evaluation_duration_ms).range(0..=86_400_000),
                 );
                 let enabled = self.can_edit_context() && !self.evaluation_task_id.trim().is_empty();
                 if ui
-                    .add_enabled(enabled, egui::Button::new("Record evaluation result"))
+                    .add_enabled(enabled, egui::Button::new(translations::text(self.locale, "Record evaluation result")))
                     .clicked()
                 {
                     self.confirm(
-                        "Record evaluation result",
+                        translations::text(self.locale, "Record evaluation result"),
                         request(
                             "evaluation_record",
                             json!({
@@ -751,8 +868,11 @@ impl Desktop {
             if let Some(snapshot) = self.snapshot.as_ref() {
                 theme::section_heading(
                     ui,
-                    "Latest stored hardware benchmark",
-                    "The latest saved measurement; values stay unknown until reported.",
+                    translations::text(self.locale, "Latest stored hardware benchmark"),
+                    translations::text(
+                        self.locale,
+                        "The latest saved measurement; values stay unknown until reported.",
+                    ),
                 );
                 if snapshot["available"] == true {
                     theme::card(ui).show(ui, |ui| {
@@ -760,7 +880,7 @@ impl Desktop {
                         ui.horizontal_wrapped(|ui| {
                             ui.strong(crate::records::display(&snapshot["model"]));
                             let presentation_color = theme::accent(ui);
-                            theme::badge(ui, "Stored result", presentation_color);
+                            theme::badge(ui, translations::text(self.locale, "Stored result"), presentation_color);
                         });
                         let metric_columns = if ui.available_width() >= 800.0 {
                             4
@@ -771,10 +891,10 @@ impl Desktop {
                         };
                         ui.columns(metric_columns, |columns| {
                             for (index, (label, key, unit)) in [
-                                ("First token", "ttft_ms", "ms"),
-                                ("Call latency", "call_latency_ms", "ms"),
-                                ("Reported output rate", "tokens_per_second", "units/s"),
-                                ("Composite speed score", "hardware_score", ""),
+                                (translations::text(self.locale, "First token"), "ttft_ms", "ms"),
+                                (translations::text(self.locale, "Call latency"), "call_latency_ms", "ms"),
+                                (translations::text(self.locale, "Reported output rate"), "tokens_per_second", "units/s"),
+                                (translations::text(self.locale, "Composite speed score"), "hardware_score", ""),
                             ]
                             .into_iter()
                             .enumerate()
@@ -785,35 +905,40 @@ impl Desktop {
                                     .filter(|value| value.is_finite() && *value >= 0.0)
                                 {
                                     Some(value) => format!("{value:.1} {unit}").trim().to_owned(),
-                                    None => "Not reported".into(),
+                                    None => translations::text(self.locale, "Not reported").into(),
                                 };
                                 let presentation_color = theme::accent(ui);
                                 let detail = match key {
-                                    "ttft_ms" => "Streamed first-token timing",
-                                    "call_latency_ms" => "Stored call measurement",
-                                    "tokens_per_second" => "Counting basis unavailable",
-                                    _ => "Speed index; task quality untested",
+                                    "ttft_ms" => translations::text(self.locale, "Streamed first-token timing"),
+                                    "call_latency_ms" => translations::text(self.locale, "Stored call measurement"),
+                                    "tokens_per_second" => translations::text(self.locale, "Counting basis unavailable"),
+                                    _ => translations::text(self.locale, "Speed index; task quality untested"),
                                 };
                                 theme::metric(ui, label, &value, detail, presentation_color);
                             }
                         });
                         ui.horizontal_wrapped(|ui| {
                             ui.small(format!(
-                                "Latency basis: {}",
+                                "{}: {}",
+                                translations::text(self.locale, "Latency basis"),
                                 crate::records::display(&snapshot["latency_basis"])
                             ));
                             ui.small(format!(
-                                "Recorded: {}",
+                                "{}: {}",
+                                translations::text(self.locale, "Recorded"),
                                 crate::records::display(&snapshot["timestamp"])
                             ));
                         });
-                        ui.small("This saved summary does not contain its token-count basis. A fresh measurement distinguishes backend token counts from estimates.");
+                        ui.small(translations::text(self.locale, "This saved summary does not contain its token-count basis. A fresh measurement distinguishes backend token counts from estimates."));
                     });
                 } else {
                     theme::empty_state(
                         ui,
-                        "No benchmark yet",
-                        "No stored benchmark summary is available.",
+                        translations::text(self.locale, "No benchmark yet"),
+                        translations::text(
+                            self.locale,
+                            "No stored benchmark summary is available.",
+                        ),
                     );
                 }
             }

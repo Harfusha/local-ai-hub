@@ -1,4 +1,5 @@
 use super::*;
+
 mod activity;
 mod archive_results;
 mod benchmark_results;
@@ -19,6 +20,8 @@ mod service_health;
 mod settings;
 mod tasks;
 mod transfers;
+#[path = "i18n/views.rs"]
+mod translations;
 
 fn labelled_input(ui: &mut egui::Ui, label: &str, value: &mut String) -> egui::Response {
     let label = ui.label(label);
@@ -86,7 +89,10 @@ impl Desktop {
         }
     }
     pub(super) fn worktrees(&mut self, ui: &mut egui::Ui) {
-        let label = ui.label("Worktree path (release); repository root above");
+        let label = ui.label(translations::text(
+            self.locale,
+            "Worktree path (release); repository root above",
+        ));
         ui.text_edit_singleline(&mut self.entity)
             .labelled_by(label.id);
         ui.horizontal(|ui| {

@@ -1,3 +1,6 @@
+#[path = "i18n/navigation.rs"]
+mod translations;
+
 pub(super) const PAGES: &[(&str, &[&str])] = &[
     ("Home", &["Overview", "Activity", "Agent event stream"]),
     (
@@ -134,7 +137,7 @@ pub(super) fn board_density(compact: bool) -> (f32, usize, f32) {
 }
 
 // Stable protocol names remain in PAGES; the shell uses task-oriented labels.
-pub(super) fn view_label(view: &str) -> &str {
+pub(super) fn view_label(view: &'static str) -> &'static str {
     match view {
         "Requests" => "Request history",
         "Trace index" => "Request traces",
@@ -160,6 +163,31 @@ pub(super) fn view_label(view: &str) -> &str {
         "GPU" => "Accelerators",
         _ => view,
     }
+}
+
+pub(super) fn localized_page_label(
+    locale: crate::settings::Locale,
+    page: &'static str,
+) -> &'static str {
+    translations::text(locale, page)
+}
+
+pub(super) fn localized_view_label(
+    locale: crate::settings::Locale,
+    view: &'static str,
+) -> &'static str {
+    translations::text(locale, view_label(view))
+}
+
+pub(super) fn localized_view_group(locale: crate::settings::Locale, view: &str) -> &'static str {
+    translations::text(locale, view_group(view))
+}
+
+pub(super) fn localized_view_description(
+    locale: crate::settings::Locale,
+    view: &str,
+) -> &'static str {
+    translations::text(locale, view_description(view))
 }
 
 pub(super) fn view_group(view: &str) -> &'static str {
@@ -337,7 +365,15 @@ pub(super) fn default_view(page: usize) -> usize {
         .unwrap_or(0)
 }
 
+#[cfg(test)]
 pub(super) fn search_views(query: &str) -> Vec<(usize, usize)> {
+    search_views_for_locale(query, crate::settings::Locale::English)
+}
+
+pub(super) fn search_views_for_locale(
+    query: &str,
+    locale: crate::settings::Locale,
+) -> Vec<(usize, usize)> {
     let query = query
         .to_lowercase()
         .split_whitespace()
@@ -349,16 +385,30 @@ pub(super) fn search_views(query: &str) -> Vec<(usize, usize)> {
         for view in ordered_view_indices(page) {
             let name = views[view];
             let label = view_label(name);
-            let keywords = format!("{section} {label} {name} {}", view_group(name)).to_lowercase();
+            let localized_label = localized_view_label(locale, name);
+            let keywords = format!(
+                "{section} {label} {name} {} {} {} {}",
+                view_group(name),
+                localized_page_label(locale, section),
+                localized_label,
+                localized_view_group(locale, name),
+            )
+            .to_lowercase();
             let rank = if query.is_empty()
                 || label.eq_ignore_ascii_case(&query)
                 || name.eq_ignore_ascii_case(&query)
+                || localized_label.eq_ignore_ascii_case(&query)
             {
                 0
             } else if tokens.iter().all(|token| keywords.contains(token)) {
                 1
             } else {
-                let description = view_description(name).to_lowercase();
+                let description = format!(
+                    "{} {}",
+                    view_description(name),
+                    localized_view_description(locale, name)
+                )
+                .to_lowercase();
                 if !tokens
                     .iter()
                     .all(|token| keywords.contains(token) || description.contains(token))

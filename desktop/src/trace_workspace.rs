@@ -1,6 +1,9 @@
 //! A selected trace is a live workspace with exact identity and bounded event history.
 use super::*;
 
+#[path = "i18n/trace_workspace.rs"]
+mod translations;
+
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const MAX_EVENTS: usize = 500;
 const MAX_EVENT_BYTES: usize = 2 * 1024 * 1024;
@@ -657,6 +660,7 @@ fn content_preview(text: &str, newest: bool) -> &str {
 
 fn content_panel(
     ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
     title: &str,
     value: Option<&Value>,
     empty: &str,
@@ -677,11 +681,11 @@ fn content_panel(
             let state = trace::capture_state(value, "");
             theme::badge(
                 ui,
-                state,
+                translations::text(locale, state),
                 if state == "Produced" { theme::accent(ui) } else { theme::muted(ui) },
             );
             if let Some(text) = &text {
-                if ui.small_button(format!("Copy {title}")).clicked() {
+                if ui.small_button(format!("{} {title}", translations::text(locale, "Copy"))).clicked() {
                     ui.ctx().copy_text(text.to_string());
                 }
             }
@@ -693,16 +697,18 @@ fn content_panel(
         };
         if value.is_some_and(|value| value["truncated"] == true || value["has_more"] == true) {
             ui.colored_label(ui.visuals().warn_fg_color,
-                "This is a captured preview. Open the retained content to read all available pages.");
+                translations::text(locale, "This is a captured preview. Open the retained content to read all available pages."));
         }
         let newest = matches!(title, "Output" | "Thinking");
         let preview = content_preview(&text, newest);
         if preview.len() != text.len() {
-            ui.small(format!(
-                "Showing the {} {MAX_DISPLAY_CHARS} characters. Copy {title} includes all {} loaded bytes.",
-                if newest { "latest" } else { "first" },
-                text.len(),
-            ));
+            let shown = translations::text(locale, if newest { "latest" } else { "first" });
+            let summary = translations::text(locale, "Showing the {shown} {max} characters. Copy {title} includes all {bytes} loaded bytes.")
+                .replace("{shown}", shown)
+                .replace("{max}", &MAX_DISPLAY_CHARS.to_string())
+                .replace("{title}", title)
+                .replace("{bytes}", &text.len().to_string());
+            ui.small(summary);
         }
         Some(content_reader(ui, title, preview, follow, rows))
     }).inner
@@ -710,6 +716,7 @@ fn content_panel(
 
 fn stream_panel(
     ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
     field: &str,
     projection: &trace::Trace<'_>,
     empty: &str,
@@ -728,21 +735,22 @@ fn stream_panel(
         preview["total_chars"].as_u64(),
     ) {
         if offset > 0 {
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(format!(
-                        "Latest {shown} of {total} captured characters · {}",
-                        if field == "thinking" {
-                            "earlier text is in the thinking events below"
-                        } else {
-                            "earlier output is available in the retained reader"
-                        },
-                    ))
-                    .small()
-                    .weak(),
-                )
-                .wrap(),
+            let previous = translations::text(
+                locale,
+                if field == "thinking" {
+                    "earlier text is in the thinking events below"
+                } else {
+                    "earlier output is available in the retained reader"
+                },
             );
+            let summary = translations::text(
+                locale,
+                "Latest {shown} of {total} captured characters · {previous}",
+            )
+            .replace("{shown}", &shown.to_string())
+            .replace("{total}", &total.to_string())
+            .replace("{previous}", previous);
+            ui.add(egui::Label::new(egui::RichText::new(summary).small().weak()).wrap());
         }
     }
     let value = value.map(|value| {
@@ -752,7 +760,7 @@ fn stream_panel(
             value
         }
     });
-    let output = content_panel(ui, title, value, empty, follow, rows);
+    let output = content_panel(ui, locale, title, value, empty, follow, rows);
     output.is_some_and(|output| reader_scrolled_away(ui, title, &output))
 }
 
@@ -804,28 +812,48 @@ fn content_reader(
         })
 }
 
-fn live_label(follow: bool, focused: bool, idle: bool, reading: bool) -> &'static str {
+fn live_label_for(
+    locale: crate::settings::Locale,
+    follow: bool,
+    focused: bool,
+    idle: bool,
+    reading: bool,
+) -> &'static str {
     if !follow || !focused {
-        "Paused"
+        translations::text(locale, "Paused")
     } else if reading {
-        "Updating…"
+        translations::text(locale, "Updating…")
     } else if !idle {
-        "Waiting for current operation"
+        translations::text(locale, "Waiting for current operation")
     } else {
-        "Live · 1 s"
+        translations::text(locale, "Live · 1 s")
     }
 }
 
-fn observed_age(elapsed: Duration) -> String {
+#[cfg(test)]
+fn live_label(follow: bool, focused: bool, idle: bool, reading: bool) -> &'static str {
+    live_label_for(
+        crate::settings::Locale::English,
+        follow,
+        focused,
+        idle,
+        reading,
+    )
+}
+
+fn observed_age(locale: crate::settings::Locale, elapsed: Duration) -> String {
     match elapsed.as_secs() {
-        0..=2 => "Updated just now".into(),
-        seconds @ 3..=59 => format!("Updated {seconds}s ago"),
-        seconds => format!("Updated {}m ago", seconds / 60),
+        0..=2 => translations::text(locale, "Updated just now").into(),
+        seconds @ 3..=59 => translations::text(locale, "Updated {seconds}s ago")
+            .replace("{seconds}", &seconds.to_string()),
+        seconds => translations::text(locale, "Updated {minutes}m ago")
+            .replace("{minutes}", &(seconds / 60).to_string()),
     }
 }
 
 fn trace_details(
     ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
     session: &Value,
     snapshot: &Value,
     observed: Option<Instant>,
@@ -833,22 +861,25 @@ fn trace_details(
 ) -> Option<Tab> {
     let mut next = None;
     if let Some(observed) = observed {
-        ui.small(observed_age(observed.elapsed()));
+        ui.small(observed_age(locale, observed.elapsed()));
     }
     ui.horizontal_wrapped(|ui| {
         for (label, value) in [
             (
-                "Model",
+                translations::text(locale, "Model"),
                 session["model"]
                     .as_str()
                     .filter(|value| !value.is_empty())
-                    .unwrap_or("Not reported")
+                    .unwrap_or(translations::text(locale, "Not reported"))
                     .to_owned(),
             ),
-            ("Recorded duration", duration_label(session)),
-            ("Tokens", token_label(session)),
             (
-                "Retained events",
+                translations::text(locale, "Recorded duration"),
+                duration_label(session),
+            ),
+            (translations::text(locale, "Tokens"), token_label(session)),
+            (
+                translations::text(locale, "Retained events"),
                 snapshot["events_total"]
                     .as_u64()
                     .map(|count| count.to_string())
@@ -862,7 +893,10 @@ fn trace_details(
     ui.horizontal_wrapped(|ui| {
         for tab in Tab::ALL {
             if ui
-                .add(egui::Button::new(tab.label()).selected(selected == tab))
+                .add(
+                    egui::Button::new(translations::text(locale, tab.label()))
+                        .selected(selected == tab),
+                )
                 .clicked()
             {
                 next = Some(tab);
@@ -881,6 +915,7 @@ fn event_kind(event: &Value) -> &str {
 
 fn render_events<'a>(
     ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
     events: impl IntoIterator<Item = &'a Value>,
     tools_only: bool,
     idle: bool,
@@ -894,11 +929,14 @@ fn render_events<'a>(
         theme::empty_state(
             ui,
             if tools_only {
-                "No tool calls in the loaded events"
+                translations::text(locale, "No tool calls in the loaded events")
             } else {
-                "No events loaded yet"
+                translations::text(locale, "No events loaded yet")
             },
-            "Load another event page or follow this trace while it is running.",
+            translations::text(
+                locale,
+                "Load another event page or follow this trace while it is running.",
+            ),
         );
         return None;
     }
@@ -911,20 +949,27 @@ fn render_events<'a>(
                 let kind = event_kind(event);
                 ui.horizontal_wrapped(|ui| {
                     theme::badge(ui, &records::display(&event["seq"]), theme::muted(ui));
-                    ui.strong(
-                        trace::retry_attempt_label(event).unwrap_or_else(|| kind.replace('_', " ")),
-                    );
+                    let label = trace::retry_attempt_label(event)
+                        .map(|retry| {
+                            format!(
+                                "{} · {}",
+                                translations::text(locale, "Retry"),
+                                retry.strip_prefix("Retry · ").unwrap_or(&retry)
+                            )
+                        })
+                        .unwrap_or_else(|| kind.replace('_', " "));
+                    ui.strong(label);
                     if let Some(name) = event["payload"]["name"].as_str() {
                         ui.label(name);
                     }
                     let payload = event.get("payload").unwrap_or(event);
-                    if ui.small_button("Copy event").clicked() {
+                    if ui.small_button(translations::text(locale, "Copy event")).clicked() {
                         ui.ctx()
                             .copy_text(serde_json::to_string_pretty(payload).unwrap_or_default());
                     }
                     if let Some(seq) = event["seq"].as_u64().filter(|seq| *seq > 0) {
-                        if ui.add_enabled(idle, egui::Button::new("Read full event").small())
-                            .on_hover_text("Read this exact event's retained payload, including text beyond the preview")
+                        if ui.add_enabled(idle, egui::Button::new(translations::text(locale, "Read full event")).small())
+                            .on_hover_text(translations::text(locale, "Read this exact event's retained payload, including text beyond the preview"))
                             .clicked()
                         {
                             read_field = Some(format!("event:{seq}"));
@@ -937,7 +982,7 @@ fn render_events<'a>(
                 if let Some((cutoff, _)) = text.char_indices().nth(4_000) {
                     preview = &text[..cutoff];
                     ui.small(
-                        "Event preview shortened. Copy event contains the complete loaded payload.",
+                        translations::text(locale, "Event preview shortened. Copy event contains the complete loaded payload."),
                     );
                 }
                 ui.add(
@@ -956,15 +1001,17 @@ enum ContentAction {
     Latest,
 }
 
-fn content_title(field: &str) -> String {
+fn content_title(locale: crate::settings::Locale, field: &str) -> String {
     match field {
-        "output" => "Retained output".into(),
-        "request" => "Captured input".into(),
-        "effective_payload" => "Effective model input".into(),
-        "response" => "Captured response".into(),
+        "output" => translations::text(locale, "Retained output").into(),
+        "request" => translations::text(locale, "Captured input").into(),
+        "effective_payload" => translations::text(locale, "Effective model input").into(),
+        "response" => translations::text(locale, "Captured response").into(),
         field => format!(
-            "Event {} · retained payload",
-            field.strip_prefix("event:").unwrap_or(field)
+            "{} {} · {}",
+            translations::text(locale, "Event"),
+            field.strip_prefix("event:").unwrap_or(field),
+            translations::text(locale, "retained payload")
         ),
     }
 }
@@ -993,6 +1040,7 @@ fn error_details_menu(ui: &mut egui::Ui, label: &str, error: &str) {
 
 fn output_content_controls(
     ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
     session: &Value,
     idle: bool,
 ) -> Option<ContentAction> {
@@ -1003,7 +1051,10 @@ fn output_content_controls(
             .unwrap_or(0);
         if earlier > 0
             && ui
-                .add_enabled(idle, egui::Button::new("Earlier output"))
+                .add_enabled(
+                    idle,
+                    egui::Button::new(translations::text(locale, "Earlier output")),
+                )
                 .clicked()
         {
             action = Some(ContentAction::Open(
@@ -1012,11 +1063,21 @@ fn output_content_controls(
             ));
         }
         if trace::capture_state(session.get("output"), "") == "Produced" {
-            action = read_content_button(ui, "Read output from beginning", "output", idle)
-                .or(action.take());
+            action = read_content_button(
+                ui,
+                translations::text(locale, "Read output from beginning"),
+                "output",
+                idle,
+            )
+            .or(action.take());
         } else if trace::capture_state(session.get("response"), "") == "Produced" {
-            action = read_content_button(ui, "Read captured response", "response", idle)
-                .or(action.take());
+            action = read_content_button(
+                ui,
+                translations::text(locale, "Read captured response"),
+                "response",
+                idle,
+            )
+            .or(action.take());
         }
     });
     action
@@ -1024,6 +1085,7 @@ fn output_content_controls(
 
 fn retained_content_panel(
     ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
     content: &RetainedContent,
     pending: bool,
     idle: bool,
@@ -1038,7 +1100,7 @@ fn retained_content_panel(
             ui.set_min_width(ui.available_width());
             let range = content.page.as_ref().map(|page| {
                 if content.window_end == content.window_offset {
-                    "No captured characters in this field.".into()
+                    translations::text(locale, "No captured characters in this field.").into()
                 } else {
                     format!("Characters {}–{} of {} at this read",
                         content.window_offset + 1, content.window_end, page.total_chars)
@@ -1046,27 +1108,27 @@ fn retained_content_panel(
             });
             ui.horizontal_wrapped(|ui| {
                 if compact {
-                    let title = ui.strong(content_title(&content.field));
+                    let title = ui.strong(content_title(locale, &content.field));
                     if content.page.as_ref().is_some_and(|page| page.encoding == "json") {
-                        title.on_hover_text("JSON is shown as recorded. A long value may continue on the next page.");
+                        title.on_hover_text(translations::text(locale, "JSON is shown as recorded. A long value may continue on the next page."));
                     }
                     if let Some(range) = &range { ui.small(range); }
                 } else {
-                    ui.heading(content_title(&content.field));
-                    theme::badge(ui, "Reading retained content", theme::muted(ui));
+                    ui.heading(content_title(locale, &content.field));
+                    theme::badge(ui, translations::text(locale, "Reading retained content"), theme::muted(ui));
                 }
             });
             if let Some(page) = &content.page {
                 if !compact { ui.small(range.as_ref().unwrap()); }
                 if !compact && page.encoding == "json" {
                     ui.small(
-                        "JSON is shown as recorded. A long value may continue on the next page.",
+                        translations::text(locale, "JSON is shown as recorded. A long value may continue on the next page."),
                     );
                 }
                 if page.storage_truncated {
                     ui.colored_label(
                         ui.visuals().warn_fg_color,
-                        "The service reports incomplete stored content.",
+                        translations::text(locale, "The service reports incomplete stored content."),
                     );
                 }
             }
@@ -1074,7 +1136,7 @@ fn retained_content_panel(
                 if ui
                     .add_enabled(
                         idle && content.page.is_some() && content.window_offset > 0,
-                        egui::Button::new("Earlier"),
+                        egui::Button::new(translations::text(locale, "Earlier")),
                     )
                     .clicked()
                 {
@@ -1096,7 +1158,7 @@ fn retained_content_panel(
                             .page
                             .as_ref()
                             .is_some_and(|page| content.window_end < page.total_chars),
-                        egui::Button::new("Newer"),
+                        egui::Button::new(translations::text(locale, "Newer")),
                     )
                     .clicked()
                 {
@@ -1108,7 +1170,7 @@ fn retained_content_panel(
                 if ui
                     .add_enabled(
                         idle && content.window_offset > 0,
-                        egui::Button::new("Beginning"),
+                        egui::Button::new(translations::text(locale, "Beginning")),
                     )
                     .clicked()
                 {
@@ -1116,9 +1178,9 @@ fn retained_content_panel(
                 }
                 if ui
                     .button(if content.field == "output" {
-                        "Latest output"
+                        translations::text(locale, "Latest output")
                     } else {
-                        "Back to trace"
+                        translations::text(locale, "Back to trace")
                     })
                     .clicked()
                 {
@@ -1129,7 +1191,7 @@ fn retained_content_panel(
                     });
                 }
                 if let Some(text) = content.text() {
-                    if ui.small_button("Copy this page").clicked() {
+                    if ui.small_button(translations::text(locale, "Copy this page")).clicked() {
                         ui.ctx().copy_text(text.to_owned());
                     }
                 }
@@ -1137,15 +1199,15 @@ fn retained_content_panel(
             if pending {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("Loading retained content…");
+                    ui.label(translations::text(locale, "Loading retained content…"));
                 });
             } else if content.error.is_some() || content.page.is_none() {
                 ui.horizontal_wrapped(|ui| {
                     if content.error.is_some() {
-                        ui.colored_label(ui.visuals().error_fg_color, "Content read failed");
+                        ui.colored_label(ui.visuals().error_fg_color, translations::text(locale, "Content read failed"));
                     }
                     if ui
-                        .add_enabled(idle, egui::Button::new("Retry content read"))
+                        .add_enabled(idle, egui::Button::new(translations::text(locale, "Retry content read")))
                         .clicked()
                     {
                         action = Some(ContentAction::Open(
@@ -1154,14 +1216,14 @@ fn retained_content_panel(
                         ));
                     }
                     if let Some(error) = &content.error {
-                        error_details_menu(ui, "Content error", error);
+                        error_details_menu(ui, translations::text(locale, "Content error"), error);
                     }
                 });
             }
             if let Some(text) = content.text() {
                 // A fresh window starts at its beginning, independently of live output scroll.
                 ui.push_id((&content.field, content.window_offset), |ui| {
-                    content_reader(ui, "Retained content", text, false, 26);
+                    content_reader(ui, translations::text(locale, "Retained content"), text, false, 26);
                 });
             }
         });
@@ -1287,20 +1349,32 @@ impl Desktop {
         let mut scrolled_away = false;
         ui.horizontal_wrapped(|ui| {
             if ui
-                .add_enabled(self.can_navigate(), egui::Button::new("Back to traces"))
+                .add_enabled(
+                    self.can_navigate(),
+                    egui::Button::new(translations::text(self.locale, "Back to traces")),
+                )
                 .clicked()
             {
                 back = true;
             }
             if ui
-                .add_enabled(idle, egui::Button::new("Refresh trace"))
+                .add_enabled(
+                    idle,
+                    egui::Button::new(translations::text(self.locale, "Refresh trace")),
+                )
                 .clicked()
             {
                 load_after = Some(self.trace_workspace.cursor);
             }
             if ui
-                .add_enabled(self.can_edit_context(), egui::Button::new("Trace tools"))
-                .on_hover_text("Event cursors, stored content pages, metrics and redacted export")
+                .add_enabled(
+                    self.can_edit_context(),
+                    egui::Button::new(translations::text(self.locale, "Trace tools")),
+                )
+                .on_hover_text(translations::text(
+                    self.locale,
+                    "Event cursors, stored content pages, metrics and redacted export",
+                ))
                 .clicked()
             {
                 self.shell.expanded_actions = true;
@@ -1308,9 +1382,9 @@ impl Desktop {
             if active
                 && ui
                     .add(egui::Button::new(if self.trace_workspace.follow {
-                        "Pause live updates"
+                        translations::text(self.locale, "Pause live updates")
                     } else {
-                        "Resume live updates"
+                        translations::text(self.locale, "Resume live updates")
                     }))
                     .clicked()
             {
@@ -1321,8 +1395,11 @@ impl Desktop {
             }
             if (!self.trace_workspace.follow_output || self.trace_workspace.content.is_some())
                 && ui
-                    .button("Jump to latest")
-                    .on_hover_text("Return to the newest output and resume live updates")
+                    .button(translations::text(self.locale, "Jump to latest"))
+                    .on_hover_text(translations::text(
+                        self.locale,
+                        "Return to the newest output and resume live updates",
+                    ))
                     .clicked()
             {
                 content_action = Some(ContentAction::Latest);
@@ -1343,16 +1420,32 @@ impl Desktop {
                 .show(ui, |ui| {
                     if compact_reader {
                         ui.horizontal_wrapped(|ui| {
-                            theme::badge(ui, "Updates paused", ui.visuals().error_fg_color);
-                            ui.small("Retained content is still available.");
-                            error_details_menu(ui, "Refresh error", error);
+                            theme::badge(
+                                ui,
+                                translations::text(self.locale, "Updates paused"),
+                                ui.visuals().error_fg_color,
+                            );
+                            ui.small(translations::text(
+                                self.locale,
+                                "Retained content is still available.",
+                            ));
+                            error_details_menu(
+                                ui,
+                                translations::text(self.locale, "Refresh error"),
+                                error,
+                            );
                         });
                     } else {
-                        theme::badge(ui, "Updates paused", ui.visuals().error_fg_color);
-                        ui.label(error);
-                        ui.small(
-                            "The last captured content is kept. Refresh the trace to try again.",
+                        theme::badge(
+                            ui,
+                            translations::text(self.locale, "Updates paused"),
+                            ui.visuals().error_fg_color,
                         );
+                        ui.label(error);
+                        ui.small(translations::text(
+                            self.locale,
+                            "The last captured content is kept. Refresh the trace to try again.",
+                        ));
                     }
                 });
         }
@@ -1365,9 +1458,14 @@ impl Desktop {
             .filter(|value| value["session"]["trace_id"].as_str() == Some(self.entity.as_str()))
         else {
             if let Some(content) = &self.trace_workspace.content {
-                ui.small(format!("Trace {}", self.entity));
+                ui.small(format!(
+                    "{} {}",
+                    translations::text(self.locale, "Trace"),
+                    self.entity
+                ));
                 content_action = retained_content_panel(
                     ui,
+                    self.locale,
                     content,
                     self.trace_workspace.content_pending(),
                     idle,
@@ -1376,8 +1474,11 @@ impl Desktop {
             } else if opening && self.trace_workspace.error.is_none() {
                 theme::empty_state(
                     ui,
-                    "Loading trace",
-                    "Recorded input, output and events will appear here.",
+                    translations::text(self.locale, "Loading trace"),
+                    translations::text(
+                        self.locale,
+                        "Recorded input, output and events will appear here.",
+                    ),
                 );
             }
             if let Some(action) = content_action {
@@ -1412,14 +1513,16 @@ impl Desktop {
                                 session["action"]
                                     .as_str()
                                     .filter(|value| !value.is_empty())
-                                    .unwrap_or("Retained trace"),
+                                    .unwrap_or(translations::text(self.locale, "Retained trace")),
                             )
                             .size(if compact_reader { 15.0 } else { 19.0 })
                             .strong(),
                         )
                         .wrap(),
                     );
-                    let state = session["state"].as_str().unwrap_or("State unavailable");
+                    let state = session["state"]
+                        .as_str()
+                        .unwrap_or(translations::text(self.locale, "State unavailable"));
                     theme::badge(ui, state, state_color(ui, state));
                     if is_active(session) {
                         let live = self.trace_workspace.follow && ctx.input(|input| input.focused);
@@ -1428,7 +1531,8 @@ impl Desktop {
                         });
                         theme::badge(
                             ui,
-                            live_label(
+                            live_label_for(
+                                self.locale,
                                 self.trace_workspace.follow,
                                 ctx.input(|input| input.focused),
                                 idle,
@@ -1444,13 +1548,19 @@ impl Desktop {
                     if compact_reader {
                         ui.add(
                             egui::Label::new(
-                                egui::RichText::new(format!("Trace {}", self.entity)).small(),
+                                egui::RichText::new(format!(
+                                    "{} {}",
+                                    translations::text(self.locale, "Trace"),
+                                    self.entity
+                                ))
+                                .small(),
                             )
                             .wrap(),
                         );
-                        ui.menu_button("Trace details", |ui| {
+                        ui.menu_button(translations::text(self.locale, "Trace details"), |ui| {
                             selected_tab = trace_details(
                                 ui,
+                                self.locale,
                                 session,
                                 snapshot,
                                 self.trace_workspace.last_observed,
@@ -1462,6 +1572,7 @@ impl Desktop {
                 if !compact_reader {
                     selected_tab = trace_details(
                         ui,
+                        self.locale,
                         session,
                         snapshot,
                         self.trace_workspace.last_observed,
@@ -1475,16 +1586,16 @@ impl Desktop {
         }
         if self.trace_workspace.content.is_none() {
             ui.horizontal_wrapped(|ui| {
-            ui.small(format!(
-                "{} events loaded · {} on latest page · cursor {}",
-                self.trace_workspace.events.len(),
-                projection.events.len(),
-                self.trace_workspace.cursor
-            ));
+            ui.small(
+                translations::text(self.locale, "{loaded} events loaded · {latest} on latest page · cursor {cursor}")
+                    .replace("{loaded}", &self.trace_workspace.events.len().to_string())
+                    .replace("{latest}", &projection.events.len().to_string())
+                    .replace("{cursor}", &self.trace_workspace.cursor.to_string()),
+            );
             if ui
                 .add_enabled(
                     idle && self.trace_workspace.cursor > 0,
-                    egui::Button::new("First event page"),
+                    egui::Button::new(translations::text(self.locale, "First event page")),
                 )
                 .clicked()
             {
@@ -1497,9 +1608,9 @@ impl Desktop {
                 .add_enabled(
                     idle && next_page.is_some(),
                     egui::Button::new(if self.trace_workspace.backward_page {
-                        "Older event page"
+                        translations::text(self.locale, "Older event page")
                     } else {
-                        "Next event page"
+                        translations::text(self.locale, "Next event page")
                     }),
                 )
                 .clicked()
@@ -1510,15 +1621,15 @@ impl Desktop {
                 self.trace_workspace.tab,
                 Tab::Output | Tab::Thinking | Tab::Overview
             ) {
-                if ui.checkbox(&mut self.trace_workspace.follow_output, "Follow output")
-                    .on_hover_text("Keep output and thinking at their newest text. Scrolling up holds your reading position; Jump to latest resumes updates.")
+                if ui.checkbox(&mut self.trace_workspace.follow_output, translations::text(self.locale, "Follow output"))
+                    .on_hover_text(translations::text(self.locale, "Keep output and thinking at their newest text. Scrolling up holds your reading position; Jump to latest resumes updates."))
                     .changed()
                 {
                     self.trace_workspace.follow = self.trace_workspace.follow_output;
                     if self.trace_workspace.follow && idle { load_after = Some(self.trace_workspace.cursor); }
                 }
                 if !self.trace_workspace.follow_output {
-                    ui.small("Reading position held · Jump to latest resumes updates");
+                    ui.small(translations::text(self.locale, "Reading position held · Jump to latest resumes updates"));
                 }
             }
         });
@@ -1526,25 +1637,36 @@ impl Desktop {
         egui::ScrollArea::vertical().id_salt(("trace_workspace", &self.entity, self.trace_workspace.tab.label()))
             .auto_shrink([false, false]).show(ui, |ui| {
                 if let Some(content) = &self.trace_workspace.content {
-                    content_action = retained_content_panel(ui, content, self.trace_workspace.content_pending(), idle)
+                    content_action = retained_content_panel(ui, self.locale, content, self.trace_workspace.content_pending(), idle)
                         .or(content_action.take());
                     return;
                 }
                 if self.trace_workspace.dropped_events > 0 {
-                    ui.colored_label(ui.visuals().warn_fg_color, format!("{} loaded events are outside the desktop buffer. Use First event page to read them again.", self.trace_workspace.dropped_events));
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        translations::text(self.locale, "{dropped} loaded events are outside the desktop buffer. Use First event page to read them again.")
+                            .replace("{dropped}", &self.trace_workspace.dropped_events.to_string()),
+                    );
                 }
                 for (from, to) in &self.trace_workspace.gaps {
-                    ui.colored_label(ui.visuals().warn_fg_color, format!("Retention gap · events {from}–{to} are unavailable."));
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        translations::text(self.locale, "Retention gap · events {from}–{to} are unavailable.")
+                            .replace("{from}", &from.to_string())
+                            .replace("{to}", &to.to_string()),
+                    );
                 }
                 for (field, message) in [
                     ("page_truncated", "This event page reached its response limit. Load the next event page to continue."),
                     ("payload_truncated", "Some captured fields are previews or incomplete. Open their retained content below to read available pages."),
                     ("cursor_reset", "The server reset the event cursor to retained history."),
                 ] {
-                    if snapshot[field] == true { ui.colored_label(ui.visuals().warn_fg_color, message); }
+                    if snapshot[field] == true {
+                        ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale, message));
+                    }
                 }
-                let output_empty = "No output has been captured yet. It will appear as the model produces it when detailed telemetry is enabled.";
-                let thinking_empty = "No thinking content was captured. This model or request may not provide a separate thinking stream.";
+                let output_empty = translations::text(self.locale, "No output has been captured yet. It will appear as the model produces it when detailed telemetry is enabled.");
+                let thinking_empty = translations::text(self.locale, "No thinking content was captured. This model or request may not provide a separate thinking stream.");
                 let follow = self.trace_workspace.follow_output;
                 match self.trace_workspace.tab {
                     Tab::Overview => {
@@ -1554,48 +1676,48 @@ impl Desktop {
                         let input_field = if original.is_some() { Some("request") } else if effective.is_some() { Some("effective_payload") } else { None };
                         if ui.available_width() >= 900.0 {
                             ui.columns(2, |columns| {
-                                content_panel(&mut columns[0], "Input", input, "Input was not captured for this request.", false, 16);
+                                content_panel(&mut columns[0], self.locale, translations::text(self.locale, "Input"), input, translations::text(self.locale, "Input was not captured for this request."), false, 16);
                                 if let Some(field) = input_field {
-                                    content_action = read_content_button(&mut columns[0], "Read full input", field, idle).or(content_action.take());
+                                    content_action = read_content_button(&mut columns[0], translations::text(self.locale, "Read full input"), field, idle).or(content_action.take());
                                 }
-                                scrolled_away |= stream_panel(&mut columns[1], "output", &projection, output_empty, follow, 16);
-                                content_action = output_content_controls(&mut columns[1], session, idle).or(content_action.take());
+                                scrolled_away |= stream_panel(&mut columns[1], self.locale, "output", &projection, output_empty, follow, 16);
+                                content_action = output_content_controls(&mut columns[1], self.locale, session, idle).or(content_action.take());
                             });
                         } else {
-                            content_panel(ui, "Input", input, "Input was not captured for this request.", false, 16);
+                            content_panel(ui, self.locale, translations::text(self.locale, "Input"), input, translations::text(self.locale, "Input was not captured for this request."), false, 16);
                             if let Some(field) = input_field {
-                                content_action = read_content_button(ui, "Read full input", field, idle).or(content_action.take());
+                                content_action = read_content_button(ui, translations::text(self.locale, "Read full input"), field, idle).or(content_action.take());
                             }
-                            scrolled_away |= stream_panel(ui, "output", &projection, output_empty, follow, 16);
-                            content_action = output_content_controls(ui, session, idle).or(content_action.take());
+                            scrolled_away |= stream_panel(ui, self.locale, "output", &projection, output_empty, follow, 16);
+                            content_action = output_content_controls(ui, self.locale, session, idle).or(content_action.take());
                         }
                         ui.add_space(6.0);
                         if projection.thinking.is_some() {
-                            scrolled_away |= stream_panel(ui, "thinking", &projection, thinking_empty, follow, 7);
-                            if ui.button("Read thinking events").clicked() { self.trace_workspace.tab = Tab::Thinking; }
+                            scrolled_away |= stream_panel(ui, self.locale, "thinking", &projection, thinking_empty, follow, 7);
+                            if ui.button(translations::text(self.locale, "Read thinking events")).clicked() { self.trace_workspace.tab = Tab::Thinking; }
                         }
                         if session["error"].as_str().is_some_and(|value| !value.is_empty()) {
-                            content_panel(ui, "Recorded error", session.get("error"), "No error was captured.", false, 4);
+                            content_panel(ui, self.locale, translations::text(self.locale, "Recorded error"), session.get("error"), translations::text(self.locale, "No error was captured."), false, 4);
                         }
                         ui.add_space(10.0);
-                        theme::section_heading(ui, "Recent tools", "Recorded calls and results from the loaded event pages.");
+                        theme::section_heading(ui, translations::text(self.locale, "Recent tools"), translations::text(self.locale, "Recorded calls and results from the loaded event pages."));
                         let tools: Vec<_> = self.trace_workspace.events.iter().filter(|event| matches!(event_kind(event), "tool_call" | "tool_result")).rev().take(4).collect();
-                        content_action = render_events(ui, tools.into_iter().rev(), true, idle)
+                        content_action = render_events(ui, self.locale, tools.into_iter().rev(), true, idle)
                             .map(|field| ContentAction::Open(field, 0)).or(content_action.take());
                     }
                     Tab::Output => {
-                        scrolled_away |= stream_panel(ui, "output", &projection, output_empty, follow, 24);
-                        content_action = output_content_controls(ui, session, idle).or(content_action.take());
+                        scrolled_away |= stream_panel(ui, self.locale, "output", &projection, output_empty, follow, 24);
+                        content_action = output_content_controls(ui, self.locale, session, idle).or(content_action.take());
                     }
                     Tab::Thinking => {
-                        scrolled_away |= stream_panel(ui, "thinking", &projection, thinking_empty, follow, 16);
+                        scrolled_away |= stream_panel(ui, self.locale, "thinking", &projection, thinking_empty, follow, 16);
                         ui.add_space(8.0);
-                        theme::section_heading(ui, "Recorded thinking events", "Open an event to read its full retained payload. Use the event page controls above for earlier history.");
-                        content_action = render_events(ui, self.trace_workspace.events.iter().filter(|event| event_kind(event) == "thinking"), false, idle)
+                        theme::section_heading(ui, translations::text(self.locale, "Recorded thinking events"), translations::text(self.locale, "Open an event to read its full retained payload. Use the event page controls above for earlier history."));
+                        content_action = render_events(ui, self.locale, self.trace_workspace.events.iter().filter(|event| event_kind(event) == "thinking"), false, idle)
                             .map(|field| ContentAction::Open(field, 0)).or(content_action.take());
                     }
                     Tab::Tools => {
-                        content_action = render_events(ui, &self.trace_workspace.events, true, idle)
+                        content_action = render_events(ui, self.locale, &self.trace_workspace.events, true, idle)
                             .map(|field| ContentAction::Open(field, 0)).or(content_action.take());
                     }
                     Tab::Input => {
@@ -1604,31 +1726,31 @@ impl Desktop {
                         // Keep the original request stable as those pages advance.
                         let original = session.get("request").filter(|value| trace::capture_state(Some(value), "") == "Produced");
                         let input = original.or(effective).or(projection.input);
-                        content_panel(ui, "Input", input, "Input was not captured for this request.", false, 16);
+                        content_panel(ui, self.locale, translations::text(self.locale, "Input"), input, translations::text(self.locale, "Input was not captured for this request."), false, 16);
                         let input_field = if original.is_some() { Some("request") } else if effective.is_some() { Some("effective_payload") } else { None };
                         if let Some(field) = input_field {
-                            content_action = read_content_button(ui, "Read full input", field, idle).or(content_action.take());
+                            content_action = read_content_button(ui, translations::text(self.locale, "Read full input"), field, idle).or(content_action.take());
                         }
                         ui.add_space(10.0);
                         if effective.is_some() && effective == input {
-                            ui.small("The effective model payload matches the captured input above.");
+                            ui.small(translations::text(self.locale, "The effective model payload matches the captured input above."));
                         } else {
-                            content_panel(ui, "Effective payload", effective, "The effective model payload was not captured.", false, 12);
+                            content_panel(ui, self.locale, translations::text(self.locale, "Effective payload"), effective, translations::text(self.locale, "The effective model payload was not captured."), false, 12);
                             if effective.is_some() {
-                                content_action = read_content_button(ui, "Read full effective input", "effective_payload", idle).or(content_action.take());
+                                content_action = read_content_button(ui, translations::text(self.locale, "Read full effective input"), "effective_payload", idle).or(content_action.take());
                             }
                         }
                     }
                     Tab::Events => {
-                        content_action = render_events(ui, &self.trace_workspace.events, false, idle)
+                        content_action = render_events(ui, self.locale, &self.trace_workspace.events, false, idle)
                             .map(|field| ContentAction::Open(field, 0)).or(content_action.take());
                     }
                     Tab::Raw => {
                         let safe_snapshot = trace::sanitize(snapshot);
-                        content_panel(ui, "Recorded response", Some(&safe_snapshot), "No response was recorded.", false, 30);
-                        ui.small("This is the latest recorded response page. The Events tab also contains earlier pages retained in this window.");
+                        content_panel(ui, self.locale, translations::text(self.locale, "Recorded response"), Some(&safe_snapshot), translations::text(self.locale, "No response was recorded."), false, 30);
+                        ui.small(translations::text(self.locale, "This is the latest recorded response page. The Events tab also contains earlier pages retained in this window."));
                         if trace::capture_state(session.get("response"), "") == "Produced" {
-                            content_action = read_content_button(ui, "Read captured response", "response", idle).or(content_action.take());
+                            content_action = read_content_button(ui, translations::text(self.locale, "Read captured response"), "response", idle).or(content_action.take());
                         }
                     }
                 }
@@ -1850,7 +1972,15 @@ mod tests {
                         ..Default::default()
                     },
                     |ui| {
-                        stream_panel(ui, field, &projection, "No captured text", true, 12);
+                        stream_panel(
+                            ui,
+                            crate::settings::Locale::English,
+                            field,
+                            &projection,
+                            "No captured text",
+                            true,
+                            12,
+                        );
                     },
                 )
             };

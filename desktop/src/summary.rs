@@ -1,10 +1,30 @@
 //! Native operator summary. Do not convert unknown or stale observations to zero.
+#[path = "i18n/summary.rs"]
+mod translations;
+
 use eframe::egui;
 use serde_json::Value;
 
 /// Summary metrics share the same geometry across operational views. Values stay
 /// explicit about missing evidence; a missing counter never produces a zero bar.
-fn metric_grid(ui: &mut egui::Ui, values: &[(&str, String, &str)]) {
+fn metric_display_value(value: &str, locale: crate::settings::Locale) -> String {
+    match value {
+        "Unavailable" => translations::text(locale, "Unavailable").to_owned(),
+        "Unknown" => translations::text(locale, "Unknown").to_owned(),
+        "Stale" => translations::text(locale, "Stale").to_owned(),
+        "Offline" => translations::text(locale, "Offline").to_owned(),
+        "Unverified" => translations::text(locale, "Unverified").to_owned(),
+        "Attention" => translations::text(locale, "Attention").to_owned(),
+        "Live" => translations::text(locale, "Live").to_owned(),
+        _ => value.to_owned(),
+    }
+}
+
+fn metric_grid(
+    ui: &mut egui::Ui,
+    values: &[(&'static str, String, &'static str)],
+    locale: crate::settings::Locale,
+) {
     let columns = if ui.available_width() >= 780.0 {
         4
     } else if ui.available_width() >= 450.0 {
@@ -19,16 +39,17 @@ fn metric_grid(ui: &mut egui::Ui, values: &[(&str, String, &str)]) {
                     ui.spacing_mut().item_spacing.y = 5.0;
                     ui.add(
                         egui::Label::new(
-                            egui::RichText::new(*label)
+                            egui::RichText::new(translations::text(locale, label))
                                 .size(12.0)
                                 .color(crate::theme::muted(ui)),
                         )
                         .wrap(),
                     );
                     let unavailable = matches!(value.as_str(), "Unavailable" | "Unknown" | "Stale");
+                    let value = metric_display_value(value, locale);
                     ui.add(
                         egui::Label::new(
-                            crate::theme::title(value, if unavailable { 20.0 } else { 28.0 })
+                            crate::theme::title(&value, if unavailable { 20.0 } else { 28.0 })
                                 .color(if unavailable {
                                     crate::theme::muted(ui)
                                 } else {
@@ -37,11 +58,11 @@ fn metric_grid(ui: &mut egui::Ui, values: &[(&str, String, &str)]) {
                         )
                         .truncate(),
                     )
-                    .on_hover_text(value);
+                    .on_hover_text(&value);
                     if !detail.is_empty() {
                         ui.add(
                             egui::Label::new(
-                                egui::RichText::new(*detail)
+                                egui::RichText::new(translations::text(locale, detail))
                                     .size(11.0)
                                     .color(crate::theme::muted(ui)),
                             )
@@ -57,13 +78,18 @@ fn metric_grid(ui: &mut egui::Ui, values: &[(&str, String, &str)]) {
 
 fn section_card(
     ui: &mut egui::Ui,
-    title: &str,
-    subtitle: &str,
+    locale: crate::settings::Locale,
+    title: &'static str,
+    subtitle: &'static str,
     content: impl FnOnce(&mut egui::Ui),
 ) {
     crate::theme::card(ui).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
-        crate::theme::section_heading(ui, title, subtitle);
+        crate::theme::section_heading(
+            ui,
+            translations::text(locale, title),
+            translations::text(locale, subtitle),
+        );
         ui.add_space(12.0);
         content(ui);
     });
@@ -162,7 +188,7 @@ fn comparison_bars(ui: &mut egui::Ui, rows: &[(String, f64)], unit: &str) {
     }
 }
 
-pub fn health(snapshot: &Value) -> (&'static str, Vec<String>) {
+pub fn health(snapshot: &Value, locale: crate::settings::Locale) -> (&'static str, Vec<String>) {
     let current = snapshot
         .get("current")
         .or_else(|| snapshot.get("headless"))
@@ -182,15 +208,22 @@ pub fn health(snapshot: &Value) -> (&'static str, Vec<String>) {
             "down" | "offline" | "unavailable" | "crashed" | "stopped"
         )
     {
-        return ("Offline", vec!["Server reports unavailable".into()]);
+        return (
+            translations::text(locale, "Offline"),
+            vec![translations::text(locale, "Server reports unavailable").into()],
+        );
     }
     if snapshot["snapshot_stale"].as_bool() == Some(true)
         || current["heartbeat_stale"].as_bool() == Some(true)
         || snapshot["snapshot_warming"].as_bool() == Some(true)
     {
         return (
-            "Unverified",
-            vec!["Status is stale or warming; current health is unknown".into()],
+            translations::text(locale, "Unverified"),
+            vec![translations::text(
+                locale,
+                "Status is stale or warming; current health is unknown",
+            )
+            .into()],
         );
     }
     let mut notes = Vec::new();
@@ -209,18 +242,25 @@ pub fn health(snapshot: &Value) -> (&'static str, Vec<String>) {
         .or_else(|| current["ollama_online"].as_bool())
         == Some(false)
     {
-        notes.push("Model runtime offline".into());
+        notes.push(translations::text(locale, "Model runtime offline").into());
     }
     if !notes.is_empty() || matches!(state.as_str(), "degraded" | "error" | "attention") {
-        return ("Attention", notes);
+        return (translations::text(locale, "Attention"), notes);
     }
     if online == Some(true) || matches!(state.as_str(), "running" | "healthy" | "ok" | "online") {
         return (
-            "Live",
-            vec!["Process liveness reported; this does not prove all subsystems healthy".into()],
+            translations::text(locale, "Live"),
+            vec![translations::text(
+                locale,
+                "Process liveness reported; this does not prove all subsystems healthy",
+            )
+            .into()],
         );
     }
-    ("Unverified", vec!["No current liveness evidence".into()])
+    (
+        translations::text(locale, "Unverified"),
+        vec![translations::text(locale, "No current liveness evidence").into()],
+    )
 }
 
 pub fn count(value: Option<&Value>) -> Option<u64> {
@@ -238,10 +278,16 @@ fn one_line(value: &Value, maximum: usize) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-pub fn change_draft_text(snapshot: &Value) -> Option<String> {
-    let (label, kind) = match snapshot["summary_kind"].as_str()? {
-        "pr_draft" => ("Pull request", "PR"),
-        "release_draft" => ("Release notes", "release"),
+pub fn change_draft_text(snapshot: &Value, locale: crate::settings::Locale) -> Option<String> {
+    let (label, advisory) = match snapshot["summary_kind"].as_str()? {
+        "pr_draft" => (
+            translations::text(locale, "Pull request draft"),
+            "Advisory PR draft; review before use.",
+        ),
+        "release_draft" => (
+            translations::text(locale, "Release notes draft"),
+            "Advisory release draft; review before use.",
+        ),
         _ => return None,
     };
     let draft = snapshot.get("draft_summary")?;
@@ -250,74 +296,92 @@ pub fn change_draft_text(snapshot: &Value) -> Option<String> {
     }
     let title = one_line(&draft["title"], 200)?;
     let items = draft["items"].as_array()?;
-    let mut text = format!("# {label} draft\n\n{title}\n");
+    let mut text = format!("# {label}\n\n{title}\n");
     for item in items.iter().take(8) {
         let group = one_line(&item["group"], 120)?;
         let description = one_line(&item["description"], 500)?;
         text.push_str(&format!("\n- {group}: {description}"));
         if let Some(heading) = one_line(&item["suggested_heading"], 120) {
-            text.push_str(&format!("\n  Suggested commit: {heading}"));
+            text.push_str(&format!(
+                "\n  {} {heading}",
+                translations::text(locale, "Suggested commit:")
+            ));
         }
     }
     if let Some(remaining) = draft["remaining_groups"].as_u64().filter(|n| *n > 0) {
         text.push_str(&format!(
-            "\n\n{remaining} more groups are not shown on this page."
+            "\n\n{remaining} {}",
+            translations::text(locale, "more groups are not shown on this page.")
         ));
     }
     if let Some(verification) = one_line(&draft["verification"], 240) {
-        text.push_str(&format!("\n\nVerification: {verification}"));
+        text.push_str(&format!(
+            "\n\n{} {verification}",
+            translations::text(locale, "Verification:")
+        ));
     }
-    text.push_str(&format!("\n\nAdvisory {kind} draft; review before use."));
+    text.push_str(&format!("\n\n{}", translations::text(locale, advisory)));
     Some(text)
 }
 
-fn command_lines(snapshot: &Value) -> Vec<String> {
+fn command_lines(snapshot: &Value, locale: crate::settings::Locale) -> Vec<String> {
     let Some(commands) = snapshot.get("commands").and_then(Value::as_object) else {
-        return vec!["Command broker details unavailable".into()];
+        return vec![translations::text(locale, "Command broker details unavailable").into()];
     };
     let mut lines = vec![format!(
-        "Broker: {} · executed: {} · blocked: {}",
+        "{}: {} · {}: {} · {}: {}",
+        translations::text(locale, "Broker"),
         commands
             .get("enabled")
             .and_then(Value::as_bool)
-            .map(|enabled| if enabled { "enabled" } else { "disabled" })
-            .unwrap_or("unknown"),
+            .map(|enabled| translations::text(locale, if enabled { "enabled" } else { "disabled" }))
+            .unwrap_or(translations::text(locale, "unknown")),
+        translations::text(locale, "executed"),
         commands
             .get("executed")
             .map(crate::records::display)
-            .unwrap_or_else(|| "Unavailable".into()),
+            .unwrap_or_else(|| translations::text(locale, "Unavailable").into()),
+        translations::text(locale, "blocked"),
         commands
             .get("blocked")
             .map(crate::records::display)
-            .unwrap_or_else(|| "Unavailable".into()),
+            .unwrap_or_else(|| translations::text(locale, "Unavailable").into()),
     )];
     if let Some(active) = commands.get("active").and_then(Value::as_array) {
-        lines.push(format!("Active executions: {}", active.len()));
+        lines.push(format!(
+            "{}: {}",
+            translations::text(locale, "Active executions"),
+            active.len()
+        ));
         for item in active.iter().take(24) {
             let id = item
                 .get("execution_id")
                 .and_then(Value::as_str)
-                .unwrap_or("Unknown ID");
+                .unwrap_or(translations::text(locale, "Unknown ID"));
             let class = item
                 .get("class")
                 .and_then(Value::as_str)
-                .unwrap_or("Unknown class");
+                .unwrap_or(translations::text(locale, "Unknown class"));
             let age = item
                 .get("age_ms")
                 .map(crate::records::display)
-                .unwrap_or_else(|| "Unknown age".into());
+                .unwrap_or_else(|| translations::text(locale, "Unknown age").into());
             lines.push(format!("{id} · {class} · {age} ms"));
         }
     } else {
-        lines.push("Active executions: Unavailable".into());
+        lines.push(format!(
+            "{}: {}",
+            translations::text(locale, "Active executions"),
+            translations::text(locale, "Unavailable")
+        ));
     }
     if let Some(blocked) = commands.get("blocked_by_reason").and_then(Value::as_object) {
-        lines.extend(
-            blocked
-                .iter()
-                .take(12)
-                .map(|(reason, count)| format!("Blocked · {reason}: {count}")),
-        );
+        lines.extend(blocked.iter().take(12).map(|(reason, count)| {
+            format!(
+                "{} · {reason}: {count}",
+                translations::text(locale, "Blocked")
+            )
+        }));
     }
     lines
 }
@@ -390,7 +454,11 @@ type TelemetryBreakdownGroup = (
     &'static [TelemetryBreakdownField],
 );
 
-fn render_telemetry_breakdowns(ui: &mut egui::Ui, snapshot: &Value) {
+fn render_telemetry_breakdowns(
+    ui: &mut egui::Ui,
+    snapshot: &Value,
+    locale: crate::settings::Locale,
+) {
     let groups: [TelemetryBreakdownGroup; 3] = [
         (
             "HTTP tail latency",
@@ -434,7 +502,7 @@ fn render_telemetry_breakdowns(ui: &mut egui::Ui, snapshot: &Value) {
         } else {
             "Selected metrics period · latency in milliseconds"
         };
-        section_card(ui, heading, detail, |ui| {
+        section_card(ui, locale, heading, detail, |ui| {
             let Some(rows) = snapshot
                 .pointer(path)
                 .and_then(Value::as_array)
@@ -443,20 +511,27 @@ fn render_telemetry_breakdowns(ui: &mut egui::Ui, snapshot: &Value) {
                         && snapshot["observability"]["enabled"] != false
                 })
             else {
-                ui.weak("Telemetry unavailable");
+                ui.weak(translations::text(locale, "Telemetry unavailable"));
                 return;
             };
             if aggregate_stale(snapshot) {
-                ui.colored_label(ui.visuals().warn_fg_color, "Stale · last reported");
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    translations::text(locale, "Stale · last reported"),
+                );
             }
             if rows.is_empty() {
-                ui.weak("No records in this period");
+                ui.weak(translations::text(locale, "No records in this period"));
             }
             for row in rows {
                 let line = fields
                     .iter()
                     .map(|(label, field)| {
-                        format!("{label}: {}", crate::records::display(&row[*field]))
+                        format!(
+                            "{}: {}",
+                            translations::text(locale, label),
+                            crate::records::display(&row[*field])
+                        )
                     })
                     .collect::<Vec<_>>()
                     .join(" · ");
@@ -466,9 +541,10 @@ fn render_telemetry_breakdowns(ui: &mut egui::Ui, snapshot: &Value) {
     }
 }
 
-fn render_recent_patterns(ui: &mut egui::Ui, snapshot: &Value) {
+fn render_recent_patterns(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings::Locale) {
     section_card(
         ui,
+        locale,
         "Recent patterns",
         "Selected metrics period · retained samples",
         |ui| {
@@ -476,17 +552,20 @@ fn render_recent_patterns(ui: &mut egui::Ui, snapshot: &Value) {
             let Some(patterns) = observability["hotspots"].as_array().filter(|_| {
                 observability["data_available"] == true && observability["enabled"] != false
             }) else {
-                ui.weak("Patterns unavailable");
+                ui.weak(translations::text(locale, "Patterns unavailable"));
                 return;
             };
             if aggregate_stale(snapshot) {
                 ui.colored_label(
                     ui.visuals().warn_fg_color,
-                    "Patterns are stale; refresh before acting",
+                    translations::text(locale, "Patterns are stale; refresh before acting"),
                 );
             }
             if patterns.is_empty() {
-                ui.weak("No patterns reported in available telemetry");
+                ui.weak(translations::text(
+                    locale,
+                    "No patterns reported in available telemetry",
+                ));
             }
             for pattern in patterns {
                 let value = pattern
@@ -505,88 +584,97 @@ fn render_recent_patterns(ui: &mut egui::Ui, snapshot: &Value) {
     );
 }
 
-fn telemetry_line(snapshot: &Value) -> String {
+fn telemetry_line(snapshot: &Value, locale: crate::settings::Locale) -> String {
     let Some(obs) = snapshot.get("observability") else {
-        return "Telemetry unavailable".into();
+        return translations::text(locale, "Telemetry unavailable").into();
     };
     if obs["enabled"].as_bool() == Some(false) {
-        return "Telemetry disabled".into();
+        return translations::text(locale, "Telemetry disabled").into();
     }
     if aggregate_stale(snapshot) {
-        return "Telemetry stale".into();
+        return translations::text(locale, "Telemetry stale").into();
     }
     if obs["mode"].as_str() == Some("minimal") {
         let requests = obs["requests_total"]
             .as_u64()
             .map(|value| value.to_string())
-            .unwrap_or_else(|| "Unknown".into());
+            .unwrap_or_else(|| translations::text(locale, "Unknown").into());
         let errors = obs["errors_total"]
             .as_u64()
             .map(|value| value.to_string())
-            .unwrap_or_else(|| "Unknown".into());
-        return format!("Process totals: {requests} requests · {errors} errors");
+            .unwrap_or_else(|| translations::text(locale, "Unknown").into());
+        return format!(
+            "{}: {requests} {} · {errors} {}",
+            translations::text(locale, "Process totals"),
+            translations::text(locale, "requests"),
+            translations::text(locale, "errors")
+        );
     }
     if obs["data_available"].as_bool() != Some(true) {
-        return "Telemetry unavailable".into();
+        return translations::text(locale, "Telemetry unavailable").into();
     }
     let failures = obs["failures"]
         .as_u64()
         .map(|value| value.to_string())
-        .unwrap_or_else(|| "Unknown".into());
+        .unwrap_or_else(|| translations::text(locale, "Unknown").into());
     let failure_rate = obs["failure_rate"]
         .as_f64()
         .filter(|value| value.is_finite() && (0.0..=1.0).contains(value))
         .map(|value| format!("{:.1}%", value * 100.0))
-        .unwrap_or_else(|| "Unknown".into());
+        .unwrap_or_else(|| translations::text(locale, "Unknown").into());
     let p95 = obs["p95_duration_ms"]
         .as_f64()
         .filter(|value| value.is_finite() && *value >= 0.0)
         .map(|value| format!("{value:.1} ms"))
-        .unwrap_or_else(|| "Unknown".into());
+        .unwrap_or_else(|| translations::text(locale, "Unknown").into());
     let queue = obs["avg_queue_wait_ms"]
         .as_f64()
         .filter(|value| value.is_finite() && *value >= 0.0)
         .map(|value| format!("{value:.1} ms"))
-        .unwrap_or_else(|| "Unknown".into());
+        .unwrap_or_else(|| translations::text(locale, "Unknown").into());
     let scope = obs["scope"].as_str().unwrap_or("unknown");
     format!(
-        "Failures: {failures} · failure rate: {failure_rate} · p95: {p95} · avg queue wait: {queue} · {scope} scope"
+        "{}: {failures} · {}: {failure_rate} · p95: {p95} · {}: {queue} · {scope} {}",
+        translations::text(locale, "Failures"),
+        translations::text(locale, "failure rate"),
+        translations::text(locale, "avg queue wait"),
+        translations::text(locale, "scope")
     )
 }
 
-fn detected_capacity(value: &Value) -> String {
+fn detected_capacity(value: &Value, locale: crate::settings::Locale) -> String {
     if value
         .as_f64()
         .is_some_and(|capacity| capacity.is_finite() && capacity > 0.0)
     {
         crate::records::display(value)
     } else {
-        "Unknown".into()
+        translations::text(locale, "Unknown").into()
     }
 }
 
-fn reported_percent(value: Option<&Value>) -> String {
+fn reported_percent(value: Option<&Value>, locale: crate::settings::Locale) -> String {
     match value {
-        None | Some(Value::Null) => "Unavailable".into(),
+        None | Some(Value::Null) => translations::text(locale, "Unavailable").into(),
         Some(value) => value
             .as_f64()
             .filter(|percent| percent.is_finite() && (0.0..=100.0).contains(percent))
             .map(|percent| format!("{percent:.1}%"))
-            .unwrap_or_else(|| "Unknown".into()),
+            .unwrap_or_else(|| translations::text(locale, "Unknown").into()),
     }
 }
 
-fn gpu_utilization(gpu: &Value) -> String {
+fn gpu_utilization(gpu: &Value, locale: crate::settings::Locale) -> String {
     if gpu["telemetry_stale"].as_bool() == Some(true) {
-        "Stale".into()
+        translations::text(locale, "Stale").into()
     } else if gpu["live_metrics"].as_bool() == Some(false) {
-        "Unavailable".into()
+        translations::text(locale, "Unavailable").into()
     } else {
-        reported_percent(gpu.get("gpu_utilization_pct"))
+        reported_percent(gpu.get("gpu_utilization_pct"), locale)
     }
 }
 
-fn gpu_inventory_line(gpu: &Value) -> String {
+fn gpu_inventory_line(gpu: &Value, locale: crate::settings::Locale) -> String {
     let name = gpu
         .get("name")
         .or_else(|| gpu.get("gpu_name"))
@@ -603,44 +691,50 @@ fn gpu_inventory_line(gpu: &Value) -> String {
             .or_else(|| gpu.get("vram_total_mb"))
     };
     let memory_label = if shared {
-        "shared/unified memory"
+        translations::text(locale, "shared/unified memory")
     } else {
-        "dedicated VRAM"
+        translations::text(locale, "dedicated VRAM")
     };
     format!(
-        "GPU: {} · {} MB {memory_label} · utilization {}",
+        "{}: {} · {} MB {memory_label} · {} {}",
+        translations::text(locale, "GPU"),
         crate::records::display(name),
         memory
-            .map(detected_capacity)
-            .unwrap_or_else(|| "Unknown".into()),
-        gpu_utilization(gpu),
+            .map(|value| detected_capacity(value, locale))
+            .unwrap_or_else(|| translations::text(locale, "Unknown").into()),
+        translations::text(locale, "utilization"),
+        gpu_utilization(gpu, locale),
     )
 }
 
-fn accelerator_memory_line(snapshot: &Value) -> String {
+fn accelerator_memory_line(snapshot: &Value, locale: crate::settings::Locale) -> String {
     let memory = &snapshot["vram_balancer"];
     if !memory.is_object() {
         let gpu = &snapshot["gpu"];
         if !gpu.is_object() {
-            return "Accelerator memory telemetry: Unknown".into();
+            return translations::text(locale, "Accelerator memory telemetry: Unknown").into();
         }
         if gpu["telemetry_stale"].as_bool() == Some(true) {
-            return "Accelerator memory telemetry: Stale".into();
+            return translations::text(locale, "Accelerator memory telemetry: Stale").into();
         }
         if gpu["available"].as_bool() == Some(false) {
-            return "Accelerator memory telemetry: Unavailable".into();
+            return translations::text(locale, "Accelerator memory telemetry: Unavailable").into();
         }
         if gpu["live_metrics"].as_bool() != Some(true) {
-            return "GPU telemetry: inventory only; live memory use unavailable".into();
+            return translations::text(
+                locale,
+                "GPU telemetry: inventory only; live memory use unavailable",
+            )
+            .into();
         }
         if gpu["available"].as_bool() != Some(true) {
-            return "Accelerator memory telemetry: Unavailable".into();
+            return translations::text(locale, "Accelerator memory telemetry: Unavailable").into();
         }
         let shared = gpu["integrated"].as_bool() == Some(true)
             || gpu["shared_memory"].as_bool() == Some(true);
         let (label, used, total, utilization) = if shared {
             (
-                "Shared or unified memory",
+                translations::text(locale, "Shared or unified memory"),
                 gpu.get("unified_memory_used_mb")
                     .or_else(|| gpu.get("shared_memory_used_mb")),
                 gpu.get("unified_memory_mb"),
@@ -649,40 +743,42 @@ fn accelerator_memory_line(snapshot: &Value) -> String {
             )
         } else {
             (
-                "Dedicated VRAM",
+                translations::text(locale, "Dedicated VRAM"),
                 gpu.get("vram_used_mb"),
                 gpu.get("vram_total_mb"),
                 gpu.get("vram_used_pct"),
             )
         };
         return format!(
-            "{label}: {} / {} MB used · utilization {}",
+            "{label}: {} / {} MB {} · {} {}",
             used.map(crate::records::display)
-                .unwrap_or_else(|| "Unavailable".into()),
+                .unwrap_or_else(|| translations::text(locale, "Unavailable").into()),
             total
-                .map(detected_capacity)
-                .unwrap_or_else(|| "Unknown".into()),
-            reported_percent(utilization),
+                .map(|value| detected_capacity(value, locale))
+                .unwrap_or_else(|| translations::text(locale, "Unknown").into()),
+            translations::text(locale, "used"),
+            translations::text(locale, "utilization"),
+            reported_percent(utilization, locale),
         );
     }
     if memory["telemetry_stale"].as_bool() == Some(true) {
-        return "Accelerator memory telemetry: Stale".into();
+        return translations::text(locale, "Accelerator memory telemetry: Stale").into();
     }
     if memory["available"].as_bool() != Some(true) {
         return if memory["available"].as_bool() == Some(false) {
-            "Accelerator memory telemetry: Unavailable".into()
+            translations::text(locale, "Accelerator memory telemetry: Unavailable").into()
         } else {
-            "Accelerator memory telemetry: Unknown".into()
+            translations::text(locale, "Accelerator memory telemetry: Unknown").into()
         };
     }
     let (label, used, utilization) = match memory["policy_measurement_basis"].as_str() {
         Some("dedicated_observed") => (
-            "Dedicated VRAM",
+            translations::text(locale, "Dedicated VRAM"),
             &memory["vram_used_mb"],
             &memory["vram_used_pct"],
         ),
         Some("shared_unified_observed") => (
-            "Shared or unified memory",
+            translations::text(locale, "Shared or unified memory"),
             memory
                 .get("unified_memory_used_mb")
                 .or_else(|| memory.get("shared_memory_used_mb"))
@@ -692,13 +788,19 @@ fn accelerator_memory_line(snapshot: &Value) -> String {
                 .or_else(|| memory.get("shared_memory_used_pct"))
                 .unwrap_or(&Value::Null),
         ),
-        _ => return "Accelerator memory telemetry: Unknown measurement basis".into(),
+        _ => {
+            return translations::text(
+                locale,
+                "Accelerator memory telemetry: Unknown measurement basis",
+            )
+            .into();
+        }
     };
     let utilization = utilization
         .as_f64()
         .filter(|value| value.is_finite() && (0.0..=100.0).contains(value))
         .map(|value| format!("{value:.1}%"))
-        .unwrap_or_else(|| "Unknown".into());
+        .unwrap_or_else(|| translations::text(locale, "Unknown").into());
     let pressure = memory["policy_pressure_pct"]
         .as_f64()
         .filter(|value| value.is_finite() && (0.0..=100.0).contains(value))
@@ -706,111 +808,143 @@ fn accelerator_memory_line(snapshot: &Value) -> String {
             format!(
                 "{value:.1}% ({})",
                 if memory["policy_pressure_is_derived"].as_bool() == Some(true) {
-                    "derived"
+                    translations::text(locale, "derived")
                 } else {
-                    "measured"
+                    translations::text(locale, "measured")
                 }
             )
         })
-        .unwrap_or_else(|| "Unknown".into());
+        .unwrap_or_else(|| translations::text(locale, "Unknown").into());
     format!(
-        "{label}: {} / {} MB used · utilization {utilization} · policy pressure {pressure}",
+        "{label}: {} / {} MB {} · {} {utilization} · {} {pressure}",
         crate::records::display(used),
         crate::records::display(&memory["vram_total_mb"]),
+        translations::text(locale, "used"),
+        translations::text(locale, "utilization"),
+        translations::text(locale, "policy pressure"),
     )
 }
 
-fn hardware_lines(snapshot: &Value) -> Vec<String> {
+fn hardware_lines(snapshot: &Value, locale: crate::settings::Locale) -> Vec<String> {
     let hardware = snapshot.get("hardware").unwrap_or(snapshot);
     let cpu = &hardware["cpu"];
     let ram = &hardware["ram"];
-    let ram_used = detected_capacity(&ram["used_gb"]);
-    let ram_percent = reported_percent(ram.get("used_pct"));
-    let ram_usage = if detected_capacity(&ram["total_gb"]) == "Unknown" {
-        "Unknown".into()
+    let ram_used = detected_capacity(&ram["used_gb"], locale);
+    let ram_percent = reported_percent(ram.get("used_pct"), locale);
+    let ram_usage = if ram["total_gb"].is_null() {
+        translations::text(locale, "Unknown").into()
     } else {
         match (ram_used.as_str(), ram_percent.as_str()) {
-            (used, percent) if used != "Unknown" && percent != "Unavailable" => {
+            (used, percent)
+                if used != translations::text(locale, "Unknown")
+                    && percent != translations::text(locale, "Unavailable") =>
+            {
                 format!("{used} GB ({percent})")
             }
-            (used, _) if used != "Unknown" => format!("{used} GB; utilization unavailable"),
-            (_, percent) if percent != "Unavailable" => format!("utilization {percent}"),
-            _ => "Unavailable".into(),
+            (used, _) if used != translations::text(locale, "Unknown") => format!(
+                "{used} GB; {} {}",
+                translations::text(locale, "utilization"),
+                translations::text(locale, "unavailable")
+            ),
+            (_, percent) if percent != translations::text(locale, "Unavailable") => {
+                format!("{} {percent}", translations::text(locale, "utilization"))
+            }
+            _ => translations::text(locale, "Unavailable").into(),
         }
     };
     let mut lines = vec![
         format!(
-            "CPU: {} · {} logical cores · utilization {}",
+            "{}: {} · {} {} · {} {}",
+            translations::text(locale, "CPU"),
             crate::records::display(&cpu["name"]),
             crate::records::display(&cpu["logical_cores"]),
-            reported_percent(snapshot.get("cpu_utilization_pct")),
+            translations::text(locale, "logical cores"),
+            translations::text(locale, "utilization"),
+            reported_percent(snapshot.get("cpu_utilization_pct"), locale),
         ),
         format!(
-            "RAM: {} GB total · {} GB available at detection · estimated use {ram_usage}",
-            detected_capacity(&ram["total_gb"]),
-            detected_capacity(&ram["available_gb"]),
+            "{}: {} GB {} · {} GB {} · {} {ram_usage}",
+            translations::text(locale, "RAM"),
+            detected_capacity(&ram["total_gb"], locale),
+            translations::text(locale, "total"),
+            detected_capacity(&ram["available_gb"], locale),
+            translations::text(locale, "available at detection"),
+            translations::text(locale, "estimated use"),
         ),
     ];
     if let Some(gpus) = hardware.get("gpus").and_then(Value::as_array) {
         if gpus.is_empty() {
-            lines.push("GPU inventory: None detected".into());
+            lines.push(translations::text(locale, "GPU inventory: None detected").into());
         }
         for gpu in gpus.iter().take(8) {
-            lines.push(gpu_inventory_line(gpu));
+            lines.push(gpu_inventory_line(gpu, locale));
         }
         if gpus.len() > 8 {
-            lines.push(format!("{} more GPUs omitted", gpus.len() - 8));
+            lines.push(format!(
+                "{} {}",
+                gpus.len() - 8,
+                translations::text(locale, "more GPUs omitted")
+            ));
         }
         if snapshot["gpu"].is_object() {
             lines.push(format!(
-                "Current GPU sample: {} · utilization {}",
+                "{}: {} · {} {}",
+                translations::text(locale, "Current GPU sample"),
                 crate::records::display(&snapshot["gpu"]["gpu_name"]),
-                gpu_utilization(&snapshot["gpu"]),
+                translations::text(locale, "utilization"),
+                gpu_utilization(&snapshot["gpu"], locale),
             ));
         }
     } else if snapshot["gpu"].is_object() {
-        lines.push(gpu_inventory_line(&snapshot["gpu"]));
+        lines.push(gpu_inventory_line(&snapshot["gpu"], locale));
     } else {
-        lines.push("GPU inventory: Unknown".into());
+        lines.push(translations::text(locale, "GPU inventory: Unknown").into());
     }
     if let Some(npus) = hardware.get("npus").and_then(Value::as_array) {
         if npus.is_empty() {
-            lines.push("NPU inventory: None detected".into());
+            lines.push(translations::text(locale, "NPU inventory: None detected").into());
         }
         for npu in npus.iter().take(8) {
             let runtime = match npu["runtime_available"].as_bool() {
-                Some(true) => "runtime available",
-                Some(false) => "runtime unavailable",
-                None => "runtime unknown",
+                Some(true) => translations::text(locale, "runtime available"),
+                Some(false) => translations::text(locale, "runtime unavailable"),
+                None => translations::text(locale, "runtime unknown"),
             };
             lines.push(format!(
-                "NPU: {} · {runtime}",
+                "{}: {} · {runtime}",
+                translations::text(locale, "NPU"),
                 crate::records::display(&npu["name"]),
             ));
         }
         if npus.len() > 8 {
-            lines.push(format!("{} more NPUs omitted", npus.len() - 8));
+            lines.push(format!(
+                "{} {}",
+                npus.len() - 8,
+                translations::text(locale, "more NPUs omitted")
+            ));
         }
     } else {
-        lines.push("NPU inventory: Unknown".into());
+        lines.push(translations::text(locale, "NPU inventory: Unknown").into());
     }
     if snapshot.get("npu_utilization_pct").is_some() {
         lines.push(format!(
-            "NPU utilization: {}",
-            reported_percent(snapshot.get("npu_utilization_pct")),
+            "{}: {}",
+            translations::text(locale, "NPU utilization"),
+            reported_percent(snapshot.get("npu_utilization_pct"), locale),
         ));
     }
     if snapshot.get("igpu_utilization_pct").is_some() {
         lines.push(format!(
-            "Integrated GPU utilization: {}",
-            reported_percent(snapshot.get("igpu_utilization_pct")),
+            "{}: {}",
+            translations::text(locale, "Integrated GPU utilization"),
+            reported_percent(snapshot.get("igpu_utilization_pct"), locale),
         ));
     }
-    lines.push(accelerator_memory_line(snapshot));
+    lines.push(accelerator_memory_line(snapshot, locale));
     lines
 }
 
-fn render_hardware(ui: &mut egui::Ui, snapshot: &Value) {
+fn render_hardware(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings::Locale) {
     let hardware = snapshot.get("hardware").unwrap_or(snapshot);
     let cpu = &hardware["cpu"];
     let ram = &hardware["ram"];
@@ -821,6 +955,7 @@ fn render_hardware(ui: &mut egui::Ui, snapshot: &Value) {
     let current = snapshot["snapshot_stale"] != true;
     section_card(
         ui,
+        locale,
         "Hardware at a glance",
         "Detected capacity, with live usage when the host reports it.",
         |ui| {
@@ -832,60 +967,70 @@ fn render_hardware(ui: &mut egui::Ui, snapshot: &Value) {
             {
                 crate::theme::empty_state(
                     ui,
-                    "Hardware has not been reported",
-                    "Refresh Hardware to read the host inventory and available measurements.",
+                    translations::text(locale, "Hardware has not been reported"),
+                    translations::text(
+                        locale,
+                        "Refresh Hardware to read the host inventory and available measurements.",
+                    ),
                 );
                 return;
             }
             let cpu_capacity = count(cpu.get("logical_cores"))
-                .map(|cores| format!("{cores} cores"))
-                .unwrap_or_else(|| "Unknown".into());
-            let ram_capacity = detected_capacity(&ram["total_gb"]);
-            let ram_capacity = if ram_capacity == "Unknown" {
+                .map(|cores| format!("{cores} {}", translations::text(locale, "cores")))
+                .unwrap_or_else(|| translations::text(locale, "Unknown").into());
+            let ram_capacity = detected_capacity(&ram["total_gb"], locale);
+            let ram_capacity = if ram_capacity == translations::text(locale, "Unknown") {
                 ram_capacity
             } else {
                 format!("{ram_capacity} GB")
             };
             let gpu_capacity = match gpus {
-                Some(devices) if devices.is_empty() => "None detected".into(),
-                Some(devices) => format!("{} detected", devices.len()),
-                None => "Unknown inventory".into(),
+                Some(devices) if devices.is_empty() => {
+                    translations::text(locale, "None detected").into()
+                }
+                Some(devices) => format!(
+                    "{} {}",
+                    devices.len(),
+                    translations::text(locale, "detected")
+                ),
+                None => translations::text(locale, "Unknown inventory").into(),
             };
             let readings = [
                 (
                     "Processor",
                     cpu_capacity,
                     crate::records::display(&cpu["name"]),
-                    "Live utilization",
+                    translations::text(locale, "Live utilization"),
                     if current {
-                        reported_percent(snapshot.get("cpu_utilization_pct"))
+                        reported_percent(snapshot.get("cpu_utilization_pct"), locale)
                     } else {
-                        "Stale".into()
+                        translations::text(locale, "Stale").into()
                     },
                     current
                         .then(|| percentage(&snapshot["cpu_utilization_pct"]))
                         .flatten(),
                 ),
                 (
-                    "Memory",
+                    translations::text(locale, "Memory"),
                     ram_capacity,
                     format!(
-                        "{} GB available at detection",
-                        detected_capacity(&ram["available_gb"])
+                        "{} GB {}",
+                        detected_capacity(&ram["available_gb"], locale),
+                        translations::text(locale, "available at detection")
                     ),
-                    "Use at detection",
-                    reported_percent(ram.get("used_pct")),
+                    translations::text(locale, "Use at detection"),
+                    reported_percent(ram.get("used_pct"), locale),
                     percentage(&ram["used_pct"]),
                 ),
                 (
-                    "Graphics",
+                    translations::text(locale, "Graphics"),
                     gpu_capacity,
-                    "Detected GPU inventory".into(),
-                    "Live utilization",
+                    translations::text(locale, "Detected GPU inventory").into(),
+                    translations::text(locale, "Live utilization"),
                     if current {
-                        gpu_utilization(gpu)
+                        gpu_utilization(gpu, locale)
                     } else {
-                        "Stale".into()
+                        translations::text(locale, "Stale").into()
                     },
                     (current && gpu_current)
                         .then(|| percentage(&gpu["gpu_utilization_pct"]))
@@ -900,9 +1045,9 @@ fn render_hardware(ui: &mut egui::Ui, snapshot: &Value) {
                     let ui = &mut columns[index % columns_count];
                     ui.scope(|ui| {
                         ui.spacing_mut().item_spacing.y = 5.0;
-                        crate::theme::section(ui, label);
-                        let unknown =
-                            capacity.starts_with("Unknown") || capacity == "None detected";
+                        crate::theme::section(ui, translations::text(locale, label));
+                        let unknown = capacity.starts_with(translations::text(locale, "Unknown"))
+                            || capacity == translations::text(locale, "None detected");
                         ui.add(
                             egui::Label::new(crate::theme::title(
                                 capacity,
@@ -948,28 +1093,30 @@ fn render_hardware(ui: &mut egui::Ui, snapshot: &Value) {
                 || npus.is_some_and(|devices| !devices.is_empty())
             {
                 ui.add_space(4.0);
-                crate::theme::section(ui, "Detected accelerators");
+                crate::theme::section(ui, translations::text(locale, "Detected accelerators"));
                 if let Some(devices) = gpus {
                     for gpu in devices.iter().take(8) {
-                        ui.add(egui::Label::new(gpu_inventory_line(gpu)).wrap());
+                        ui.add(egui::Label::new(gpu_inventory_line(gpu, locale)).wrap());
                     }
                     if devices.len() > 8 {
                         ui.small(format!(
-                            "{} additional GPUs in technical data",
-                            devices.len() - 8
+                            "{} {}",
+                            devices.len() - 8,
+                            translations::text(locale, "additional GPUs in technical data")
                         ));
                     }
                 }
                 if let Some(devices) = npus {
                     for npu in devices.iter().take(8) {
                         let runtime = match npu["runtime_available"].as_bool() {
-                            Some(true) => "runtime available",
-                            Some(false) => "runtime unavailable",
-                            None => "runtime unknown",
+                            Some(true) => translations::text(locale, "runtime available"),
+                            Some(false) => translations::text(locale, "runtime unavailable"),
+                            None => translations::text(locale, "runtime unknown"),
                         };
                         ui.add(
                             egui::Label::new(format!(
-                                "NPU: {} · {runtime}",
+                                "{}: {} · {runtime}",
+                                translations::text(locale, "NPU"),
                                 crate::records::display(&npu["name"])
                             ))
                             .wrap(),
@@ -977,20 +1124,21 @@ fn render_hardware(ui: &mut egui::Ui, snapshot: &Value) {
                     }
                     if devices.len() > 8 {
                         ui.small(format!(
-                            "{} additional NPUs in technical data",
-                            devices.len() - 8
+                            "{} {}",
+                            devices.len() - 8,
+                            translations::text(locale, "additional NPUs in technical data")
                         ));
                     }
                 }
             } else if npus.is_some_and(Vec::is_empty) {
-                ui.small("No NPU detected.");
+                ui.small(translations::text(locale, "No NPU detected."));
             }
             ui.add_space(6.0);
-            egui::CollapsingHeader::new("Reported hardware details")
+            egui::CollapsingHeader::new(translations::text(locale, "Reported hardware details"))
                 .id_salt("hardware_reported_details")
                 .show(ui, |ui| {
-                    ui.small("Capacity is detected inventory. Utilization is only live when a current measurement is reported.");
-                    for line in hardware_lines(snapshot) {
+                    ui.small(translations::text(locale, "Capacity is detected inventory. Utilization is only live when a current measurement is reported."));
+                    for line in hardware_lines(snapshot, locale) {
                         ui.add(egui::Label::new(line).wrap());
                     }
                 });
@@ -1127,16 +1275,22 @@ fn chart_axes(ui: &egui::Ui, rect: egui::Rect, maximum: f64, unit: &str) -> egui
 
 fn render_live_series(
     ui: &mut egui::Ui,
-    label: &str,
+    label: &'static str,
     values: &[Option<f64>],
     color: egui::Color32,
+    locale: crate::settings::Locale,
 ) {
     let values = measured_series(values);
     let measured: Vec<_> = values.iter().flatten().copied().collect();
+    let label = translations::text(locale, label);
     ui.add(egui::Label::new(crate::theme::title(label, 13.0)).wrap());
     if measured.is_empty() {
         ui.label(
-            egui::RichText::new(format!("{label}: unavailable")).color(crate::theme::muted(ui)),
+            egui::RichText::new(format!(
+                "{label}: {}",
+                translations::text(locale, "unavailable")
+            ))
+            .color(crate::theme::muted(ui)),
         );
         ui.add_space(16.0);
         return;
@@ -1147,7 +1301,7 @@ fn render_live_series(
         crate::theme::title(
             latest
                 .map(number_label)
-                .unwrap_or_else(|| "Unavailable".into()),
+                .unwrap_or_else(|| translations::text(locale, "Unavailable").into()),
             if latest.is_some() { 28.0 } else { 20.0 },
         )
         .color(if latest.is_some() {
@@ -1156,15 +1310,17 @@ fn render_live_series(
             crate::theme::muted(ui)
         }),
     );
+    let missing_sample_prefix = if latest.is_none() {
+        translations::text(locale, "Latest sample missing · ")
+    } else {
+        ""
+    };
     ui.label(
         egui::RichText::new(format!(
-            "{}last reported {last_reported:.1} · {} measured samples",
-            if latest.is_none() {
-                "Latest sample missing · "
-            } else {
-                ""
-            },
+            "{missing_sample_prefix}{} {last_reported:.1} · {} {}",
+            translations::text(locale, "last reported"),
             measured.len(),
+            translations::text(locale, "measured samples"),
         ))
         .size(11.0)
         .color(crate::theme::muted(ui)),
@@ -1209,8 +1365,16 @@ fn render_live_series(
         ui.painter().circle_filled(*point, 2.5, color);
     }
     for (x, alignment, text) in [
-        (plot.left(), egui::Align2::LEFT_BOTTOM, "Older samples"),
-        (plot.right(), egui::Align2::RIGHT_BOTTOM, "Latest"),
+        (
+            plot.left(),
+            egui::Align2::LEFT_BOTTOM,
+            translations::text(locale, "Older samples"),
+        ),
+        (
+            plot.right(),
+            egui::Align2::RIGHT_BOTTOM,
+            translations::text(locale, "Latest"),
+        ),
     ] {
         ui.painter().text(
             egui::pos2(x, rect.bottom() - 1.0),
@@ -1234,50 +1398,119 @@ fn render_live_series(
                 .circle_stroke(point, 4.5, egui::Stroke::new(1.5, color));
         }
         if let Some(value) = values.get(index).copied().flatten() {
-            response.on_hover_text(format!("Observation {} · {label}: {value:.2}", index + 1));
+            response.on_hover_text(format!(
+                "{} {} · {label}: {value:.2}",
+                translations::text(locale, "Observation"),
+                index + 1
+            ));
         } else {
-            response.on_hover_text(format!("Observation {} · no measurement", index + 1));
+            response.on_hover_text(format!(
+                "{} {} · {}",
+                translations::text(locale, "Observation"),
+                index + 1,
+                translations::text(locale, "no measurement")
+            ));
         }
     }
 }
 
-pub fn render_live_telemetry(ui: &mut egui::Ui, samples: &[LiveTelemetrySample], sampling: bool) {
-    section_card(ui, "Live telemetry samples", "Up to 30 focused Overview observations · current app session only · not complete server history.", |ui| {
-        ui.horizontal_wrapped(|ui| {
-            let accent = crate::theme::accent(ui);
-            let muted = crate::theme::muted(ui);
-            crate::theme::badge(ui, if sampling { "Sampling enabled" } else { "Paused" }, if sampling { accent } else { muted });
-            if let Some(latest) = samples.last() {
-                ui.small(format!("{} samples · {} scope", samples.len(), latest.scope));
-            }
-        });
-        if !sampling {
-            ui.weak("Automatic sampling paused; Load / refresh can add a sample.");
-        }
-        if samples.is_empty() {
-            crate::theme::empty_state(ui, "No current telemetry samples.", "Refresh Overview to collect a current observation.");
-            return;
-        }
-        ui.add_space(8.0);
-        let columns_count = if ui.available_width() >= 680.0 { 3 } else { 1 };
-        let series = [
-            ("Reported HTTP event total", samples.iter().map(|sample| sample.requests.map(|value| value as f64)).collect::<Vec<_>>(), crate::theme::status_color(ui, Some(true))),
-            ("HTTP p95 latency (ms)", samples.iter().map(|sample| sample.p95_ms).collect(), ui.visuals().warn_fg_color),
-            ("Average queue wait (ms)", samples.iter().map(|sample| sample.queue_ms).collect(), crate::theme::accent(ui)),
-        ];
-        ui.columns(columns_count, |columns| {
-            for (index, (label, values, color)) in series.iter().enumerate() {
-                let ui = &mut columns[index % columns_count];
-                render_live_series(ui, label, values, *color);
-                if columns_count == 1 { ui.add_space(12.0); }
-            }
-        });
-    });
-}
-
-pub fn render_realtime_watch_status(ui: &mut egui::Ui, snapshot: &Value) {
+pub fn render_live_telemetry(
+    ui: &mut egui::Ui,
+    samples: &[LiveTelemetrySample],
+    sampling: bool,
+    locale: crate::settings::Locale,
+) {
     section_card(
         ui,
+        locale,
+        "Live telemetry samples",
+        "Up to 30 focused Overview observations · current app session only · not complete server history.",
+        |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let accent = crate::theme::accent(ui);
+                let muted = crate::theme::muted(ui);
+                crate::theme::badge(
+                    ui,
+                    translations::text(
+                        locale,
+                        if sampling {
+                            "Sampling enabled"
+                        } else {
+                            "Paused"
+                        },
+                    ),
+                    if sampling { accent } else { muted },
+                );
+                if let Some(latest) = samples.last() {
+                    ui.small(format!(
+                        "{} {} · {} {}",
+                        samples.len(),
+                        translations::text(locale, "samples"),
+                        translations::text(locale, "scope"),
+                        latest.scope
+                    ));
+                }
+            });
+            if !sampling {
+                ui.weak(translations::text(
+                    locale,
+                    "Automatic sampling paused; Load / refresh can add a sample.",
+                ));
+            }
+            if samples.is_empty() {
+                crate::theme::empty_state(
+                    ui,
+                    translations::text(locale, "No current telemetry samples."),
+                    translations::text(
+                        locale,
+                        "Refresh Overview to collect a current observation.",
+                    ),
+                );
+                return;
+            }
+            ui.add_space(8.0);
+            let columns_count = if ui.available_width() >= 680.0 { 3 } else { 1 };
+            let series = [
+                (
+                    "Reported HTTP event total",
+                    samples
+                        .iter()
+                        .map(|sample| sample.requests.map(|value| value as f64))
+                        .collect::<Vec<_>>(),
+                    crate::theme::status_color(ui, Some(true)),
+                ),
+                (
+                    "HTTP p95 latency (ms)",
+                    samples.iter().map(|sample| sample.p95_ms).collect(),
+                    ui.visuals().warn_fg_color,
+                ),
+                (
+                    "Average queue wait (ms)",
+                    samples.iter().map(|sample| sample.queue_ms).collect(),
+                    crate::theme::accent(ui),
+                ),
+            ];
+            ui.columns(columns_count, |columns| {
+                for (index, (label, values, color)) in series.iter().enumerate() {
+                    let ui = &mut columns[index % columns_count];
+                    render_live_series(ui, label, values, *color, locale);
+                    if columns_count == 1 {
+                        ui.add_space(12.0);
+                    }
+                }
+            });
+        },
+    );
+}
+
+pub fn render_realtime_watch_status(
+    ui: &mut egui::Ui,
+    snapshot: &Value,
+    locale: crate::settings::Locale,
+) {
+    section_card(
+        ui,
+        locale,
         "Live service status",
         "The latest reported service, scheduler and indexing activity",
         |ui| {
@@ -1289,13 +1522,17 @@ pub fn render_realtime_watch_status(ui: &mut egui::Ui, snapshot: &Value) {
                 );
                 return;
             }
-            let (health_label, notes) = health(snapshot);
-            let color = match health_label {
+            let (health_label, notes) = health(snapshot, locale);
+            let color = match health(snapshot, crate::settings::Locale::English).0 {
                 "Live" => crate::theme::status_color(ui, Some(true)),
                 "Attention" | "Offline" => ui.visuals().warn_fg_color,
                 _ => crate::theme::muted(ui),
             };
-            crate::theme::badge(ui, &format!("Hub: {health_label}"), color);
+            crate::theme::badge(
+                ui,
+                &format!("{}: {health_label}", translations::text(locale, "Hub")),
+                color,
+            );
             for note in notes {
                 ui.small(note);
             }
@@ -1304,31 +1541,43 @@ pub fn render_realtime_watch_status(ui: &mut egui::Ui, snapshot: &Value) {
             let observability = &snapshot["observability"];
             let preprocessing = &snapshot["preprocessing"];
             let observability_state = if aggregate_stale(snapshot) {
-                "Stale; displayed values are last reported"
+                translations::text(locale, "Stale; displayed values are last reported")
             } else if observability["enabled"] == false {
-                "Disabled"
+                translations::text(locale, "Disabled")
             } else if observability["data_available"] == true {
-                "Current sample"
+                translations::text(locale, "Current sample")
             } else {
-                "Unavailable"
+                translations::text(locale, "Unavailable")
             };
-            ui.small(format!("Observability: {observability_state}"));
+            ui.small(format!(
+                "{}: {observability_state}",
+                translations::text(locale, "Observability")
+            ));
             ui.add_space(8.0);
             // Each card preserves a complete accessible label, including unavailable
             // values, instead of requiring interpretation of a decorative icon.
             let groups = [
                 (
-                    "Execution",
+                    translations::text(locale, "Execution"),
                     vec![
-                        ("Active model", &scheduler["active_model"]),
+                        (
+                            translations::text(locale, "Active model"),
+                            &scheduler["active_model"],
+                        ),
                         ("Queue", &scheduler["queued"]),
                         ("Inflight", &scheduler["inflight"]),
-                        ("Background queue", &scheduler["background_queued"]),
-                        ("Active requests", &observability["active_request_count"]),
+                        (
+                            translations::text(locale, "Background queue"),
+                            &scheduler["background_queued"],
+                        ),
+                        (
+                            translations::text(locale, "Active requests"),
+                            &observability["active_request_count"],
+                        ),
                     ],
                 ),
                 (
-                    "Service & efficiency",
+                    translations::text(locale, "Service & efficiency"),
                     vec![
                         ("Ollama", &snapshot["ollama_online"]),
                         ("Supervisor", &headless["state"]),
@@ -1336,22 +1585,34 @@ pub fn render_realtime_watch_status(ui: &mut egui::Ui, snapshot: &Value) {
                         ("Cache hits", &observability["cache_hits"]),
                         ("Fallbacks", &observability["fallback_count"]),
                         (
-                            "Net cloud token delta",
+                            translations::text(locale, "Net cloud token delta"),
                             &observability["net_cloud_token_delta_est"],
                         ),
                         (
-                            "Agent protocol tokens",
+                            translations::text(locale, "Agent protocol tokens"),
                             &observability["agent_protocol_tokens_est"],
                         ),
                     ],
                 ),
                 (
-                    "Preprocessing",
+                    translations::text(locale, "Preprocessing"),
                     vec![
-                        ("Preprocessing paused", &preprocessing["paused"]),
-                        ("Preprocessing steps", &preprocessing["steps"]),
-                        ("Preprocessing errors", &preprocessing["errors"]),
-                        ("Preprocessing yields", &preprocessing["yields"]),
+                        (
+                            translations::text(locale, "Preprocessing paused"),
+                            &preprocessing["paused"],
+                        ),
+                        (
+                            translations::text(locale, "Preprocessing steps"),
+                            &preprocessing["steps"],
+                        ),
+                        (
+                            translations::text(locale, "Preprocessing errors"),
+                            &preprocessing["errors"],
+                        ),
+                        (
+                            translations::text(locale, "Preprocessing yields"),
+                            &preprocessing["yields"],
+                        ),
                     ],
                 ),
             ];
@@ -1359,22 +1620,31 @@ pub fn render_realtime_watch_status(ui: &mut egui::Ui, snapshot: &Value) {
             ui.columns(columns_count, |columns| {
                 for (index, (heading, facts)) in groups.iter().enumerate() {
                     let ui = &mut columns[index % columns_count];
-                    crate::theme::section(ui, heading);
+                    crate::theme::section(ui, translations::text(locale, heading));
                     for (label, value) in facts {
-                        ui.label(format!("{label}: {}", crate::records::display(value)));
+                        ui.label(format!(
+                            "{}: {}",
+                            translations::text(locale, label),
+                            crate::records::display(value)
+                        ));
                     }
                     ui.add_space(10.0);
                 }
             });
             if let Some(projects) = preprocessing["projects"].as_array() {
                 ui.separator();
-                ui.strong(format!("Projects ({})", projects.len()));
+                ui.strong(format!(
+                    "{} ({})",
+                    translations::text(locale, "Projects"),
+                    projects.len()
+                ));
                 for project in projects.iter().take(12) {
                     ui.label(format!(
-                        "{} · {} · {} · progress {}",
+                        "{} · {} · {} · {} {}",
                         crate::records::display(&project["project"]),
                         crate::records::display(&project["status"]),
                         crate::records::display(&project["phase"]),
+                        translations::text(locale, "progress"),
                         crate::records::display(&project["overall_progress_pct"])
                     ));
                     if let Some(progress) = project_progress(project) {
@@ -1386,10 +1656,18 @@ pub fn render_realtime_watch_status(ui: &mut egui::Ui, snapshot: &Value) {
                     }
                 }
                 if projects.len() > 12 {
-                    ui.small(format!("{} more projects omitted", projects.len() - 12));
+                    ui.small(format!(
+                        "{} {}",
+                        projects.len(),
+                        translations::text(locale, "more projects omitted")
+                    ));
                 }
             } else {
-                ui.small("Projects: Unavailable");
+                ui.small(format!(
+                    "{}: {}",
+                    translations::text(locale, "Projects"),
+                    translations::text(locale, "Unavailable")
+                ));
             }
         },
     );
@@ -1412,40 +1690,53 @@ fn recent_durations(snapshot: &Value, period: &str, now_epoch_seconds: f64) -> V
         .unwrap_or_default()
 }
 
-fn gpu_reservation_lines(status: &Value) -> Vec<String> {
+fn gpu_reservation_lines(status: &Value, locale: crate::settings::Locale) -> Vec<String> {
     if status["success"] != true {
-        return vec!["GPU reservation status unavailable".into()];
+        return vec![translations::text(locale, "GPU reservation status unavailable").into()];
     }
     let mut lines = vec![format!(
-        "State: {}",
+        "{}: {}",
+        translations::text(locale, "State"),
         status["state"].as_str().unwrap_or("unknown")
     )];
     if let Some(owner) = status["owner"].as_str() {
-        lines.push(format!("Owner: {owner}"));
+        lines.push(format!("{}: {owner}", translations::text(locale, "Owner")));
     }
     if let Some(generation) = status["generation"].as_str() {
-        lines.push(format!("Generation: {generation}"));
+        lines.push(format!(
+            "{}: {generation}",
+            translations::text(locale, "Generation")
+        ));
     }
     if let Some(expires_at) = status["expires_at"].as_f64() {
         lines.push(format!(
-            "Expires at: {}",
+            "{}: {}",
+            translations::text(locale, "Expires at"),
             crate::records::display(&Value::from(expires_at))
         ));
     }
     if status["manual_intervention_required"] == true {
-        lines.push("Manual intervention required".into());
+        lines.push(translations::text(locale, "Manual intervention required").into());
     }
     if status["reaped"] == true {
-        lines.push("Expired reservation was cleared".into());
+        lines.push(translations::text(locale, "Expired reservation was cleared").into());
     }
     if let Some(reason) = status["reason_code"].as_str() {
-        lines.push(format!("Reason: {reason}"));
+        lines.push(format!(
+            "{}: {reason}",
+            translations::text(locale, "Reason")
+        ));
     }
     lines
 }
 
-fn render_health_workload(ui: &mut egui::Ui, snapshot: &Value, overview: bool) {
-    let (label, notes) = health(snapshot);
+fn render_health_workload(
+    ui: &mut egui::Ui,
+    snapshot: &Value,
+    overview: bool,
+    locale: crate::settings::Locale,
+) {
+    let (label, notes) = health(snapshot, locale);
     let mut metrics = Vec::new();
     if !overview {
         let active = snapshot
@@ -1474,7 +1765,12 @@ fn render_health_workload(ui: &mut egui::Ui, snapshot: &Value, overview: bool) {
                         },
                     )
                 })
-                .unwrap_or_else(|| ("Unavailable".into(), "No current count"));
+                .unwrap_or_else(|| {
+                    (
+                        translations::text(locale, "Unavailable").into(),
+                        "No current count",
+                    )
+                });
             metrics.push((label, value, detail));
         }
     }
@@ -1499,8 +1795,8 @@ fn render_health_workload(ui: &mut egui::Ui, snapshot: &Value, overview: bool) {
         ),
     ] {
         let value = match active_count(snapshot, path, states) {
-            MetricCount::Unavailable => "Unavailable".into(),
-            MetricCount::Unknown => "Unknown".into(),
+            MetricCount::Unavailable => translations::text(locale, "Unavailable").into(),
+            MetricCount::Unknown => translations::text(locale, "Unknown").into(),
             MetricCount::Value(count) => count.to_string(),
         };
         metrics.push((
@@ -1513,48 +1809,72 @@ fn render_health_workload(ui: &mut egui::Ui, snapshot: &Value, overview: bool) {
             },
         ));
     }
-    section_card(ui, "Hub health", "Service and workload at a glance", |ui| {
-        let color = match label {
-            "Live" => crate::theme::status_color(ui, Some(true)),
-            "Attention" | "Offline" => ui.visuals().warn_fg_color,
-            _ => crate::theme::muted(ui),
-        };
-        crate::theme::badge(ui, &format!("Hub health: {label}"), color);
-        for note in notes {
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(note)
-                        .size(12.0)
-                        .color(crate::theme::muted(ui)),
-                )
-                .wrap(),
+    section_card(
+        ui,
+        locale,
+        "Hub health",
+        "Service and workload at a glance",
+        |ui| {
+            let color = match health(snapshot, crate::settings::Locale::English).0 {
+                "Live" => crate::theme::status_color(ui, Some(true)),
+                "Attention" | "Offline" => ui.visuals().warn_fg_color,
+                _ => crate::theme::muted(ui),
+            };
+            crate::theme::badge(
+                ui,
+                &format!("{}: {label}", translations::text(locale, "Hub health")),
+                color,
             );
-        }
-        ui.add_space(12.0);
-        metric_grid(ui, &metrics);
-    });
+            for note in notes {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(note)
+                            .size(12.0)
+                            .color(crate::theme::muted(ui)),
+                    )
+                    .wrap(),
+                );
+            }
+            ui.add_space(12.0);
+            metric_grid(ui, &metrics, locale);
+        },
+    );
 }
 
 fn render_request_durations(
     ui: &mut egui::Ui,
     snapshot: &Value,
     request_period: &mut String,
+    locale: crate::settings::Locale,
 ) -> bool {
     let mut open_filtered_requests = false;
     section_card(
         ui,
+        locale,
         "Recent request durations",
         "Measured latency · milliseconds",
         |ui| {
             ui.horizontal_wrapped(|ui| {
-                egui::ComboBox::from_label("Request period")
-                    .selected_text(crate::records::request_period_label(request_period))
+                egui::ComboBox::from_label(translations::text(locale, "Request period"))
+                    .selected_text(translations::text(
+                        locale,
+                        crate::records::request_period_label(request_period),
+                    ))
                     .show_ui(ui, |ui| {
                         for (period, label) in crate::records::REQUEST_PERIODS {
-                            ui.selectable_value(&mut *request_period, period.into(), label);
+                            ui.selectable_value(
+                                &mut *request_period,
+                                period.into(),
+                                translations::text(locale, label),
+                            );
                         }
                     });
-                if crate::theme::quiet_button(ui, "Open filtered Requests").clicked() {
+                if crate::theme::quiet_button(
+                    ui,
+                    translations::text(locale, "Open filtered Requests"),
+                )
+                .clicked()
+                {
                     open_filtered_requests = true;
                 }
             });
@@ -1565,8 +1885,11 @@ fn render_request_durations(
             if samples.is_empty() {
                 crate::theme::empty_state(
                     ui,
-                    "No loaded duration samples in the selected period",
-                    "Choose a wider period or refresh when requests have completed.",
+                    translations::text(locale, "No loaded duration samples in the selected period"),
+                    translations::text(
+                        locale,
+                        "Choose a wider period or refresh when requests have completed.",
+                    ),
                 );
                 return;
             }
@@ -1595,11 +1918,14 @@ fn render_request_durations(
                         "Highest measured duration",
                     ),
                 ],
+                locale,
             );
             ui.small(format!(
-                "{} loaded samples · {} · bounded server response",
+                "{} {} · {} · {}",
                 samples.len(),
-                crate::records::request_period_label(request_period)
+                translations::text(locale, "loaded samples"),
+                crate::records::request_period_label(request_period),
+                translations::text(locale, "bounded server response")
             ));
             let (rect, response) = ui.allocate_exact_size(
                 egui::vec2(ui.available_width().max(1.0), 150.0),
@@ -1622,7 +1948,7 @@ fn render_request_durations(
             ui.painter().text(
                 egui::pos2(plot.left(), rect.bottom() - 1.0),
                 egui::Align2::LEFT_BOTTOM,
-                "Loaded request order",
+                translations::text(locale, "Loaded request order"),
                 egui::FontId::proportional(10.0),
                 ui.visuals().weak_text_color(),
             );
@@ -1635,7 +1961,8 @@ fn render_request_durations(
                     egui::Stroke::new(1.0, crate::theme::accent(ui).gamma_multiply(0.4)),
                 );
                 response.on_hover_text(format!(
-                    "Loaded request {} · {:.2} ms",
+                    "{} {} · {:.2} ms",
+                    translations::text(locale, "Loaded request"),
                     index + 1,
                     samples[index]
                 ));
@@ -1649,22 +1976,34 @@ fn render_token_efficiency(
     ui: &mut egui::Ui,
     snapshot: &Value,
     selected_pricing_profile: &mut String,
+    locale: crate::settings::Locale,
 ) {
     section_card(
         ui,
+        locale,
         "Recorded token efficiency",
         "Estimated cloud usage avoided by local work",
         |ui| {
             let obs = &snapshot["observability"];
             if aggregate_stale(snapshot) {
-                crate::theme::empty_state(ui, "Token estimates are stale", "Refresh to load a current aggregate. Cached estimates are not charted as current measurements.");
+                crate::theme::empty_state(
+                    ui,
+                    translations::text(locale, "Token estimates are stale"),
+                    translations::text(
+                        locale,
+                        "Refresh to load a current aggregate. Cached estimates are not charted as current measurements.",
+                    ),
+                );
                 return;
             }
             if obs["data_available"] != true {
                 crate::theme::empty_state(
                     ui,
-                    "Token estimates unavailable",
-                    "Refresh to load a measured aggregate. Missing values are not treated as zero.",
+                    translations::text(locale, "Token estimates unavailable"),
+                    translations::text(
+                        locale,
+                        "Refresh to load a measured aggregate. Missing values are not treated as zero.",
+                    ),
                 );
                 return;
             }
@@ -1678,22 +2017,25 @@ fn render_token_efficiency(
                     ""
                 };
                 let mut profile_id = selected.to_owned();
-                egui::ComboBox::from_label("Pricing profile for estimated cloud savings")
-                    .selected_text(
-                        profiles
-                            .get(selected)
-                            .and_then(|profile| profile["name"].as_str())
-                            .unwrap_or("Unavailable"),
-                    )
-                    .show_ui(ui, |ui| {
-                        for (id, profile) in profiles {
-                            ui.selectable_value(
-                                &mut profile_id,
-                                id.clone(),
-                                profile["name"].as_str().unwrap_or(id),
-                            );
-                        }
-                    });
+                egui::ComboBox::from_label(translations::text(
+                    locale,
+                    "Pricing profile for estimated cloud savings",
+                ))
+                .selected_text(
+                    profiles
+                        .get(selected)
+                        .and_then(|profile| profile["name"].as_str())
+                        .unwrap_or(translations::text(locale, "Unavailable")),
+                )
+                .show_ui(ui, |ui| {
+                    for (id, profile) in profiles {
+                        ui.selectable_value(
+                            &mut profile_id,
+                            id.clone(),
+                            profile["name"].as_str().unwrap_or(id),
+                        );
+                    }
+                });
                 if profile_id != selected {
                     *selected_pricing_profile = profile_id.clone();
                 }
@@ -1719,13 +2061,18 @@ fn render_token_efficiency(
                                 "Estimated USD savings",
                             ),
                         ],
+                        locale,
                     );
                 } else {
-                    ui.small("Estimated savings unavailable for the selected profile");
+                    ui.small(translations::text(
+                        locale,
+                        "Estimated savings unavailable for the selected profile",
+                    ));
                 }
-                ui.small(
+                ui.small(translations::text(
+                    locale,
                     "Profile changes affect this estimate only; Hub configuration stays unchanged.",
-                );
+                ));
                 ui.add_space(10.0);
             }
             let metrics = [
@@ -1745,56 +2092,82 @@ fn render_token_efficiency(
             let mut measured = Vec::new();
             for (label, key) in metrics {
                 if let Some(value) = numeric(&obs[key]) {
-                    measured.push((label.to_owned(), value));
+                    measured.push((translations::text(locale, label).to_owned(), value));
                 } else {
-                    ui.label(format!("{label}: {}", crate::records::display(&obs[key])));
+                    ui.label(format!(
+                        "{}: {}",
+                        translations::text(locale, label),
+                        crate::records::display(&obs[key])
+                    ));
                 }
             }
-            comparison_bars(ui, &measured, "tokens");
+            comparison_bars(ui, &measured, translations::text(locale, "tokens"));
             if measured.iter().any(|(_, value)| *value < 0.0) {
-                ui.small("Values left of zero represent a negative estimated token delta.");
+                ui.small(translations::text(
+                    locale,
+                    "Values left of zero represent a negative estimated token delta.",
+                ));
             }
-            ui.collapsing("How token savings are estimated", |ui| {
-                ui.label("Gross savings estimate the cloud tokens avoided by recorded local work. Net savings subtract the estimated tool request and response tokens.");
-                ui.label("The realistic estimate also includes discovery turns the local work may have avoided. Dollar estimates use the selected pricing profile and are not billing data.");
+            ui.collapsing(translations::text(locale, "How token savings are estimated"), |ui| {
+                ui.label(translations::text(locale, "Gross savings estimate the cloud tokens avoided by recorded local work. Net savings subtract the estimated tool request and response tokens."));
+                ui.label(translations::text(locale, "The realistic estimate also includes discovery turns the local work may have avoided. Dollar estimates use the selected pricing profile and are not billing data."));
             });
         },
     );
 }
 
-fn render_circuit_breakers(ui: &mut egui::Ui, snapshot: &Value) {
+fn render_circuit_breakers(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings::Locale) {
     section_card(
         ui,
+        locale,
         "Circuit breakers",
         "Availability of protected runtime connections",
         |ui| {
             let Some(rows) = snapshot["circuit_breakers"].as_object() else {
-                ui.weak("Unavailable");
+                ui.weak(translations::text(locale, "Unavailable"));
                 return;
             };
             if rows.is_empty() {
-                ui.weak("No circuit breaker records returned");
+                ui.weak(translations::text(
+                    locale,
+                    "No circuit breaker records returned",
+                ));
             }
             for (target, state) in rows.iter().take(100) {
                 ui.horizontal_wrapped(|ui| {
                     ui.strong(target);
                     let (status, color) = match state["open"].as_bool() {
-                        Some(true) => ("Open", ui.visuals().warn_fg_color),
-                        Some(false) => ("Closed", crate::theme::status_color(ui, Some(true))),
-                        None => ("Unknown", crate::theme::muted(ui)),
+                        Some(true) => (
+                            translations::text(locale, "Open"),
+                            ui.visuals().warn_fg_color,
+                        ),
+                        Some(false) => (
+                            translations::text(locale, "Closed"),
+                            crate::theme::status_color(ui, Some(true)),
+                        ),
+                        None => (
+                            translations::text(locale, "Unknown"),
+                            crate::theme::muted(ui),
+                        ),
                     };
                     crate::theme::badge(ui, status, color);
                     ui.small(format!(
-                        "Failures: {} · cooldown: {} s",
+                        "{}: {} · {}: {} s",
+                        translations::text(locale, "Failures"),
                         crate::records::display(&state["failures"]),
+                        translations::text(locale, "cooldown"),
                         crate::records::display(&state["cooldown_remaining_seconds"])
                     ));
                 });
             }
             if rows.len() > 100 {
                 ui.small(format!(
-                    "{} additional records are available in technical data",
-                    rows.len() - 100
+                    "{} {}",
+                    rows.len() - 100,
+                    translations::text(
+                        locale,
+                        "additional records are available in technical data"
+                    )
                 ));
             }
         },
@@ -1814,7 +2187,12 @@ fn metric_group_label(view: &str, row: &Value, label_key: &str) -> Option<String
     }
 }
 
-fn render_metric_comparison(ui: &mut egui::Ui, view: &str, snapshot: &Value) {
+fn render_metric_comparison(
+    ui: &mut egui::Ui,
+    view: &str,
+    snapshot: &Value,
+    locale: crate::settings::Locale,
+) {
     let (path, label_key, value_key, heading) = match view {
         "Model statistics" => (
             "/observability/by_model",
@@ -1844,26 +2222,34 @@ fn render_metric_comparison(ui: &mut egui::Ui, view: &str, snapshot: &Value) {
     };
     section_card(
         ui,
+        locale,
         heading,
         "Largest reported counts · exact records remain below",
         |ui| {
             if aggregate_stale(snapshot) {
-                crate::theme::empty_state(ui, "Aggregate is stale", "Refresh for a current chart. Retained records below contain the last reported values.");
+                crate::theme::empty_state(
+                    ui,
+                    translations::text(locale, "Aggregate is stale"),
+                    translations::text(
+                        locale,
+                        "Refresh for a current chart. Retained records below contain the last reported values.",
+                    ),
+                );
                 return;
             }
             if snapshot["observability"]["data_available"] != true {
                 crate::theme::empty_state(
                     ui,
-                    "No aggregate available",
-                    "Refresh after this activity has been recorded.",
+                    translations::text(locale, "No aggregate available"),
+                    translations::text(locale, "Refresh after this activity has been recorded."),
                 );
                 return;
             }
             let Some(rows) = snapshot.pointer(path).and_then(Value::as_array) else {
                 crate::theme::empty_state(
                     ui,
-                    "No aggregate available",
-                    "Refresh after this activity has been recorded.",
+                    translations::text(locale, "No aggregate available"),
+                    translations::text(locale, "Refresh after this activity has been recorded."),
                 );
                 return;
             };
@@ -1880,41 +2266,60 @@ fn render_metric_comparison(ui: &mut egui::Ui, view: &str, snapshot: &Value) {
             let total = measured.len();
             measured.truncate(8);
             if measured.is_empty() {
-                ui.weak("No measured counts in the returned records");
+                ui.weak(translations::text(
+                    locale,
+                    "No measured counts in the returned records",
+                ));
             }
             comparison_bars(ui, &measured, value_key);
             if total > 8 {
-                ui.small(format!("Showing 8 of {total} measured records. Use the inventory below for every returned record."));
+                ui.small(format!(
+                    "{} {} {} {}",
+                    translations::text(locale, "Showing"),
+                    total,
+                    translations::text(
+                        locale,
+                        "measured records. Use the inventory below for every returned record."
+                    ),
+                    ""
+                ));
             }
         },
     );
 }
 
-fn render_projects(ui: &mut egui::Ui, snapshot: &Value) {
+fn render_projects(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings::Locale) {
     if let Some(projects) = snapshot.get("projects").and_then(Value::as_array) {
         section_card(
             ui,
+            locale,
             "Preprocessing progress",
             "Server estimates for the returned projects",
             |ui| {
                 if projects.is_empty() {
-                    ui.weak("No projects returned");
+                    ui.weak(translations::text(locale, "No projects returned"));
                 }
                 for project in projects.iter().take(100) {
                     ui.add(
                         egui::Label::new(
                             egui::RichText::new(
-                                project["root"].as_str().unwrap_or("Unknown project"),
+                                project["root"]
+                                    .as_str()
+                                    .unwrap_or(translations::text(locale, "Unknown project")),
                             )
                             .strong(),
                         )
                         .truncate(),
                     )
-                    .on_hover_text(project["root"].as_str().unwrap_or("Unknown project"));
+                    .on_hover_text(
+                        project["root"]
+                            .as_str()
+                            .unwrap_or(translations::text(locale, "Unknown project")),
+                    );
                     if let Some(progress) = project_progress(project) {
                         ui.add(egui::ProgressBar::new(progress).show_percentage());
                     } else {
-                        ui.weak("Overall estimate unavailable");
+                        ui.weak(translations::text(locale, "Overall estimate unavailable"));
                     }
                     let total = if project["phase"].as_str() == Some("inventory") {
                         None
@@ -1923,14 +2328,21 @@ fn render_projects(ui: &mut egui::Ui, snapshot: &Value) {
                     };
                     ui.horizontal_wrapped(|ui| {
                         for (label, key) in [
-                            ("Hashed", "hashed_files"),
-                            ("Code index", "code_index_files"),
+                            (translations::text(locale, "Hashed"), "hashed_files"),
+                            (translations::text(locale, "Code index"), "code_index_files"),
                             ("RAG", "rag_files"),
                         ] {
                             let text = match (count(project.get(key)), total) {
-                                (Some(done), Some(total)) => format!("{done} / {total} files"),
-                                (Some(done), None) => format!("{done} files · total pending"),
-                                _ => "Unavailable".into(),
+                                (Some(done), Some(total)) => format!(
+                                    "{done} / {total} {}",
+                                    translations::text(locale, "files")
+                                ),
+                                (Some(done), None) => format!(
+                                    "{done} {} · {}",
+                                    translations::text(locale, "files"),
+                                    translations::text(locale, "total pending")
+                                ),
+                                _ => translations::text(locale, "Unavailable").into(),
                             };
                             ui.small(format!("{label}: {text}"));
                         }
@@ -1938,19 +2350,23 @@ fn render_projects(ui: &mut egui::Ui, snapshot: &Value) {
                     ui.add_space(10.0);
                 }
                 if projects.len() > 100 {
-                    ui.small("Progress preview limited to 100 projects");
+                    ui.small(translations::text(
+                        locale,
+                        "Progress preview limited to 100 projects",
+                    ));
                 }
             },
         );
     }
 }
 
-fn render_laya(ui: &mut egui::Ui, snapshot: &Value) {
+fn render_laya(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings::Locale) {
     let runtime = &snapshot["laya_runtime"];
     let decisions = &snapshot["observability"]["laya_decisions"];
     let advisory = &decisions["by_mode"]["advisory"];
     section_card(
         ui,
+        locale,
         "Laya advisory runtime",
         "Decision coverage, latency and observed categories",
         |ui| {
@@ -1971,17 +2387,28 @@ fn render_laya(ui: &mut egui::Ui, snapshot: &Value) {
             } else {
                 crate::theme::muted(ui)
             };
-            crate::theme::badge(ui, state, color);
+            crate::theme::badge(ui, translations::text(locale, state), color);
             ui.small(format!(
-                "Runtime: {state} · verification: {}",
+                "{}: {} · {}: {}",
+                translations::text(locale, "Runtime"),
+                translations::text(locale, state),
+                translations::text(locale, "verification"),
                 crate::records::display(&runtime["runtime_verification"])
             ));
             ui.label(format!(
-                "Model configuration: {}",
+                "{}: {}",
+                translations::text(locale, "Model configuration"),
                 crate::records::display(&runtime["model_configuration"])
             ));
             if aggregate_stale(snapshot) {
-                crate::theme::empty_state(ui, "Decision aggregates are stale", "Refresh for current coverage and latency. Cached decision metrics are not charted as current observations.");
+                crate::theme::empty_state(
+                    ui,
+                    translations::text(locale, "Decision aggregates are stale"),
+                    translations::text(
+                        locale,
+                        "Refresh for current coverage and latency. Cached decision metrics are not charted as current observations.",
+                    ),
+                );
                 return;
             }
             ui.add_space(10.0);
@@ -2009,20 +2436,25 @@ fn render_laya(ui: &mut egui::Ui, snapshot: &Value) {
                         "Current runtime",
                     ),
                 ],
+                locale,
             );
             ui.small(format!(
-                "Idle unload (s): {} · Uncalibrated estimates: {}",
+                "{} (s): {} · {}: {}",
+                translations::text(locale, "Idle unload"),
                 crate::records::display(&runtime["idle_unload_seconds"]),
+                translations::text(locale, "Uncalibrated estimates"),
                 crate::records::display(&advisory["uncalibrated_estimates"])
             ));
             let coverage = &advisory["coverage"];
             if coverage["available"] == true {
                 if let Some(rate) = numeric(&coverage["rate"]).filter(|n| (0.0..=1.0).contains(n)) {
                     let label = format!(
-                        "Coverage: {:.1}% ({} / {} eligible decisions)",
+                        "{}: {:.1}% ({} / {} {})",
+                        translations::text(locale, "Coverage"),
                         rate * 100.0,
                         crate::records::display(&coverage["recorded_decisions"]),
-                        crate::records::display(&coverage["eligible_decisions"])
+                        crate::records::display(&coverage["eligible_decisions"]),
+                        translations::text(locale, "eligible decisions")
                     );
                     ui.label(&label);
                     ui.add(
@@ -2031,11 +2463,12 @@ fn render_laya(ui: &mut egui::Ui, snapshot: &Value) {
                             .text(label),
                     );
                 } else {
-                    ui.weak("Coverage rate unavailable");
+                    ui.weak(translations::text(locale, "Coverage rate unavailable"));
                 }
             } else {
                 ui.weak(format!(
-                    "Coverage unavailable: {}",
+                    "{}: {}",
+                    translations::text(locale, "Coverage unavailable"),
                     crate::records::display(&coverage["reason"])
                 ));
             }
@@ -2043,9 +2476,15 @@ fn render_laya(ui: &mut egui::Ui, snapshot: &Value) {
             if latency["available"] == true {
                 let mut rows = Vec::new();
                 for (label, key) in [
-                    ("Mean latency (ms)", "mean"),
-                    ("Inference mean (ms)", "inference_mean"),
-                    ("Queue mean (ms)", "queue_wait_mean"),
+                    (translations::text(locale, "Mean latency (ms)"), "mean"),
+                    (
+                        translations::text(locale, "Inference mean (ms)"),
+                        "inference_mean",
+                    ),
+                    (
+                        translations::text(locale, "Queue mean (ms)"),
+                        "queue_wait_mean",
+                    ),
                 ] {
                     if let Some(value) = numeric(&latency[key]).filter(|n| *n >= 0.0) {
                         rows.push((label.to_owned(), value));
@@ -2058,29 +2497,37 @@ fn render_laya(ui: &mut egui::Ui, snapshot: &Value) {
                 }
                 comparison_bars(ui, &rows, "ms");
                 ui.small(format!(
-                    "Samples: {}",
+                    "{}: {}",
+                    translations::text(locale, "Samples"),
                     crate::records::display(&latency["samples"])
                 ));
             } else {
-                ui.weak("Latency unavailable");
+                ui.weak(translations::text(locale, "Latency unavailable"));
             }
         },
     );
     section_card(
         ui,
+        locale,
         "Typed decision categories",
         "Reported counts and baseline outcomes",
         |ui| {
             if aggregate_stale(snapshot) {
-                ui.weak("Category counts are stale; refresh to load current observations.");
+                ui.weak(translations::text(
+                    locale,
+                    "Category counts are stale; refresh to load current observations.",
+                ));
                 return;
             }
             let Some(categories) = decisions["counts_by_category"].as_object() else {
-                ui.weak("Unavailable");
+                ui.weak(translations::text(locale, "Unavailable"));
                 return;
             };
             if categories.is_empty() {
-                ui.weak("No category observations reported");
+                ui.weak(translations::text(
+                    locale,
+                    "No category observations reported",
+                ));
             }
             for (category, total) in categories.iter().take(100) {
                 ui.horizontal_wrapped(|ui| {
@@ -2092,35 +2539,55 @@ fn render_laya(ui: &mut egui::Ui, snapshot: &Value) {
                 let baseline = &advisory["baseline_by_category"][category];
                 ui.horizontal_wrapped(|ui| {
                     for (label, value) in [
-                        ("Eligible", &advisory["eligible_by_category"][category]),
-                        ("Abstentions", &statuses["abstain"]),
-                        ("Errors", &statuses["error"]),
-                        ("Skipped", &statuses["skipped"]),
-                        ("Baseline matched", &baseline["matched"]),
-                        ("Baseline diverged", &baseline["diverged"]),
+                        (
+                            translations::text(locale, "Eligible"),
+                            &advisory["eligible_by_category"][category],
+                        ),
+                        (
+                            translations::text(locale, "Abstentions"),
+                            &statuses["abstain"],
+                        ),
+                        (translations::text(locale, "Errors"), &statuses["error"]),
+                        (translations::text(locale, "Skipped"), &statuses["skipped"]),
+                        (
+                            translations::text(locale, "Baseline matched"),
+                            &baseline["matched"],
+                        ),
+                        (
+                            translations::text(locale, "Baseline diverged"),
+                            &baseline["diverged"],
+                        ),
                     ] {
-                        ui.small(format!("{label}: {}", crate::records::display(value)));
+                        ui.small(format!(
+                            "{}: {}",
+                            translations::text(locale, label),
+                            crate::records::display(value)
+                        ));
                     }
                 });
                 ui.separator();
             }
             if categories.len() > 100 {
-                ui.small("Category preview limited to 100 categories");
+                ui.small(translations::text(
+                    locale,
+                    "Category preview limited to 100 categories",
+                ));
             }
         },
     );
 }
 
-fn render_briefing(ui: &mut egui::Ui, snapshot: &Value) {
+fn render_briefing(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings::Locale) {
     section_card(
         ui,
+        locale,
         "Repository session briefing",
         "Active tasks are a bounded server preview, not the complete task inventory.",
         |ui| {
             if snapshot["partial"] == true {
                 ui.colored_label(
                     ui.visuals().warn_fg_color,
-                    "Server returned a partial briefing",
+                    translations::text(locale, "Server returned a partial briefing"),
                 );
             }
             if let Some(warnings) = snapshot["warnings"].as_array() {
@@ -2128,7 +2595,7 @@ fn render_briefing(ui: &mut egui::Ui, snapshot: &Value) {
                     ui.label(crate::records::display(warning));
                 }
             }
-            crate::theme::section(ui, "Board summary");
+            crate::theme::section(ui, translations::text(locale, "Board summary"));
             if let Some(summary) = snapshot["board_summary"].as_object() {
                 ui.horizontal_wrapped(|ui| {
                     for (key, value) in summary.iter().take(40) {
@@ -2141,10 +2608,10 @@ fn render_briefing(ui: &mut egui::Ui, snapshot: &Value) {
                     }
                 });
             } else {
-                ui.weak("Unavailable");
+                ui.weak(translations::text(locale, "Unavailable"));
             }
             ui.add_space(10.0);
-            crate::theme::section(ui, "Plan preview");
+            crate::theme::section(ui, translations::text(locale, "Plan preview"));
             if let Some(plans) = snapshot["plans"].as_array() {
                 for plan in plans.iter().take(100) {
                     ui.horizontal_wrapped(|ui| {
@@ -2160,13 +2627,13 @@ fn render_briefing(ui: &mut egui::Ui, snapshot: &Value) {
                     ui.add_space(6.0);
                 }
                 if plans.len() > 100 {
-                    ui.small("Display limited to 100 plans");
+                    ui.small(translations::text(locale, "Display limited to 100 plans"));
                 }
                 if plans.is_empty() {
-                    ui.weak("No plans returned");
+                    ui.weak(translations::text(locale, "No plans returned"));
                 }
             } else {
-                ui.weak("Unavailable");
+                ui.weak(translations::text(locale, "Unavailable"));
             }
         },
     );
@@ -2178,21 +2645,26 @@ pub fn render(
     snapshot: &Value,
     selected_pricing_profile: &mut String,
     request_period: &mut String,
+    locale: crate::settings::Locale,
 ) -> bool {
     let mut open_filtered_requests = false;
     if view == "Changes & commits" {
-        if let Some(text) = change_draft_text(snapshot) {
+        if let Some(text) = change_draft_text(snapshot, locale) {
             section_card(
                 ui,
+                locale,
                 if snapshot["summary_kind"] == "pr_draft" {
-                    "Pull request draft"
+                    translations::text(locale, "Pull request draft")
                 } else {
-                    "Release notes draft"
+                    translations::text(locale, "Release notes draft")
                 },
-                "Advisory draft; review it before use",
+                translations::text(locale, "Advisory draft; review it before use"),
                 |ui| {
                     ui.add(egui::Label::new(&text).wrap());
-                    if ui.button("Copy displayed draft page").clicked() {
+                    if ui
+                        .button(translations::text(locale, "Copy displayed draft page"))
+                        .clicked()
+                    {
                         ui.ctx().copy_text(text.clone());
                     }
                 },
@@ -2200,34 +2672,36 @@ pub fn render(
         }
     }
     if matches!(view, "Overview" | "Runtime health") {
-        render_health_workload(ui, snapshot, view == "Overview");
-        open_filtered_requests = render_request_durations(ui, snapshot, request_period);
-        render_hardware(ui, snapshot);
+        render_health_workload(ui, snapshot, view == "Overview", locale);
+        open_filtered_requests = render_request_durations(ui, snapshot, request_period, locale);
+        render_hardware(ui, snapshot, locale);
     }
     if matches!(view, "Hardware" | "GPU") {
-        render_hardware(ui, snapshot);
+        render_hardware(ui, snapshot, locale);
     }
     if view == "GPU" {
         section_card(
             ui,
+            locale,
             "External GPU reservation",
             "Reported ownership and release state",
             |ui| {
-                for line in gpu_reservation_lines(&snapshot["gpu_reservation"]) {
+                for line in gpu_reservation_lines(&snapshot["gpu_reservation"], locale) {
                     ui.label(line);
                 }
             },
         );
     }
     if view == "Overview" {
-        render_recent_patterns(ui, snapshot);
-        render_telemetry_breakdowns(ui, snapshot);
+        render_recent_patterns(ui, snapshot, locale);
+        render_telemetry_breakdowns(ui, snapshot, locale);
         section_card(
             ui,
+            locale,
             "Request telemetry",
             "Aggregate request performance",
             |ui| {
-                ui.label(telemetry_line(snapshot));
+                ui.label(telemetry_line(snapshot, locale));
             },
         );
     }
@@ -2235,8 +2709,8 @@ pub fn render(
         view,
         "Overview" | "Runtime health" | "Models & search" | "Telemetry report"
     ) {
-        render_token_efficiency(ui, snapshot, selected_pricing_profile);
-        render_circuit_breakers(ui, snapshot);
+        render_token_efficiency(ui, snapshot, selected_pricing_profile, locale);
+        render_circuit_breakers(ui, snapshot, locale);
     }
     if view == "Scheduler queue" {
         metric_grid(
@@ -2246,15 +2720,18 @@ pub fn render(
                 crate::records::display(&snapshot["scheduler"]["pending_jobs_total"]),
                 "Reported scheduler total",
             )],
+            locale,
         );
         ui.small(format!(
-            "Pending rows truncated: {}",
+            "{}: {}",
+            translations::text(locale, "Pending rows truncated"),
             crate::records::display(&snapshot["scheduler"]["pending_jobs_truncated"])
         ));
     }
     if view == "Commands" {
         section_card(
             ui,
+            locale,
             "Command runtime",
             "Execution, reuse and blocked commands",
             |ui| {
@@ -2279,10 +2756,13 @@ pub fn render(
                         )
                     })
                     .collect();
-                    metric_grid(ui, &values);
+                    metric_grid(ui, &values, locale);
                     if let Some(reasons) = command["blocked_by_reason"].as_object() {
                         if !reasons.is_empty() {
-                            crate::theme::section(ui, "Blocked by reason");
+                            crate::theme::section(
+                                ui,
+                                translations::text(locale, "Blocked by reason"),
+                            );
                             let measured: Vec<_> = reasons
                                 .iter()
                                 .filter_map(|(reason, count)| {
@@ -2291,7 +2771,7 @@ pub fn render(
                                         .map(|count| (reason.clone(), count))
                                 })
                                 .collect();
-                            comparison_bars(ui, &measured, "commands");
+                            comparison_bars(ui, &measured, translations::text(locale, "commands"));
                             for (reason, count) in reasons
                                 .iter()
                                 .filter(|(_, count)| numeric(count).is_none_or(|value| value < 0.0))
@@ -2301,7 +2781,7 @@ pub fn render(
                         }
                     }
                 } else {
-                    for line in command_lines(snapshot) {
+                    for line in command_lines(snapshot, locale) {
                         ui.add(egui::Label::new(line).wrap());
                     }
                 }
@@ -2309,11 +2789,15 @@ pub fn render(
         );
     }
     if view == "Process sessions" {
-        ui.small("An unclean exit means no clean shutdown was recorded; the cause is unknown.");
+        ui.small(translations::text(
+            locale,
+            "An unclean exit means no clean shutdown was recorded; the cause is unknown.",
+        ));
     }
     if view == "Resident inventory" {
         section_card(
             ui,
+            locale,
             "Resident model inventory",
             "Models currently reported in memory",
             |ui| {
@@ -2323,12 +2807,12 @@ pub fn render(
                 } else {
                     crate::theme::muted(ui)
                 };
-                crate::theme::badge(ui, label, color);
+                crate::theme::badge(ui, translations::text(locale, label), color);
             },
         );
     }
     if view == "Projects" {
-        render_projects(ui, snapshot);
+        render_projects(ui, snapshot, locale);
     }
     if matches!(
         view,
@@ -2341,20 +2825,21 @@ pub fn render(
     ) {
         let obs = &snapshot["observability"];
         if aggregate_stale(snapshot) || obs["data_available"] != true {
-            ui.colored_label(ui.visuals().warn_fg_color, "Aggregate freshness or availability is not established. Retained rows are not current runtime evidence.");
+            ui.colored_label(ui.visuals().warn_fg_color, translations::text(locale, "Aggregate freshness or availability is not established. Retained rows are not current runtime evidence."));
         }
         ui.small(format!(
-            "Server metric scope: {}",
+            "{}: {}",
+            translations::text(locale, "Server metric scope"),
             crate::records::display(&obs["scope"])
         ));
         ui.add_space(8.0);
-        render_metric_comparison(ui, view, snapshot);
+        render_metric_comparison(ui, view, snapshot, locale);
     }
     if view == "Laya" {
-        render_laya(ui, snapshot);
+        render_laya(ui, snapshot, locale);
     }
     if view == "Session briefing" {
-        render_briefing(ui, snapshot);
+        render_briefing(ui, snapshot, locale);
     }
     if view == "Agent event stream" {
         if let Some(controls) = snapshot["controls"].as_array() {
@@ -2372,7 +2857,11 @@ pub fn render(
             }) {
                 ui.colored_label(
                     ui.visuals().warn_fg_color,
-                    format!("Stream continuity: {}", control),
+                    format!(
+                        "{}: {}",
+                        translations::text(locale, "Stream continuity"),
+                        control
+                    ),
                 );
             }
         }
@@ -2386,6 +2875,22 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn metric_translation_preserves_dynamic_values() {
+        assert_eq!(
+            metric_display_value("Live", crate::settings::Locale::Czech),
+            "Aktivní"
+        );
+        assert_eq!(
+            metric_display_value("qwen3-coder-30b", crate::settings::Locale::Czech),
+            "qwen3-coder-30b"
+        );
+        assert_eq!(
+            metric_display_value("queued", crate::settings::Locale::Czech),
+            "queued"
+        );
+    }
+
+    #[test]
     fn hardware_leads_with_detected_capacity_and_retains_missing_and_zero_measurements() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
@@ -2396,10 +2901,11 @@ mod tests {
             render_hardware(
                 ui,
                 &json!({"hardware": {
-                    "cpu":{"name":"Fixture CPU", "logical_cores":8},
-                    "ram":{"total_gb":16.0, "available_gb":16.0, "used_gb":0.0, "used_pct":0.0},
-                    "gpus":[], "npus":[]
+                "cpu":{"name":"Fixture CPU", "logical_cores":8},
+                "ram":{"total_gb":16.0, "available_gb":16.0, "used_gb":0.0, "used_pct":0.0},
+                "gpus":[], "npus":[]
                 }}),
+                crate::settings::Locale::English,
             );
             width = ui.min_rect().width();
         });
@@ -2436,6 +2942,7 @@ mod tests {
                 "Queue wait",
                 &[Some(12.0), None],
                 crate::theme::accent(ui),
+                crate::settings::Locale::English,
             );
         });
         let update = output.platform_output.accesskit_update.unwrap();
@@ -2463,6 +2970,7 @@ mod tests {
                     {"duration_ms":10.0}, {"duration_ms":-100.0}, {}
                 ]}}),
                 &mut String::new(),
+                crate::settings::Locale::English,
             );
         });
         let update = output.platform_output.accesskit_update.unwrap();
@@ -2510,7 +3018,12 @@ mod tests {
         ctx.enable_accesskit();
         ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
         let output = crate::run_ui_frame(&ctx, Default::default(), |ui| {
-            render_token_efficiency(ui, &snapshot, &mut String::new());
+            render_token_efficiency(
+                ui,
+                &snapshot,
+                &mut String::new(),
+                crate::settings::Locale::English,
+            );
         });
         let update = output.platform_output.accesskit_update.unwrap();
         let labels: Vec<_> = update
@@ -2552,13 +3065,26 @@ mod tests {
                 samples.is_empty(),
                 "Stale marker {pointer} must clear live samples"
             );
-            assert_eq!(telemetry_line(&stale), "Telemetry stale");
+            assert_eq!(
+                telemetry_line(&stale, crate::settings::Locale::English),
+                "Telemetry stale"
+            );
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
             ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
             let output = crate::run_ui_frame(&ctx, Default::default(), |ui| {
-                render_token_efficiency(ui, &stale, &mut String::new());
-                render_metric_comparison(ui, "Model statistics", &stale);
+                render_token_efficiency(
+                    ui,
+                    &stale,
+                    &mut String::new(),
+                    crate::settings::Locale::English,
+                );
+                render_metric_comparison(
+                    ui,
+                    "Model statistics",
+                    &stale,
+                    crate::settings::Locale::English,
+                );
             });
             let update = output.platform_output.accesskit_update.unwrap();
             let labels: Vec<_> = update
@@ -2624,6 +3150,7 @@ mod tests {
                     &snapshot,
                     &mut String::new(),
                     &mut String::new(),
+                    crate::settings::Locale::English,
                 );
             },
         );
@@ -2658,14 +3185,24 @@ mod tests {
 
     #[test]
     fn stale_and_missing_health_are_not_healthy() {
-        assert_eq!(health(&json!({})).0, "Unverified");
         assert_eq!(
-            health(&json!({"hub_online":true,"snapshot_stale":true})).0,
+            health(&json!({}), crate::settings::Locale::English).0,
             "Unverified"
         );
         assert_eq!(
-            health(&json!({"hub_online":true,"dependency_status":{"scheduler":{"degraded":true}}}))
-                .0,
+            health(
+                &json!({"hub_online":true,"snapshot_stale":true}),
+                crate::settings::Locale::English
+            )
+            .0,
+            "Unverified"
+        );
+        assert_eq!(
+            health(
+                &json!({"hub_online":true,"dependency_status":{"scheduler":{"degraded":true}}}),
+                crate::settings::Locale::English
+            )
+            .0,
             "Attention"
         );
     }
@@ -2774,46 +3311,64 @@ mod tests {
     }
     #[test]
     fn request_telemetry_preserves_disabled_unavailable_stale_and_measured_values() {
-        assert_eq!(telemetry_line(&json!({})), "Telemetry unavailable");
         assert_eq!(
-            telemetry_line(&json!({"observability":{"enabled":false}})),
+            telemetry_line(&json!({}), crate::settings::Locale::English),
+            "Telemetry unavailable"
+        );
+        assert_eq!(
+            telemetry_line(
+                &json!({"observability":{"enabled":false}}),
+                crate::settings::Locale::English
+            ),
             "Telemetry disabled"
         );
         assert_eq!(
             telemetry_line(
-                &json!({"observability":{"enabled":true,"mode":"full","data_available":false}})
+                &json!({"observability":{"enabled":true,"mode":"full","data_available":false}}),
+                crate::settings::Locale::English
             ),
             "Telemetry unavailable"
         );
         assert_eq!(
             telemetry_line(
-                &json!({"observability":{"enabled":true,"stale":true,"data_available":true}})
+                &json!({"observability":{"enabled":true,"stale":true,"data_available":true}}),
+                crate::settings::Locale::English
             ),
             "Telemetry stale"
         );
         assert_eq!(
             telemetry_line(
-                &json!({"observability":{"enabled":true,"mode":"minimal","requests_total":9,"errors_total":2}})
+                &json!({"observability":{"enabled":true,"mode":"minimal","requests_total":9,"errors_total":2}}),
+                crate::settings::Locale::English
             ),
             "Process totals: 9 requests · 2 errors"
         );
         assert_eq!(
-            telemetry_line(&json!({"observability":{"enabled":true,"mode":"full","data_available":true,"failures":3,"failure_rate":0.15,"p95_duration_ms":42.0,"avg_queue_wait_ms":7.0,"scope":"process"}})),
+            telemetry_line(
+                &json!({"observability":{"enabled":true,"mode":"full","data_available":true,"failures":3,"failure_rate":0.15,"p95_duration_ms":42.0,"avg_queue_wait_ms":7.0,"scope":"process"}}),
+                crate::settings::Locale::English
+            ),
             "Failures: 3 · failure rate: 15.0% · p95: 42.0 ms · avg queue wait: 7.0 ms · process scope"
         );
         assert_eq!(
-            telemetry_line(&json!({"observability":{"enabled":true,"mode":"full","data_available":true,"failures":3,"failure_rate":1.5,"p95_duration_ms":-2.0,"avg_queue_wait_ms":7.0,"scope":"process"}})),
+            telemetry_line(
+                &json!({"observability":{"enabled":true,"mode":"full","data_available":true,"failures":3,"failure_rate":1.5,"p95_duration_ms":-2.0,"avg_queue_wait_ms":7.0,"scope":"process"}}),
+                crate::settings::Locale::English
+            ),
             "Failures: 3 · failure rate: Unknown · p95: Unknown · avg queue wait: 7.0 ms · process scope"
         );
     }
     #[test]
     fn hardware_summary_preserves_capacity_and_unknown_or_stale_utilization() {
-        let lines = hardware_lines(&json!({
-            "hardware": {"cpu": {"name": "CPU", "logical_cores": 16},
-                         "ram": {"total_gb": 32.0, "available_gb": 12.5},
-                         "gpus": [{"name": "GPU", "vram_mb": 8192}]},
-            "vram_balancer": {"available": true, "telemetry_stale": true}
-        }));
+        let lines = hardware_lines(
+            &json!({
+                "hardware": {"cpu": {"name": "CPU", "logical_cores": 16},
+                             "ram": {"total_gb": 32.0, "available_gb": 12.5},
+                             "gpus": [{"name": "GPU", "vram_mb": 8192}]},
+                "vram_balancer": {"available": true, "telemetry_stale": true}
+            }),
+            crate::settings::Locale::English,
+        );
         assert_eq!(
             lines[0],
             "CPU: CPU · 16 logical cores · utilization Unavailable"
@@ -2828,38 +3383,50 @@ mod tests {
         );
         assert_eq!(lines[3], "NPU inventory: Unknown");
         assert_eq!(lines[4], "Accelerator memory telemetry: Stale");
-        assert_eq!(hardware_lines(&json!({}))[2], "GPU inventory: Unknown");
+        assert_eq!(
+            hardware_lines(&json!({}), crate::settings::Locale::English)[2],
+            "GPU inventory: Unknown"
+        );
         assert_eq!(
             hardware_lines(
-                &json!({"hardware":{"gpus":[{"name":"iGPU","integrated":true,"unified_memory_mb":16384}]}})
+                &json!({"hardware":{"gpus":[{"name":"iGPU","integrated":true,"unified_memory_mb":16384}]}}),
+                crate::settings::Locale::English
             )[2],
             "GPU: iGPU · 16384 MB shared/unified memory · utilization Unavailable"
         );
         assert_eq!(
-            hardware_lines(&json!({"hardware":{"npus":[{"name":"NPU","runtime_available":true}]}}))
-                [3],
+            hardware_lines(
+                &json!({"hardware":{"npus":[{"name":"NPU","runtime_available":true}]}}),
+                crate::settings::Locale::English
+            )[3],
             "NPU: NPU · runtime available"
         );
-        let zeros = hardware_lines(&json!({
-            "hardware": {"ram": {"total_gb": 0.0, "available_gb": 0.0},
-                         "gpus": [{"name": "GPU", "vram_mb": 0}]}
-        }));
+        let zeros = hardware_lines(
+            &json!({
+                "hardware": {"ram": {"total_gb": 0.0, "available_gb": 0.0},
+                             "gpus": [{"name": "GPU", "vram_mb": 0}]}
+            }),
+            crate::settings::Locale::English,
+        );
         assert!(zeros[1].starts_with("RAM: Unknown GB total · Unknown GB available"));
         assert_eq!(
             zeros[2],
             "GPU: GPU · Unknown MB dedicated VRAM · utilization Unavailable"
         );
-        let system = hardware_lines(&json!({
-            "cpu": {"name": "System CPU", "logical_cores": 8},
-            "cpu_utilization_pct": 45.2,
-            "ram": {"total_gb": 16.0, "available_gb": 8.0, "used_gb": 8.0, "used_pct": 50.0},
-            "gpus": [{"name": "Detected GPU", "vram_mb": 8192}],
-            "gpu": {"available": true, "live_metrics": true, "gpu_name": "Measured GPU",
-                    "gpu_utilization_pct": 75.0, "vram_used_mb": 4096,
-                    "vram_total_mb": 8192, "vram_used_pct": 50.0,
-                    "integrated": false, "telemetry_stale": false},
-            "npus": [{"name": "NPU"}], "npu_utilization_pct": 12.0
-        }));
+        let system = hardware_lines(
+            &json!({
+                "cpu": {"name": "System CPU", "logical_cores": 8},
+                "cpu_utilization_pct": 45.2,
+                "ram": {"total_gb": 16.0, "available_gb": 8.0, "used_gb": 8.0, "used_pct": 50.0},
+                "gpus": [{"name": "Detected GPU", "vram_mb": 8192}],
+                "gpu": {"available": true, "live_metrics": true, "gpu_name": "Measured GPU",
+                        "gpu_utilization_pct": 75.0, "vram_used_mb": 4096,
+                        "vram_total_mb": 8192, "vram_used_pct": 50.0,
+                        "integrated": false, "telemetry_stale": false},
+                "npus": [{"name": "NPU"}], "npu_utilization_pct": 12.0
+            }),
+            crate::settings::Locale::English,
+        );
         assert_eq!(
             system[0],
             "CPU: System CPU · 8 logical cores · utilization 45.2%"
@@ -2880,33 +3447,48 @@ mod tests {
             "Dedicated VRAM: 4096 / 8192 MB used · utilization 50.0%"
         );
         assert_eq!(
-            gpu_utilization(&json!({"gpu_utilization_pct": 75.0, "live_metrics": false})),
+            gpu_utilization(
+                &json!({"gpu_utilization_pct": 75.0, "live_metrics": false}),
+                crate::settings::Locale::English
+            ),
             "Unavailable"
         );
         assert_eq!(
-            gpu_utilization(&json!({"gpu_utilization_pct": 75.0, "telemetry_stale": true})),
+            gpu_utilization(
+                &json!({"gpu_utilization_pct": 75.0, "telemetry_stale": true}),
+                crate::settings::Locale::English
+            ),
             "Stale"
         );
         assert_eq!(
-            accelerator_memory_line(&json!({"gpu":{"available":false,"live_metrics":false}})),
+            accelerator_memory_line(
+                &json!({"gpu":{"available":false,"live_metrics":false}}),
+                crate::settings::Locale::English
+            ),
             "Accelerator memory telemetry: Unavailable"
         );
         assert_eq!(
-            accelerator_memory_line(&json!({"vram_balancer": {
-                "available": true, "telemetry_stale": false,
-                "vram_used_mb": null, "vram_total_mb": 16384,
-                "policy_measurement_basis": "shared_unified_observed",
-                "policy_pressure_pct": 25.0, "policy_pressure_is_derived": true
-            }})),
+            accelerator_memory_line(
+                &json!({"vram_balancer": {
+                    "available": true, "telemetry_stale": false,
+                    "vram_used_mb": null, "vram_total_mb": 16384,
+                    "policy_measurement_basis": "shared_unified_observed",
+                    "policy_pressure_pct": 25.0, "policy_pressure_is_derived": true
+                }}),
+                crate::settings::Locale::English
+            ),
             "Shared or unified memory: Unavailable / 16384 MB used · utilization Unknown · policy pressure 25.0% (derived)"
         );
         assert_eq!(
-            accelerator_memory_line(&json!({"vram_balancer": {
-                "available": true, "telemetry_stale": false,
-                "vram_used_mb": 2048, "vram_total_mb": 8192, "vram_used_pct": 25.0,
-                "policy_measurement_basis": "dedicated_observed",
-                "policy_pressure_pct": 30.0, "policy_pressure_is_derived": false
-            }})),
+            accelerator_memory_line(
+                &json!({"vram_balancer": {
+                    "available": true, "telemetry_stale": false,
+                    "vram_used_mb": 2048, "vram_total_mb": 8192, "vram_used_pct": 25.0,
+                    "policy_measurement_basis": "dedicated_observed",
+                    "policy_pressure_pct": 30.0, "policy_pressure_is_derived": false
+                }}),
+                crate::settings::Locale::English
+            ),
             "Dedicated VRAM: 2048 / 8192 MB used · utilization 25.0% · policy pressure 30.0% (measured)"
         );
     }
@@ -3005,7 +3587,7 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let output = crate::run_ui_frame(&ctx, Default::default(), |ui| {
-            render_live_telemetry(ui, &samples, true);
+            render_live_telemetry(ui, &samples, true, crate::settings::Locale::English);
         });
         let update = output.platform_output.accesskit_update.unwrap();
         let labels: std::collections::HashSet<_> = update
@@ -3035,7 +3617,7 @@ mod tests {
             "preprocessing": {"paused": false, "steps": 9, "errors": 0, "yields": 1}
         });
         let output = crate::run_ui_frame(&ctx, Default::default(), |ui| {
-            render_realtime_watch_status(ui, &snapshot);
+            render_realtime_watch_status(ui, &snapshot, crate::settings::Locale::English);
         });
         let labels: std::collections::HashSet<_> = output
             .platform_output
@@ -3065,7 +3647,7 @@ mod tests {
             "observability": {"enabled": true, "data_available": true, "stale": true}
         });
         let output = crate::run_ui_frame(&ctx, Default::default(), |ui| {
-            render_realtime_watch_status(ui, &stale);
+            render_realtime_watch_status(ui, &stale, crate::settings::Locale::English);
         });
         let labels: std::collections::HashSet<_> = output
             .platform_output
@@ -3081,13 +3663,16 @@ mod tests {
     #[test]
     fn gpu_reservation_status_keeps_unknown_and_owner_evidence_visible() {
         assert_eq!(
-            gpu_reservation_lines(&json!({"success": false})),
+            gpu_reservation_lines(&json!({"success": false}), crate::settings::Locale::English),
             ["GPU reservation status unavailable"]
         );
-        let lines = gpu_reservation_lines(&json!({
-            "success": true, "state": "unknown", "reservation_present": true,
-            "manual_intervention_required": true, "reason_code": "reservation_fence_unreadable"
-        }));
+        let lines = gpu_reservation_lines(
+            &json!({
+                "success": true, "state": "unknown", "reservation_present": true,
+                "manual_intervention_required": true, "reason_code": "reservation_fence_unreadable"
+            }),
+            crate::settings::Locale::English,
+        );
         assert!(lines.iter().any(|line| line == "State: unknown"));
         assert!(lines
             .iter()
@@ -3095,10 +3680,13 @@ mod tests {
         assert!(lines
             .iter()
             .any(|line| line == "Reason: reservation_fence_unreadable"));
-        let active = gpu_reservation_lines(&json!({
-            "success": true, "state": "reserved", "owner": "benchmark:123",
-            "generation": "gen_1", "expires_at": 1234.0
-        }));
+        let active = gpu_reservation_lines(
+            &json!({
+                "success": true, "state": "reserved", "owner": "benchmark:123",
+                "generation": "gen_1", "expires_at": 1234.0
+            }),
+            crate::settings::Locale::English,
+        );
         assert!(active.iter().any(|line| line == "Owner: benchmark:123"));
         assert!(active.iter().any(|line| line == "Generation: gen_1"));
         assert!(active.iter().any(|line| line.starts_with("Expires at: ")));
@@ -3118,7 +3706,14 @@ mod tests {
         let mut profile = String::new();
         let mut period = String::new();
         let output = crate::run_ui_frame(&ctx, Default::default(), |ui| {
-            let _ = render(ui, "GPU", &snapshot, &mut profile, &mut period);
+            let _ = render(
+                ui,
+                "GPU",
+                &snapshot,
+                &mut profile,
+                &mut period,
+                crate::settings::Locale::English,
+            );
         });
         let labels: std::collections::HashSet<_> = output
             .platform_output
@@ -3146,7 +3741,7 @@ mod tests {
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
             let output = crate::run_ui_frame(&ctx, Default::default(), |ui| {
-                render_telemetry_breakdowns(ui, snapshot);
+                render_telemetry_breakdowns(ui, snapshot, crate::settings::Locale::English);
             });
             output
                 .platform_output
@@ -3217,7 +3812,7 @@ mod tests {
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
             let output = crate::run_ui_frame(&ctx, Default::default(), |ui| {
-                render_recent_patterns(ui, &snapshot);
+                render_recent_patterns(ui, &snapshot, crate::settings::Locale::English);
             });
             let labels: Vec<_> = output
                 .platform_output
@@ -3250,7 +3845,14 @@ mod tests {
         initial.focused = true;
         let output = crate::run_ui_frame(&ctx, initial, |root_ui| {
             egui::CentralPanel::default().show(root_ui, |ui| {
-                let _ = render(ui, "Overview", &snapshot, &mut profile, &mut period);
+                let _ = render(
+                    ui,
+                    "Overview",
+                    &snapshot,
+                    &mut profile,
+                    &mut period,
+                    crate::settings::Locale::English,
+                );
             });
         });
         let update = output.platform_output.accesskit_update.unwrap();
@@ -3286,7 +3888,14 @@ mod tests {
         };
         let _ = crate::run_ui_frame(&ctx, down, |root_ui| {
             egui::CentralPanel::default().show(root_ui, |ui| {
-                let _ = render(ui, "Overview", &snapshot, &mut profile, &mut period);
+                let _ = render(
+                    ui,
+                    "Overview",
+                    &snapshot,
+                    &mut profile,
+                    &mut period,
+                    crate::settings::Locale::English,
+                );
             });
         });
         let up = egui::RawInput {
@@ -3297,7 +3906,14 @@ mod tests {
         let mut open_requests = false;
         let _ = crate::run_ui_frame(&ctx, up, |root_ui| {
             egui::CentralPanel::default().show(root_ui, |ui| {
-                open_requests = render(ui, "Overview", &snapshot, &mut profile, &mut period);
+                open_requests = render(
+                    ui,
+                    "Overview",
+                    &snapshot,
+                    &mut profile,
+                    &mut period,
+                    crate::settings::Locale::English,
+                );
             });
         });
         assert!(
@@ -3323,7 +3939,7 @@ mod tests {
             }
         });
 
-        let text = change_draft_text(&snapshot).unwrap();
+        let text = change_draft_text(&snapshot, crate::settings::Locale::English).unwrap();
 
         assert!(text.contains("Pull request draft"));
         assert!(text.contains("Billing: Updates invoice handling"));
@@ -3371,7 +3987,14 @@ mod tests {
         let mut period = "Since restart".to_owned();
         let output = crate::run_ui_frame(&ctx, Default::default(), |root_ui| {
             egui::CentralPanel::default().show(root_ui, |ui| {
-                let _ = render(ui, "Laya", &snapshot, &mut profile, &mut period);
+                let _ = render(
+                    ui,
+                    "Laya",
+                    &snapshot,
+                    &mut profile,
+                    &mut period,
+                    crate::settings::Locale::English,
+                );
             });
         });
         let tree = output.platform_output.accesskit_update.unwrap();
@@ -3404,11 +4027,14 @@ mod tests {
 
     #[test]
     fn command_summary_shows_bounded_metadata_and_hides_raw_command() {
-        let lines = command_lines(&json!({"commands":{
-            "enabled":true,"executed":4,"blocked":2,
-            "active":[{"execution_id":"e1","class":"test","age_ms":12,"command":"secret --token abc"}],
-            "blocked_by_reason":{"policy":2}
-        }}));
+        let lines = command_lines(
+            &json!({"commands":{
+                "enabled":true,"executed":4,"blocked":2,
+                "active":[{"execution_id":"e1","class":"test","age_ms":12,"command":"secret --token abc"}],
+                "blocked_by_reason":{"policy":2}
+            }}),
+            crate::settings::Locale::English,
+        );
         assert_eq!(lines.len(), 4);
         assert!(lines[0].contains("executed: 4"));
         assert!(lines[1].contains("Active executions: 1"));
@@ -3418,7 +4044,7 @@ mod tests {
             .iter()
             .any(|line| line.contains("secret") || line.contains("abc")));
         assert_eq!(
-            command_lines(&json!({})),
+            command_lines(&json!({}), crate::settings::Locale::English),
             vec!["Command broker details unavailable"]
         );
     }

@@ -1,6 +1,9 @@
 use eframe::egui;
 use serde_json::Value;
 
+#[path = "i18n/inspector.rs"]
+mod translations;
+
 pub(super) const MAX_ROWS: usize = 12_000;
 
 #[derive(Clone)]
@@ -604,20 +607,29 @@ fn projection(view: &str, record: &Value) -> RecordDetail {
 
 /// Purpose-built, read-only detail content. The caller retains ownership of
 /// navigation and server-authorized actions for this exact record and scope.
-pub(super) fn render_record(ui: &mut egui::Ui, view: &str, record: &Value) {
+pub(super) fn render_record(
+    ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
+    view: &str,
+    record: &Value,
+) {
     let detail = projection(view, record);
     ui.set_max_width(ui.available_width().min(1040.0));
     ui.horizontal_wrapped(|ui| {
-        crate::theme::section(ui, &detail.kind);
+        crate::theme::section(ui, translations::display(locale, &detail.kind));
         let status_color = crate::theme::state_color(ui, &detail.status);
-        crate::theme::badge(ui, &detail.status, status_color);
+        crate::theme::badge(
+            ui,
+            translations::display(locale, &detail.status),
+            status_color,
+        );
         if let Some(verification) = detail.verification {
             let color = if verification == "Verified" {
                 crate::theme::status_color(ui, Some(true))
             } else {
                 crate::theme::muted(ui)
             };
-            crate::theme::badge(ui, verification, color);
+            crate::theme::badge(ui, translations::text(locale, verification), color);
         }
     });
     ui.add_space(3.0);
@@ -628,7 +640,7 @@ pub(super) fn render_record(ui: &mut egui::Ui, view: &str, record: &Value) {
             && !section.items.is_empty()
     };
     for section in detail.sections.iter().filter(is_next_step) {
-        render_section(ui, section);
+        render_section(ui, locale, section);
     }
     // The contract is actionable context: keep it ahead of repository paths
     // and other metadata on the full-page inspector.
@@ -637,14 +649,14 @@ pub(super) fn render_record(ui: &mut egui::Ui, view: &str, record: &Value) {
         .iter()
         .filter(|section| section.title == "Acceptance criteria")
     {
-        render_section(ui, section);
+        render_section(ui, locale, section);
     }
     for section in detail
         .sections
         .iter()
         .filter(|section| matches!(section.title, "Task input" | "Task output"))
     {
-        render_section(ui, section);
+        render_section(ui, locale, section);
     }
     let mut context: Vec<_> = detail
         .facts
@@ -665,33 +677,38 @@ pub(super) fn render_record(ui: &mut egui::Ui, view: &str, record: &Value) {
         .collect();
     if !context.is_empty() {
         ui.add_space(18.0);
-        crate::theme::section(ui, "At a glance");
+        crate::theme::section(ui, translations::text(locale, "At a glance"));
         ui.add_space(4.0);
-        render_facts(ui, "record_context", &context);
+        render_facts(ui, locale, "record_context", &context);
     }
     for section in detail.sections.iter().filter(|section| {
         !is_next_step(section)
             && section.title != "Acceptance criteria"
             && !matches!(section.title, "Task input" | "Task output")
     }) {
-        render_section(ui, section);
+        render_section(ui, locale, section);
     }
     if !identifiers.is_empty() {
         ui.add_space(14.0);
         ui.separator();
-        egui::CollapsingHeader::new("Record identifiers")
+        egui::CollapsingHeader::new(translations::text(locale, "Record identifiers"))
             .id_salt("record_identifiers")
-            .show(ui, |ui| render_facts(ui, "record_identity", &identifiers));
+            .show(ui, |ui| {
+                render_facts(ui, locale, "record_identity", &identifiers)
+            });
     }
     ui.add_space(14.0);
-    egui::CollapsingHeader::new("Technical details")
+    egui::CollapsingHeader::new(translations::text(locale, "Technical details"))
         .id_salt("record_technical")
         .show(ui, |ui| {
-            ui.small(
+            ui.small(translations::text(
+                locale,
                 "Credential-shaped values are redacted. Review the content before sharing it.",
-            );
+            ));
             let text = serde_json::to_string_pretty(&sanitized_record(record)).unwrap_or_default();
-            if crate::theme::quiet_button(ui, "Copy redacted record").clicked() {
+            if crate::theme::quiet_button(ui, translations::text(locale, "Copy redacted record"))
+                .clicked()
+            {
                 ui.ctx().copy_text(text.clone());
             }
             let visible = bounded_text(&text, 64_000);
@@ -699,7 +716,12 @@ pub(super) fn render_record(ui: &mut egui::Ui, view: &str, record: &Value) {
         });
 }
 
-fn render_facts(ui: &mut egui::Ui, id: &str, facts: &[&(&str, String)]) {
+fn render_facts(
+    ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
+    id: &str,
+    facts: &[&(&str, String)],
+) {
     let columns = if ui.available_width() >= 840.0 {
         3
     } else if ui.available_width() >= 460.0 {
@@ -719,7 +741,7 @@ fn render_facts(ui: &mut egui::Ui, id: &str, facts: &[&(&str, String)]) {
                     ui.scope(|ui| {
                         ui.spacing_mut().item_spacing.y = 3.0;
                         ui.label(
-                            egui::RichText::new(*label)
+                            egui::RichText::new(translations::display(locale, label))
                                 .size(12.0)
                                 .color(crate::theme::muted(ui)),
                         );
@@ -737,7 +759,7 @@ fn render_facts(ui: &mut egui::Ui, id: &str, facts: &[&(&str, String)]) {
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing.y = 3.0;
                 ui.label(
-                    egui::RichText::new(*label)
+                    egui::RichText::new(translations::display(locale, label))
                         .size(12.0)
                         .color(crate::theme::muted(ui)),
                 );
@@ -748,7 +770,7 @@ fn render_facts(ui: &mut egui::Ui, id: &str, facts: &[&(&str, String)]) {
     });
 }
 
-fn render_section(ui: &mut egui::Ui, section: &DetailSection) {
+fn render_section(ui: &mut egui::Ui, locale: crate::settings::Locale, section: &DetailSection) {
     ui.add_space(14.0);
     let emphasis = match section.title {
         "Needs attention" | "Blockers" => Some(ui.visuals().warn_fg_color),
@@ -759,7 +781,10 @@ fn render_section(ui: &mut egui::Ui, section: &DetailSection) {
     let body = |ui: &mut egui::Ui| {
         ui.set_min_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
-            ui.label(crate::theme::title(section.title, 15.0));
+            ui.label(crate::theme::title(
+                translations::text(locale, section.title),
+                15.0,
+            ));
             if section.is_list && section.total > 0 {
                 ui.label(
                     egui::RichText::new(format!("({})", section.total))
@@ -770,7 +795,7 @@ fn render_section(ui: &mut egui::Ui, section: &DetailSection) {
         });
         ui.add_space(3.0);
         if section.items.is_empty() {
-            ui.label(egui::RichText::new("None recorded").weak());
+            ui.label(egui::RichText::new(translations::text(locale, "None recorded")).weak());
         }
         for (index, item) in section.items.iter().enumerate() {
             if section.is_list {
@@ -779,15 +804,19 @@ fn render_section(ui: &mut egui::Ui, section: &DetailSection) {
                         egui::RichText::new(format!("{}.", index + 1))
                             .color(crate::theme::muted(ui)),
                     );
-                    ui.add(egui::Label::new(item).wrap());
+                    ui.add(egui::Label::new(localize_section_item(locale, item)).wrap());
                 });
                 ui.add_space(4.0);
             } else {
-                ui.add(egui::Label::new(item).wrap());
+                ui.add(egui::Label::new(localize_section_item(locale, item)).wrap());
             }
         }
         if section.total > section.items.len() {
-            ui.small(format!("Showing {} of {} entries. See the redacted technical record for the returned collection.", section.items.len(), section.total));
+            ui.small(
+                translations::text(locale, "Showing {shown} of {total} entries. See the redacted technical record for the returned collection.")
+                    .replace("{shown}", &section.items.len().to_string())
+                    .replace("{total}", &section.total.to_string()),
+            );
         }
     };
     if let Some(color) = emphasis {
@@ -804,6 +833,17 @@ fn render_section(ui: &mut egui::Ui, section: &DetailSection) {
         ui.painter().rect_filled(accent, 2.0, color);
     } else {
         body(ui);
+    }
+}
+
+fn localize_section_item(locale: crate::settings::Locale, item: &str) -> &str {
+    match item {
+        "Not in this Activity record. Open the linked trace, then choose Stored content to check for saved input."
+        | "Not in this Activity record. Open the linked trace, then choose Stored content to check for saved output."
+        | "Details are available in the technical record below." => {
+            translations::display(locale, item)
+        }
+        _ => item,
     }
 }
 
@@ -920,6 +960,7 @@ mod tests {
             ui.set_width(620.0);
             render_record(
                 ui,
+                crate::settings::Locale::English,
                 "Tasks",
                 &json!({
                     "title":"Review the current result", "status":"active", "owner":"Reviewer",
@@ -1093,7 +1134,7 @@ mod tests {
         let mut rendered_width = 0.0;
         let output = crate::run_ui_frame(&context, Default::default(), |ui| {
             ui.set_width(340.0);
-            render_record(ui, "Tasks", &record);
+            render_record(ui, crate::settings::Locale::English, "Tasks", &record);
             rendered_width = ui.min_rect().width();
         });
         assert!(

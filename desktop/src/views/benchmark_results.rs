@@ -1,6 +1,9 @@
 //! End-to-end benchmark results using the measurements and evidence returned by the Hub.
 use super::super::*;
 
+#[path = "i18n/benchmark_results.rs"]
+mod translations;
+
 const MAX_CASES: usize = 32;
 const PREVIEW_CHARS: usize = 8192;
 
@@ -14,11 +17,14 @@ const OPERATIONS: &[(&str, &str, &str, &str)] = &[
     ("Record evaluation result", "Record a task result", "Add a measured Hub-on or Hub-off outcome to a matched task comparison.", "Records evaluation evidence"),
 ];
 
-pub(super) fn operation_title(operation: &str) -> &str {
+pub(super) fn operation_title(locale: crate::settings::Locale, operation: &str) -> String {
     OPERATIONS
         .iter()
         .find(|row| row.0 == operation)
-        .map_or(operation, |row| row.1)
+        .map_or_else(
+            || operation.to_owned(),
+            |row| translations::text(locale, row.1).to_owned(),
+        )
 }
 
 pub(super) fn prompt_variables_error(text: &str) -> Option<&'static str> {
@@ -104,9 +110,9 @@ fn number(value: &Value, suffix: &str) -> String {
     )
 }
 
-fn ratio(summary: &Value, key: &str) -> String {
+fn ratio(summary: &Value, key: &str, locale: crate::settings::Locale) -> String {
     if summary["benchmark_valid"] == false || summary["role_mismatch"] == true {
-        return "Not graded".into();
+        return translations::text(locale, "Not graded").into();
     }
     match (summary[key].as_u64(), summary["total"].as_u64()) {
         (Some(passed), Some(total)) if total > 0 && passed <= total => {
@@ -115,7 +121,7 @@ fn ratio(summary: &Value, key: &str) -> String {
                 passed as f64 / total as f64 * 100.0
             )
         }
-        _ => "Not reported".into(),
+        _ => translations::text(locale, "Not reported").into(),
     }
 }
 
@@ -178,14 +184,23 @@ fn operation_state(result: &Value) -> &'static str {
     }
 }
 
-fn field(ui: &mut egui::Ui, title: &str, value: String) {
+fn field(ui: &mut egui::Ui, locale: crate::settings::Locale, title: &'static str, value: String) {
+    let value = if value == "Not reported" {
+        translations::text(locale, "Not reported").to_owned()
+    } else {
+        value
+    };
     ui.horizontal_wrapped(|ui| {
-        ui.small(title);
+        ui.small(translations::text(locale, title));
         ui.add(egui::Label::new(value).wrap());
     });
 }
 
-fn metrics(ui: &mut egui::Ui, values: &[(&str, String, &str)]) {
+fn metrics(
+    ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
+    values: &[(&'static str, String, &'static str)],
+) {
     let compact = ui.available_width() < 900.0;
     let columns = if !compact {
         4
@@ -198,6 +213,11 @@ fn metrics(ui: &mut egui::Ui, values: &[(&str, String, &str)]) {
         let count = columns.len();
         for (index, (label, value, detail)) in values.iter().enumerate() {
             let ui = &mut columns[index % count];
+            let value = if value == "Not reported" {
+                translations::text(locale, "Not reported")
+            } else {
+                value
+            };
             if compact {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 theme::card(ui)
@@ -208,26 +228,36 @@ fn metrics(ui: &mut egui::Ui, values: &[(&str, String, &str)]) {
                         ui.horizontal_wrapped(|ui| {
                             ui.add(
                                 egui::Label::new(
-                                    egui::RichText::new(*label)
+                                    egui::RichText::new(translations::text(locale, label))
                                         .size(11.0)
                                         .color(theme::muted(ui)),
                                 )
                                 .wrap(),
                             )
-                            .on_hover_text(*detail);
+                            .on_hover_text(translations::text(locale, detail));
                             ui.add(egui::Label::new(theme::title(value, 18.0)).wrap())
-                                .on_hover_text(format!("{label}: {value}\n{detail}"));
+                                .on_hover_text(format!(
+                                    "{}: {value}\n{}",
+                                    translations::text(locale, label),
+                                    translations::text(locale, detail)
+                                ));
                         });
                     });
             } else {
-                theme::metric(ui, label, value, detail, theme::accent(ui));
+                theme::metric(
+                    ui,
+                    translations::text(locale, label),
+                    value,
+                    translations::text(locale, detail),
+                    theme::accent(ui),
+                );
                 ui.add_space(10.0);
             }
         }
     });
 }
 
-fn error_details(ui: &mut egui::Ui, result: &Value) {
+fn error_details(ui: &mut egui::Ui, result: &Value, locale: crate::settings::Locale) {
     let explanation = match result["error_code"].as_str() {
         Some("invalid_eval_history") => {
             Some("The saved evaluation history could not be read or validated.")
@@ -241,7 +271,7 @@ fn error_details(ui: &mut egui::Ui, result: &Value) {
         _ => None,
     };
     if let Some(explanation) = explanation {
-        ui.add(egui::Label::new(explanation).wrap());
+        ui.add(egui::Label::new(translations::text(locale, explanation)).wrap());
     }
     for (title, key) in [
         ("Error", "error"),
@@ -255,11 +285,11 @@ fn error_details(ui: &mut egui::Ui, result: &Value) {
             .get(key)
             .is_some_and(|value| !value.is_null() && value != "")
         {
-            field(ui, title, scalar(&result[key]));
+            field(ui, locale, title, scalar(&result[key]));
         }
     }
     if operation_state(result) == "Outcome unknown" {
-        ui.colored_label(ui.visuals().warn_fg_color, "The operation may still be running. Inspect the recorded request before deciding whether to run it again.");
+        ui.colored_label(ui.visuals().warn_fg_color, translations::text(locale, "The operation may still be running. Inspect the recorded request before deciding whether to run it again."));
     }
 }
 
@@ -282,15 +312,24 @@ fn trace_destination(result: &Value) -> Option<Destination> {
         })
 }
 
-fn trace_button(ui: &mut egui::Ui, result: &Value, enabled: bool) -> Option<Destination> {
+fn trace_button(
+    ui: &mut egui::Ui,
+    result: &Value,
+    enabled: bool,
+    locale: crate::settings::Locale,
+) -> Option<Destination> {
     let destination = trace_destination(result)?;
-    ui.add_enabled(enabled, egui::Button::new("Inspect request trace"))
-        .clicked()
-        .then_some(destination)
+    ui.add_enabled(
+        enabled,
+        egui::Button::new(translations::text(locale, "Inspect request trace")),
+    )
+    .clicked()
+    .then_some(destination)
 }
 
 fn text_block(
     ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
     title: &str,
     text: Option<&str>,
     source_truncated: bool,
@@ -299,24 +338,36 @@ fn text_block(
     ui.horizontal_wrapped(|ui| {
         ui.label(theme::title(title, 14.0));
         if let Some(text) = text {
-            if ui.small_button("Copy captured text").clicked() {
+            if ui
+                .small_button(translations::text(locale, "Copy captured text"))
+                .clicked()
+            {
                 ui.ctx().copy_text(text.to_owned());
             }
         }
     });
     let Some(text) = text else {
-        ui.small("No text was returned for this field.");
+        ui.small(translations::text(
+            locale,
+            "No text was returned for this field.",
+        ));
         return;
     };
     if source_truncated {
-        ui.small("The Hub returned a shortened excerpt. Copy contains that captured excerpt.");
+        ui.small(translations::text(
+            locale,
+            "The Hub returned a shortened excerpt. Copy contains that captured excerpt.",
+        ));
     }
     let displayed = preview(text);
     if displayed.len() < text.len() {
-        ui.small("Preview shortened for display. Copy keeps all text returned by the Hub.");
+        ui.small(translations::text(
+            locale,
+            "Preview shortened for display. Copy keeps all text returned by the Hub.",
+        ));
     }
     if text.is_empty() {
-        ui.small("The captured text is empty.");
+        ui.small(translations::text(locale, "The captured text is empty."));
     }
     egui::ScrollArea::vertical()
         .id_salt(id)
@@ -326,7 +377,7 @@ fn text_block(
         });
 }
 
-fn hardware_result(ui: &mut egui::Ui, result: &Value) {
+fn hardware_result(ui: &mut egui::Ui, result: &Value, locale: crate::settings::Locale) {
     let basis = token_basis(result);
     let (speed_label, speed_unit, basis_detail) = match basis {
         TokenBasis::Backend => (
@@ -346,12 +397,13 @@ fn hardware_result(ui: &mut egui::Ui, result: &Value) {
         ),
     };
     let first_token = if result["streaming"] == false {
-        "Not measured".into()
+        translations::text(locale, "Not measured").into()
     } else {
         number(&result["ttft_ms"], " ms")
     };
     metrics(
         ui,
+        locale,
         &[
             (
                 "First visible token",
@@ -382,7 +434,8 @@ fn hardware_result(ui: &mut egui::Ui, result: &Value) {
         ui.colored_label(
             ui.visuals().warn_fg_color,
             format!(
-                "Measurement limitation: {}",
+                "{}: {}",
+                translations::text(locale, "Measurement limitation"),
                 crate::records::column_label(&scalar(&result["measurement_warning"]))
             ),
         );
@@ -391,8 +444,8 @@ fn hardware_result(ui: &mut egui::Ui, result: &Value) {
         ui.set_min_width(ui.available_width());
         theme::section_heading(
             ui,
-            "Measurement details",
-            "Speed measurements do not establish task quality",
+            translations::text(locale, "Measurement details"),
+            translations::text(locale, "Speed measurements do not establish task quality"),
         );
         for (label, key) in [
             ("Queue wait", "queue_wait_ms"),
@@ -400,11 +453,17 @@ fn hardware_result(ui: &mut egui::Ui, result: &Value) {
             ("Model load", "load_duration_ms"),
             ("Prompt processing", "prompt_eval_duration_ms"),
         ] {
-            field(ui, label, number(&result[key], " ms"));
+            field(ui, locale, label, number(&result[key], " ms"));
         }
-        field(ui, "Prompt tokens", count(&result["prompt_eval_count"]));
         field(
             ui,
+            locale,
+            "Prompt tokens",
+            count(&result["prompt_eval_count"]),
+        );
+        field(
+            ui,
+            locale,
             "Prompt token basis",
             if result["prompt_eval_count_method"] == "backend_prompt_eval_count" {
                 "Backend prompt token count".into()
@@ -414,41 +473,48 @@ fn hardware_result(ui: &mut egui::Ui, result: &Value) {
         );
         field(
             ui,
+            locale,
             "Prompt processing rate",
             number(&result["prefill_tokens_per_second"], " tokens/s"),
         );
         let score = measured(&result["hardware_score"])
             .filter(|score| *score <= 100.0)
             .map_or_else(
-                || "Not reported".into(),
+                || translations::text(locale, "Not reported").into(),
                 |score| format!("{score:.1} / 100"),
             );
-        field(ui, "Composite speed score", score);
-        field(ui, "Backend", scalar(&result["backend_provider"]));
+        field(ui, locale, "Composite speed score", score);
+        field(ui, locale, "Backend", scalar(&result["backend_provider"]));
         if result.get("requested_context_tokens").is_some() {
             ui.separator();
             field(
                 ui,
+                locale,
                 "Requested context",
                 count(&result["requested_context_tokens"]),
             );
             field(
                 ui,
+                locale,
                 "Observed model context",
                 count(&result["loaded_model_context_tokens"]),
             );
             let qualification = match result["context_qualification_status"].as_str() {
-                Some("verified") => "Verified against observed context".into(),
-                Some("below_requested") => "Observed context is below the request".into(),
-                Some("unknown") => "Not verified".into(),
+                Some("verified") => {
+                    translations::text(locale, "Verified against observed context").into()
+                }
+                Some("below_requested") => {
+                    translations::text(locale, "Observed context is below the request").into()
+                }
+                Some("unknown") => translations::text(locale, "Not verified").into(),
                 _ => scalar(&result["context_qualification_status"]),
             };
-            field(ui, "Context qualification", qualification);
+            field(ui, locale, "Context qualification", qualification);
         }
         if result["context_recovery"].is_object() {
             ui.colored_label(
                 ui.visuals().warn_fg_color,
-                "Context recovery was reported for this run.",
+                translations::text(locale, "Context recovery was reported for this run."),
             );
             for (title, key) in [
                 ("Original context", "original_num_ctx"),
@@ -457,7 +523,7 @@ fn hardware_result(ui: &mut egui::Ui, result: &Value) {
                 ("Device changed", "device_changed"),
                 ("Recovery reason", "reason"),
             ] {
-                field(ui, title, scalar(&result["context_recovery"][key]));
+                field(ui, locale, title, scalar(&result["context_recovery"][key]));
             }
         }
         ui.separator();
@@ -468,32 +534,36 @@ fn hardware_result(ui: &mut egui::Ui, result: &Value) {
         };
         field(
             ui,
+            locale,
             "Observed model VRAM",
             model_memory.map_or_else(
-                || "Not reported".into(),
+                || translations::text(locale, "Not reported").into(),
                 |bytes| format!("{:.1} MiB", bytes / 1_048_576.0),
             ),
         );
         let peak = measured(&result["peak_vram_bytes"]);
         field(
             ui,
+            locale,
             "Sampled peak VRAM",
             peak.map_or_else(
-                || "Not reported".into(),
+                || translations::text(locale, "Not reported").into(),
                 |bytes| format!("{:.1} MiB", bytes / 1_048_576.0),
             ),
         );
         field(
             ui,
+            locale,
             "Peak memory scope",
             if result["peak_vram_scope"] == "device_wide_sampled_during_inference" {
-                "Whole device during inference".into()
+                translations::text(locale, "Whole device during inference").into()
             } else {
                 scalar(&result["peak_vram_scope"])
             },
         );
         field(
             ui,
+            locale,
             "Installed model identity",
             scalar(&result["model_digest_status"]),
         );
@@ -531,26 +601,33 @@ fn case_matches(case: &Value, filter: &CaseFilter) -> bool {
         })
 }
 
-fn suite_summary(ui: &mut egui::Ui, summary: &Value) {
+fn suite_summary(ui: &mut egui::Ui, summary: &Value, locale: crate::settings::Locale) {
     if summary["benchmark_valid"] == false || summary["role_mismatch"] == true {
         ui.colored_label(
             ui.visuals().warn_fg_color,
-            "This run is not a valid quality comparison. Review the case reasons below.",
+            translations::text(
+                locale,
+                "This run is not a valid quality comparison. Review the case reasons below.",
+            ),
         );
     } else if summary["benchmark_valid"] != true {
-        ui.small("Benchmark validity was not reported.");
+        ui.small(translations::text(
+            locale,
+            "Benchmark validity was not reported.",
+        ));
     }
     metrics(
         ui,
+        locale,
         &[
             (
                 "Expected-text checks",
-                ratio(summary, "passed"),
+                ratio(summary, "passed", locale),
                 "Passed / all requested cases",
             ),
             (
                 "Quality checks",
-                ratio(summary, "quality_passed"),
+                ratio(summary, "quality_passed", locale),
                 "Passed / all requested cases",
             ),
             (
@@ -567,16 +644,22 @@ fn suite_summary(ui: &mut egui::Ui, summary: &Value) {
     );
     let explanation = "Quality checks cover expected text, concision and style rules. Failed and unavailable cases remain in the suite denominator.";
     if ui.available_width() < 900.0 {
-        ui.small(
+        ui.small(translations::text(
+            locale,
             "Checks: expected text, concision and style. All cases remain in the denominator.",
-        )
-        .on_hover_text(explanation);
+        ))
+        .on_hover_text(translations::text(locale, explanation));
     } else {
-        ui.small(explanation);
+        ui.small(translations::text(locale, explanation));
     }
 }
 
-fn case_card(ui: &mut egui::Ui, case: &Value, enabled: bool) -> Option<Destination> {
+fn case_card(
+    ui: &mut egui::Ui,
+    case: &Value,
+    enabled: bool,
+    locale: crate::settings::Locale,
+) -> Option<Destination> {
     let mut destination = None;
     let state = case_state(case);
     theme::card(ui).show(ui, |ui| {
@@ -589,19 +672,19 @@ fn case_card(ui: &mut egui::Ui, case: &Value, enabled: bool) -> Option<Destinati
                 "Outcome not reported" => theme::muted(ui),
                 _ => ui.visuals().error_fg_color,
             };
-            theme::badge(ui, state, color);
+            theme::badge(ui, translations::text(locale, state), color);
             ui.small(format!(
                 "{} · {}",
                 scalar(&case["model"]),
                 number(&case["duration_ms"], " ms")
             ));
         });
-        error_details(ui, case);
-        if let Some(link) = trace_button(ui, case, enabled) {
+        error_details(ui, case, locale);
+        if let Some(link) = trace_button(ui, case, enabled, locale) {
             destination = Some(link);
         }
         let show = state != "Expected text found" || case["style_quality"]["quality_pass"] != true;
-        egui::CollapsingHeader::new("Captured output and checks")
+        egui::CollapsingHeader::new(translations::text(locale, "Captured output and checks"))
             .default_open(show)
             .show(ui, |ui| {
                 let full = case["response_text"].as_str();
@@ -611,16 +694,16 @@ fn case_card(ui: &mut egui::Ui, case: &Value, enabled: bool) -> Option<Destinati
                 } else {
                     case["response_preview_truncated"] == true
                 };
-                text_block(ui, "Model output", text, truncated, "case_output");
+                text_block(ui, locale, "Model output", text, truncated, "case_output");
                 ui.horizontal_wrapped(|ui| {
-                    ui.small(format!(
-                        "Response characters: {}",
-                        count(&case["response_chars"])
-                    ));
-                    ui.small(format!(
-                        "Estimated response tokens: {}",
-                        count(&case["response_tokens_est"])
-                    ));
+                    ui.small(
+                        translations::text(locale, "Response characters: {}")
+                            .replace("{}", &count(&case["response_chars"])),
+                    );
+                    ui.small(
+                        translations::text(locale, "Estimated response tokens: {}")
+                            .replace("{}", &count(&case["response_tokens_est"])),
+                    );
                 });
                 if case["style_quality"].is_object() {
                     ui.separator();
@@ -645,6 +728,7 @@ fn case_card(ui: &mut egui::Ui, case: &Value, enabled: bool) -> Option<Destinati
                         if let Some(value) = case["style_quality"][key].as_bool() {
                             field(
                                 ui,
+                                locale,
                                 title,
                                 if value != inverted {
                                     "Pass".into()
@@ -655,7 +739,10 @@ fn case_card(ui: &mut egui::Ui, case: &Value, enabled: bool) -> Option<Destinati
                         }
                     }
                 } else {
-                    ui.small("Detailed quality checks were not returned for this case.");
+                    ui.small(translations::text(
+                        locale,
+                        "Detailed quality checks were not returned for this case.",
+                    ));
                 }
             });
     });
@@ -667,13 +754,17 @@ fn suite_result(
     result: &Value,
     filter: &mut CaseFilter,
     enabled: bool,
+    locale: crate::settings::Locale,
 ) -> Option<Destination> {
-    suite_summary(ui, &result["summary"]);
+    suite_summary(ui, &result["summary"], locale);
     let Some(cases) = result["cases"].as_array() else {
         theme::empty_state(
             ui,
-            "Case evidence unavailable",
-            "The Hub did not return per-case results for this run.",
+            translations::text(locale, "Case evidence unavailable"),
+            translations::text(
+                locale,
+                "The Hub did not return per-case results for this run.",
+            ),
         );
         return None;
     };
@@ -684,18 +775,24 @@ fn suite_result(
     });
     theme::section_heading(
         ui,
-        "Case results",
-        "Inspect failures, captured output and the checks behind each result",
+        translations::text(locale, "Case results"),
+        translations::text(
+            locale,
+            "Inspect failures, captured output and the checks behind each result",
+        ),
     );
     ui.horizontal_wrapped(|ui| {
-        let label = ui.label("Search cases");
+        let label = ui.label(translations::text(locale, "Search cases"));
         ui.add(
             egui::TextEdit::singleline(&mut filter.query)
                 .char_limit(256)
                 .desired_width(240.0),
         )
         .labelled_by(label.id);
-        ui.checkbox(&mut filter.attention_only, "Needs attention");
+        ui.checkbox(
+            &mut filter.attention_only,
+            translations::text(locale, "Needs attention"),
+        );
     });
     let matches: Vec<_> = cases
         .iter()
@@ -711,7 +808,7 @@ fn suite_result(
     for (index, case) in matches.iter().take(MAX_CASES) {
         let link = ui
             .push_id(("evaluation_case", *index), |ui| {
-                case_card(ui, case, enabled)
+                case_card(ui, case, enabled, locale)
             })
             .inner;
         if link.is_some() {
@@ -720,36 +817,43 @@ fn suite_result(
         ui.add_space(8.0);
     }
     if matches.is_empty() {
-        ui.small("No case matches these filters.");
+        ui.small(translations::text(locale, "No case matches these filters."));
     }
     if matches.len() > MAX_CASES {
-        ui.small("Showing the first 32 matching cases. Narrow the search to inspect another case.");
+        ui.small(translations::text(
+            locale,
+            "Showing the first 32 matching cases. Narrow the search to inspect another case.",
+        ));
     }
     destination
 }
 
-fn prompt_result(ui: &mut egui::Ui, result: &Value) {
+fn prompt_result(ui: &mut egui::Ui, result: &Value, locale: crate::settings::Locale) {
     metrics(
         ui,
+        locale,
         &[(
             "Estimated prompt tokens",
             count(&result["token_estimate"]),
             "Text estimate from template expansion",
         )],
     );
-    ui.small("This result contains template expansion and a token estimate; model quality has not been evaluated.");
+    ui.small(translations::text(locale, "This result contains template expansion and a token estimate; model quality has not been evaluated."));
     if let Some(variables) = result["variables_applied"].as_array() {
         ui.horizontal_wrapped(|ui| {
-            ui.small("Supplied variable names:");
+            ui.small(translations::text(locale, "Supplied variable names:"));
             if variables.is_empty() {
-                ui.small("None");
+                ui.small(translations::text(locale, "None"));
             }
             for variable in variables.iter().take(32).filter_map(Value::as_str) {
                 theme::badge(ui, preview(variable), theme::muted(ui));
             }
         });
     } else {
-        ui.small("Supplied variable names were not returned.");
+        ui.small(translations::text(
+            locale,
+            "Supplied variable names were not returned.",
+        ));
     }
     ui.add_space(10.0);
     let count = if ui.available_width() >= 800.0 { 2 } else { 1 };
@@ -764,7 +868,14 @@ fn prompt_result(ui: &mut egui::Ui, result: &Value) {
             let ui = &mut columns[index % count];
             theme::card(ui).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                text_block(ui, label, result[key].as_str(), false, key);
+                text_block(
+                    ui,
+                    locale,
+                    translations::text(locale, label),
+                    result[key].as_str(),
+                    false,
+                    key,
+                );
             });
             ui.add_space(12.0);
         }
@@ -778,6 +889,15 @@ fn pass_rate(value: &Value) -> String {
     )
 }
 
+fn pass_rate_locale(value: &Value, locale: crate::settings::Locale) -> String {
+    if measured(value).is_some_and(|rate| rate <= 1.0) {
+        pass_rate(value)
+    } else {
+        translations::text(locale, "Not reported").into()
+    }
+}
+
+#[cfg(test)]
 fn drift_change(result: &Value) -> String {
     if result["status"] == "baseline" {
         return "No previous run".into();
@@ -791,7 +911,23 @@ fn drift_change(result: &Value) -> String {
         )
 }
 
-fn drift_result(ui: &mut egui::Ui, result: &Value) {
+fn drift_change_locale(result: &Value, locale: crate::settings::Locale) -> String {
+    if result["status"] == "baseline" {
+        translations::text(locale, "No previous run").into()
+    } else if let Some(delta) = result["drift_delta"]
+        .as_f64()
+        .filter(|delta| delta.is_finite() && (-1.0..=1.0).contains(delta))
+    {
+        format!(
+            "{delta:+.1} {}",
+            translations::text(locale, "percentage points")
+        )
+    } else {
+        translations::text(locale, "Not reported").into()
+    }
+}
+
+fn drift_result(ui: &mut egui::Ui, result: &Value, locale: crate::settings::Locale) {
     let status = match result["status"].as_str() {
         Some("baseline") => "Baseline recorded",
         Some("improved") => "Reported improvement",
@@ -804,19 +940,20 @@ fn drift_result(ui: &mut egui::Ui, result: &Value) {
     } else {
         theme::muted(ui)
     };
-    theme::badge(ui, status, color);
+    theme::badge(ui, translations::text(locale, status), color);
     ui.add_space(10.0);
     let previous = if result["status"] == "baseline" {
-        "No previous run".into()
+        translations::text(locale, "No previous run").into()
     } else {
-        pass_rate(&result["previous_pass_rate"])
+        pass_rate_locale(&result["previous_pass_rate"], locale)
     };
     metrics(
         ui,
+        locale,
         &[
             (
                 "Current expected-text rate",
-                pass_rate(&result["current_pass_rate"]),
+                pass_rate_locale(&result["current_pass_rate"], locale),
                 "Current suite result",
             ),
             (
@@ -826,13 +963,13 @@ fn drift_result(ui: &mut egui::Ui, result: &Value) {
             ),
             (
                 "Change",
-                drift_change(result),
+                drift_change_locale(result, locale),
                 "Difference between reported pass rates",
             ),
         ],
     );
-    suite_summary(ui, &result["summary"]);
-    ui.small("The server compares this suite label with its previous saved summary. Previous case details and the current case outputs are not included in this response.");
+    suite_summary(ui, &result["summary"], locale);
+    ui.small(translations::text(locale, "The server compares this suite label with its previous saved summary. Previous case details and the current case outputs are not included in this response."));
 }
 
 impl Desktop {
@@ -841,16 +978,23 @@ impl Desktop {
             ui.set_min_width(ui.available_width());
             theme::section_heading(
                 ui,
-                "Choose a check",
-                "Start with the question you want this run to answer",
+                translations::text(self.locale, "Choose a check"),
+                translations::text(
+                    self.locale,
+                    "Start with the question you want this run to answer",
+                ),
             );
-            egui::ComboBox::from_label("Operation")
+            egui::ComboBox::from_label(translations::text(self.locale, "Operation"))
                 .width((ui.available_width() - 90.0).clamp(120.0, 360.0))
-                .selected_text(operation_title(&self.benchmark_operation))
+                .selected_text(operation_title(self.locale, &self.benchmark_operation))
                 .show_ui(ui, |ui| {
                     for (key, title, description, _) in OPERATIONS {
-                        ui.selectable_value(&mut self.benchmark_operation, (*key).into(), *title)
-                            .on_hover_text(*description);
+                        ui.selectable_value(
+                            &mut self.benchmark_operation,
+                            (*key).into(),
+                            translations::text(self.locale, title),
+                        )
+                        .on_hover_text(translations::text(self.locale, description));
                     }
                 });
             if let Some((_, _, description, effect)) = OPERATIONS
@@ -858,8 +1002,12 @@ impl Desktop {
                 .find(|row| row.0 == self.benchmark_operation)
             {
                 ui.add_space(6.0);
-                ui.add(egui::Label::new(*description).wrap());
-                theme::badge(ui, effect, theme::muted(ui));
+                ui.add(egui::Label::new(translations::text(self.locale, description)).wrap());
+                theme::badge(
+                    ui,
+                    translations::text(self.locale, effect),
+                    theme::muted(ui),
+                );
             }
         });
     }
@@ -880,20 +1028,32 @@ impl Desktop {
         };
         let (title, subtitle) = match kind {
             ResultKind::Hardware => (
-                "Model speed measurement",
-                "Timing, token-count basis and runtime evidence from this run",
+                translations::text(self.locale, "Model speed measurement"),
+                translations::text(
+                    self.locale,
+                    "Timing, token-count basis and runtime evidence from this run",
+                ),
             ),
             ResultKind::Suite => (
-                "Model quality check",
-                "Built-in case checks and the evidence returned for each case",
+                translations::text(self.locale, "Model quality check"),
+                translations::text(
+                    self.locale,
+                    "Built-in case checks and the evidence returned for each case",
+                ),
             ),
             ResultKind::Prompt => (
-                "Prompt preview",
-                "Local template expansion and estimated prompt size",
+                translations::text(self.locale, "Prompt preview"),
+                translations::text(
+                    self.locale,
+                    "Local template expansion and estimated prompt size",
+                ),
             ),
             ResultKind::Drift => (
-                "Regression check",
-                "The current suite compared with its last saved result",
+                translations::text(self.locale, "Regression check"),
+                translations::text(
+                    self.locale,
+                    "The current suite compared with its last saved result",
+                ),
             ),
         };
         theme::section_heading(ui, title, subtitle);
@@ -906,25 +1066,32 @@ impl Desktop {
             } else {
                 theme::muted(ui)
             };
-            theme::badge(ui, state, color);
+            theme::badge(ui, translations::text(self.locale, state), color);
             if let Some(model) = result["model"].as_str() {
                 ui.label(preview(model));
             }
             if let Some(suite) = result["suite"].as_str() {
-                ui.label(format!("Suite: {}", preview(suite)));
+                ui.label(format!(
+                    "{}: {}",
+                    translations::text(self.locale, "Suite"),
+                    preview(suite)
+                ));
             }
-            if ui.small_button("Copy result").clicked() {
+            if ui
+                .small_button(translations::text(self.locale, "Copy result"))
+                .clicked()
+            {
                 if let Ok(text) = serde_json::to_string_pretty(result) {
                     ui.ctx().copy_text(text);
                 }
             }
         });
-        let mut destination = trace_button(ui, result, self.can_navigate());
-        error_details(ui, result);
+        let mut destination = trace_button(ui, result, self.can_navigate(), self.locale);
+        error_details(ui, result, self.locale);
         ui.add_space(12.0);
         if result["success"] == true {
             match kind {
-                ResultKind::Hardware => hardware_result(ui, result),
+                ResultKind::Hardware => hardware_result(ui, result, self.locale),
                 ResultKind::Suite => {
                     let id = egui::Id::unique((
                         "benchmark_case_filter",
@@ -933,17 +1100,18 @@ impl Desktop {
                     ));
                     let mut filter =
                         ctx.data_mut(|data| data.get_temp::<CaseFilter>(id).unwrap_or_default());
-                    let selected = suite_result(ui, result, &mut filter, self.can_navigate());
+                    let selected =
+                        suite_result(ui, result, &mut filter, self.can_navigate(), self.locale);
                     ctx.data_mut(|data| data.insert_temp(id, filter));
                     if selected.is_some() {
                         destination = selected;
                     }
                 }
-                ResultKind::Prompt => prompt_result(ui, result),
-                ResultKind::Drift => drift_result(ui, result),
+                ResultKind::Prompt => prompt_result(ui, result, self.locale),
+                ResultKind::Drift => drift_result(ui, result, self.locale),
             }
         } else if result["success"] != false && state == "Outcome not reported" {
-            theme::empty_state(ui, "No confirmed result", "The response did not establish a completed operation or provide a failure outcome.");
+            theme::empty_state(ui, translations::text(self.locale, "No confirmed result"), translations::text(self.locale, "The response did not establish a completed operation or provide a failure outcome."));
         }
         match destination {
             Some(Destination::Trace(id)) => {

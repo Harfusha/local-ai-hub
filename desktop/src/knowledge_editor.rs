@@ -3,6 +3,9 @@ use super::{digest, explanation, identifier, nonempty, report, Outcome};
 use serde_json::{json, Value};
 use std::{fs, io::Write, path::PathBuf};
 
+#[path = "i18n/knowledge_editor.rs"]
+mod translations;
+
 pub const PREVIEW: &str = "Knowledge draft preview";
 pub const SAVE: &str = "Save reviewed knowledge record";
 pub const RECOVER: &str = "Recover reviewed knowledge record";
@@ -29,28 +32,40 @@ pub struct Draft {
 }
 
 impl Draft {
-    pub fn materialize(&self) -> Result<Value, &'static str> {
+    pub fn materialize(&self, locale: crate::settings::Locale) -> Result<Value, &'static str> {
         if self.title.trim().is_empty() || self.title.chars().count() > 160 {
-            return Err("Use a title of 1–160 characters.");
+            return Err(translations::text(
+                locale,
+                "Use a title of 1–160 characters.",
+            ));
         }
         if self.statement.trim().is_empty() || self.statement.chars().count() > 2000 {
-            return Err("Use a statement of 1–2,000 characters.");
+            return Err(translations::text(
+                locale,
+                "Use a statement of 1–2,000 characters.",
+            ));
         }
         if !["intended", "observed", "interpretation"].contains(&self.layer.as_str()) {
-            return Err("Choose the declaration's evidence layer.");
+            return Err(translations::text(
+                locale,
+                "Choose the declaration's evidence layer.",
+            ));
         }
         if (self.record["payload"].get("source_assertion").is_some()
             || self.record["payload"].get("verification_targets").is_some())
             && self.layer != "intended"
         {
-            return Err("Declarations with source assertions or verification targets must retain the intended layer.");
+            return Err(translations::text(locale, "Declarations with source assertions or verification targets must retain the intended layer."));
         }
         let mut record = self.record.clone();
         record["payload"]["title"] = json!(self.title);
         record["payload"]["statement"] = json!(self.statement);
         record["payload"]["layer"] = json!(self.layer);
         if serde_json::to_vec_pretty(&record).map_or(true, |data| data.len() + 1 > 10_000) {
-            return Err("This record exceeds the knowledge record size limit.");
+            return Err(translations::text(
+                locale,
+                "This record exceeds the knowledge record size limit.",
+            ));
         }
         Ok(record)
     }
@@ -129,6 +144,7 @@ enum Selection {
 
 #[derive(Default)]
 pub struct Editor {
+    pub locale: crate::settings::Locale,
     pub project_id: String,
     pub mode: String,
     pub records: Vec<Value>,
@@ -236,12 +252,17 @@ impl Editor {
     fn selection_blocked(&mut self) -> bool {
         if self.recovery_ready() {
             self.pending_selection = None;
-            self.notice = Some("Resolve the reviewed save before switching declarations. The exact draft and recovery input are still here.".into());
+            self.notice = Some(translations::text(self.locale, "Resolve the reviewed save before switching declarations. The exact draft and recovery input are still here.").into());
             return true;
         }
         if self.preview_pending {
-            self.notice =
-                Some("Wait for the current preview before switching declarations.".into());
+            self.notice = Some(
+                translations::text(
+                    self.locale,
+                    "Wait for the current preview before switching declarations.",
+                )
+                .into(),
+            );
             return true;
         }
         false
@@ -298,7 +319,7 @@ impl Editor {
                 }
             }
             _ => {
-                self.notice = Some("The requested declaration changed or is no longer in this catalog. Your current edits are still here; choose the declaration again.".into());
+                self.notice = Some(translations::text(self.locale, "The requested declaration changed or is no longer in this catalog. Your current edits are still here; choose the declaration again.").into());
                 return false;
             }
         };
@@ -318,19 +339,24 @@ impl Editor {
 
     pub fn begin_preview(&mut self) -> Result<Value, String> {
         if self.pending_selection.is_some() {
-            return Err(
-                "Choose Keep editing or Discard and continue before reviewing another change."
-                    .into(),
-            );
+            return Err(translations::text(
+                self.locale,
+                "Choose Keep editing or Discard and continue before reviewing another change.",
+            )
+            .into());
         }
         if self.recovery_ready() {
-            return Err("Resolve the reviewed save before starting a new preview.".into());
+            return Err(translations::text(
+                self.locale,
+                "Resolve the reviewed save before starting a new preview.",
+            )
+            .into());
         }
-        let draft = self
-            .draft
-            .as_ref()
-            .ok_or("Choose a record or create a declaration first.")?;
-        let record = draft.materialize()?;
+        let draft = self.draft.as_ref().ok_or(translations::text(
+            self.locale,
+            "Choose a record or create a declaration first.",
+        ))?;
+        let record = draft.materialize(self.locale)?;
         let expected_batch =
             json!({"records":[{"record":record,"expected_revision":draft.revision}]});
         // Keep a stable operation ID and exact file across repeat previews/recovery.
@@ -402,7 +428,7 @@ impl Editor {
         let (body, successful) = report(value);
         if label == "Knowledge catalog" {
             let Some(rows) = body["records"].as_array() else {
-                self.notice = Some(explanation(body, "The knowledge catalog is unavailable. Initialize knowledge under Advanced operations if this is a new repository."));
+                self.notice = Some(explanation(body, translations::text(self.locale, "The knowledge catalog is unavailable. Initialize knowledge under Advanced operations if this is a new repository.")));
                 return;
             };
             let Some(project) = nonempty(&body["project_id"]) else {
@@ -437,8 +463,11 @@ impl Editor {
                 }
                 self.outcome = Some(Outcome {
                     confirmed: true,
-                    message: "The refreshed catalog confirms the exact reviewed record is present."
-                        .into(),
+                    message: translations::text(
+                        self.locale,
+                        "The refreshed catalog confirms the exact reviewed record is present.",
+                    )
+                    .into(),
                     detail: json!({"confirmed_by":"canonical_catalog"}),
                 });
             }
@@ -458,7 +487,7 @@ impl Editor {
                 && body["records"][0]["record"] == expected["record"]
                 && body["records"][0]["expected_revision"] == expected["expected_revision"];
             let Some(digest) = digest(&body["preview_digest"], false).filter(|_| valid) else {
-                self.notice = Some(explanation(body, "The preview did not match this draft and revision. Refresh the catalog and review again."));
+                self.notice = Some(explanation(body, translations::text(self.locale, "The preview did not match this draft and revision. Refresh the catalog and review again.")));
                 return;
             };
             self.preview = Some(Preview {
@@ -484,9 +513,13 @@ impl Editor {
                 confirmed,
                 detail: body.clone(),
                 message: if confirmed {
-                    "Record saved. Refresh the catalog before editing its next revision.".into()
+                    translations::text(
+                        self.locale,
+                        "Record saved. Refresh the catalog before editing its next revision.",
+                    )
+                    .into()
                 } else {
-                    explanation(body, "The save was not confirmed. Keep this reviewed draft and recover the same operation before starting another edit.")
+                    explanation(body, translations::text(self.locale, "The save was not confirmed. Keep this reviewed draft and recover the same operation before starting another edit."))
                 },
             });
         }
@@ -503,7 +536,7 @@ impl Editor {
                 staged.retain = true;
             }
             self.outcome = Some(Outcome { confirmed:false, message:
-                "Save outcome is unknown. The exact reviewed input is retained for recovery; do not start a different save.".into(),
+                translations::text(self.locale, "Save outcome is unknown. The exact reviewed input is retained for recovery; do not start a different save.").into(),
                 detail:json!({"error":error}) });
         }
     }
@@ -607,16 +640,31 @@ mod tests {
     #[test]
     fn starting_a_new_record_requires_an_explicit_dirty_draft_decision() {
         let mut editor = editor();
-        let original = editor.draft.as_ref().unwrap().materialize().unwrap();
+        let original = editor
+            .draft
+            .as_ref()
+            .unwrap()
+            .materialize(crate::settings::Locale::English)
+            .unwrap();
         editor.new_record();
         assert_eq!(editor.pending_selection_title(), Some("New declaration"));
         assert_eq!(
-            editor.draft.as_ref().unwrap().materialize().unwrap(),
+            editor
+                .draft
+                .as_ref()
+                .unwrap()
+                .materialize(crate::settings::Locale::English)
+                .unwrap(),
             original
         );
         editor.keep_editing();
         assert_eq!(
-            editor.draft.as_ref().unwrap().materialize().unwrap(),
+            editor
+                .draft
+                .as_ref()
+                .unwrap()
+                .materialize(crate::settings::Locale::English)
+                .unwrap(),
             original
         );
         editor.new_record();
@@ -694,7 +742,7 @@ mod tests {
         draft.record["evidence"] = json!([{"path":"settings.py","content_digest":HASH}]);
         draft.record["relations"] =
             json!([{"type":"supports","target_kind":"feature","target_id":"feature-a"}]);
-        let materialized = draft.materialize().unwrap();
+        let materialized = draft.materialize(crate::settings::Locale::English).unwrap();
         assert_eq!(
             materialized["payload"]["source_assertion"],
             draft.record["payload"]["source_assertion"]
@@ -797,8 +845,8 @@ mod tests {
         draft.record["payload"]["source_assertion"] =
             json!({"path":"config.py","format":"python_literal","key":["ENABLED"]});
         draft.layer = "observed".into();
-        assert!(draft.materialize().is_err());
+        assert!(draft.materialize(crate::settings::Locale::English).is_err());
         draft.layer = "intended".into();
-        assert!(draft.materialize().is_ok());
+        assert!(draft.materialize(crate::settings::Locale::English).is_ok());
     }
 }

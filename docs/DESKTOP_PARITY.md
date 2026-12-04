@@ -22,6 +22,12 @@ owns service state, authorization, storage, task verification, scheduling and
 model execution. Closing the window leaves the Hub running. Reads do not start
 the Hub; Start, Stop and Restart are explicit lifecycle operations.
 
+Desktop copy defaults to English, independent of the host language. The Czech
+option is persisted with the local desktop preferences. Screen-scoped catalogs
+hold translations while canonical destinations, operation keys, provider/model
+identifiers, backend values, paths and user-authored content remain unchanged.
+Missing catalog entries fall back to English.
+
 | Component | Responsibility and boundary |
 | --- | --- |
 | [Shell](../desktop/src/shell.rs), [navigation](../desktop/src/navigation.rs) and [views](../desktop/src/views.rs) | Native controls, project selection, view history, scoped drafts and explicit operation review. There is no embedded browser engine or resident Python GUI. |

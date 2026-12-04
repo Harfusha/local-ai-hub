@@ -9,12 +9,30 @@ fn trace_search_explains_full_filtering_before_paging() {
 
 #[test]
 fn trace_content_choices_name_all_supported_fields() {
-    assert_eq!(trace_content_label("request"), "Request input");
-    assert_eq!(trace_content_label("effective_payload"), "Effective input");
-    assert_eq!(trace_content_label("output"), "Operation output");
-    assert_eq!(trace_content_label("response"), "Response output");
-    assert_eq!(trace_content_label("event:42"), "Event payload");
-    assert_eq!(trace_content_label("unknown"), "Unknown field");
+    assert_eq!(
+        trace_content_label("request", crate::settings::Locale::English),
+        "Request input"
+    );
+    assert_eq!(
+        trace_content_label("effective_payload", crate::settings::Locale::English),
+        "Effective input"
+    );
+    assert_eq!(
+        trace_content_label("output", crate::settings::Locale::English),
+        "Operation output"
+    );
+    assert_eq!(
+        trace_content_label("response", crate::settings::Locale::English),
+        "Response output"
+    );
+    assert_eq!(
+        trace_content_label("event:42", crate::settings::Locale::English),
+        "Event payload"
+    );
+    assert_eq!(
+        trace_content_label("unknown", crate::settings::Locale::English),
+        "Unknown field"
+    );
 }
 
 #[test]

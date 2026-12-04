@@ -1,5 +1,8 @@
 use super::super::*;
 
+#[path = "i18n/projects.rs"]
+mod translations;
+
 const PROJECT_PAGE_SIZE: usize = 100;
 
 fn project_status_color(ui: &egui::Ui, state: &str) -> egui::Color32 {
@@ -12,26 +15,36 @@ fn project_status_color(ui: &egui::Ui, state: &str) -> egui::Color32 {
     }
 }
 
-fn project_path_field(ui: &mut egui::Ui, label: &str, value: &mut String) {
-    let label = ui.label(label);
+fn project_path_field(
+    ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
+    label: &'static str,
+    value: &mut String,
+) {
+    let label = ui.label(translations::text(locale, label));
     ui.add(
         egui::TextEdit::multiline(value)
             .desired_width(f32::INFINITY)
             .desired_rows(2)
-            .hint_text("One per line"),
+            .hint_text(translations::text(locale, "One per line")),
     )
     .labelled_by(label.id);
 }
 
-fn project_path_pair(ui: &mut egui::Ui, first: (&str, &mut String), second: (&str, &mut String)) {
+fn project_path_pair(
+    ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
+    first: (&'static str, &mut String),
+    second: (&'static str, &mut String),
+) {
     if ui.available_width() >= 680.0 {
         ui.columns(2, |columns| {
-            project_path_field(&mut columns[0], first.0, first.1);
-            project_path_field(&mut columns[1], second.0, second.1);
+            project_path_field(&mut columns[0], locale, first.0, first.1);
+            project_path_field(&mut columns[1], locale, second.0, second.1);
         });
     } else {
-        project_path_field(ui, first.0, first.1);
-        project_path_field(ui, second.0, second.1);
+        project_path_field(ui, locale, first.0, first.1);
+        project_path_field(ui, locale, second.0, second.1);
     }
 }
 
@@ -57,6 +70,7 @@ fn project_path_preview(root: &str) -> String {
 
 impl Desktop {
     pub(super) fn projects(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let locale = self.locale;
         if self.current() == "Project config" {
             self.project_configuration(ui, ctx);
             return;
@@ -80,15 +94,19 @@ impl Desktop {
             {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("Loading your projects…");
+                    ui.label(translations::text(locale, "Loading your projects…"));
                 });
             } else {
                 theme::empty_state(
                     ui,
-                    "Project list not loaded",
-                    "Load registered repositories or open a local folder.",
+                    translations::text(locale, "Project list not loaded"),
+                    translations::text(
+                        locale,
+                        "Load registered repositories or open a local folder.",
+                    ),
                 );
-                if theme::primary_button(ui, "Load projects").clicked() {
+                if theme::primary_button(ui, translations::text(locale, "Load projects")).clicked()
+                {
                     self.refresh(ctx);
                 }
             }
@@ -97,12 +115,13 @@ impl Desktop {
         if snapshot["success"] == false {
             theme::empty_state(
                 ui,
-                "Projects could not be loaded",
-                snapshot["error"]
-                    .as_str()
-                    .unwrap_or("The Hub did not return the project inventory."),
+                translations::text(locale, "Projects could not be loaded"),
+                snapshot["error"].as_str().unwrap_or(translations::text(
+                    locale,
+                    "The Hub did not return the project inventory.",
+                )),
             );
-            if theme::primary_button(ui, "Try again").clicked() {
+            if theme::primary_button(ui, translations::text(locale, "Try again")).clicked() {
                 self.refresh(ctx);
             }
             return;
@@ -110,10 +129,13 @@ impl Desktop {
         let Some(projects) = snapshot["projects"].as_array() else {
             theme::empty_state(
                 ui,
-                "Project inventory unavailable",
-                "The response did not include a project list. Try loading it again.",
+                translations::text(locale, "Project inventory unavailable"),
+                translations::text(
+                    locale,
+                    "The response did not include a project list. Try loading it again.",
+                ),
             );
-            if theme::primary_button(ui, "Reload projects").clicked() {
+            if theme::primary_button(ui, translations::text(locale, "Reload projects")).clicked() {
                 self.refresh(ctx);
             }
             return;
@@ -131,17 +153,30 @@ impl Desktop {
             .filter(|project| project["root_available"] == false)
             .count();
         ui.horizontal_wrapped(|ui| {
-            ui.small(format!(
-                "{} projects loaded · {running} indexing · {errors} need attention",
-                projects.len()
-            ));
+            ui.small(
+                translations::text(
+                    locale,
+                    "{projects} projects loaded · {running} indexing · {errors} need attention",
+                )
+                .replace("{projects}", &projects.len().to_string())
+                .replace("{running}", &running.to_string())
+                .replace("{errors}", &errors.to_string()),
+            );
             if missing > 0
                 && ui
                     .selectable_label(
                         self.project_status_filter == "missing",
                         format!(
-                            "Show {missing} missing {}",
-                            if missing == 1 { "folder" } else { "folders" }
+                            "{} {missing} {}",
+                            translations::text(locale, "Show"),
+                            translations::text(
+                                locale,
+                                if missing == 1 {
+                                    "missing folder"
+                                } else {
+                                    "missing folders"
+                                },
+                            )
                         ),
                     )
                     .clicked()
@@ -155,28 +190,41 @@ impl Desktop {
             }
             let (indexing, color) =
                 match (snapshot["enabled"].as_bool(), snapshot["paused"].as_bool()) {
-                    (Some(false), _) => ("Indexing disabled", theme::muted(ui)),
-                    (Some(true), Some(true)) => ("Indexing paused", ui.visuals().warn_fg_color),
-                    (Some(true), Some(false)) => {
-                        ("Indexing enabled", theme::status_color(ui, Some(true)))
-                    }
-                    _ => ("Indexing state unknown", theme::muted(ui)),
+                    (Some(false), _) => (
+                        translations::text(locale, "Indexing disabled"),
+                        theme::muted(ui),
+                    ),
+                    (Some(true), Some(true)) => (
+                        translations::text(locale, "Indexing paused"),
+                        ui.visuals().warn_fg_color,
+                    ),
+                    (Some(true), Some(false)) => (
+                        translations::text(locale, "Indexing enabled"),
+                        theme::status_color(ui, Some(true)),
+                    ),
+                    _ => (
+                        translations::text(locale, "Indexing state unknown"),
+                        theme::muted(ui),
+                    ),
                 };
             theme::badge(ui, indexing, color);
         });
         if projects.is_empty() {
             theme::empty_state(
                 ui,
-                "No registered projects yet",
-                "Open a folder to use its plans, tasks and knowledge. Register it to index its files.",
+                translations::text(locale, "No registered projects yet"),
+                translations::text(locale, "Open a folder to use its plans, tasks and knowledge. Register it to index its files."),
             );
             if !self.repo.trim().is_empty()
-                && theme::primary_button(ui, "Register selected project")
-                    .on_hover_text(&self.repo)
-                    .clicked()
+                && theme::primary_button(
+                    ui,
+                    translations::text(locale, "Register selected project"),
+                )
+                .on_hover_text(&self.repo)
+                .clicked()
             {
                 self.confirm(
-                    "Register selected project",
+                    translations::text(locale, "Register selected project"),
                     request(
                         "project",
                         json!({"root":self.repo, "action":"register", "confirmed":true}),
@@ -193,24 +241,24 @@ impl Desktop {
             self.project_group_worktrees,
         );
         ui.horizontal_wrapped(|ui| {
-            let label = ui.label("Find project");
+            let label = ui.label(translations::text(locale, "Find project"));
             ui.add(
                 egui::TextEdit::singleline(&mut self.filter)
-                    .hint_text("Name, path or activity…")
+                    .hint_text(translations::text(locale, "Name, path or activity…"))
                     .desired_width((ui.available_width() - 230.0).clamp(150.0, 300.0)),
             )
             .labelled_by(label.id);
-            egui::ComboBox::from_label("Status")
-                .selected_text(project_filter_label(&self.project_status_filter))
+            egui::ComboBox::from_label(translations::text(locale, "Status"))
+                .selected_text(project_filter_label(locale, &self.project_status_filter))
                 .show_ui(ui, |ui| {
                     for (value, label) in [
-                        ("all", "All states"),
-                        ("running", "Indexing"),
-                        ("waiting", "Waiting"),
-                        ("error", "Needs attention"),
-                        ("missing", "Folder missing"),
-                        ("paused", "Paused"),
-                        ("ready", "Ready"),
+                        ("all", translations::text(locale, "All states")),
+                        ("running", translations::text(locale, "Indexing")),
+                        ("waiting", translations::text(locale, "Waiting")),
+                        ("error", translations::text(locale, "Needs attention")),
+                        ("missing", translations::text(locale, "Folder missing")),
+                        ("paused", translations::text(locale, "Paused")),
+                        ("ready", translations::text(locale, "Ready")),
                     ] {
                         ui.selectable_value(
                             &mut self.project_status_filter,
@@ -219,18 +267,24 @@ impl Desktop {
                         );
                     }
                 });
-            ui.menu_button("Sort & group", |ui| {
-                ui.label("Sort projects");
+            ui.menu_button(translations::text(locale, "Sort & group"), |ui| {
+                ui.label(translations::text(locale, "Sort projects"));
                 for (value, label) in [
-                    ("priority", "Operational priority"),
-                    ("name", "Name"),
-                    ("progress", "Progress"),
-                    ("recent", "Recent activity"),
+                    (
+                        "priority",
+                        translations::text(locale, "Operational priority"),
+                    ),
+                    ("name", translations::text(locale, "Name")),
+                    ("progress", translations::text(locale, "Progress")),
+                    ("recent", translations::text(locale, "Recent activity")),
                 ] {
                     ui.selectable_value(&mut self.project_sort, value.to_owned(), label);
                 }
                 ui.separator();
-                ui.checkbox(&mut self.project_group_worktrees, "Group worktrees");
+                ui.checkbox(
+                    &mut self.project_group_worktrees,
+                    translations::text(locale, "Group worktrees"),
+                );
             });
         });
         if previous
@@ -272,10 +326,15 @@ impl Desktop {
             ui.add_space(8.0);
             theme::empty_state(
                 ui,
-                "No matching projects",
-                "Try another name or path, or clear the current filters.",
+                translations::text(locale, "No matching projects"),
+                translations::text(
+                    locale,
+                    "Try another name or path, or clear the current filters.",
+                ),
             );
-            if theme::quiet_button(ui, "Clear project filters").clicked() {
+            if theme::quiet_button(ui, translations::text(locale, "Clear project filters"))
+                .clicked()
+            {
                 self.filter.clear();
                 self.project_status_filter = "all".into();
                 self.project_page = 0;
@@ -288,23 +347,35 @@ impl Desktop {
             records::project_page_range(project_count, self.project_page, PROJECT_PAGE_SIZE);
         if project_count != projects.len() || page_count > 1 {
             ui.horizontal_wrapped(|ui| {
-                ui.small(format!(
-                    "Showing {}–{} of {project_count} matching projects",
-                    page_range.start + 1,
-                    page_range.end
-                ));
+                ui.small(
+                    translations::text(
+                        locale,
+                        "Showing {start}–{end} of {count} matching projects",
+                    )
+                    .replace("{start}", &(page_range.start + 1).to_string())
+                    .replace("{end}", &page_range.end.to_string())
+                    .replace("{count}", &project_count.to_string()),
+                );
                 if page_count > 1 {
                     if ui
-                        .add_enabled(self.project_page > 0, egui::Button::new("Previous page"))
+                        .add_enabled(
+                            self.project_page > 0,
+                            egui::Button::new(translations::text(locale, "Previous page")),
+                        )
                         .clicked()
                     {
                         self.project_page -= 1;
                     }
-                    ui.small(format!("Page {} of {page_count}", self.project_page + 1));
+                    ui.small(format!(
+                        "{} {} {} {page_count}",
+                        translations::text(locale, "Page"),
+                        self.project_page + 1,
+                        translations::text(locale, "of")
+                    ));
                     if ui
                         .add_enabled(
                             self.project_page + 1 < page_count,
-                            egui::Button::new("Next page"),
+                            egui::Button::new(translations::text(locale, "Next page")),
                         )
                         .clicked()
                     {
@@ -329,9 +400,12 @@ impl Desktop {
         for group in &page_groups {
             if group.len() > 1 {
                 ui.small(format!(
-                    "{} · {} worktrees on this page",
-                    group[0]["project"].as_str().unwrap_or("Repository"),
-                    group.len()
+                    "{} · {} {}",
+                    group[0]["project"]
+                        .as_str()
+                        .unwrap_or(translations::text(locale, "Repository")),
+                    group.len(),
+                    translations::text(locale, "worktrees on this page")
                 ))
                 .on_hover_text(records::project_group_identity(&group[0]));
             }
@@ -343,14 +417,14 @@ impl Desktop {
 
     fn project_library_toolbar(&mut self, ui: &mut egui::Ui) -> bool {
         ui.horizontal_wrapped(|ui| {
-            if theme::primary_button(ui, "Choose project…").clicked() {
+            if theme::primary_button(ui, translations::text(self.locale, "Choose project…")).clicked() {
                 self.choose_repository();
             }
-            ui.menu_button("Indexing controls", |ui| {
+            ui.menu_button(translations::text(self.locale, "Indexing controls"), |ui| {
                 ui.set_max_width(440.0);
-                ui.label(theme::title("Selected project", 14.0));
+                ui.label(theme::title(translations::text(self.locale, "Selected project"), 14.0));
                 if self.repo.trim().is_empty() {
-                    ui.small("Choose a project to use these actions.");
+                    ui.small(translations::text(self.locale, "Choose a project to use these actions."));
                 } else {
                     ui.add(egui::Label::new(egui::RichText::new(&self.repo).small()).wrap());
                 }
@@ -362,6 +436,7 @@ impl Desktop {
                         ("Resume", "resume"),
                         ("Unregister (keep data)", "unregister"),
                     ] {
+                        let title = translations::text(self.locale, title);
                         if ui.button(title).clicked() {
                             self.confirm(
                                 title,
@@ -373,9 +448,9 @@ impl Desktop {
                             ui.close();
                         }
                     }
-                    if ui.button("Unregister and purge project data").clicked() {
+                    if ui.button(translations::text(self.locale, "Unregister and purge project data")).clicked() {
                         self.confirm(
-                            "Unregister and permanently purge selected project data",
+                            translations::text(self.locale, "Unregister and permanently purge selected project data"),
                             request(
                                 "project",
                                 json!({"root":self.repo, "action":"unregister", "purge_data":true, "confirmed":true}),
@@ -385,12 +460,13 @@ impl Desktop {
                     }
                 });
                 ui.separator();
-                ui.label(theme::title("All projects", 14.0));
+                ui.label(theme::title(translations::text(self.locale, "All projects"), 14.0));
                 for (title, action) in [
                     ("Pause all", "pause"),
                     ("Resume all", "resume"),
                     ("Cleanup missing", "cleanup_deleted"),
                 ] {
+                    let title = translations::text(self.locale, title);
                     if ui.button(title).clicked() {
                         self.confirm(
                             title,
@@ -403,8 +479,8 @@ impl Desktop {
                     }
                 }
             });
-            ui.add_enabled(self.can_navigate(), egui::Button::new("Search indexes"))
-                .on_hover_text("View indexed files and search chunks across all workspaces.")
+            ui.add_enabled(self.can_navigate(), egui::Button::new(translations::text(self.locale, "Search indexes")))
+                .on_hover_text(translations::text(self.locale, "View indexed files and search chunks across all workspaces."))
                 .clicked()
         })
         .inner
@@ -413,15 +489,17 @@ impl Desktop {
     fn project_entry(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, project: &Value) {
         let root = project["root"].as_str().unwrap_or("").to_owned();
         if root.is_empty() {
-            theme::empty_state(ui, "Project path unavailable", "The Hub did not report this project's path. Reload the inventory before opening it.");
+            theme::empty_state(ui, translations::text(self.locale, "Project path unavailable"), translations::text(self.locale, "The Hub did not report this project's path. Reload the inventory before opening it."));
             return;
         }
         let name = project["project"]
             .as_str()
             .filter(|name| !name.is_empty())
-            .unwrap_or("Project");
+            .unwrap_or(translations::text(self.locale, "Project"));
         let state = records::project_state(project);
-        let phase = project["phase"].as_str().unwrap_or("Phase not reported");
+        let phase = project["phase"]
+            .as_str()
+            .unwrap_or(translations::text(self.locale, "Phase not reported"));
         let progress = (project["phase_progress_measured"].as_bool() == Some(true))
             .then(|| project["overall_progress_pct"].as_f64())
             .flatten()
@@ -439,25 +517,45 @@ impl Desktop {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(theme::title(name, 17.0));
                             let label = match state {
-                                "complete" | "completed" | "ready" => "Ready".into(),
-                                "running" => "Indexing".into(),
-                                "error" => "Needs attention".into(),
-                                "missing" => "Folder missing".into(),
-                                "paused" => "Paused".into(),
-                                "waiting" => "Waiting".into(),
-                                "queued" => "Queued".into(),
-                                "unknown" => "State unknown".into(),
+                                "complete" | "completed" | "ready" => {
+                                    translations::text(self.locale, "Ready").into()
+                                }
+                                "running" => translations::text(self.locale, "Indexing").into(),
+                                "error" => {
+                                    translations::text(self.locale, "Needs attention").into()
+                                }
+                                "missing" => {
+                                    translations::text(self.locale, "Folder missing").into()
+                                }
+                                "paused" => translations::text(self.locale, "Paused").into(),
+                                "waiting" => translations::text(self.locale, "Waiting").into(),
+                                "queued" => translations::text(self.locale, "Queued").into(),
+                                "unknown" => {
+                                    translations::text(self.locale, "State unknown").into()
+                                }
                                 value => value.replace('_', " "),
                             };
                             theme::badge(ui, &label, project_status_color(ui, state));
                             if project["paused"] == true && state != "paused" {
-                                theme::badge(ui, "Paused", ui.visuals().warn_fg_color);
+                                theme::badge(
+                                    ui,
+                                    translations::text(self.locale, "Paused"),
+                                    ui.visuals().warn_fg_color,
+                                );
                             }
                             if project["waiting"] == true && state != "waiting" {
-                                theme::badge(ui, "Waiting", ui.visuals().warn_fg_color);
+                                theme::badge(
+                                    ui,
+                                    translations::text(self.locale, "Waiting"),
+                                    ui.visuals().warn_fg_color,
+                                );
                             }
                             if root == self.repo {
-                                theme::badge(ui, "Current", theme::accent(ui));
+                                theme::badge(
+                                    ui,
+                                    translations::text(self.locale, "Current"),
+                                    theme::accent(ui),
+                                );
                             }
                             if let Some(branch) =
                                 project["branch"].as_str().filter(|value| !value.is_empty())
@@ -483,7 +581,10 @@ impl Desktop {
                     egui::WidgetInfo::labeled(
                         egui::Role::Label,
                         ui.is_enabled(),
-                        format!("Project root: {root}"),
+                        format!(
+                            "{}: {root}",
+                            translations::text(self.locale, "Project root")
+                        ),
                     )
                 });
                 if let Some(progress) = progress {
@@ -494,7 +595,10 @@ impl Desktop {
                             .text(format!("{} · {progress:.0}%", phase.replace('_', " "))),
                     );
                 } else if matches!(state, "running" | "indexing") {
-                    ui.small("Indexing is active; progress has not been reported yet.");
+                    ui.small(translations::text(
+                        self.locale,
+                        "Indexing is active; progress has not been reported yet.",
+                    ));
                 }
                 ui.horizontal_wrapped(|ui| {
                     for (label, key) in [
@@ -504,18 +608,25 @@ impl Desktop {
                         ("search chunks", "rag_chunks"),
                     ] {
                         if let Some(count) = project[key].as_u64() {
-                            ui.small(format!("{count} {label}"));
+                            ui.small(format!(
+                                "{count} {}",
+                                translations::text(self.locale, label)
+                            ));
                         }
                     }
                     if project["is_worktree"] == true {
-                        ui.small("Worktree");
+                        ui.small(translations::text(self.locale, "Worktree"));
                     }
                     if matches!(state, "running" | "indexing") {
                         if let Some(age) = project["progress_age_seconds"]
                             .as_f64()
                             .filter(|age| age.is_finite() && *age >= 0.0)
                         {
-                            ui.small(format!("Updated {age:.0}s ago"));
+                            ui.small(format!(
+                                "{} {age:.0} {}",
+                                translations::text(self.locale, "Updated"),
+                                translations::text(self.locale, "seconds ago")
+                            ));
                         }
                     }
                 });
@@ -540,7 +651,11 @@ impl Desktop {
                     if let Some(value) = project[key].as_str().filter(|value| !value.is_empty()) {
                         ui.add(
                             egui::Label::new(
-                                egui::RichText::new(format!("{prefix}: {value}")).color(color),
+                                egui::RichText::new(format!(
+                                    "{}: {value}",
+                                    translations::text(self.locale, prefix)
+                                ))
+                                .color(color),
                             )
                             .wrap(),
                         );
@@ -564,21 +679,29 @@ impl Desktop {
         ui.horizontal_wrapped(|ui| {
             let available = project["root_available"] != false;
             let response = ui
-                .add_enabled_ui(available, |ui| theme::primary_button(ui, "Open project"))
+                .add_enabled_ui(available, |ui| {
+                    theme::primary_button(ui, translations::text(self.locale, "Open project"))
+                })
                 .inner
                 .on_hover_text(root)
-                .on_disabled_hover_text("This registered folder is missing.");
+                .on_disabled_hover_text(translations::text(
+                    self.locale,
+                    "This registered folder is missing.",
+                ));
             response.widget_info(|| {
                 egui::WidgetInfo::labeled(
                     egui::Role::Button,
                     ui.is_enabled(),
-                    format!("Open project: {name} — {root}"),
+                    format!(
+                        "{}: {name} — {root}",
+                        translations::text(self.locale, "Open project")
+                    ),
                 )
             });
             if response.clicked() {
                 self.open_project_view(ctx, root.into(), "Overview");
             }
-            ui.menu_button("More", |ui| {
+            ui.menu_button(translations::text(self.locale, "More"), |ui| {
                 for (label, target) in [
                     ("Settings", "Project config"),
                     ("Plans", "Plans"),
@@ -590,7 +713,10 @@ impl Desktop {
                     ("Endpoint analytics", "Endpoint analytics"),
                 ] {
                     if ui
-                        .add_enabled(available, egui::Button::new(label))
+                        .add_enabled(
+                            available,
+                            egui::Button::new(translations::text(self.locale, label)),
+                        )
                         .clicked()
                     {
                         self.open_project_view(ctx, root.into(), target);
@@ -598,12 +724,18 @@ impl Desktop {
                     }
                 }
                 ui.separator();
-                ui.menu_button("Indexing details", |ui| {
+                ui.menu_button(translations::text(self.locale, "Indexing details"), |ui| {
                     ui.set_max_width(480.0);
                     egui::ScrollArea::vertical()
                         .max_height(280.0)
                         .show(ui, |ui| {
-                            ui.add(egui::Label::new(format!("Project root: {root}")).wrap());
+                            ui.add(
+                                egui::Label::new(format!(
+                                    "{}: {root}",
+                                    translations::text(self.locale, "Project root")
+                                ))
+                                .wrap(),
+                            );
                             for (label, key) in [
                                 ("Phase", "phase"),
                                 ("Files", "files"),
@@ -617,26 +749,38 @@ impl Desktop {
                                 ("Last completed (timestamp)", "last_complete_at"),
                             ] {
                                 let value = if project[key].is_null() {
-                                    "Not reported".into()
+                                    translations::text(self.locale, "Not reported").into()
                                 } else {
                                     records::display(&project[key])
                                 };
-                                ui.add(egui::Label::new(format!("{label}: {value}")).wrap());
+                                ui.add(
+                                    egui::Label::new(format!(
+                                        "{}: {value}",
+                                        translations::text(self.locale, label)
+                                    ))
+                                    .wrap(),
+                                );
                             }
                             if let Some(common_dir) = project["git_common_dir"]
                                 .as_str()
                                 .filter(|value| !value.is_empty())
                             {
                                 ui.add(
-                                    egui::Label::new(format!("Repository directory: {common_dir}"))
-                                        .wrap(),
+                                    egui::Label::new(format!(
+                                        "{}: {common_dir}",
+                                        translations::text(self.locale, "Repository directory")
+                                    ))
+                                    .wrap(),
                                 );
                             }
                             if let Some(indexes) = project["external_indexes"].as_object() {
                                 for (index, item) in indexes {
                                     ui.label(format!(
                                         "{index}: {}",
-                                        item["status"].as_str().unwrap_or("Not reported")
+                                        item["status"].as_str().unwrap_or(translations::text(
+                                            self.locale,
+                                            "Not reported"
+                                        ))
                                     ));
                                 }
                             }
@@ -665,31 +809,49 @@ impl Desktop {
             if ui
                 .add_enabled_ui(
                     dirty && !self.project_config_revision.is_empty() && self.can_edit_context(),
-                    |ui| theme::primary_button(ui, "Save project settings"),
+                    |ui| {
+                        theme::primary_button(
+                            ui,
+                            translations::text(self.locale, "Save project settings"),
+                        )
+                    },
                 )
                 .inner
                 .clicked()
             {
                 self.confirm(
-                    &format!("Update .local-ai.toml: {}", self.repo),
+                    &format!(
+                        "{}: {}",
+                        translations::text(self.locale, "Update .local-ai.toml"),
+                        self.repo
+                    ),
                     project_config_update_request(&self.repo, &self.project_config_revision, patch),
                 );
             }
             ui.small(if dirty {
-                "Unsaved changes"
+                translations::text(self.locale, "Unsaved changes")
             } else {
-                "No changes to save"
+                translations::text(self.locale, "No changes to save")
             });
-            if dirty && theme::quiet_button(ui, "Discard changes and reload").clicked() {
+            if dirty
+                && theme::quiet_button(
+                    ui,
+                    translations::text(self.locale, "Discard changes and reload"),
+                )
+                .clicked()
+            {
                 self.project_config_baseline = None;
                 self.project_config_revision.clear();
                 self.refresh(ctx);
             }
         });
         if self.project_config_revision.is_empty() && dirty {
-            ui.colored_label(ui.visuals().warn_fg_color, "Your edits are kept, but the saved revision could not be confirmed. Review or copy them before reloading.");
+            ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale, "Your edits are kept, but the saved revision could not be confirmed. Review or copy them before reloading."));
         }
-        ui.small("Saving opens a review of the changed settings.");
+        ui.small(translations::text(
+            self.locale,
+            "Saving opens a review of the changed settings.",
+        ));
         ui.add_space(5.0);
     }
 
@@ -704,16 +866,21 @@ impl Desktop {
                     "{} · {}",
                     snapshot["config_file"].as_str().unwrap_or(".local-ai.toml"),
                     snapshot["sources"].as_array().map_or_else(
-                        || "Sources not reported".into(),
-                        |sources| format!("{} configuration sources", sources.len()),
+                        || translations::text(self.locale, "Sources not reported").into(),
+                        |sources| format!(
+                            "{} {}",
+                            sources.len(),
+                            translations::text(self.locale, "configuration sources")
+                        ),
                     ),
                 ));
             } else {
                 ui.colored_label(
                     egui::Color32::LIGHT_RED,
-                    snapshot["error"]
-                        .as_str()
-                        .unwrap_or("Project configuration unavailable"),
+                    snapshot["error"].as_str().unwrap_or(translations::text(
+                        self.locale,
+                        "Project configuration unavailable",
+                    )),
                 );
             }
         }
@@ -723,11 +890,12 @@ impl Desktop {
                 ui.set_width(ui.available_width());
                 theme::section_heading(
                     ui,
-                    "Indexing scope",
-                    "Use repository-relative paths, one per line.",
+                    translations::text(self.locale, "Indexing scope"),
+                    translations::text(self.locale, "Use repository-relative paths, one per line."),
                 );
                 project_path_pair(
                     ui,
+                    self.locale,
                     ("Excluded paths", &mut self.project_config_exclude_paths),
                     (
                         "Always include",
@@ -735,13 +903,16 @@ impl Desktop {
                     ),
                 );
                 ui.add_space(4.0);
-                ui.label("Skip these indexing steps");
+                ui.label(translations::text(self.locale, "Skip these indexing steps"));
                 ui.horizontal_wrapped(|ui| {
                     for (index, phase) in ["Search index", "Call graph", "Module summaries"]
                         .iter()
                         .enumerate()
                     {
-                        ui.checkbox(&mut self.project_config_skip_phases[index], *phase);
+                        ui.checkbox(
+                            &mut self.project_config_skip_phases[index],
+                            translations::text(self.locale, phase),
+                        );
                     }
                 });
             });
@@ -749,10 +920,13 @@ impl Desktop {
                 ui.set_width(ui.available_width());
                 theme::section_heading(
                     ui,
-                    "Model & context",
-                    "Keep the right model profile and project entry points together.",
+                    translations::text(self.locale, "Model & context"),
+                    translations::text(
+                        self.locale,
+                        "Keep the right model profile and project entry points together.",
+                    ),
                 );
-                egui::ComboBox::from_label("Model profile")
+                egui::ComboBox::from_label(translations::text(self.locale, "Model profile"))
                     .selected_text(&self.project_config_model_profile)
                     .show_ui(ui, |ui| {
                         for profile in ["integrated", "balanced", "medium", "high", "max"] {
@@ -765,6 +939,7 @@ impl Desktop {
                     });
                 project_path_pair(
                     ui,
+                    self.locale,
                     ("Entry points", &mut self.project_config_entry_points),
                     ("Pinned context", &mut self.project_config_pinned_context),
                 );
@@ -773,11 +948,12 @@ impl Desktop {
                 ui.set_width(ui.available_width());
                 theme::section_heading(
                     ui,
-                    "File handling",
-                    "Control file types and optional size limits.",
+                    translations::text(self.locale, "File handling"),
+                    translations::text(self.locale, "Control file types and optional size limits."),
                 );
                 project_path_pair(
                     ui,
+                    self.locale,
                     ("Text extensions", &mut self.project_config_text_extensions),
                     (
                         "Binary extensions",
@@ -786,10 +962,11 @@ impl Desktop {
                 );
                 ui.checkbox(
                     &mut self.project_config_max_file_size_enabled,
-                    "Limit maximum file size",
+                    translations::text(self.locale, "Limit maximum file size"),
                 );
                 if self.project_config_max_file_size_enabled {
-                    let label = ui.label("Maximum file size (bytes)");
+                    let label =
+                        ui.label(translations::text(self.locale, "Maximum file size (bytes)"));
                     ui.add(
                         egui::DragValue::new(&mut self.project_config_max_file_size_bytes)
                             .range(1..=u64::MAX),
@@ -800,25 +977,30 @@ impl Desktop {
         } else {
             theme::empty_state(
                 ui,
-                "Load this project’s settings",
-                "Review indexing, model and file preferences before making changes.",
+                translations::text(self.locale, "Load this project’s settings"),
+                translations::text(
+                    self.locale,
+                    "Review indexing, model and file preferences before making changes.",
+                ),
             );
-            if theme::primary_button(ui, "Load project settings").clicked() {
+            if theme::primary_button(ui, translations::text(self.locale, "Load project settings"))
+                .clicked()
+            {
                 self.refresh(ctx);
             }
         }
     }
 }
 
-fn project_filter_label(value: &str) -> &'static str {
+fn project_filter_label(locale: crate::settings::Locale, value: &str) -> &'static str {
     match value {
-        "running" => "Indexing",
-        "waiting" => "Waiting",
-        "error" => "Needs attention",
-        "missing" => "Folder missing",
-        "paused" => "Paused",
-        "ready" => "Ready",
-        _ => "All states",
+        "running" => translations::text(locale, "Indexing"),
+        "waiting" => translations::text(locale, "Waiting"),
+        "error" => translations::text(locale, "Needs attention"),
+        "missing" => translations::text(locale, "Folder missing"),
+        "paused" => translations::text(locale, "Paused"),
+        "ready" => translations::text(locale, "Ready"),
+        _ => translations::text(locale, "All states"),
     }
 }
 

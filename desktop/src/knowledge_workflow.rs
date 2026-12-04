@@ -6,6 +6,9 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+#[path = "i18n/knowledge_workflow.rs"]
+mod translations;
+
 #[path = "knowledge_editor.rs"]
 pub mod editor;
 
@@ -89,6 +92,7 @@ pub struct Outcome {
 
 #[derive(Default)]
 pub struct Workflow {
+    pub locale: crate::settings::Locale,
     scope: Option<(u64, String)>,
     pub section: Section,
     pub editor: editor::Editor,
@@ -292,7 +296,10 @@ impl Workflow {
                 let Some(rows) = body["handoffs"].as_array() else {
                     self.notice = Some(explanation(
                         body,
-                        "Handoffs could not be loaded. Refresh to try again.",
+                        translations::text(
+                            self.locale,
+                            "Handoffs could not be loaded. Refresh to try again.",
+                        ),
                     ));
                     return;
                 };
@@ -342,10 +349,10 @@ impl Workflow {
                 self.export_outcome = Some(Outcome {
                     confirmed,
                     message: if confirmed {
-                        "Handoff published. Refresh shared handoffs to see it in this checkout."
+                        translations::text(self.locale, "Handoff published. Refresh shared handoffs to see it in this checkout.")
                             .into()
                     } else {
-                        explanation(body, "Publication was not confirmed. Refresh the inventory and preview the current task before retrying.")
+                        explanation(body, translations::text(self.locale, "Publication was not confirmed. Refresh the inventory and preview the current task before retrying."))
                     },
                     detail: body.clone(),
                 });
@@ -363,23 +370,33 @@ impl Workflow {
                 self.resume_outcome = Some(Outcome {
                     confirmed,
                     message: if confirmed && label == RESUMED_TASK_LABEL {
-                        let mut message = "Created task checked in this repository.".to_owned();
+                        let mut message = translations::text(
+                            self.locale,
+                            "Created task checked in this repository.",
+                        )
+                        .to_owned();
                         if let Some(goal) = nonempty(&body["task"]["contract"]["goal"])
                             .or_else(|| nonempty(&body["task"]["goal"]))
                         {
-                            message.push_str(&format!("\nGoal: {goal}"));
+                            message.push_str(&format!(
+                                "\n{}: {goal}",
+                                translations::text(self.locale, "Goal")
+                            ));
                         }
                         let status = nonempty(&body["task"]["status"])
                             .unwrap_or("not reported")
                             .replace('_', " ");
-                        message.push_str(&format!("\nCurrent state: {status}."));
+                        message.push_str(&format!(
+                            "\n{}: {status}.",
+                            translations::text(self.locale, "Current state")
+                        ));
                         message
                     } else if confirmed {
-                        "New task is ready. Its acceptance criteria must be verified in this checkout.".into()
+                        translations::text(self.locale, "New task is ready. Its acceptance criteria must be verified in this checkout.").into()
                     } else if label == RESUMED_TASK_LABEL {
-                        explanation(body, "The created task could not be confirmed. Its identity is retained; check again before retrying creation.")
+                        explanation(body, translations::text(self.locale, "The created task could not be confirmed. Its identity is retained; check again before retrying creation."))
                     } else {
-                        explanation(body, "Task creation was not confirmed. Check the created task before retrying; its identity is retained.")
+                        explanation(body, translations::text(self.locale, "Task creation was not confirmed. Check the created task before retrying; its identity is retained."))
                     },
                     detail: body.clone(),
                 });
@@ -397,7 +414,7 @@ impl Workflow {
                     preview.applied = true;
                 }
                 self.export_outcome = Some(Outcome { confirmed: false,
-                    message: "Publication outcome is unknown. Refresh shared handoffs before reviewing another attempt.".into(),
+                    message: translations::text(self.locale, "Publication outcome is unknown. Refresh shared handoffs before reviewing another attempt.").into(),
                     detail: json!({"error": message}), });
             }
             "Handoff resume apply" | RESUMED_TASK_LABEL => {
@@ -407,9 +424,9 @@ impl Workflow {
                 self.resume_outcome = Some(Outcome {
                     confirmed: false,
                     message: if label == RESUMED_TASK_LABEL {
-                        "The created task could not be checked. Its identity is retained; try the check again.".into()
+                        translations::text(self.locale, "The created task could not be checked. Its identity is retained; try the check again.").into()
                     } else {
-                        "Task creation outcome is unknown. Check the created task; a retry keeps the same task identity.".into()
+                        translations::text(self.locale, "Task creation outcome is unknown. Check the created task; a retry keeps the same task identity.").into()
                     },
                     detail: json!({"error": message}),
                 });
@@ -443,7 +460,10 @@ impl Workflow {
         }) else {
             self.notice = Some(explanation(
                 body,
-                "Tasks could not be loaded. Refresh to try again.",
+                translations::text(
+                    self.locale,
+                    "Tasks could not be loaded. Refresh to try again.",
+                ),
             ));
             return;
         };
@@ -498,7 +518,7 @@ impl Workflow {
         let Some(((revision, digest), handoff_id)) = parsed.filter(|_| valid) else {
             self.notice = Some(explanation(
                 body,
-                "Export preview is unavailable or does not match the selected task. Preview again.",
+                translations::text(self.locale, "Export preview is unavailable or does not match the selected task. Preview again."),
             ));
             return;
         };
@@ -538,7 +558,7 @@ impl Workflow {
                 && body["contract"].is_object()
                 && body["resume_allowed"].is_boolean()
         }) else {
-            self.notice = Some(explanation(body, "Resume preview is unavailable or does not match the selected handoff. Refresh and preview again."));
+            self.notice = Some(explanation(body, translations::text(self.locale, "Resume preview is unavailable or does not match the selected handoff. Refresh and preview again.")));
             return;
         };
         let key = format!("{handoff_id}:{revision}");
