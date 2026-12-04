@@ -3333,6 +3333,76 @@ mod tests {
     }
 
     #[test]
+    fn laya_summary_renders_reported_runtime_and_explicit_missing_metrics() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::install(&ctx);
+        let snapshot = json!({
+            "features":{"laya":true},
+            "laya":{"enabled":true},
+            "laya_runtime":{
+                "available":true,
+                "runtime_verification":"verified",
+                "model_configuration":"laya-local",
+                "inflight":1,
+                "idle_unload_seconds":600
+            },
+            "observability":{
+                "data_available":true,
+                "scope":"process",
+                "laya_decisions":{
+                    "records":2,
+                    "invalid_records":0,
+                    "by_mode":{"advisory":{
+                        "records":2,
+                        "uncalibrated_estimates":1,
+                        "coverage":{
+                            "available":true,
+                            "rate":0.5,
+                            "recorded_decisions":1,
+                            "eligible_decisions":2
+                        },
+                        "latency_ms":{"available":false}
+                    }}
+                }
+            }
+        });
+        let mut profile = String::new();
+        let mut period = "Since restart".to_owned();
+        let output = crate::run_ui_frame(&ctx, Default::default(), |root_ui| {
+            egui::CentralPanel::default().show(root_ui, |ui| {
+                let _ = render(ui, "Laya", &snapshot, &mut profile, &mut period);
+            });
+        });
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let labels: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        for expected in [
+            "Laya advisory runtime",
+            "Resident",
+            "Runtime: Resident · verification: verified",
+            "Model configuration: laya-local",
+            "Recorded decisions",
+            "Invalid records",
+            "Coverage: 50.0% (1 / 2 eligible decisions)",
+            "Latency unavailable",
+            "Server metric scope: process",
+        ] {
+            assert!(
+                labels.contains(&expected),
+                "Missing {expected} in {labels:?}"
+            );
+        }
+        assert!(
+            labels.contains(&"0"),
+            "Reported zero invalid records must remain visible"
+        );
+    }
+
+    #[test]
     fn command_summary_shows_bounded_metadata_and_hides_raw_command() {
         let lines = command_lines(&json!({"commands":{
             "enabled":true,"executed":4,"blocked":2,

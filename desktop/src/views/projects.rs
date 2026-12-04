@@ -790,6 +790,57 @@ mod project_context_tests {
     use super::*;
 
     #[test]
+    fn search_indexes_opens_live_workspace_search_in_the_selected_scope() {
+        let mut app = fixture();
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let size = egui::vec2(800.0, 500.0);
+        let _ = frame(&mut app, &ctx, size, true, vec![]);
+        let output = frame(&mut app, &ctx, size, true, vec![]);
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let bounds = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == egui::accesskit::Role::Button
+                    && node.label() == Some("Search indexes")
+            })
+            .and_then(|(_, node)| node.bounds())
+            .expect("Search indexes button is accessible");
+        let pos = egui::pos2(
+            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+        );
+        for pressed in [true, false] {
+            let _ = frame(
+                &mut app,
+                &ctx,
+                size,
+                true,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+
+        assert_eq!(app.current(), "Search workspaces");
+        assert_eq!(app.repo, "/repo/current");
+        let request = app.inventory_request("Search workspaces", true);
+        assert_eq!(request.payload["args"]["root"], "/repo/current");
+        assert!(app
+            .operations
+            .iter()
+            .any(|operation| { operation.label == "Search workspaces" }));
+    }
+
+    #[test]
     fn empty_project_library_hides_filters_and_reports_indexing_disabled() {
         let mut app = fixture();
         app.snapshot =
