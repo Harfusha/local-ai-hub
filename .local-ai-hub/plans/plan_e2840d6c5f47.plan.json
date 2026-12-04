@@ -170,14 +170,15 @@
       "acceptance_criteria": [
         "Every requirement has current status, source, evidence or blocker.",
         "No historical PASS or stale task is treated as current acceptance.",
-        "No existing work is repeated without evidence of a new defect."
+        "No existing work is repeated without evidence of a new defect.",
+        "Every still-open task in an active scoped plan is mapped to this canonical plan or has a verified owner and explicit evidence-backed blocker before any source plan is archived."
       ],
-      "blocker": null,
+      "blocker": "The global task_list returned no Agent OS records, and plan_board_view exposes no individual owners. Do not archive active scoped plans until current owner and acceptance evidence is available. The checkout also retains an owner-held edit in src/local_ai_hub/preprocess_cards.py.",
       "clarifications": [],
       "depends_on": [],
       "description": "Crosswalk all current design specs (16 files at this checkout, including the 2026-11-19 managed-autoupdates spec), docs/superpowers/plans, audit rounds 1-6 and HUB-001-140, status/missing-work documents, all persisted plan records, and handoffs. Compare every claim with current HEAD and live task evidence. Mark DONE/OPEN/BLOCKED/SUPERSEDED with source and exact evidence. Preserve original task criteria and deduplicate overlap, especially HUB-001-030 across plan_8a8d211b8ccc and plan_a543955bee5d.",
       "kind": "code",
-      "next_action": "Inventura kompletně uzavřena k 19. 11. 2026: 16 designových specifikací, 10 markdown plánů a 32 Agent OS plánů sesouhlaseno v docs/FINAL_COMPLETION_PLAN.md. Všech 5 oblastí systematicky prověřeno a doloženo 791 cílenými testy.",
+      "next_action": "Reconcile the current plan inventory: the plan API lists 45 records (20 active), and board views show 34 in-progress plus 6 blocked tasks across those active scoped plans. Map open items to this canonical plan; verify owners and acceptance before archival. Preserve historical receipts and prior inventory evidence.",
       "results": [
         {
           "evidence_id": "2efbd29a9751e011906d430f5d7b4257e779f0b7ee571f9b998cc62c2236c6bb",
@@ -231,7 +232,7 @@
       ],
       "title": "Reconcile all specs, audits, handoffs, and open plans",
       "work_phase": "verification",
-      "work_status": "done"
+      "work_status": "in_progress"
     },
     "task_laya": {
       "acceptance_criteria": [
