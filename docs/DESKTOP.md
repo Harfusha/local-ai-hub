@@ -79,6 +79,8 @@ Export, import and diagnostic actions stay together above the indexing details, 
 
 These examples render the native egui interface with simulated observations. They illustrate light/dark appearance and compact layouts; they are not live-model measurements or installed-platform acceptance evidence.
 
+The Home and section-navigation images are older snapshots from before `c5b82298` removed duplicate section destinations from the sidebar. The current navigation keeps primary sections in the sidebar and exposes section views through the quick links and searchable **More views** menu; do not use the older sidebar list in these images as current UI evidence.
+
 | Workspace | Preview |
 | --- | --- |
 | Home and section navigation | [Light appearance](images/desktop-completeness/overview-light.png) |
