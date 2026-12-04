@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from local_ai_hub import http_server, project_config, trace_context
+from local_ai_hub import agent_task_memory, http_server, project_config, trace_context
 from local_ai_hub.agent_identity import AgentScope
 from local_ai_hub.agent_memory import MemoryKind, MemoryRecord, MemoryStatus
 from local_ai_hub.agent_tasks import TaskCheckpoint
@@ -651,8 +651,9 @@ def test_public_task_memory_unavailable_is_bounded_and_redacted(
         assert task_id == "public-memory-unavailable"
         return nullcontext()
 
-    # Isolate the compiler-error branch from disk preparation racing the real
-    # one-second worker deadline; keep the worker and its deadline unchanged.
+    # This case covers compiler error translation. Separate tests exercise the
+    # one-second deadline; leave scheduling headroom for the background worker.
+    monkeypatch.setattr(agent_task_memory, "_MEMORY_LOOKUP_TIMEOUT_SECONDS", 10.0)
     monkeypatch.setattr(project_config, "resolve_project_context", expected_project)
     monkeypatch.setattr(app.agent_memory, "task_retrieval_scope", expected_memory_scope)
 
