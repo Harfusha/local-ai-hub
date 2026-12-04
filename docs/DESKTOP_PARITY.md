@@ -506,3 +506,23 @@ Commit `b932f512` localizes all 14 exact preprocessing phase IDs from `Preproces
 Commit `1d7107f5` distinguishes explicit `queued` from missing or future status values. Unknown project state no longer appears as an invented queue entry; Projects renders the existing localized unknown-state badge. Regression test covers both unrecognized and absent status. Full Rust suite passes **646 tests, 1 ignored**.
 
 Current cutover verification: `python tools/check_desktop_cutover.py` passed; the source-distribution guard and retired HTTP route regressions passed **4 tests**. Package artifact inspection remains **NOT RUN** because this checkout has no built wheel/source archive under `dist`; no package build was created for this check.
+
+### Refreshed local integration checkpoint (2026-12-04)
+
+At the start of this refresh, the integration checkout was clean on `master` at `2b203e5c` (`docs(desktop): crosswalk legacy dashboard controls`). Commit `0c0b906b` (English/Czech localization) and PR #20 head `8abe0dc6` are ancestors of this master. The current GitHub default-master revision `01e34e7b` is also an ancestor. The local `origin/master` tracking ref is older (`5d6fc74c`), so the checkout reports **89 commits ahead** of that recorded ref; no fetch, push, or remote mutation was performed for this checkpoint.
+
+All **84** local branches were checked against this master. Only three archived snapshots are divergent: `archived/codex/pr10-preserve-history-fde90376`, `archived/codex/pr9-v4-completion`, and `archived/codex/preserve-original-history-20261201`. Every local remote-tracking ref is an ancestor. PR #10 remains closed without upstream merge; its old native-dashboard snapshots are superseded by current views and are not merged wholesale.
+
+The upstream PR disposition checked on 2026-12-04 is: #1, #4–9, and #11–23 are merged; #2, #3, and #10 are closed without merge; #24–26 remain open drafts. The current relevant PR disposition is:
+
+| PR | Upstream state | Local master disposition | Current checks on exact PR head |
+| --- | --- | --- | --- |
+| #9, #20, #23 | Merged | Their relevant heads are present in local history; #20 head `8abe0dc6` is an ancestor. | Historical checks are not a current-master receipt. |
+| #24 | Open draft | Head `395ecb21` is an ancestor of local master. | CI in progress; Native desktop and Documentation passed. |
+| #25 | Open draft | Head `8c2d6a20` is an ancestor of local master. | CI failed; Native desktop and Documentation passed. |
+| #26 | Open draft | Head `b2668fac` is an ancestor of local master. | CI failed; Native desktop and Documentation passed. |
+| #10 | Closed, not merged | Legacy UI behavior was selectively superseded; divergent archive snapshots remain preserved. | Not applicable. |
+
+Thus the open PR changes are integrated **locally**, but the PRs remain open upstream. The failed full integration suites for #25 and #26 have not been rerun as complete suites on the current local master; passing focused checks do not replace them. The 141 static dashboard IDs and 59 literal generated interaction IDs are mapped in the crosswalk, while exact behavior/data/result parity, live GUI journeys, physical GPU/model/Laya behavior, package contents, and cross-platform acceptance remain separately unverified.
+
+On source revision `2b203e5c` (while only this documentation ledger was modified), the native desktop suite passed **646 tests, 1 ignored**. `cargo build`, `cargo fmt --check`, Clippy with `-D warnings`, `python tools/check_docs.py` (**123 maintained Markdown files, 0 errors**) and `git diff --check` all passed. The build used the existing `desktop/target` and produced `desktop/target/debug/local-ai-hub-desktop.exe`, isolated from the installed Hub. It was not launched because the shared live Hub remains explicitly fenced.
