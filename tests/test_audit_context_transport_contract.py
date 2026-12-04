@@ -130,10 +130,6 @@ def test_large_task_context_is_recoverable_with_exact_artifact_identity(isolated
                         wire.pop("structuredContent")
                     returned_tokens = json_tokens(wire)
                     assert returned_tokens <= budget, value
-                    response_budget = value.get("response_budget")
-                    assert isinstance(response_budget, dict), value
-                    assert response_budget.get("requested_tokens") == budget, value
-                    assert response_budget.get("returned_tokens") == returned_tokens, value
                     if not detailed:
                         assert not {"token_efficiency", "reused"}.intersection(value)
                     if "request_id" in value:
@@ -147,7 +143,6 @@ def test_large_task_context_is_recoverable_with_exact_artifact_identity(isolated
                         assert value["success"] is False
                         assert value["error"] == "max_response_tokens too small", value
                         assert value["next_action"] == "request_larger_response_budget", value
-                        assert value["response_budget"]["rejected"] is True, value
                         continue
                     if not isinstance(artifact_id, str) or not artifact_id:
                         pytest.fail(f"{profile}/{budget}: {json.dumps(value)}", pytrace=False)
@@ -219,6 +214,6 @@ def test_context_budget_does_not_replace_scope_failure(monkeypatch, detailed, bu
         "content": [item.model_dump(mode="json", exclude_none=True) for item in content],
         "structuredContent": result, "isError": False,
     }
-    # Repository-context text omits duplicate accounting metadata, so its
-    # declared estimate can be conservative. Neither envelope may exceed cap.
-    assert json_tokens(wire) <= result["response_budget"]["returned_tokens"] <= budget
+    # Assert the public payload itself fits the requested cap; internal budget
+    # accounting is not part of this agent-facing contract.
+    assert json_tokens(wire) <= budget

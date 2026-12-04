@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import pytest
 
 from local_ai_hub import mcp_server
 import mcp.types as t
@@ -283,20 +285,20 @@ def test_context_compile_minimum_wire_budget_keeps_recovery_instruction() -> Non
     value = structured if structured is not None else json.loads(content[0].text)
     assert value["success"] is False
     assert value["next_action"] == "request_larger_response_budget"
-    assert value["response_budget"]["rejected"] is True
+    assert "response_budget" not in value
     wire = {"content": [item.model_dump(mode="json", exclude_none=True) for item in content], "isError": False}
     wire["structuredContent"] = value
-    assert value["response_budget"]["returned_tokens"] == json_tokens(wire)
     assert json_tokens(wire) <= 128
 
 
-def test_hardware_benchmark_wire_budget_preserves_measured_metrics() -> None:
+@pytest.mark.parametrize("profile", ["compact", "debug"])
+def test_hardware_benchmark_wire_budget_preserves_measured_metrics(profile, mcp_diagnostics_enabled) -> None:
     from local_ai_hub.token_accounting import json_tokens
 
     arguments = {
         "action": "hardware_benchmark", "model": "qwen3.5:4b-nvfp4",
         "prompt": "measure", "max_tokens": 8, "context_tokens": 16384,
-        "max_response_tokens": 512, "response_profile": "compact",
+        "max_response_tokens": 512, "response_profile": profile,
         "extra_fields": ["response_budget"],
     }
     response = {
@@ -315,8 +317,12 @@ def test_hardware_benchmark_wire_budget_preserves_measured_metrics() -> None:
     assert value["prefill_tokens_per_second"] == 32768.0
     assert value["peak_vram_bytes"] == 987654
     assert "verbose_debug_detail" not in value
-    assert value["response_budget"]["returned_tokens"] == json_tokens(wire)
     assert json_tokens(wire) <= 512
+    assert json.loads(contents[0].text) == value
+    if profile == "debug":
+        assert value["response_budget"]["returned_tokens"] == json_tokens(wire)
+    else:
+        assert "response_budget" not in value
 
 
 def test_live_mcp_call_handler_measures_the_emitted_128_token_wire() -> None:
@@ -337,8 +343,7 @@ def test_live_mcp_call_handler_measures_the_emitted_128_token_wire() -> None:
     value = wire["structuredContent"]
 
     assert value["success"] is False
-    assert value["response_budget"]["requested_tokens"] == 128
-    assert value["response_budget"]["returned_tokens"] == json_tokens(wire)
+    assert "response_budget" not in value
     assert json_tokens(wire) <= 128
     # Text can be a smaller error companion; the complete machine-readable
     # outcome remains in structuredContent and contributes to the same budget.
@@ -365,7 +370,7 @@ def test_context_compile_lost_artifact_pointer_returns_exact_recovery(monkeypatc
     assert value["success"] is False and value["complete"] is False
     assert value["task_context_artifact_id"] == pointer
     assert value["next_action"] == "read_task_context_artifact"
+    assert "response_budget" not in value
     wire = {"content": [item.model_dump(mode="json", exclude_none=True) for item in content], "isError": False}
     wire["structuredContent"] = value
-    assert value["response_budget"]["returned_tokens"] == json_tokens(wire)
     assert json_tokens(wire) <= 1024

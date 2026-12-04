@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import pytest
 
 from local_ai_hub import mcp_server
+from local_ai_hub.operational_mode import OperationalModeSnapshot
 from local_ai_hub.token_accounting import json_tokens
 
 
@@ -339,6 +341,150 @@ def test_public_explicit_subminimum_budget_is_rejected_before_dispatch(monkeypat
     assert result["terminal"] is True and result["retryable"] is False
     assert result["error"] == "max_response_tokens must be >= 128 for action='list'"
     assert calls == []
+
+
+@pytest.mark.parametrize("profile", [None, "minimal", "compact", "debug"])
+def test_call_tool_response_budget_visibility_obeys_explicit_profile(profile, monkeypatch, mcp_diagnostics_enabled) -> None:
+    monkeypatch.setattr(mcp_server, "load_operational_mode", lambda _: OperationalModeSnapshot("active", 0, None))
+    monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **kw: None)
+    monkeypatch.setattr(mcp_server, "_record_adoption", lambda *a, **kw: None)
+    monkeypatch.setattr(mcp_server, "agent_diagnostics_enabled", lambda config, arguments=None: profile == "debug")
+    monkeypatch.setattr(mcp_server.CLIENT, "get", lambda path: {
+        "success": True, "hub_online": True, "version": "test",
+        "response_budget": {"requested_tokens": 640, "returned_tokens": 20},
+    })
+    arguments = {"detail": "brief", "max_response_tokens": 640, "extra_fields": ["response_budget"]}
+    if profile is not None:
+        arguments["response_profile"] = profile
+
+    contents, structured = asyncio.run(mcp_server.mcp.call_tool("local_ai_status", arguments))
+
+    text_value = json.loads(contents[0].text)
+    assert isinstance(structured, dict)
+    assert ("response_budget" in text_value) is (profile == "debug")
+    assert ("response_budget" in structured) is (profile == "debug")
+    assert text_value == structured
+
+
+def test_call_tool_context_budget_visibility_with_explicit_debug_diagnostics(monkeypatch, tmp_path, mcp_diagnostics_enabled) -> None:
+    monkeypatch.setattr(mcp_server, "load_operational_mode", lambda _: OperationalModeSnapshot("active", 0, None))
+    monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **kw: None)
+    monkeypatch.setattr(mcp_server, "_record_adoption", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        mcp_server, "agent_diagnostics_enabled",
+        lambda config, arguments=None: bool(arguments and arguments.get("response_profile") == "debug"),
+    )
+    monkeypatch.setattr(mcp_server.CLIENT, "post", lambda path, payload, **kwargs: {
+            "success": True,
+            "context": "bounded repository context",
+            "evidence": [],
+            "document": {"response_budget": {"owner": "user", "value": 7}},
+            "response_budget": {"requested_tokens": 640, "returned_tokens": 24},
+        })
+
+    results = []
+    for profile in (None, "debug"):
+        arguments = {
+            "action": "context", "root": str(tmp_path), "mode": "adaptive",
+            "query": "Inspect this repository", "max_response_tokens": 640,
+            "extra_fields": ["response_budget"],
+        }
+        if profile is not None:
+            arguments["response_profile"] = profile
+        contents, structured = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", arguments))
+
+        text_value = json.loads(contents[0].text)
+        assert isinstance(structured, dict)
+        assert text_value == structured
+        assert json_tokens(text_value) <= 640
+        assert ("response_budget" in text_value) is (profile == "debug")
+        results.append(text_value)
+
+    assert results[0]["context"] == "bounded repository context"
+    assert results[1]["context"] == "bounded repository context"
+    assert results[0]["document"]["response_budget"] == {"owner": "user", "value": 7}
+
+
+def test_call_tool_paged_response_omits_response_budget_and_mirrors_structured_content(tmp_path) -> None:
+    source = '{"document":{"response_budget":{"owner":"user"}}}\n' + "line payload\n" * 399
+    path = tmp_path / "source.txt"
+    path.write_bytes(source.encode("utf-8"))
+    contents, structured = asyncio.run(mcp_server.mcp.call_tool("local_ai_artifact", {
+        "action": "source", "root": str(tmp_path), "path": path.name,
+        "line_start": 1, "line_end": 200, "max_chars": 2000,
+        "max_response_tokens": 512, "response_profile": "compact",
+    }))
+
+    text_value = json.loads(contents[0].text)
+    assert isinstance(structured, dict)
+    assert text_value == structured
+    assert "response_budget" not in text_value
+    assert text_value["truncated"] is True
+    assert text_value["next_offset"] == len(text_value["text"])
+    assert source.startswith(text_value["text"])
+    assert '"response_budget":{"owner":"user"}' in text_value["text"]
+
+
+def test_call_tool_identity_rejection_keeps_retry_contract_without_budget_envelope(tmp_path) -> None:
+    path = tmp_path / "source.txt"
+    path.write_text("line payload\n" * 400, encoding="utf-8")
+    contents, structured = asyncio.run(mcp_server.mcp.call_tool("local_ai_artifact", {
+        "action": "source", "root": str(tmp_path), "path": path.name,
+        "line_start": 1, "line_end": 200, "max_chars": 2000,
+        "max_response_tokens": 128,
+    }))
+
+    assert isinstance(structured, dict)
+    assert contents[0].text == "Required source identity exceeds response budget"
+    assert structured["success"] is False
+    assert structured["status_code"] == 413
+    assert structured["terminal"] is True and structured["retryable"] is False
+    assert structured["error"] == contents[0].text
+    assert "response_budget" not in structured
+
+
+def test_http_mcp_response_budget_visibility_obeys_explicit_profile(monkeypatch, mcp_diagnostics_enabled) -> None:
+    from starlette.testclient import TestClient
+    from local_ai_hub.mcp_http import create_app
+
+    monkeypatch.setattr(mcp_server, "load_operational_mode", lambda _: OperationalModeSnapshot("active", 0, None))
+    monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **kw: None)
+    monkeypatch.setattr(mcp_server, "_record_adoption", lambda *a, **kw: None)
+    monkeypatch.setattr(mcp_server, "agent_diagnostics_enabled", lambda config, arguments=None: bool(arguments and arguments.get("response_profile") == "debug"))
+    monkeypatch.setattr(mcp_server.CLIENT, "get", lambda path: {
+        "success": True, "hub_online": True, "version": "test",
+        "response_budget": {"requested_tokens": 640, "returned_tokens": 20},
+    })
+    headers = {"Accept": "application/json, text/event-stream"}
+    with TestClient(create_app(), base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000)) as client:
+        initialized = client.post("/mcp", headers=headers, json={
+            "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                "protocolVersion": "2025-03-26", "capabilities": {},
+                "clientInfo": {"name": "test", "version": "1"},
+            },
+        })
+        assert initialized.status_code == 200
+        headers["Mcp-Session-Id"] = initialized.headers["mcp-session-id"]
+        results = []
+        for request_id, profile in ((2, None), (3, "debug")):
+            arguments = {"detail": "brief", "max_response_tokens": 640, "extra_fields": ["response_budget"]}
+            if profile is not None:
+                arguments["response_profile"] = profile
+            response = client.post("/mcp", headers=headers, json={
+                "jsonrpc": "2.0", "id": request_id, "method": "tools/call",
+                "params": {"name": "local_ai_status", "arguments": arguments},
+            })
+            assert response.status_code == 200
+            result = response.json()["result"]
+            text_value = json.loads(result["content"][0]["text"])
+            structured = result["structuredContent"]
+            assert ("response_budget" in text_value) is (profile == "debug")
+            assert ("response_budget" in structured) is (profile == "debug")
+            assert text_value == structured
+            results.append(text_value)
+
+    assert results[0]["hub_online"] is True
+    assert results[1]["hub_online"] is True
 
 
 def test_task_memory_delta_marks_unchanged_without_dropping_adoption_context(monkeypatch) -> None:
