@@ -150,7 +150,7 @@ impl Desktop {
             .count();
         let missing = projects
             .iter()
-            .filter(|project| project["root_available"] == false)
+            .filter(|project| project_is_missing(project))
             .count();
         ui.horizontal_wrapped(|ui| {
             ui.small(
@@ -1210,7 +1210,7 @@ mod project_context_tests {
     #[test]
     fn single_missing_project_uses_singular_folder_label() {
         let mut app = fixture();
-        app.snapshot.as_mut().unwrap()["projects"][0]["root_available"] = json!(false);
+        app.snapshot.as_mut().unwrap()["projects"][0]["status"] = json!("missing");
         let ctx = egui::Context::default();
         theme::install(&ctx);
         let size = egui::vec2(800.0, 500.0);
