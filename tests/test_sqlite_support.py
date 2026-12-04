@@ -1,5 +1,6 @@
 from pathlib import Path
 import sqlite3
+from types import SimpleNamespace
 import pytest
 
 from local_ai_hub.sqlite_support import begin_write_transaction, connect_sqlite, write_transaction
@@ -89,7 +90,9 @@ def test_write_transaction_rolls_back_when_budget_expires(monkeypatch):
     con = connect_sqlite(":memory:")
     con.execute("CREATE TABLE events (value TEXT NOT NULL)")
     ticks = iter((10.0, 10.6))
-    monkeypatch.setattr(sqlite_support.time, "monotonic", lambda: next(ticks))
+    clock = SimpleNamespace(**vars(sqlite_support.time))
+    clock.monotonic = lambda: next(ticks, 10.6)
+    monkeypatch.setattr(sqlite_support, "time", clock)
 
     with pytest.raises(TimeoutError, match="write transaction exceeded.*RAG index publish") as exc_info:
         with write_transaction(
