@@ -481,10 +481,11 @@ def test_registered_mcp_checkpoint_preflight_allows_full_memory_wire(
     if "request_id" in payload:
         assert payload["request_id"] == calls[-1]["request_id"]
     assert payload["task"]["checkpoint"]["state_data"]["memory_audit"] == audit
+    assert json.loads(results[1].content[0].text) == payload
     if detailed_diagnostics:
         assert payload["response_budget"]["original_tokens"] == task_memory_original_tokens(payload)
     else:
-        assert "original_tokens" not in payload["response_budget"]
+        assert "response_budget" not in payload
     assert tasks.get(TASK_ID).checkpoint.state_data["memory_audit"] == audit
     assert tasks.state_store.event_page(f"task:{TASK_ID}")["last_seq"] == 3
     assert calls[-1]["body"]["response_budget_tokens"] == 3200
@@ -721,7 +722,7 @@ def test_task_memory_wire_cannot_succeed_with_overlong_identity_at_tiny_budget(t
     wire = {"content": [{"type": "text", "text": contents[0].text}],
             "structuredContent": structured, "isError": False}
     assert json_tokens(wire) <= 128
-    assert structured["response_budget"]["returned_tokens"] == json_tokens(wire)
+    assert "response_budget" not in structured
 
 
 def test_task_memory_wire_keeps_unchanged_and_replay_metadata_when_optional_fields_are_trimmed(tmp_path):
