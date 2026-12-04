@@ -264,6 +264,87 @@ fn global_counts_require_observed_sources_and_unique_registered_roots() {
 }
 
 #[test]
+fn global_home_distinguishes_project_groups_roots_and_worktrees_with_partial_metadata() {
+    let mut snapshot = observed();
+    snapshot["preprocessing"]["projects"] = json!([
+        {"root":"C:/repo", "project":"Atlas", "git_common_dir":"C:/repo/.git", "is_worktree":false},
+        {"root":"C:/repo/.worktrees/feature-a", "project":"Atlas", "canonical_root":"C:/repo/.git", "is_worktree":true},
+        {"root":"C:/repo/.worktrees/feature-b", "project":"Atlas", "canonical_root":"C:/repo/.git", "is_worktree":true}
+    ]);
+    let inventory = project_inventory(Some(&snapshot["preprocessing"]));
+    assert_eq!(inventory.project_groups, Some(1));
+    assert_eq!(inventory.total, Some(3));
+    assert_eq!(inventory.worktrees, Some(2));
+    let mut desktop = app(snapshot.clone());
+    let ctx = context();
+    let output = frame(
+        &mut desktop,
+        &ctx,
+        egui::vec2(1200.0, 1800.0),
+        vec![],
+        false,
+    );
+    let visible = labels(&output);
+    assert!(visible.contains(&"Project groups"), "{visible:?}");
+    assert!(visible.contains(&"1"), "{visible:?}");
+    assert!(
+        visible.contains(&"Registered roots: 3 · Worktrees: 2"),
+        "{visible:?}"
+    );
+
+    snapshot["preprocessing"]["projects"][2]
+        .as_object_mut()
+        .unwrap()
+        .remove("canonical_root");
+    snapshot["preprocessing"]["projects"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("is_worktree");
+    let inventory = project_inventory(Some(&snapshot["preprocessing"]));
+    assert_eq!(inventory.project_groups, None);
+    assert_eq!(inventory.total, Some(3));
+    assert_eq!(inventory.worktrees, None);
+    let mut desktop = app(snapshot);
+    let output = frame(
+        &mut desktop,
+        &ctx,
+        egui::vec2(1200.0, 1800.0),
+        vec![],
+        false,
+    );
+    let visible = labels(&output);
+    assert!(
+        visible.contains(&"—"),
+        "unknown project identity must not produce an exact group count: {visible:?}"
+    );
+    assert!(
+        visible.contains(&"Registered roots: 3 · Worktrees: —"),
+        "unknown worktree metadata must remain unknown: {visible:?}"
+    );
+    assert!(visible.contains(&"Partial inventory · Some records are incomplete or duplicated; affected totals are shown as —."), "{visible:?}");
+}
+
+#[test]
+fn aggregate_home_project_totals_use_number_neutral_czech_labels() {
+    let mut snapshot = observed();
+    snapshot["preprocessing"]["projects"] = json!([
+        {"root":"C:/repo", "git_common_dir":"C:/repo/.git", "is_worktree":false},
+        {"root":"C:/repo/.worktrees/feature", "canonical_root":"C:/repo/.git", "is_worktree":true}
+    ]);
+    let mut desktop = app(snapshot);
+    desktop.locale = crate::settings::Locale::Czech;
+    let ctx = context();
+    let output = frame(
+        &mut desktop,
+        &ctx,
+        egui::vec2(1200.0, 1800.0),
+        vec![],
+        false,
+    );
+    assert!(labels(&output).contains(&"Registrované kořenové složky: 2 · Pracovní stromy: 1"));
+}
+
+#[test]
 fn aggregate_home_groups_only_matching_explicit_canonical_roots() {
     let mut snapshot = observed();
     snapshot["preprocessing"]["projects"] = json!([
@@ -353,6 +434,8 @@ fn aggregate_home_shows_loading_only_during_initial_or_warming_load() {
         let ctx = context();
         let inventory = ProjectInventory {
             total: None,
+            project_groups: None,
+            worktrees: None,
             groups: vec![],
         };
         crate::run_ui_frame(
@@ -785,7 +868,7 @@ fn aggregate_primary_action_and_counts_fit_both_native_window_sizes_without_fetc
         let output = frame(&mut app, &ctx, size, vec![], true);
         for expected in [
             "View all requests",
-            "All registered projects",
+            "All registered roots",
             "Active request sample",
             "Running Hub jobs",
             "Queued Hub jobs",

@@ -32,6 +32,8 @@ fn count(component: Option<&Value>, field: &str) -> String {
 
 struct ProjectInventory<'a> {
     total: Option<usize>,
+    project_groups: Option<usize>,
+    worktrees: Option<usize>,
     groups: Vec<ProjectGroup<'a>>,
 }
 
@@ -52,21 +54,35 @@ fn project_inventory(preprocessing: Option<&Value>) -> ProjectInventory<'_> {
     let Some(rows) = preprocessing.and_then(|value| value["projects"].as_array()) else {
         return ProjectInventory {
             total: None,
+            project_groups: None,
+            worktrees: None,
             groups: vec![],
         };
     };
     let mut roots = std::collections::HashSet::new();
     let mut group_indices = std::collections::HashMap::<String, usize>::new();
     let mut complete = true;
+    let mut identities_complete = true;
+    let mut worktree_metadata_complete = true;
+    let mut worktrees = 0;
     let mut groups = Vec::<ProjectGroup<'_>>::new();
     for row in rows {
         let Some(root) = row["root"].as_str().filter(|root| !root.trim().is_empty()) else {
             complete = false;
+            identities_complete = false;
+            worktree_metadata_complete = false;
             continue;
         };
         if !roots.insert(root) {
             complete = false;
+            identities_complete = false;
+            worktree_metadata_complete = false;
             continue;
+        }
+        match row["is_worktree"].as_bool() {
+            Some(true) => worktrees += 1,
+            Some(false) => (),
+            None => worktree_metadata_complete = false,
         }
         if let Some(identity) = canonical_project_identity(row) {
             if let Some(index) = group_indices.get(&identity).copied() {
@@ -78,6 +94,7 @@ fn project_inventory(preprocessing: Option<&Value>) -> ProjectInventory<'_> {
                 });
             }
         } else {
+            identities_complete = false;
             groups.push(ProjectGroup {
                 projects: vec![row],
             });
@@ -97,6 +114,8 @@ fn project_inventory(preprocessing: Option<&Value>) -> ProjectInventory<'_> {
     });
     ProjectInventory {
         total: complete.then_some(roots.len()),
+        project_groups: (complete && identities_complete).then_some(groups.len()),
+        worktrees: (complete && worktree_metadata_complete).then_some(worktrees),
         groups,
     }
 }
@@ -260,7 +279,7 @@ fn project_cards(
     let mut action = None;
     theme::section_heading(
         ui,
-        translations::text(locale, "Registered projects"),
+        translations::text(locale, "Project groups"),
         translations::text(locale, "Open an exact project to narrow the workspace."),
     );
     if indexing_disabled {
@@ -356,8 +375,12 @@ fn project_cards(
         }
         ui.separator();
     }
-    if inventory.total.is_none() && !inventory.groups.is_empty() {
-        ui.small(translations::text(locale, "Partial inventory · Some records had no unique project identity; the total is unavailable."));
+    if (inventory.total.is_none()
+        || inventory.project_groups.is_none()
+        || inventory.worktrees.is_none())
+        && !inventory.groups.is_empty()
+    {
+        ui.small(translations::text(locale, "Partial inventory · Some records are incomplete or duplicated; affected totals are shown as —."));
     }
     if visible
         .iter()
@@ -594,12 +617,12 @@ impl Desktop {
         ui.add(egui::Label::new(egui::RichText::new(note).color(theme::muted(ui))).wrap());
         let values = [
             (
-                translations::text(self.locale, "Registered projects"),
+                translations::text(self.locale, "Project groups"),
                 projects
-                    .total
+                    .project_groups
                     .map(|total| total.to_string())
                     .unwrap_or_else(|| "—".into()),
-                translations::text(self.locale, "All registered projects"),
+                translations::text(self.locale, "All registered roots"),
                 "Projects",
             ),
             (
@@ -629,6 +652,15 @@ impl Desktop {
                     if home_metric_link(&mut uis[index % columns], self.locale, label, value, translations::text(self.locale, link)) { action = Some(Action::View(view)); }
                 }
             });
+            let root_count = projects.total.map_or_else(|| "—".into(), |count| count.to_string());
+            let worktree_count = projects.worktrees.map_or_else(|| "—".into(), |count| count.to_string());
+            let roots_summary = format!(
+                "{} · {}",
+                translations::text(self.locale, "Registered roots: {}")
+                    .replace("{}", &root_count),
+                translations::text(self.locale, "Worktrees: {}").replace("{}", &worktree_count),
+            );
+            ui.small(roots_summary);
             ui.small(translations::text(self.locale, "Active requests: current-process sample, up to 24. Running and queued jobs: scheduler totals. — means not reported."));
         });
         ui.add_space(14.0);
