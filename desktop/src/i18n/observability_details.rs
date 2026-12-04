@@ -1,4 +1,22 @@
 const CATALOG: &[(&str, &str)] = &[
+    ("Semantic analysis", "Sémantická analýza"),
+    ("Repository review", "Revize repozitáře"),
+    ("Cross-file design", "Návrh napříč soubory"),
+    ("Code generation", "Generování kódu"),
+    ("Vision", "Analýza obrazu"),
+    ("Automation", "Automatizace"),
+    ("Reranking", "Přerankování"),
+    ("Bounded local work", "Omezená místní práce"),
+    ("Search summaries", "Souhrny vyhledávání"),
+    ("Classification", "Klasifikace"),
+    ("Extraction", "Extrakce"),
+    ("Summarization", "Shrnutí"),
+    ("Compression", "Komprese"),
+    ("Preprocessing", "Předzpracování"),
+    ("Embedding", "Tvorba embeddingů"),
+    ("Laya advice", "Doporučení Laya"),
+    ("Transcription", "Přepis"),
+    ("Other task", "Jiná úloha"),
     ("Task", "Úloha"),
     ("Registered task ID", "ID registrované úlohy"),
     ("Load task data", "Načíst data úlohy"),
@@ -143,4 +161,90 @@ const CATALOG: &[(&str, &str)] = &[
 
 pub(super) fn text(locale: crate::settings::Locale, english: &'static str) -> &'static str {
     crate::i18n::text(locale, english, CATALOG)
+}
+
+pub(super) fn capability_task_label(locale: crate::settings::Locale, id: &str) -> &'static str {
+    let label = match id {
+        "semantic_analysis" => "Semantic analysis",
+        "repository_review" => "Repository review",
+        "cross_file_design" => "Cross-file design",
+        "code_generation" => "Code generation",
+        "vision" => "Vision",
+        "automation" => "Automation",
+        "reranking" => "Reranking",
+        "bounded_local_work" => "Bounded local work",
+        "search_summaries" => "Search summaries",
+        "classify" => "Classification",
+        "extract" => "Extraction",
+        "summarize" => "Summarization",
+        "compress" => "Compression",
+        "preprocess" => "Preprocessing",
+        "embedding" => "Embedding",
+        "laya_advice" => "Laya advice",
+        "transcription" => "Transcription",
+        _ => "Other task",
+    };
+    text(locale, label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::capability_task_label;
+    use crate::settings::Locale;
+
+    #[test]
+    fn capability_task_labels_cover_known_ids_and_localize_unknown_fallback() {
+        let cases = [
+            (
+                "semantic_analysis",
+                "Semantic analysis",
+                "Sémantická analýza",
+            ),
+            (
+                "repository_review",
+                "Repository review",
+                "Revize repozitáře",
+            ),
+            (
+                "cross_file_design",
+                "Cross-file design",
+                "Návrh napříč soubory",
+            ),
+            ("code_generation", "Code generation", "Generování kódu"),
+            ("vision", "Vision", "Analýza obrazu"),
+            ("automation", "Automation", "Automatizace"),
+            ("reranking", "Reranking", "Přerankování"),
+            (
+                "bounded_local_work",
+                "Bounded local work",
+                "Omezená místní práce",
+            ),
+            (
+                "search_summaries",
+                "Search summaries",
+                "Souhrny vyhledávání",
+            ),
+            ("classify", "Classification", "Klasifikace"),
+            ("extract", "Extraction", "Extrakce"),
+            ("summarize", "Summarization", "Shrnutí"),
+            ("compress", "Compression", "Komprese"),
+            ("preprocess", "Preprocessing", "Předzpracování"),
+            ("embedding", "Embedding", "Tvorba embeddingů"),
+            ("laya_advice", "Laya advice", "Doporučení Laya"),
+            ("transcription", "Transcription", "Přepis"),
+        ];
+
+        for (id, english, czech) in cases {
+            assert_eq!(capability_task_label(Locale::English, id), english, "{id}");
+            assert_eq!(capability_task_label(Locale::Czech, id), czech, "{id}");
+        }
+        assert_eq!(
+            capability_task_label(Locale::English, "vendor_task"),
+            "Other task"
+        );
+        assert_eq!(
+            capability_task_label(Locale::Czech, "vendor_task"),
+            "Jiná úloha"
+        );
+    }
 }

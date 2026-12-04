@@ -1276,7 +1276,8 @@ impl Desktop {
                 for (task, capability) in tasks {
                     ui.separator();
                     ui.horizontal_wrapped(|ui| {
-                        ui.strong(title(task));
+                        ui.strong(translations::capability_task_label(self.locale, task))
+                            .on_hover_text(task);
                         let (label, color) =
                             task_capability_status(ui, capability["state"].as_str());
                         theme::badge(ui, translations::text(self.locale, label), color);
