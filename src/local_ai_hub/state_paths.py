@@ -61,8 +61,11 @@ def configured_state_dir(config: Mapping[str, Any] | None, *, create: bool = Tru
             raise ValueError("server.state_dir cannot contain a NUL character")
         if raw_path.strip():
             path = Path(raw_path).expanduser()
-            if create:
-                path.mkdir(parents=True, exist_ok=True)
+            if create and not path.is_dir():
+                from .state_lifecycle import state_activation_lock
+
+                with state_activation_lock(path):
+                    path.mkdir(parents=True, exist_ok=True)
             return path
 
     pid = os.getpid()

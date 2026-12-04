@@ -24,6 +24,7 @@ from local_ai_hub.state_lifecycle import (
     CURRENT_STATE_VERSION,
     ensure_state_version,
     read_state_version,
+    state_activation_lock,
     write_state_version,
 )
 from local_ai_hub.project_identity import project_scope_id, worktree_scope_id
@@ -3251,37 +3252,38 @@ def _apply_staged_state_change(
                 f"state changed after verified backup {backup}; "
                 "refusing to replace the original state"
             )
-        swap = state_dir.with_name(f".{state_dir.name}.pre-migration-{time.time_ns()}")
-        try:
-            os.replace(state_dir, swap)
-            # Close the final-check-to-rename race before installing the new
-            # tree. Installer ownership must still keep all writers stopped.
-            if _tree_digest(swap) != source_digest:
-                raise OSError("state changed during activation; retaining the newer original state")
-            os.replace(stage_work, state_dir)
-            state_published = True
-        except (Exception, KeyboardInterrupt) as install_error:
+        with state_activation_lock(state_dir):
+            swap = state_dir.with_name(f".{state_dir.name}.pre-migration-{time.time_ns()}")
             try:
-                if swap.exists():
-                    # Ctrl-C can arrive just after either rename succeeds.
-                    # Preserve a published candidate before restoring the old
-                    # tree; never replace an unexpected occupied destination.
-                    if state_dir.exists():
-                        if stage_work.exists():
-                            raise OSError(f"state destination unexpectedly reappeared: {state_dir}")
-                        os.replace(state_dir, stage_work)
-                    os.replace(swap, state_dir)
-                    state_published = False
-                elif not state_dir.exists():
-                    raise OSError(f"original state swap is missing: {swap}")
-            except (Exception, KeyboardInterrupt) as restore_error:
-                retain_stage = True
-                raise RuntimeError(
-                    f"staged state install failed and original could not be restored; "
-                    f"original is at {swap}, verified backup at {backup}, staging at {stage}: "
-                    f"{str(restore_error) or type(restore_error).__name__}"
-                ) from install_error
-            raise
+                os.replace(state_dir, swap)
+                # Close the final-check-to-rename race before installing the new
+                # tree. Installer ownership must still keep all writers stopped.
+                if _tree_digest(swap) != source_digest:
+                    raise OSError("state changed during activation; retaining the newer original state")
+                os.replace(stage_work, state_dir)
+                state_published = True
+            except (Exception, KeyboardInterrupt) as install_error:
+                try:
+                    if swap.exists():
+                        # Ctrl-C can arrive just after either rename succeeds.
+                        # Preserve a published candidate before restoring the old
+                        # tree; never replace an unexpected occupied destination.
+                        if state_dir.exists():
+                            if stage_work.exists():
+                                raise OSError(f"state destination unexpectedly reappeared: {state_dir}")
+                            os.replace(state_dir, stage_work)
+                        os.replace(swap, state_dir)
+                        state_published = False
+                    elif not state_dir.exists():
+                        raise OSError(f"original state swap is missing: {swap}")
+                except (Exception, KeyboardInterrupt) as restore_error:
+                    retain_stage = True
+                    raise RuntimeError(
+                        f"staged state install failed and original could not be restored; "
+                        f"original is at {swap}, verified backup at {backup}, staging at {stage}: "
+                        f"{str(restore_error) or type(restore_error).__name__}"
+                    ) from install_error
+                raise
         cleanup_warnings: list[str] = []
         try:
             shutil.rmtree(swap)
@@ -3496,14 +3498,15 @@ def restore_state_backup(state_dir: Path, backup: Path) -> Path | None:
         (restored / "manifest.json").unlink(missing_ok=True)
         if _tree_digest(backup, exclude_names={"manifest.json"}) != _tree_digest(restored, exclude_names={"manifest.json"}):
             raise OSError(f"state restore staging failed verification: {backup}")
-        failed = None
-        if state_dir.exists():
-            failed = state_dir.with_name(f".{state_dir.name}.failed-update-{time.time_ns()}")
-            os.replace(state_dir, failed)
-        try:
-            os.replace(restored, state_dir)
-        except OSError:
-            if failed is not None:
-                os.replace(failed, state_dir)
-            raise
+        with state_activation_lock(state_dir):
+            failed = None
+            if state_dir.exists():
+                failed = state_dir.with_name(f".{state_dir.name}.failed-update-{time.time_ns()}")
+                os.replace(state_dir, failed)
+            try:
+                os.replace(restored, state_dir)
+            except OSError:
+                if failed is not None:
+                    os.replace(failed, state_dir)
+                raise
     return failed
