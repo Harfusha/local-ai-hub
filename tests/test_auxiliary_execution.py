@@ -45,6 +45,7 @@ def qualify(config, *, kind, model, purpose, payload, execution, count, domain="
     source["host_results"][0]["p95_total_ms"] = 1
     source["qualifications"][0].update(task_kind=kind, purpose=purpose, domain=domain,
         modality={"embedding": "embedding", "reranking": "ranking"}.get(kind, "text"))
+    source["host_results"][0].update(task_kind=kind, purpose=purpose)
     from pathlib import Path
 
     path = Path(config["server"]["state_dir"]) / "model-capability-evidence.json"
