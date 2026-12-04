@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from capability_evidence_support import config as evidence_config, evidence
+from capability_evidence_support import config as evidence_config, evidence, sync_host_result_task_identity
 from local_ai_hub.budget import estimate_tokens
 from local_ai_hub.model_capability_matrix import execution_settings_identity
 from local_ai_hub.model_policy import ModelExecutionPolicy
@@ -58,6 +58,7 @@ def _qualified_generation_fixture(tmp_path):
     records["qualifications"][0].update(
         task_kind="classify", purpose="log_level", domain="general",
     )
+    sync_host_result_task_identity(records)
     for section in ("installed", "qualifications", "host_results"):
         records[section][0].update(
             execution_settings_hash=execution_settings_identity(payload),

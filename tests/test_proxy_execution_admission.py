@@ -4,6 +4,7 @@ import json
 from unittest.mock import MagicMock
 
 from local_ai_hub.model_capability_matrix import execution_settings_identity
+from capability_evidence_support import sync_host_result_task_identity
 from test_generation_execution_policy import MODEL, PROMPT, SYSTEM, _service
 
 
@@ -18,6 +19,7 @@ def proxy_service(tmp_path):
     for section in ("installed", "qualifications", "host_results"):
         records[section][0]["execution_settings_hash"] = execution_settings_identity(payload)
     records["qualifications"][0].update(task_kind="semantic_analysis", purpose="local_ai_task.delegate")
+    sync_host_result_task_identity(records)
     path.write_text(json.dumps(records))
     return service, runtime, scheduler, request, path
 

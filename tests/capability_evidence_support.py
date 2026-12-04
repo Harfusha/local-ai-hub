@@ -69,6 +69,15 @@ def evidence(*, hardware_config=None):
             "qualifications": [receipt()], "host_results": [perf(hardware_config=hardware_config)]}
 
 
+def sync_host_result_task_identity(records):
+    qualification = records["qualifications"][0]
+    records["host_results"][0].update(
+        task_kind=qualification["task_kind"], purpose=qualification["purpose"],
+        language=qualification["language"], output_schema_id=qualification["output_schema_id"],
+        receipt_id=qualification["receipt_id"],
+    )
+
+
 def execution_manifest_for_operations(operations):
     from local_ai_hub.model_capability_matrix import ASSIST_OUTPUT_SCHEMAS, TASK_ACTIONS, resolve_execution_manifest
 

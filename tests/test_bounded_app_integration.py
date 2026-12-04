@@ -89,7 +89,7 @@ def test_http_bounded_work_admission_rejects_revoked_current_qualification(monke
 
 
 def test_http_bounded_work_reloads_revoked_disk_evidence_over_stale_app_config(tmp_path):
-    from capability_evidence_support import config as evidence_config, model, perf, receipt
+    from capability_evidence_support import config as evidence_config, model, perf, receipt, sync_host_result_task_identity
     from local_ai_hub.http_server import _http_hardware_capability_error
     from local_ai_hub.model_capability_matrix import load_execution_manifest
 
@@ -106,6 +106,7 @@ def test_http_bounded_work_reloads_revoked_disk_evidence_over_stale_app_config(t
     evidence_path = tmp_path / "model-capability-evidence.json"
     evidence = {"schema_version": 2, "installed": [model()],
                 "qualifications": [qualification], "host_results": [perf()]}
+    sync_host_result_task_identity(evidence)
     evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
     config["_execution_manifest"] = load_execution_manifest(config)
     config["_assist_manifest"] = config["_execution_manifest"]
