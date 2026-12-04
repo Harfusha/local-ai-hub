@@ -41,9 +41,11 @@ BOOTSTRAP_STATE_ENTRIES = {
 
 
 @contextmanager
-def _state_version_lock(root: Path) -> Iterator[None]:
-    """Serialize first-time state marker creation across Hub processes."""
-    path = root / "state_version.lock"
+def state_activation_lock(root: Path) -> Iterator[None]:
+    """Serialize startup and offline activation using a stable sibling lock."""
+    root = root.resolve()
+    root.parent.mkdir(parents=True, exist_ok=True)
+    path = root.with_name(f".{root.name}.activation.lock")
     with path.open("a+b") as handle:
         if os.name == "nt":
             import msvcrt
@@ -136,10 +138,14 @@ def ensure_state_version(
     root = Path(state_dir)
     if type(target_version) is not int or target_version < 1:
         raise ValueError("target_version must be a positive integer")
-    root.mkdir(parents=True, exist_ok=True)
-
-    with _state_version_lock(root):
+    with state_activation_lock(root):
+        root.mkdir(parents=True, exist_ok=True)
         current_ver = read_state_version(root)
+        if current_ver is None and any(root.parent.glob(f".{root.name}.pre-migration-*")):
+            raise RuntimeError(
+                "Interrupted state activation detected; refusing empty startup. "
+                "Complete offline state recovery before startup."
+            )
         if current_ver == target_version:
             return {"status": "current", "version": target_version, "wiped": False}
 

@@ -603,7 +603,9 @@ class HubClient:
             return False
         managed_mode = (state_dir / "service.managed").exists()
         config_path = self.config["_config_path"]
-        state_dir.mkdir(parents=True, exist_ok=True)
+        from .state_paths import configured_state_dir
+
+        configured_state_dir(self.config)
         if bool(self.config.get("headless", {}).get("respect_disabled_marker", True)) and (state_dir / "service.disabled").exists():
             return False
         def live_supervisor() -> bool:
