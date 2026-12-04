@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from capability_evidence_support import config as evidence_config, evidence
+from capability_evidence_support import config as evidence_config, evidence, sync_host_result_task_identity
 from local_ai_hub.auxiliary_execution import AuxiliaryAdmissionError, admit_auxiliary, auxiliary_identity
 from local_ai_hub.embeddings import EmbeddingModel
 from local_ai_hub.request_budget import ExecutionBudget, execution_budget_scope
@@ -45,7 +45,7 @@ def qualify(config, *, kind, model, purpose, payload, execution, count, domain="
     source["host_results"][0]["p95_total_ms"] = 1
     source["qualifications"][0].update(task_kind=kind, purpose=purpose, domain=domain,
         modality={"embedding": "embedding", "reranking": "ranking"}.get(kind, "text"))
-    source["host_results"][0].update(task_kind=kind, purpose=purpose)
+    sync_host_result_task_identity(source)
     from pathlib import Path
 
     path = Path(config["server"]["state_dir"]) / "model-capability-evidence.json"

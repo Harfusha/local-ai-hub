@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from capability_evidence_support import config as evidence_config, evidence
+from capability_evidence_support import config as evidence_config, evidence, sync_host_result_task_identity
 from local_ai_hub import process_utils, whisper_execution, whisper_policy
 from local_ai_hub.model_capability_matrix import execution_settings_identity
 from local_ai_hub.service_transcription import transcribe
@@ -34,6 +34,7 @@ def installed(tmp_path, monkeypatch, qualified_tokens=224):
                    max_output_tokens=224, context_reserve_tokens=0, max_audio_seconds=60)
     source["installed"][0]["provider_max_context_tokens"] = 448
     source["qualifications"][0].update(task_kind="transcription", purpose="transcribe", language="en", modality="audio")
+    sync_host_result_task_identity(source)
     source["host_results"][0]["p95_total_ms"] = 1
     receipt = tmp_path / "model-capability-evidence.json"
     receipt.write_text(json.dumps(source), encoding="utf-8")

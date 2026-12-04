@@ -301,8 +301,8 @@ def _config(*, enabled: bool = True) -> dict:
 
 
 def _qualified_assist_manifest(generation: str, kind: str, model: str) -> dict[str, Any]:
-    from capability_evidence_support import config as evidence_config, evidence
-    from local_ai_hub.model_capability_matrix import resolve_execution_manifest
+    from capability_evidence_support import config as evidence_config, evidence, sync_host_result_task_identity
+    from local_ai_hub.model_capability_matrix import ASSIST_OUTPUT_SCHEMAS, resolve_execution_manifest
 
     records = evidence()
     for section in ("installed", "qualifications", "host_results"):
@@ -316,7 +316,8 @@ def _qualified_assist_manifest(generation: str, kind: str, model: str) -> dict[s
         run_id=generation,
     )
     if kind == "extract":
-        qualification["max_fields"] = 2
+        qualification.update(max_fields=2, output_schema_id=ASSIST_OUTPUT_SCHEMAS[kind])
+    sync_host_result_task_identity(records)
     return resolve_execution_manifest(
         evidence_config(),
         installed=records["installed"],
