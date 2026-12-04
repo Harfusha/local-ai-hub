@@ -47,7 +47,7 @@ def test_real_context_evidence_shape_keeps_outcome_and_citations(tmp_path, monke
     if structured is not None:
         wire.update(structuredContent=structured, isError=False)
     assert json_tokens(wire) <= 3200
-    assert result["response_budget"]["returned_tokens"] == json_tokens(wire)
+    assert "response_budget" not in result
     assert result["success"] is source_success
     assert result.get("error") == source.get("error")
     if not source_success:

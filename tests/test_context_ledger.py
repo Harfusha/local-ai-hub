@@ -337,9 +337,13 @@ def test_registered_context_dispatch_records_bounded_accounting(tmp_path, monkey
     assert len(events) == 1
     assert isinstance(result, tuple)
     projected = result[1]
-    returned_tokens = projected["response_budget"]["returned_tokens"]
-    assert returned_tokens <= 1024
-    assert json_tokens(projected) <= 1024
+    assert "response_budget" not in projected
+    wire = {
+        "content": [item.model_dump(mode="json", exclude_none=True) for item in result[0]],
+        "structuredContent": projected,
+        "isError": False,
+    }
+    assert json_tokens(wire) <= 1024
     assert result[0][0].text
     accounting = ledger.snapshot()["last"]
     assert accounting["tool"] == "local_ai_repo"

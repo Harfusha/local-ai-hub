@@ -23,7 +23,8 @@ def test_compact_api_spec_retains_endpoints_and_coverage(tmp_path, monkeypatch, 
     assert result.get("total_endpoints") == len(endpoints), result
     assert result.get("endpoints"), result
     assert result.get("paths_omitted") is True, result
-    assert len(result["endpoints"]) == len(endpoints) or result.get("response_budget", {}).get("truncated") is True, result
+    assert len(result["endpoints"]) == len(endpoints) or result.get("truncated") is True, result
+    assert "response_budget" not in result
 
 
 def test_empty_api_spec_preserves_explicit_zero(tmp_path, monkeypatch):

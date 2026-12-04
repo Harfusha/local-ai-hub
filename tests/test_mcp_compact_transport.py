@@ -710,8 +710,7 @@ def test_local_ai_repo_context_bounds_oversized_authoritative_fields(monkeypatch
     )
 
     assert json_tokens(result) <= 220
-    assert result["response_budget"]["requested_tokens"] == 220
-    assert result["response_budget"]["returned_tokens"] <= 220
+    assert "response_budget" not in result
 
 
 def test_local_ai_repo_context_low_budget_preserves_authoritative_envelope(monkeypatch) -> None:
@@ -908,7 +907,13 @@ def test_mcp_artifact_page_returns_truthful_prefix_when_wire_budget_is_small(mon
     assert len(structured["text"]) < len("small cap payload " * 100)
     assert structured["offset"] == 0 and structured["next_offset"] == len(structured["text"])
     assert structured["partial"] is True and structured["complete"] is False
-    assert structured["response_budget"]["returned_tokens"] <= 128
+    assert "response_budget" not in structured
+    wire_tokens = json_tokens({
+        "content": [content.model_dump(mode="json", exclude_none=True)],
+        "structuredContent": structured,
+        "isError": False,
+    })
+    assert wire_tokens <= 128
     assert parsed == {"text": structured["text"], "next_offset": structured["next_offset"]}
 def test_mcp_artifact_final_page_keeps_none_next_offset(monkeypatch, tmp_path) -> None:
     text = "final artifact page " * 8
