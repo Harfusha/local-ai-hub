@@ -24,6 +24,82 @@ fn observed() -> Value {
     })
 }
 
+#[test]
+fn recent_request_roots_use_basename_and_remain_available_in_expanded_details() {
+    let mut snapshot = observed();
+    snapshot["observability"]["recent_http"] = json!([
+        {"id":1,"root":"C:\\Users\\Adam\\repo","action":"local_ai_repo"},
+        {"id":2,"root":"/worktrees/repo/","action":"local_ai_repo"},
+        {"id":3,"root":"","action":"local_ai_repo"},
+        {"id":4,"action":"local_ai_repo"}
+    ]);
+    let mut app = app(snapshot);
+    let ctx = context();
+    let size = egui::vec2(1200.0, 1800.0);
+    let output = frame(&mut app, &ctx, size, vec![], false);
+    let visible = labels(&output);
+    assert!(visible.iter().filter(|label| **label == "repo").count() >= 2);
+    assert!(visible.contains(&"Project not recorded"));
+    assert!(!visible.contains(&"C:\\Users\\Adam\\repo"));
+    assert!(!visible.contains(&"/worktrees/repo/"));
+
+    let output = frame(&mut app, &ctx, size, vec![], false);
+    let bounds = output
+        .platform_output
+        .accesskit_update
+        .unwrap()
+        .nodes
+        .into_iter()
+        .find(|(_, node)| {
+            node.label() == Some("Technical details") || node.value() == Some("Technical details")
+        })
+        .and_then(|(_, node)| node.bounds())
+        .unwrap();
+    let pos = egui::pos2(
+        bounds.x0 as f32 + 8.0,
+        ((bounds.y0 + bounds.y1) / 2.0) as f32,
+    );
+    for pressed in [true, false] {
+        let _ = frame(
+            &mut app,
+            &ctx,
+            size,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            false,
+        );
+    }
+    let expanded = frame(&mut app, &ctx, size, vec![], false);
+    let expanded_labels = labels(&expanded);
+    assert!(
+        expanded_labels.contains(&"Project root: /worktrees/repo/"),
+        "{expanded_labels:?}"
+    );
+}
+
+#[test]
+fn recent_request_label_handles_both_separators_and_roots() {
+    assert_eq!(project_request_label("C:\\Users\\Adam\\repo\\"), "repo");
+    assert_eq!(project_request_label("/worktrees/repo/"), "repo");
+    assert_eq!(project_request_label("/"), "/");
+    assert_eq!(project_request_label(""), "");
+    assert_eq!(
+        translations::text(settings::Locale::English, "Project root"),
+        "Project root"
+    );
+    assert_eq!(
+        translations::text(settings::Locale::Czech, "Project root"),
+        "Kořenová složka projektu"
+    );
+}
+
 fn app(snapshot: Value) -> Desktop {
     let mut app = Desktop::new();
     app.auto_probe = false;

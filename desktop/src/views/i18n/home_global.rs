@@ -41,6 +41,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Outcome unknown", "Výsledek není znám"),
     ("Time not reported", "Čas nebyl oznámen"),
     ("Project not recorded", "Projekt nebyl zaznamenán"),
+    ("Project root", "Kořenová složka projektu"),
     ("Find request trace", "Najít stopu požadavku"),
     ("Hub request", "Požadavek Hubu"),
     ("Technical details", "Technické podrobnosti"),

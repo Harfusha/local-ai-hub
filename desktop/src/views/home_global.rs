@@ -437,6 +437,10 @@ fn recent_requests(
         .enumerate()
     {
         let safe = inspector::sanitized_record(record);
+        let root = safe["root"]
+            .as_str()
+            .filter(|root| !root.is_empty())
+            .unwrap_or(translations::text(locale, "Project not recorded"));
         ui.push_id(("global_request", index), |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.strong(translations::text(locale, "Hub request"));
@@ -460,15 +464,14 @@ fn recent_requests(
                             }),
                     );
                 });
-                let root = safe["root"]
-                    .as_str()
-                    .filter(|root| !root.is_empty())
-                    .unwrap_or(translations::text(locale, "Project not recorded"));
                 ui.add(
-                    egui::Label::new(egui::RichText::new(root).size(11.0).color(theme::muted(ui)))
-                        .truncate(),
-                )
-                .on_hover_text(root);
+                    egui::Label::new(
+                        egui::RichText::new(project_request_label(root))
+                            .size(11.0)
+                            .color(theme::muted(ui)),
+                    )
+                    .truncate(),
+                );
                 if let Some(id) = record["request_id"]
                     .as_str()
                     .filter(|id| !id.trim().is_empty())
@@ -495,6 +498,10 @@ fn recent_requests(
                 }
             });
             ui.collapsing(translations::text(locale, "Technical details"), |ui| {
+                ui.label(format!(
+                    "{}: {root}",
+                    translations::text(locale, "Project root")
+                ));
                 let action = safe["action"].as_str().filter(|name| !name.is_empty());
                 ui.label(format!(
                     "{}: {}",
@@ -513,6 +520,12 @@ fn recent_requests(
     .replacen("{}", &records.len().to_string(), 1);
     ui.small(records_label);
     action
+}
+
+fn project_request_label(root: &str) -> &str {
+    root.rsplit(['/', '\\'])
+        .find(|part| !part.is_empty())
+        .unwrap_or(root)
 }
 
 impl Desktop {
