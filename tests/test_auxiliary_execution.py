@@ -43,8 +43,12 @@ def qualify(config, *, kind, model, purpose, payload, execution, count, domain="
         row["max_" + count] = 128 if count != "payload_bytes" else 65536
     source["installed"][0]["provider_max_context_tokens"] = 4096
     source["host_results"][0]["p95_total_ms"] = 1
-    source["qualifications"][0].update(task_kind=kind, purpose=purpose, domain=domain,
+    qualification = source["qualifications"][0]
+    qualification.update(task_kind=kind, purpose=purpose, domain=domain,
         modality={"embedding": "embedding", "reranking": "ranking"}.get(kind, "text"))
+    source["host_results"][0].update({key: qualification[key] for key in (
+        "task_kind", "purpose", "language", "output_schema_id", "receipt_id",
+    )})
     from pathlib import Path
 
     path = Path(config["server"]["state_dir"]) / "model-capability-evidence.json"
