@@ -467,7 +467,7 @@ impl Desktop {
                     item["record"]["kind"]
                         .as_str()
                         .unwrap_or_default()
-                        .replace('_', " "),
+                        .to_owned(),
                 )
             })
             .collect::<Vec<_>>();
@@ -501,13 +501,20 @@ impl Desktop {
                         .width(ui.available_width().min(640.0))
                         .show_ui(ui, |ui| {
                             for (index, id, title, kind) in choices {
-                                if ui
-                                    .selectable_label(
-                                        selected_id == id,
-                                        format!("{title} · {kind}"),
-                                    )
-                                    .clicked()
-                                {
+                                let response = ui.selectable_label(
+                                    selected_id == id,
+                                    format!(
+                                        "{title} · {}",
+                                        knowledge_enum_label(
+                                            self.locale,
+                                            KnowledgeEnum::RecordKind,
+                                            &kind,
+                                        )
+                                    ),
+                                );
+                                let clicked = response.clicked();
+                                response.on_hover_text(knowledge_enum_tooltip(self.locale, &kind));
+                                if clicked {
                                     self.knowledge_workflow.editor.select(index);
                                 }
                             }
@@ -2398,7 +2405,7 @@ mod tests {
             .map(|id| {
                 json!({
                     "revision":"a".repeat(64), "record":{"schema_version":1,"project_id":project,
-                        "id":id,"kind":"requirement","payload":{"title":format!("{id} declaration"),
+                        "id":id,"kind":"business_rule","payload":{"title":format!("{id} declaration"),
                             "statement":"Saved declaration text","layer":"intended"},
                         "provenance":{"origin_kind":"manual"},"evidence":[],"relations":[]}
                 })
@@ -2423,7 +2430,7 @@ mod tests {
         context.enable_accesskit();
 
         click_editor_control(&mut app, &context, "first declaration");
-        click_editor_control(&mut app, &context, "second declaration · requirement");
+        click_editor_control(&mut app, &context, "second declaration · Business rule");
         assert_eq!(
             app.knowledge_workflow.editor.pending_selection_title(),
             Some("second declaration")

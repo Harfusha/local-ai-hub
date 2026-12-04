@@ -196,6 +196,28 @@ fn receipt_outcome(locale: crate::settings::Locale, receipt: &Value) -> &'static
     }
 }
 
+fn evidence_type_label(locale: crate::settings::Locale, evidence_type: &str) -> String {
+    let label = match evidence_type {
+        "source_review" => "Source review",
+        "test" => "Test",
+        "benchmark" => "Benchmark",
+        _ => "Unknown evidence type",
+    };
+    translations::text(locale, label).into()
+}
+
+fn evidence_type_tooltip(locale: crate::settings::Locale, evidence_type: &str) -> String {
+    if matches!(evidence_type, "source_review" | "test" | "benchmark") {
+        evidence_type_label(locale, evidence_type)
+    } else {
+        format!(
+            "{}\n{}: {evidence_type}",
+            evidence_type_label(locale, evidence_type),
+            translations::text(locale, "Raw evidence type")
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TaskResultKind {
     Contract,
@@ -317,6 +339,14 @@ fn task_state_tooltip(locale: crate::settings::Locale, state: &str) -> String {
             translations::text(locale, "Raw status")
         )
     }
+}
+
+fn task_reported_status_label(locale: crate::settings::Locale, state: &str) -> String {
+    format!(
+        "{}: {}",
+        translations::text(locale, "Reported status"),
+        task_state_label(locale, state)
+    )
 }
 
 fn task_inventory_text(ui: &mut egui::Ui, text: &str, heading: bool, rows: usize) {
@@ -918,7 +948,8 @@ impl Desktop {
                     if let Some(status) = task_text(&task["status"], 80) {
                         // Keep the same concise context at compact heights.
                         if compact {
-                            ui.label(format!("{}: {}", translations::text(self.locale, "Reported status"), status.replace('_', " ")));
+                            ui.label(task_reported_status_label(self.locale, &status))
+                                .on_hover_text(task_state_tooltip(self.locale, &status));
                         } else {
                             let color = match status.as_str() {
                                 "completed" | "done" => theme::status_color(ui, Some(true)),
@@ -927,7 +958,12 @@ impl Desktop {
                                 "active" | "verifying" => theme::accent(ui),
                                 _ => theme::muted(ui),
                             };
-                            theme::badge(ui, &format!("{}: {}", translations::text(self.locale, "Reported status"), status.replace('_', " ")), color);
+                            theme::badge(
+                                ui,
+                                &task_reported_status_label(self.locale, &status),
+                                color,
+                            )
+                            .on_hover_text(task_state_tooltip(self.locale, &status));
                         }
                     }
                     if compact {
@@ -1541,8 +1577,9 @@ impl Desktop {
                         ui.small(format!(
                             "{}: {}",
                             translations::text(self.locale, "Evidence"),
-                            kind.replace('_', " ")
-                        ));
+                            evidence_type_label(self.locale, &kind)
+                        ))
+                        .on_hover_text(evidence_type_tooltip(self.locale, &kind));
                     }
                     ui.horizontal_wrapped(|ui| {
                         if trace_id.is_some()
@@ -3303,6 +3340,47 @@ mod tests {
         );
     }
 
+    #[test]
+    fn task_detail_status_keeps_localized_copy_and_unknown_raw_value_in_tooltip() {
+        use crate::settings::Locale;
+
+        assert_eq!(
+            super::task_reported_status_label(Locale::Czech, "completed"),
+            "Nahlášený stav: Dokončeno"
+        );
+        assert_eq!(
+            super::task_reported_status_label(Locale::Czech, "vendor_state"),
+            "Nahlášený stav: Neznámý stav"
+        );
+        assert_eq!(
+            super::task_state_tooltip(Locale::Czech, "vendor_state"),
+            "Neznámý stav\nSurový stav: vendor_state"
+        );
+    }
+
+    #[test]
+    fn evidence_type_labels_localize_supported_values_and_keep_unknown_details() {
+        use crate::settings::Locale;
+
+        assert_eq!(
+            super::evidence_type_label(Locale::English, "source_review"),
+            "Source review"
+        );
+        assert_eq!(super::evidence_type_label(Locale::Czech, "test"), "Test");
+        assert_eq!(
+            super::evidence_type_label(Locale::Czech, "benchmark"),
+            "Benchmark"
+        );
+        assert_eq!(
+            super::evidence_type_label(Locale::Czech, "vendor_probe"),
+            "Neznámý typ důkazu"
+        );
+        assert_eq!(
+            super::evidence_type_tooltip(Locale::Czech, "vendor_probe"),
+            "Neznámý typ důkazu\nSurový typ důkazu: vendor_probe"
+        );
+    }
+
     fn observed_task() -> serde_json::Value {
         json!({"task_id":"task_exact","status":"completed","owner":"Desktop team",
             "context":{"session_id":"desktop-session"},
@@ -3746,7 +3824,7 @@ mod tests {
             .collect();
         for required in [
             "Finish the project workspace",
-            "Reported status: completed",
+            "Reported status: Completed",
             "Copy task ID",
             "Next step",
             "Review the current evidence",
@@ -3903,7 +3981,7 @@ mod tests {
         app.snapshot = Some(json!({"success":true,"events":[],"next_seq":0,"has_more":false}));
         let output = frame(&mut app, vec![]);
         let nodes = output.platform_output.accesskit_update.unwrap().nodes;
-        for label in ["Reported status: completed", "Last loaded contract"] {
+        for label in ["Reported status: Completed", "Last loaded contract"] {
             assert!(
                 nodes
                     .iter()
