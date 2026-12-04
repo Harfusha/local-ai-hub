@@ -1085,7 +1085,7 @@ fn preprocessing_phase_display(
         "lexical" => Some("Lexical indexing"),
         "rag" => Some("RAG indexing"),
         "files" => Some("File processing"),
-        "serena_optional" => Some("Optional Serena integration"),
+        "serena" | "serena_optional" => Some("Optional Serena integration"),
         "modules" => Some("Module summaries"),
         "project" => Some("Project summary"),
         "hot_queries" => Some("Hot queries"),
@@ -1165,6 +1165,11 @@ mod project_context_tests {
             ("files", "File processing", "Zpracování souborů"),
             (
                 "serena_optional",
+                "Optional Serena integration",
+                "Volitelná integrace Serena",
+            ),
+            (
+                "serena",
                 "Optional Serena integration",
                 "Volitelná integrace Serena",
             ),
