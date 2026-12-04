@@ -130,12 +130,20 @@ def test_rag_store_uses_reranker_on_cpu(tmp_path: Path, monkeypatch: pytest.Monk
     monkeypatch.setattr(
         rag, "_embedding_retrieval_route",
         lambda operation, *, language=None: {
-            "purpose": f"embedding_{operation}",
+            "purpose": f"embedding_retrieval.{operation}.v1",
             "language": language or "python",
             "model": "fixture-embedder",
             "backend": "fixture",
             "device": "cpu",
             "model_digest": "b" * 64,
+            "receipt_id": f"fixture-{operation}-receipt",
+            "host_fingerprint": "fixture-host",
+            "runtime_fingerprint": "fixture-runtime",
+            "artifact_attestation": {
+                "artifact_digest": "b" * 64,
+                "pin_mode": "immutable_digest",
+                "attestation_id": f"fixture-{operation}-attestation",
+            },
         },
     )
     root = tmp_path / "workspace-root"
