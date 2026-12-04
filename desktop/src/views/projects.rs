@@ -10,7 +10,7 @@ fn project_status_color(ui: &egui::Ui, state: &str) -> egui::Color32 {
         "error" | "failed" | "missing" => ui.visuals().error_fg_color,
         "running" | "indexing" => theme::accent(ui),
         "ready" | "complete" | "completed" | "idle" => theme::status_color(ui, Some(true)),
-        "waiting" | "paused" => ui.visuals().warn_fg_color,
+        "waiting" | "paused" | "degraded" => ui.visuals().warn_fg_color,
         _ => theme::muted(ui),
     }
 }
@@ -23,6 +23,8 @@ fn project_status_display(
         "complete" | "completed" | "ready" | "idle" => Some("Ready"),
         "running" | "indexing" => Some("Indexing"),
         "error" | "failed" => Some("Needs attention"),
+        "degraded" => Some("Degraded"),
+        "unavailable" => Some("Unavailable"),
         "missing" => Some("Folder missing"),
         "paused" => Some("Paused"),
         "waiting" => Some("Waiting"),
@@ -807,13 +809,20 @@ impl Desktop {
                             }
                             if let Some(indexes) = project["external_indexes"].as_object() {
                                 for (index, item) in indexes {
-                                    ui.label(format!(
-                                        "{index}: {}",
-                                        item["status"].as_str().unwrap_or(translations::text(
-                                            self.locale,
-                                            "Not reported"
-                                        ))
-                                    ));
+                                    let (status, detail) = item["status"]
+                                        .as_str()
+                                        .map(|state| project_status_display(self.locale, state))
+                                        .unwrap_or_else(|| {
+                                            (
+                                                translations::text(self.locale, "Not reported")
+                                                    .into(),
+                                                None,
+                                            )
+                                        });
+                                    let response = ui.label(format!("{index}: {status}"));
+                                    if let Some(detail) = detail {
+                                        response.on_hover_text(detail);
+                                    }
                                 }
                             }
                         });
@@ -1110,6 +1119,14 @@ mod project_context_tests {
         assert_eq!(
             project_status_display(crate::settings::Locale::Czech, "failed"),
             ("Vyžaduje pozornost".to_owned(), None)
+        );
+        assert_eq!(
+            project_status_display(crate::settings::Locale::Czech, "unavailable"),
+            ("Nedostupné".to_owned(), None)
+        );
+        assert_eq!(
+            project_status_display(crate::settings::Locale::Czech, "degraded"),
+            ("Degradováno".to_owned(), None)
         );
         assert_eq!(
             project_status_display(crate::settings::Locale::Czech, "future_state"),

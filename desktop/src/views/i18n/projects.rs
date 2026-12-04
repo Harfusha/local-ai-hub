@@ -33,6 +33,8 @@ const CATALOG: &[(&str, &str)] = &[
     ("Ready", "Připraveno"),
     ("Other status", "Jiný stav"),
     ("Reported status", "Nahlášený stav"),
+    ("Unavailable", "Nedostupné"),
+    ("Degraded", "Degradováno"),
     ("Sort & group", "Řazení a seskupení"),
     ("Sort projects", "Seřadit projekty"),
     ("Operational priority", "Provozní priorita"),
