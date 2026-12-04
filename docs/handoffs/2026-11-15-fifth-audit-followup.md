@@ -7,7 +7,7 @@
 **Výchozí `master`:** `af2a64e3d23909098884a81a9363b2cfe6bbd9be`  
 **Poslední implementační SHA při sestavení tohoto dokumentu:** `987fd7bd280ce63f7f1cbdd229f6c31cbd17e25b` (ověř novější HEAD před prací)
 
-> Tento dokument aktualizuje původní `docs/handoffs/2026-11-15-fifth-audit-agent-remaining.md`. Obsahuje **především zbývající práci**, nikoli opakovaný seznam toho, co už je commitnuté. V žádném případě nevydávej v6.0.0, nepřepínej `master`, neprohlašuj CI za zelené a neměň hostitelské nastavení, dokud nejsou doložené níže uvedené akceptační podmínky.
+> Tento dokument aktualizuje původní [historický první handoff](https://github.com/Harfusha/local-ai-hub/blob/01e34e7b2fd1542b9a7d5e94b7b44c2143deeebe/docs/handoffs/2026-11-15-fifth-audit-agent-remaining.md). Obsahuje **především zbývající práci**, nikoli opakovaný seznam toho, co už je commitnuté. V žádném případě nevydávej v6.0.0, nepřepínej `master`, neprohlašuj CI za zelené a neměň hostitelské nastavení, dokud nejsou doložené níže uvedené akceptační podmínky.
 
 ## 1. Ověřený stav v GitHubu
 
@@ -106,7 +106,7 @@ Po každé úspěšné sadě ulož strojově čitelný receipt a do dokumentu do
 
 ## 6. Instrukce pro agenta
 
-1. Přečti tento dokument a existující `docs/handoffs/2026-11-15-fifth-audit-agent-remaining.md`; **prioritou je tento novější stav**.
+1. Přečti tento dokument a existující [historický první handoff](https://github.com/Harfusha/local-ai-hub/blob/01e34e7b2fd1542b9a7d5e94b7b44c2143deeebe/docs/handoffs/2026-11-15-fifth-audit-agent-remaining.md); **prioritou je tento novější stav**.
 2. Neopakuj hotové implementace z tabulky v sekci 2; pouze retestuj a oprav regresi, kterou lze reprodukovat.
 3. Pracuj v existujícím PR #8, nezakládej duplicitní PR ani vedlejší kompletní rewrite. Změny seskupuj do revizovatelných commitů, zachovej bezpečnostní kontrakty.
 4. Než označíš bod jako dokončený, dej mu nový test či důkaz, přesný Git SHA a CI job / JUnit / coverage link.
