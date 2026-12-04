@@ -31,6 +31,8 @@ const CATALOG: &[(&str, &str)] = &[
     ("Folder missing", "Složka chybí"),
     ("Paused", "Pozastaveno"),
     ("Ready", "Připraveno"),
+    ("Other status", "Jiný stav"),
+    ("Reported status", "Nahlášený stav"),
     ("Sort & group", "Řazení a seskupení"),
     ("Sort projects", "Seřadit projekty"),
     ("Operational priority", "Provozní priorita"),

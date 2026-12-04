@@ -15,6 +15,33 @@ fn project_status_color(ui: &egui::Ui, state: &str) -> egui::Color32 {
     }
 }
 
+fn project_status_display(
+    locale: crate::settings::Locale,
+    state: &str,
+) -> (String, Option<String>) {
+    let label = match state {
+        "complete" | "completed" | "ready" | "idle" => Some("Ready"),
+        "running" | "indexing" => Some("Indexing"),
+        "error" | "failed" => Some("Needs attention"),
+        "missing" => Some("Folder missing"),
+        "paused" => Some("Paused"),
+        "waiting" => Some("Waiting"),
+        "queued" => Some("Queued"),
+        "unknown" => Some("State unknown"),
+        _ => None,
+    };
+    match label {
+        Some(label) => (translations::text(locale, label).into(), None),
+        None => (
+            translations::text(locale, "Other status").into(),
+            Some(format!(
+                "{}: {state}",
+                translations::text(locale, "Reported status")
+            )),
+        ),
+    }
+}
+
 fn project_path_field(
     ui: &mut egui::Ui,
     locale: crate::settings::Locale,
@@ -528,26 +555,11 @@ impl Desktop {
                         }
                         ui.horizontal_wrapped(|ui| {
                             ui.label(theme::title(name, 15.0));
-                            let label = match state {
-                                "complete" | "completed" | "ready" => {
-                                    translations::text(self.locale, "Ready").into()
-                                }
-                                "running" => translations::text(self.locale, "Indexing").into(),
-                                "error" => {
-                                    translations::text(self.locale, "Needs attention").into()
-                                }
-                                "missing" => {
-                                    translations::text(self.locale, "Folder missing").into()
-                                }
-                                "paused" => translations::text(self.locale, "Paused").into(),
-                                "waiting" => translations::text(self.locale, "Waiting").into(),
-                                "queued" => translations::text(self.locale, "Queued").into(),
-                                "unknown" => {
-                                    translations::text(self.locale, "State unknown").into()
-                                }
-                                value => value.replace('_', " "),
-                            };
-                            theme::badge(ui, &label, project_status_color(ui, state));
+                            let (label, detail) = project_status_display(self.locale, state);
+                            let badge = theme::badge(ui, &label, project_status_color(ui, state));
+                            if let Some(detail) = detail {
+                                badge.on_hover_text(detail);
+                            }
                             if project["paused"] == true && state != "paused" {
                                 theme::badge(
                                     ui,
@@ -1088,6 +1100,25 @@ fn project_filter_label(locale: crate::settings::Locale, value: &str) -> &'stati
 #[cfg(test)]
 mod project_context_tests {
     use super::*;
+
+    #[test]
+    fn project_status_labels_localize_known_states_and_keep_unknown_values_in_details() {
+        assert_eq!(
+            project_status_display(crate::settings::Locale::English, "indexing"),
+            ("Indexing".to_owned(), None)
+        );
+        assert_eq!(
+            project_status_display(crate::settings::Locale::Czech, "failed"),
+            ("Vyžaduje pozornost".to_owned(), None)
+        );
+        assert_eq!(
+            project_status_display(crate::settings::Locale::Czech, "future_state"),
+            (
+                "Jiný stav".to_owned(),
+                Some("Nahlášený stav: future_state".to_owned())
+            )
+        );
+    }
 
     #[test]
     fn preprocessing_phase_labels_are_localized_and_unknown_phases_remain_visible() {
