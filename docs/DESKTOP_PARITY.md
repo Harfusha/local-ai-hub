@@ -132,7 +132,7 @@ installed interaction parity.
 
 | Web section | Native workflow | Current evidence |
 | --- | --- | --- |
-| Overview | Home, Performance & health, Hardware and Models | Native cards map reported counts, health, pricing-profile estimates, timing and cache evidence. Recent request rows show the project basename; the exact observed root remains under Technical details. The Windows window displayed aggregate project scope against an isolated live Hub. |
+| Overview | Home, Performance & health, Hardware and Models | Native cards map reported counts, health, pricing-profile estimates, timing and cache evidence. Recent request rows and the Performance project list show the final project path component; exact roots remain in Technical details or on hover. The Windows window displayed aggregate project scope against an isolated live Hub. |
 | Requests | Request history, Active requests, Request traces and Endpoint analytics | Native filters, cursor reads, exact request identities and structured event redaction have focused tests. Request lifecycle and recorded outcomes stay separate. |
 | Tasks | Tasks, Run history, Work Center, Incidents, Memory and verification | Task forms and retained runs use exact project scope. The Windows window accepted keyboard input and marked the task draft unsaved. Trace payload reads retain their selected-field confirmation. |
 | Coordination | Plans, Plan board, Semaphores, File leases, Session briefing and Worktrees | Native list navigation uses the observed Hub continuation cursor. Tests cover its passage through the desktop adapter, scope preservation and plan drafts. Mutating controls retain their explicit review. |
@@ -551,3 +551,10 @@ failed**. The failures are the two minimal/compact cases in
 They are within the scope of the pending capability-fixture branch. Do not
 count the branch's reported focused result as a current-master pass; wait for
 the exact PR head and fresh CI before integration.
+
+Commit `1c2fad97` applies the same path-label rule to the Performance project
+list: show the final path component and retain the full root in its hover
+details. The targeted path-label test passed, then the full desktop suite passed
+**649 tests, 1 ignored** on current master. `cargo fmt --check`, Clippy
+(`-D warnings`) and the native debug build passed. This remains headless/render
+verification; actual Windows hover behavior has not been exercised.
