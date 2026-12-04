@@ -2389,8 +2389,8 @@ mod tests {
 
     #[test]
     fn project_display_name_uses_last_path_component() {
-        assert_eq!(project_display_name(r"C:\Users\Adam\repo\"), "repo");
-        assert_eq!(project_display_name("/Users/Adam/repo/"), "repo");
+        assert_eq!(project_display_name(r"C:\work\repo\"), "repo");
+        assert_eq!(project_display_name("/work/repo/"), "repo");
         assert_eq!(project_display_name("relative"), "relative");
     }
 
