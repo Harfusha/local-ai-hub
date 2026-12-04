@@ -319,6 +319,10 @@ snapshot is expected. The candidate passed the complete desktop Rust suite,
 formatting and Clippy locally. These results establish source and headless UI
 coverage only; native Windows interaction with real Hub data, screen readers,
 GPU/model/Laya workflows, and other supported platforms remain unverified.
+On the same local master candidate, all 48 changed Python test files from PRs
+#24 and #26 passed: 1,064 passed, 4 platform/environment skips, with one
+Starlette/httpx deprecation warning. The selected fixtures and wire tests did
+not use the shared live Hub; this does not replace full CI or runtime acceptance.
 
 No dashboard implementation filename was found by the scoped source/tools scan.
 Names in cutover guards, package exclusion rules and revision-bound history are
