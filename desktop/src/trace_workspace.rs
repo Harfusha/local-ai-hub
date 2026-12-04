@@ -890,20 +890,69 @@ fn trace_details(
                 .on_hover_text(value);
         }
     });
+    let mut tab_responses = Vec::with_capacity(Tab::ALL.len());
+    let mut focus_tab = None;
     ui.horizontal_wrapped(|ui| {
-        for tab in Tab::ALL {
-            if ui
-                .add(
-                    egui::Button::new(translations::text(locale, tab.label()))
-                        .selected(selected == tab),
-                )
-                .clicked()
-            {
+        for (index, tab) in Tab::ALL.into_iter().enumerate() {
+            let response = ui.add(
+                egui::Button::new(translations::text(locale, tab.label()))
+                    .selected(selected == tab),
+            );
+            if response.clicked() {
                 next = Some(tab);
+                response.request_focus();
             }
+            if response.has_focus() {
+                let key = ui.input(|input| {
+                    input.events.iter().find_map(|event| match event {
+                        egui::Event::Key {
+                            key,
+                            pressed: true,
+                            modifiers: egui::Modifiers::NONE,
+                            ..
+                        } if matches!(
+                            key,
+                            egui::Key::ArrowLeft
+                                | egui::Key::ArrowRight
+                                | egui::Key::Home
+                                | egui::Key::End
+                        ) =>
+                        {
+                            Some(*key)
+                        }
+                        _ => None,
+                    })
+                });
+                if let Some(key) = key {
+                    if let Some(target) = trace_tab_key_target(index, key) {
+                        ui.input_mut(|input| {
+                            input.consume_key(egui::Modifiers::NONE, key);
+                        });
+                        next = Some(target);
+                        focus_tab = Some(target);
+                    }
+                }
+            }
+            tab_responses.push((tab, response));
         }
     });
+    if let Some(target) = focus_tab {
+        if let Some((_, response)) = tab_responses.iter().find(|(tab, _)| *tab == target) {
+            response.request_focus();
+        }
+    }
     next
+}
+
+fn trace_tab_key_target(index: usize, key: egui::Key) -> Option<Tab> {
+    match key {
+        egui::Key::ArrowLeft => index.checked_sub(1).and_then(|index| Tab::ALL.get(index)),
+        egui::Key::ArrowRight => Tab::ALL.get(index + 1),
+        egui::Key::Home => Tab::ALL.first(),
+        egui::Key::End => Tab::ALL.last(),
+        _ => None,
+    }
+    .copied()
 }
 
 fn event_kind(event: &Value) -> &str {
@@ -1789,6 +1838,113 @@ mod content_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focused_trace_tabs_move_with_arrows_home_and_end() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let locale = crate::settings::Locale::English;
+        let session = json!({});
+        let snapshot = json!({});
+        let frame = |events, selected| {
+            let mut next = None;
+            let output = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 500.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| next = trace_details(ui, locale, &session, &snapshot, None, selected),
+            );
+            (output, next)
+        };
+        let (output, _) = frame(vec![], Tab::Overview);
+        let bounds = output
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == egui::accesskit::Role::Button && node.label() == Some("Output")
+            })
+            .and_then(|(_, node)| node.bounds())
+            .expect("trace output tab is accessible");
+        let position = egui::pos2(
+            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+        );
+        let _ = frame(
+            vec![
+                egui::Event::PointerMoved(position),
+                egui::Event::PointerButton {
+                    pos: position,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            Tab::Overview,
+        );
+        let (_, clicked) = frame(
+            vec![egui::Event::PointerButton {
+                pos: position,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            Tab::Overview,
+        );
+        assert_eq!(clicked, Some(Tab::Output));
+        let (_, next) = frame(
+            vec![egui::Event::Key {
+                key: egui::Key::ArrowRight,
+                physical_key: Some(egui::Key::ArrowRight),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            Tab::Output,
+        );
+        assert_eq!(next, Some(Tab::Thinking));
+        let (_, last) = frame(
+            vec![egui::Event::Key {
+                key: egui::Key::End,
+                physical_key: Some(egui::Key::End),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            Tab::Thinking,
+        );
+        assert_eq!(last, Some(Tab::Raw));
+        let (_, first) = frame(
+            vec![egui::Event::Key {
+                key: egui::Key::Home,
+                physical_key: Some(egui::Key::Home),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            Tab::Raw,
+        );
+        assert_eq!(first, Some(Tab::Overview));
+        let (_, modified) = frame(
+            vec![egui::Event::Key {
+                key: egui::Key::ArrowRight,
+                physical_key: Some(egui::Key::ArrowRight),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::SHIFT,
+            }],
+            Tab::Overview,
+        );
+        assert_eq!(modified, None);
+    }
 
     fn page(id: &str, state: &str, seq: i64) -> Value {
         json!({"success":true,"session":{"trace_id":id,"state":state,"action":"review","model":"local-model",

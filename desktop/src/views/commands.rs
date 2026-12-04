@@ -90,6 +90,7 @@ fn command_metrics(snapshot: &Value) -> Vec<(&'static str, String)> {
     metrics
 }
 
+#[cfg(test)]
 fn command_active_rows(snapshot: &Value, locale: crate::settings::Locale) -> Option<Vec<String>> {
     let active = snapshot.get("commands")?.get("active")?.as_array()?;
     Some(
@@ -244,6 +245,93 @@ fn command_feed(
     });
 }
 
+fn command_active_feed(
+    ui: &mut egui::Ui,
+    snapshot: Option<&Value>,
+    locale: crate::settings::Locale,
+) {
+    theme::card(ui).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        theme::section_heading(
+            ui,
+            translations::text(locale, "Running commands"),
+            translations::text(locale, "Commands currently executing"),
+        );
+        match snapshot
+            .and_then(|snapshot| snapshot.get("commands")?.get("active")?.as_array())
+        {
+            Some(commands) if commands.is_empty() => {
+                ui.small(translations::text(locale, "No commands running."));
+            }
+            Some(commands) => {
+                for (index, command) in commands.iter().enumerate() {
+                    let class: String = command
+                        .get("class")
+                        .and_then(Value::as_str)
+                        .unwrap_or(translations::text(locale, "command"))
+                        .chars()
+                        .take(40)
+                        .collect();
+                    let age = command
+                        .get("age_ms")
+                        .and_then(Value::as_u64)
+                        .map(|age| format!("{age} ms"))
+                        .unwrap_or_else(|| translations::text(locale, "age unavailable").into());
+                    let timeout = command
+                        .get("timeout_seconds")
+                        .and_then(Value::as_u64)
+                        .map(|seconds| format!("{seconds} s"))
+                        .or_else(|| {
+                            command
+                                .get("timeout_ms")
+                                .and_then(Value::as_u64)
+                                .map(|milliseconds| format!("{milliseconds} ms"))
+                        })
+                        .unwrap_or_else(|| translations::text(locale, "Not reported").into());
+                    if index > 0 {
+                        ui.separator();
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.strong(&class);
+                        let accent = theme::accent(ui);
+                        theme::badge(
+                            ui,
+                            translations::text(locale, "running"),
+                            accent,
+                        );
+                        ui.small(&age);
+                    });
+                    egui::CollapsingHeader::new(translations::text(locale, "Details"))
+                        .id_salt(("active_command_details", index))
+                        .show(ui, |ui| {
+                            for (label, value) in [
+                                ("Execution class", class.as_str()),
+                                ("Status", translations::text(locale, "running")),
+                                ("Age", age.as_str()),
+                                ("Timeout", timeout.as_str()),
+                            ] {
+                                ui.label(format!(
+                                    "{}: {value}",
+                                    translations::text(locale, label)
+                                ));
+                            }
+                            ui.small(translations::text(
+                                locale,
+                                "Command text and working directory are hidden because they may contain secrets.",
+                            ));
+                        });
+                }
+            }
+            None => {
+                ui.small(translations::text(
+                    locale,
+                    "Running command details unavailable in the current snapshot.",
+                ));
+            }
+        }
+    });
+}
+
 impl Desktop {
     pub(super) fn commands(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.current() == "Commands" {
@@ -304,18 +392,7 @@ impl Desktop {
                     }
                 });
             }
-            command_feed(
-                ui,
-                translations::text(self.locale, "Running commands"),
-                translations::text(self.locale, "Commands currently executing"),
-                snapshot.and_then(|snapshot| command_active_rows(snapshot, self.locale)),
-                translations::text(self.locale, "No commands running."),
-                translations::text(
-                    self.locale,
-                    "Running command details unavailable in the current snapshot.",
-                ),
-                self.locale,
-            );
+            command_active_feed(ui, snapshot, self.locale);
             theme::card(ui).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 theme::section_heading(
@@ -811,6 +888,97 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn active_command_details_are_reachable_and_redact_command_and_path() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        (app.page, app.view) = view_destination("Commands").unwrap();
+        app.snapshot_view = "Commands".into();
+        app.snapshot = Some(json!({"commands": {"active": [{
+            "class": "write", "age_ms": 1200, "timeout_ms": 30000,
+            "command": "secret --token value", "args": ["--password", "private-arg-7d"],
+            "cwd": "C:/private/worktree"
+        }]}}));
+        let ctx = egui::Context::default();
+        super::super::theme::install(&ctx);
+        ctx.enable_accesskit();
+        let output = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 900.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.commands(ui, &ctx),
+        );
+        let update = output.platform_output.accesskit_update.unwrap();
+        let tree = update
+            .nodes
+            .iter()
+            .map(|(_, node)| {
+                (
+                    format!("{:?}", node.role()),
+                    node.label().or_else(|| node.value()),
+                )
+            })
+            .collect::<Vec<_>>();
+        let details = update
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == egui::accesskit::Role::DisclosureTriangle
+                    && node.label() == Some("Details")
+            })
+            .and_then(|(_, node)| node.bounds())
+            .unwrap_or_else(|| {
+                panic!("running command has no accessible Details control: {tree:?}")
+            });
+        let position = egui::pos2(
+            ((details.x0 + details.x1) / 2.0) as f32,
+            ((details.y0 + details.y1) / 2.0) as f32,
+        );
+        let input = |pressed| egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 900.0),
+            )),
+            events: vec![egui::Event::PointerButton {
+                pos: position,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let _ = crate::run_ui_frame(&ctx, input(true), |ui| app.commands(ui, &ctx));
+        let output = crate::run_ui_frame(&ctx, input(false), |ui| app.commands(ui, &ctx));
+        let update = output.platform_output.accesskit_update.unwrap();
+        let labels: Vec<_> = update
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        for expected in ["write", "running", "Execution class:", "Age:", "Timeout:"] {
+            assert!(
+                labels.iter().any(|label| label.contains(expected)),
+                "missing safe detail {expected}: {labels:?}"
+            );
+        }
+        for secret in [
+            "secret --token value",
+            "--password",
+            "private-arg-7d",
+            "C:/private/worktree",
+        ] {
+            assert!(
+                !labels.iter().any(|label| label.contains(secret)),
+                "leaked {secret}"
+            );
+        }
     }
 
     #[test]

@@ -122,6 +122,37 @@ impl Desktop {
         {
             self.browse_projects(ctx);
         }
+        if self.can_navigate()
+            && !ctx.egui_wants_keyboard_input()
+            && !self.shell.command_open
+            && !self.shell.project_open
+            && !self.shell.results_open
+            && !self.shell.drafts_open
+        {
+            let destination = ctx.input_mut(|input| {
+                [
+                    (egui::Key::Num1, "Overview"),
+                    (egui::Key::Num2, "Requests"),
+                    (egui::Key::Num3, "Tasks"),
+                    (egui::Key::Num4, "Projects"),
+                    (egui::Key::Num5, "Plan board"),
+                    (egui::Key::Num6, "Commands"),
+                    (egui::Key::Num8, "Model statistics"),
+                    (egui::Key::Num9, "Runtime health"),
+                    (egui::Key::Num0, "Settings"),
+                ]
+                .into_iter()
+                .find_map(|(key, target)| {
+                    input
+                        .consume_key(egui::Modifiers::NONE, key)
+                        .then_some(target)
+                })
+            });
+            if let Some(destination) = destination {
+                let (page, view) = view_destination(destination).expect("Known shortcut view");
+                self.open_destination(ctx, page, view);
+            }
+        }
         if (self.shell.command_open || self.shell.project_open || self.shell.drafts_open)
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
@@ -1026,6 +1057,79 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_numeric_shortcuts_open_their_native_destinations() {
+        for (key, destination) in [
+            (egui::Key::Num1, "Overview"),
+            (egui::Key::Num2, "Requests"),
+            (egui::Key::Num3, "Tasks"),
+            (egui::Key::Num4, "Projects"),
+            (egui::Key::Num5, "Plan board"),
+            (egui::Key::Num6, "Commands"),
+            (egui::Key::Num8, "Model statistics"),
+            (egui::Key::Num9, "Runtime health"),
+            (egui::Key::Num0, "Settings"),
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = Desktop::new();
+            app.auto_probe = false;
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    events: vec![egui::Event::Key {
+                        key,
+                        physical_key: Some(key),
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    ..Default::default()
+                },
+                |_| app.shell_shortcuts(&ctx),
+            );
+            assert_eq!(app.current(), destination, "shortcut {key:?}");
+        }
+    }
+
+    #[test]
+    fn legacy_numeric_shortcuts_do_not_navigate_while_a_text_field_is_focused() {
+        let ctx = egui::Context::default();
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        let mut text = String::new();
+        let mut frame = |app: &mut Desktop, events| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.add(egui::TextEdit::singleline(&mut text).id_source("shortcut_text"))
+                        .request_focus();
+                    app.shell_shortcuts(&ctx);
+                },
+            )
+        };
+        let _ = frame(&mut app, vec![]);
+        let _ = frame(
+            &mut app,
+            vec![
+                egui::Event::Key {
+                    key: egui::Key::Num5,
+                    physical_key: Some(egui::Key::Num5),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::Text("5".into()),
+            ],
+        );
+        assert_eq!(app.current(), "Overview");
+        assert_eq!(text, "5");
+    }
+
     #[test]
     fn section_directory_reaches_advanced_views_and_keeps_search_in_its_section() {
         let (models, optimization) = view_destination("Optimization").unwrap();
