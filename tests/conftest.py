@@ -74,6 +74,8 @@ def _restore_test_config_environment():
 def _close_test_owned_background_services():
     """Do not carry test-created observers, pools or Hub loops into later tests."""
     with ExitStack() as resources, pytest.MonkeyPatch.context() as patcher:
+        apps = []
+
         def track(service_type):
             original_init = service_type.__init__
             original_close = service_type.close
@@ -81,7 +83,13 @@ def _close_test_owned_background_services():
             @wraps(original_init)
             def initialize(self, *args, **kwargs):
                 original_init(self, *args, **kwargs)
-                resources.callback(original_close, self)
+                if service_type.__name__ == "LocalAIApp":
+                    apps.append(self)
+                    resources.callback(original_close, self)
+                elif service_type.__name__ == "ProjectPreprocessor":
+                    resources.callback(_close_preprocessor_if_unowned, self, apps, original_close)
+                else:
+                    resources.callback(original_close, self)
 
             patcher.setattr(service_type, "__init__", initialize)
 
@@ -95,6 +103,11 @@ def _close_test_owned_background_services():
             if isinstance(service_type, type):
                 track(service_type)
         yield
+
+
+def _close_preprocessor_if_unowned(preprocessor, apps, close):
+    if not any(getattr(app, "preprocessor", None) is preprocessor for app in apps):
+        close(preprocessor)
 
 _TEST_PORT_GUARD: socket.socket | None = None
 _ORIGINAL_CONFIG_CAPTURED = False

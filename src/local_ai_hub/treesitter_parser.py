@@ -222,6 +222,13 @@ def _reset_worker_pool() -> bool:
         _WORKER_POOL = None
         if pool is None:
             return True
+        terminate_workers = getattr(pool, "terminate_workers", None)
+        if callable(terminate_workers):
+            try:
+                terminate_workers()
+                return True
+            except Exception:
+                return False
         confirmed = True
         try:
             workers = list(dict(getattr(pool, "_processes", None) or {}).values())
