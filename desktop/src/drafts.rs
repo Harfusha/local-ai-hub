@@ -1399,6 +1399,9 @@ impl Desktop {
                     config: (!config.trim().is_empty()).then(|| PathBuf::from(config)),
                 };
                 self.service = None;
+                self.installation_error = None;
+                self.installation_prompted = true;
+                self.status = "Checking the selected Hub installation…".into();
                 self.reset_scope();
                 self.operator_catalog.clear();
                 self.repo.clear();

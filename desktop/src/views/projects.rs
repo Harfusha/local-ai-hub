@@ -115,15 +115,23 @@ impl Desktop {
                 "{} projects loaded · {running} indexing · {errors} need attention",
                 projects.len()
             ));
-            if missing > 0 {
-                theme::badge(
-                    ui,
-                    &format!(
-                        "{missing} missing {}",
-                        if missing == 1 { "folder" } else { "folders" }
-                    ),
-                    ui.visuals().error_fg_color,
-                );
+            if missing > 0
+                && ui
+                    .selectable_label(
+                        self.project_status_filter == "missing",
+                        format!(
+                            "Show {missing} missing {}",
+                            if missing == 1 { "folder" } else { "folders" }
+                        ),
+                    )
+                    .clicked()
+            {
+                self.project_status_filter = if self.project_status_filter == "missing" {
+                    "all".into()
+                } else {
+                    "missing".into()
+                };
+                self.project_page = 0;
             }
             let (indexing, color) =
                 match (snapshot["enabled"].as_bool(), snapshot["paused"].as_bool()) {
@@ -873,8 +881,68 @@ mod project_context_tests {
 
         assert!(output.shapes.iter().any(|clipped| matches!(
             &clipped.shape,
-            egui::Shape::Text(text) if text.galley.job.text == "1 missing folder"
+            egui::Shape::Text(text) if text.galley.job.text == "Show 1 missing folder"
         )));
+    }
+
+    #[test]
+    fn missing_folder_summary_toggles_filter_and_resets_paging() {
+        let mut app = fixture();
+        app.snapshot.as_mut().unwrap()["projects"][0]["root_available"] = json!(false);
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let size = egui::vec2(800.0, 500.0);
+        let _ = frame(&mut app, &ctx, size, true, vec![]);
+        let mut output = frame(&mut app, &ctx, size, true, vec![]);
+        app.project_page = 4;
+
+        for expected_filter in ["missing", "all"] {
+            let tree = output
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .expect("Projects screen exposes accessible controls");
+            let bounds = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some("Show 1 missing folder"))
+                .and_then(|(_, node)| node.bounds())
+                .expect("Missing-folder summary is accessible");
+            let pos = egui::pos2(
+                ((bounds.x0 + bounds.x1) / 2.0) as f32,
+                ((bounds.y0 + bounds.y1) / 2.0) as f32,
+            );
+            let _ = frame(
+                &mut app,
+                &ctx,
+                size,
+                true,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            output = frame(
+                &mut app,
+                &ctx,
+                size,
+                true,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            assert_eq!(app.project_status_filter, expected_filter);
+            assert_eq!(app.project_page, 0);
+        }
     }
 
     fn fixture() -> Desktop {

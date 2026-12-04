@@ -1,7 +1,7 @@
 //! An aggregate Home from the already loaded, global light status snapshot.
 use super::*;
 
-const PROJECT_PAGE_SIZE: usize = 3;
+const PROJECT_PAGE_SIZE: usize = 8;
 const REQUEST_PREVIEW: usize = 3;
 
 fn component<'a>(snapshot: Option<&'a Value>, field: &str, dependency: &str) -> Option<&'a Value> {
@@ -53,6 +53,7 @@ fn project_inventory(preprocessing: Option<&Value>) -> ProjectInventory<'_> {
         }
         projects.push(row);
     }
+    projects.sort_by_key(|project| project_priority(project));
     ProjectInventory {
         total: complete.then_some(projects.len()),
         projects,
@@ -67,6 +68,16 @@ fn project_path_preview(root: &str) -> String {
         }
         _ => root.to_owned(),
     }
+}
+
+fn project_priority(project: &Value) -> (bool, u8) {
+    let active = matches!(project["status"].as_str(), Some("running" | "indexing"));
+    let worktree = match project["is_worktree"].as_bool() {
+        Some(false) => 0,
+        Some(true) => 1,
+        None => 2,
+    };
+    (!active, worktree)
 }
 
 fn project_status(project: &Value) -> (&'static str, &'static str) {
@@ -154,9 +165,8 @@ fn project_cards(
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| shell::repository_name(root));
         ui.push_id(("global_project", root), |ui| {
-            theme::card(ui).inner_margin(12).show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.add(egui::Label::new(theme::title(name, 16.0)).truncate())
+            ui.horizontal_wrapped(|ui| {
+                ui.add(egui::Label::new(theme::title(name, 14.0)).truncate())
                     .on_hover_text(name);
                 ui.add(
                     egui::Label::new(
@@ -168,41 +178,37 @@ fn project_cards(
                 )
                 .on_hover_text(root);
                 let (label, state) = project_status(project);
-                ui.horizontal_wrapped(|ui| {
-                    theme::badge(ui, label, theme::state_color(ui, state));
-                    if project["is_worktree"] == true {
-                        ui.small("Worktree");
-                    }
-                    let enabled = can_navigate && project["root_available"] != false;
-                    let response = ui
-                        .add_enabled(enabled, egui::Button::new("Open project"))
-                        .on_hover_text(root);
-                    response.widget_info(|| {
-                        egui::WidgetInfo::labeled(
-                            egui::Role::Button,
-                            enabled,
-                            format!("Open project · {root}"),
-                        )
-                    });
-                    if response.clicked() {
-                        action = Some(Action::Project(root.to_owned()));
-                    }
-                });
-                if let Some(detail) = project["last_error_short"]
-                    .as_str()
-                    .filter(|detail| !detail.is_empty())
-                {
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(detail).color(ui.visuals().warn_fg_color),
-                        )
-                        .truncate(),
+                theme::badge(ui, label, theme::state_color(ui, state));
+                if project["is_worktree"] == true {
+                    ui.small("Worktree");
+                }
+                let enabled = can_navigate && project["root_available"] != false;
+                let response = ui
+                    .add_enabled(enabled, egui::Button::new("Open project"))
+                    .on_hover_text(root);
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Button,
+                        enabled,
+                        format!("Open project · {root}"),
                     )
-                    .on_hover_text(detail);
+                });
+                if response.clicked() {
+                    action = Some(Action::Project(root.to_owned()));
                 }
             });
+            if let Some(detail) = project["last_error_short"]
+                .as_str()
+                .filter(|detail| !detail.is_empty())
+            {
+                ui.add(
+                    egui::Label::new(egui::RichText::new(detail).color(ui.visuals().warn_fg_color))
+                        .truncate(),
+                )
+                .on_hover_text(detail);
+            }
         });
-        ui.add_space(7.0);
+        ui.separator();
     }
     if inventory.total.is_none() && !inventory.projects.is_empty() {
         ui.small("Partial inventory · Some records had no unique project identity; the total is unavailable.");
@@ -274,14 +280,8 @@ fn recent_requests(
     {
         let safe = inspector::sanitized_record(record);
         ui.push_id(("global_request", index), |ui| {
-            theme::card(ui).inner_margin(12).show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                let name = safe["action"]
-                    .as_str()
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or("Request action unreported");
-                ui.add(egui::Label::new(theme::title(name, 15.0)).truncate())
-                    .on_hover_text(name);
+            ui.horizontal_wrapped(|ui| {
+                ui.strong("Hub request");
                 let outcome = records::request_outcome(record);
                 let state = if outcome.starts_with("Failed") {
                     "error"
@@ -327,8 +327,15 @@ fn recent_requests(
                     }
                 }
             });
+            ui.collapsing("Technical details", |ui| {
+                let action = safe["action"].as_str().filter(|name| !name.is_empty());
+                ui.label(format!(
+                    "Action: {}",
+                    action.unwrap_or("Request action unreported")
+                ));
+            });
         });
-        ui.add_space(7.0);
+        ui.separator();
     }
     ui.small(format!("Showing up to {REQUEST_PREVIEW} of {} received records · not task or model execution totals.", records.len()));
     action

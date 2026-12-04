@@ -668,6 +668,8 @@ struct Desktop {
     last_probe: Instant,
     auto_probe: bool,
     installation_open: bool,
+    installation_prompted: bool,
+    installation_error: Option<String>,
     root_input: String,
     python_input: String,
     config_input: String,
@@ -675,6 +677,8 @@ struct Desktop {
 impl Desktop {
     fn new() -> Self {
         let install = Install::from_env();
+        let installation_error = install.root_error();
+        let installation_open = installation_error.is_some();
         Self {
             root_input: install.root.to_string_lossy().into_owned(),
             python_input: install.python.to_string_lossy().into_owned(),
@@ -912,12 +916,18 @@ impl Desktop {
             evicted_views: VecDeque::new(),
             operation_views: BTreeMap::new(),
             latest_view_read: None,
-            status: "Desktop ready. Check the Hub installation and service.".into(),
+            status: if installation_open {
+                "Hub installation not found. Choose a trusted Hub folder and retry.".into()
+            } else {
+                "Desktop ready. Check the Hub installation and service.".into()
+            },
             transfer_progress: Arc::new(Mutex::new(BTreeMap::new())),
             service: None,
             last_probe: Instant::now() - Duration::from_secs(30),
             auto_probe: true,
-            installation_open: false,
+            installation_open,
+            installation_prompted: installation_open,
+            installation_error,
         }
     }
 
@@ -1560,11 +1570,17 @@ impl Desktop {
             Ok(value) if done.probe => {
                 self.service = value["online"].as_bool();
                 self.configure_inventory_watch(&value);
+                self.installation_error = None;
+                self.status = "Hub connection checked.".into();
                 self.last_probe = Instant::now();
             }
             Err(error) if done.probe => {
-                self.service = None;
-                self.status = format!("Status check: {error}");
+                if error.starts_with("Hub installation not found.") {
+                    self.report_missing_install(&error);
+                } else {
+                    self.service = None;
+                    self.status = format!("Status check: {error}");
+                }
                 self.last_probe = Instant::now();
             }
             Ok(mut value) => {
@@ -1845,6 +1861,10 @@ impl Desktop {
                 }
             }
             Err(error) => {
+                if error.starts_with("Hub installation not found.") {
+                    self.report_missing_install(&error);
+                    return;
+                }
                 self.knowledge_workflow.observe_error(
                     self.scope_id,
                     &self.repo,
@@ -2309,6 +2329,17 @@ impl Desktop {
     }
     fn can_edit_context(&self) -> bool {
         self.pending.is_none() && !self.installation_open && self.drafts.pending.is_none()
+    }
+    fn report_missing_install(&mut self, details: &str) {
+        self.installation_error = Some(details.to_owned());
+        self.status = "Hub installation not found. Choose a trusted Hub folder and retry.".into();
+        self.service = None;
+        self.clear_response();
+        self.response_error = None;
+        if !self.installation_prompted && self.can_edit_context() {
+            self.installation_open = true;
+            self.installation_prompted = true;
+        }
     }
     fn operation_conflicts(&self, key: &str) -> bool {
         key == "mutation" && self.operations.iter().any(|operation| operation.mutating)

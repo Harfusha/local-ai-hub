@@ -139,21 +139,28 @@ impl Desktop {
                             ui.spinner();
                         }
                         ui.add(egui::Label::new(format!("{label} — running")).truncate());
-                    } else {
-                        let readable_status = if self.status.ends_with(": response received") {
-                            "Response received"
+                    } else if !self.installation_open {
+                        if self.installation_error.is_some() {
+                            ui.label("Hub installation not found");
+                            if ui.small_button("Choose folder").clicked() {
+                                self.installation_open = true;
+                            }
                         } else {
-                            &self.status
-                        };
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(readable_status)
-                                    .size(11.5)
-                                    .color(theme::muted(ui)),
+                            let readable_status = if self.status.ends_with(": response received") {
+                                "Response received"
+                            } else {
+                                &self.status
+                            };
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(readable_status)
+                                        .size(11.5)
+                                        .color(theme::muted(ui)),
+                                )
+                                .truncate(),
                             )
-                            .truncate(),
-                        )
-                        .on_hover_text(&self.status);
+                            .on_hover_text(&self.status);
+                        }
                     }
                 });
                 if self.busy.is_some() {
@@ -954,14 +961,26 @@ impl Desktop {
             let mut open = true;
             let mut apply = false;
             egui::Window::new("Hub installation").open(&mut open).show(ctx, |ui| {
+                if self.installation_error.is_some() {
+                    ui.strong("Hub installation not found");
+                    ui.label("Choose a trusted Hub checkout folder, then retry the connection.");
+                    if let Some(details) = &self.installation_error {
+                        ui.collapsing("Technical details", |ui| { ui.monospace(details); });
+                    }
+                }
                 let root_label = ui.label("Trusted Hub checkout (contains tools/hubctl.py)");
                 ui.text_edit_singleline(&mut self.root_input).labelled_by(root_label.id);
+                if ui.button("Choose Hub folder…").clicked() {
+                    if let Some(path) = rfd::FileDialog::new().pick_folder() {
+                        self.root_input = path.to_string_lossy().into_owned();
+                    }
+                }
                 let python_label = ui.label("Python interpreter used by that Hub installation");
                 ui.text_edit_singleline(&mut self.python_input).labelled_by(python_label.id);
                 let config_label = ui.label("Config path (optional)");
                 ui.text_edit_singleline(&mut self.config_input).labelled_by(config_label.id);
                 ui.label("Only select installations and interpreters you trust. No credentials are saved by this GUI.");
-                if ui.button("Apply for this session").clicked() { apply = true; }
+                if ui.add_enabled(!self.root_input.trim().is_empty(), egui::Button::new(if self.installation_error.is_some() { "Retry connection" } else { "Apply for this session" })).clicked() { apply = true; }
             });
             if apply {
                 self.request_workspace_transition(
@@ -994,6 +1013,66 @@ impl eframe::App for Desktop {
 #[cfg(test)]
 mod event_follow_tests {
     use super::*;
+
+    #[test]
+    fn missing_install_probe_uses_one_recovery_prompt_and_clears_stale_results() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.installation_prompted = false;
+        app.response_error = Some(feedback::Failure::new("Projects", "old error"));
+        app.report_missing_install("missing root details");
+
+        assert!(app.installation_open);
+        assert!(app.installation_prompted);
+        assert!(app.installation_error.as_deref() == Some("missing root details"));
+        assert!(app.response_error.is_none());
+
+        app.installation_open = false;
+        app.report_missing_install("updated root details");
+        assert!(
+            !app.installation_open,
+            "do not reopen a dismissed prompt every probe"
+        );
+        assert!(app.installation_error.as_deref() == Some("updated root details"));
+    }
+
+    #[test]
+    fn missing_install_recovery_is_actionable_without_duplicate_footer_status() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.install.root = std::path::PathBuf::new();
+        app.installation_error = app.install.root_error();
+        app.installation_open = true;
+
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 700.0),
+            )),
+            ..Default::default()
+        };
+        let _ = crate::run_ui_frame(&ctx, input(), |ui| app.render_ui(ui));
+        let output = crate::run_ui_frame(&ctx, input(), |ui| app.render_ui(ui));
+        assert!(app.installation_open);
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let labels: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        assert!(labels.contains(&"Choose Hub folder…"), "{labels:?}");
+        assert!(labels.contains(&"Retry connection"));
+        assert!(labels.contains(&"Technical details"));
+        assert!(labels.contains(&"Hub installation not found"));
+        assert!(
+            !labels.contains(&"Choose folder"),
+            "the footer recovery action is suppressed while the dialog is open"
+        );
+    }
 
     #[test]
     fn raster_review_prefills_a_prompt_without_overwriting_existing_text() {

@@ -365,7 +365,7 @@ impl Desktop {
                 "Start the local Hub to load project data and run operations."
             }
             HomePrimaryAction::AllRequests => {
-                "Registered projects and Hub activity in one place. No project selection needed."
+                "Browse registered project roots and worktrees, then review recent Hub requests."
             }
             HomePrimaryAction::CheckConnection => {
                 "Check the connection to load current project data."
@@ -908,6 +908,47 @@ mod tests {
                 "A running probe should not invite a duplicate check"
             );
         }
+    }
+
+    #[test]
+    fn global_home_describes_projects_and_reports_missing_inventory_honestly() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.service = Some(true);
+        let context = egui::Context::default();
+        theme::install(&context);
+        context.enable_accesskit();
+        let output = crate::run_ui_frame(
+            &context,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 900.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.home(ui, &context),
+        );
+        let labels: Vec<_> = output
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.value().map(str::to_owned))
+            .collect();
+        assert!(labels.iter().any(|label| {
+            label == "Browse registered project roots and worktrees, then review recent Hub requests."
+        }));
+        assert!(labels.iter().any(|label| {
+            label.starts_with("Overview not loaded · Refresh to load registered projects")
+        }));
+        assert!(labels
+            .iter()
+            .any(|label| label == "Project inventory not reported"));
+        assert!(!labels
+            .iter()
+            .any(|label| label.contains("Loading projects")));
     }
 
     #[test]

@@ -270,6 +270,93 @@ fn global_home_shows_distinguishing_project_path_tails() {
 }
 
 #[test]
+fn aggregate_home_prioritizes_active_then_explicit_main_projects() {
+    let mut snapshot = observed();
+    snapshot["preprocessing"]["projects"] = json!([
+        {"root":"/worktrees/idle", "status":"ready", "is_worktree":true},
+        {"root":"/worktrees/active", "status":"running", "is_worktree":true},
+        {"root":"/projects/main", "status":"ready", "is_worktree":false},
+    ]);
+    let mut app = app(snapshot);
+    let ctx = context();
+    let output = frame(&mut app, &ctx, egui::vec2(1200.0, 1800.0), vec![], false);
+    let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+    let positions: Vec<_> = [
+        "Open project · /worktrees/active",
+        "Open project · /projects/main",
+        "Open project · /worktrees/idle",
+    ]
+    .map(|name| {
+        nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.label() == Some(name))
+                    .then(|| node.bounds().map(|bounds| bounds.y0))
+                    .flatten()
+            })
+            .unwrap_or_else(|| panic!("Missing {name}"))
+    })
+    .into_iter()
+    .collect();
+    assert!(
+        positions[0] < positions[1] && positions[1] < positions[2],
+        "{positions:?}"
+    );
+}
+
+#[test]
+fn recent_request_action_names_are_hidden_until_technical_details_expand() {
+    let mut app = app(observed());
+    let ctx = context();
+    let size = egui::vec2(1200.0, 1800.0);
+    let _ = frame(&mut app, &ctx, size, vec![], false);
+    let output = frame(&mut app, &ctx, size, vec![], false);
+    let visible_labels = labels(&output);
+    let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.label() == Some("Technical details") || node.value() == Some("Technical details")
+    }));
+    assert!(!visible_labels
+        .iter()
+        .any(|label| label.starts_with("Action: local_ai_")));
+    let bounds = tree
+        .nodes
+        .iter()
+        .filter(|(_, node)| {
+            node.label() == Some("Technical details") || node.value() == Some("Technical details")
+        })
+        .find_map(|(_, node)| node.bounds())
+        .expect("Technical details should be keyboard and pointer accessible");
+    let pos = egui::pos2(
+        bounds.x0 as f32 + 8.0,
+        ((bounds.y0 + bounds.y1) / 2.0) as f32,
+    );
+    for pressed in [true, false] {
+        let _ = frame(
+            &mut app,
+            &ctx,
+            size,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            false,
+        );
+    }
+    let expanded = frame(&mut app, &ctx, size, vec![], false);
+    assert!(
+        labels(&expanded).contains(&"Action: local_ai_work"),
+        "{:?}",
+        labels(&expanded)
+    );
+}
+
+#[test]
 fn global_home_distinguishes_disabled_missing_warming_and_stale_data() {
     for (value, expected) in [
         (
@@ -362,6 +449,8 @@ fn global_home_pages_reported_roots_without_leaving_home_or_fetching() {
         .extend([
             json!({"project":"Missing root"}),
             json!({"root":"/archive/atlas-b"}),
+            json!({"root":"/projects/main-a", "is_worktree":false}),
+            json!({"root":"/projects/main-b", "is_worktree":false}),
             json!({"root":"/local/unavailable", "root_available":false}),
             json!({"root":"/local/ember", "root_available":true}),
             json!({"root":"/local/forge", "root_available":true}),
@@ -374,27 +463,21 @@ fn global_home_pages_reported_roots_without_leaving_home_or_fetching() {
     let output = frame(&mut app, &ctx, size, vec![], false);
     let text = labels(&output);
     assert!(text.contains(&"Next projects"), "{text:?}");
+    assert!(text.contains(&"Page 1 of 2"), "{text:?}");
     assert!(text.contains(&"Browse projects"));
     assert!(text.contains(&"Open project · /archive/atlas-b"));
-    assert!(!text.contains(&"Open project · /local/ember"));
-
-    click(&mut app, &ctx, "Next projects", 0);
-    let output = frame(&mut app, &ctx, size, vec![], false);
-    let text = labels(&output);
-    for expected in [
-        "Open project · /local/ember",
-        "Open project · /local/forge",
-        "Folder unavailable",
-        "Indexing disabled",
-        "Last reported · Some observations are stale. Refresh before acting on them.",
-    ] {
-        assert!(text.contains(&expected), "{expected} missing: {text:?}");
-    }
-    assert!(!text.contains(&"Open project · /archive/atlas-b"));
-    assert!(!text.contains(&"Open project · /worktrees/atlas-c"));
+    assert!(text.contains(&"Open project · /projects/atlas-a"));
+    assert!(text.contains(&"Open project · /worktrees/atlas-c"));
+    assert!(text.contains(&"Worktree"));
+    assert!(text.contains(&"Open project · /local/ember"));
+    assert!(text.contains(&"Folder unavailable"));
+    assert!(text.contains(&"Indexing disabled"));
+    assert!(text
+        .contains(&"Last reported · Some observations are stale. Refresh before acting on them."));
     assert!(output
         .platform_output
         .accesskit_update
+        .as_ref()
         .unwrap()
         .nodes
         .iter()
@@ -405,13 +488,11 @@ fn global_home_pages_reported_roots_without_leaving_home_or_fetching() {
     click(&mut app, &ctx, "Next projects", 0);
     let output = frame(&mut app, &ctx, size, vec![], false);
     let text = labels(&output);
-    assert!(text.contains(&"Open project · /worktrees/atlas-c"));
-    assert!(text.contains(&"Worktree"));
+    assert!(text.contains(&"Open project · /local/forge"));
     assert!(!text.contains(&"Open project · /local/ember"));
     click(&mut app, &ctx, "Previous projects", 0);
     let output = frame(&mut app, &ctx, size, vec![], false);
-    assert!(labels(&output).contains(&"Open project · /local/ember"));
-    click(&mut app, &ctx, "Next projects", 0);
+    assert!(labels(&output).contains(&"Open project · /worktrees/atlas-c"));
     assert!(app.repo.is_empty());
     assert_eq!(app.current(), "Overview");
     assert!(app.operations.is_empty());
