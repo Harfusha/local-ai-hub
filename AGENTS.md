@@ -19,6 +19,10 @@ current agent host.
 3. Read [the documentation index](docs/README.md) for current guides. Dated
    plans, audits and completion reports describe their recorded revisions;
    they do not establish the current checkout's acceptance status.
+   Update the existing canonical plan and affected technical documentation/links
+   in the same source change. Remove verified completed actions from the live
+   view; preserve authentic receipts and plan history. Avoid duplicate plans,
+   audits and handoffs.
 
 ## When a Hub is connected
 
