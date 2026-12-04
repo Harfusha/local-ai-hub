@@ -8,8 +8,10 @@ running Hub govern use of that installation. A clone does not imply that
 current agent host.
 
 1. Read the user's task, inspect the current branch and worktree, and preserve
-   unrelated edits. Use a branch when a PR is requested; do not merge or publish
-   a release merely because a local unit is complete.
+   unrelated edits. Publish ordinary authorized source checkpoints on the
+   primary branch when repository rules permit; use a PR when requested or when
+   parallel isolation is necessary. Never bypass branch protections. A source
+   checkpoint is not a release or deployment.
 2. Follow [the integration workflow](docs/WORKTREE_INTEGRATION.md) and
    [contributor setup](CONTRIBUTING.md). The primary agent owns the scope,
    review, validation and final integration. Parallel implementation should
@@ -65,8 +67,9 @@ examples, follow [documentation maintenance](docs/DOCUMENTATION.md). Edit
 canonical instruction templates in `src/local_ai_hub/generator.py` or
 `src/local_ai_hub/repo_plan/host_adapters.py`, then regenerate snapshots. Do not
 hand-edit every provider copy or copy an installed machine's generated output
-into the repository. Include the actual validation result and any baseline
-runtime blocker in the PR.
+into the repository. Record the actual focused validation result and any
+remaining blocker once, in the commit or existing task; no separate report is
+required.
 
 <!-- BEGIN LOCAL AI HUB PLANNER -->
 ## LOCAL AI HUB FILE-BACKED PROJECT PLANNER & AGENT WORKFLOW
