@@ -958,6 +958,88 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_click_opens_a_visible_destination_in_every_section() {
+        for (page, (_, destinations)) in PAGES.iter().enumerate() {
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            ctx.enable_accesskit();
+            let mut app = Desktop::new();
+            app.auto_probe = false;
+            app.repo = "/repo".into();
+            app.page = page;
+            app.view = 0;
+            app.shell.navigation_page = page;
+            app.shell.navigation_view = 0;
+            let frame = |app: &mut Desktop, events| {
+                crate::run_ui_frame(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1200.0, 900.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| app.render_ui(ui),
+                )
+            };
+            let _ = frame(&mut app, vec![]);
+            let output = frame(&mut app, vec![]);
+            let tree = output.platform_output.accesskit_update.unwrap();
+            let (target, bounds) = destinations
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|(view, _)| *view != app.view)
+                .find_map(|(view, name)| {
+                    let label = view_label(name);
+                    tree.nodes
+                        .iter()
+                        .find_map(|(_, node)| {
+                            (node.role() == egui::accesskit::Role::Button
+                                && node.label() == Some(label))
+                            .then(|| node.bounds())
+                            .flatten()
+                            .filter(|bounds| {
+                                bounds.x0 >= 0.0
+                                    && bounds.y0 >= 0.0
+                                    && bounds.x1 <= 228.0
+                                    && bounds.y1 <= 900.0
+                            })
+                        })
+                        .map(|bounds| (view, bounds))
+                })
+                .unwrap_or_else(|| panic!("No visible sidebar destination for {}", PAGES[page].0));
+            let pos = egui::pos2(
+                ((bounds.x0 + bounds.x1) / 2.0) as f32,
+                ((bounds.y0 + bounds.y1) / 2.0) as f32,
+            );
+            for pressed in [true, false] {
+                let _ = frame(
+                    &mut app,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            assert_eq!(
+                (app.page, app.view),
+                (page, target),
+                "Sidebar selection failed in {}",
+                PAGES[page].0
+            );
+            assert!(app.pending.is_none());
+        }
+    }
+
+    #[test]
     fn search_reaches_every_protocol_view_and_uses_multiple_terms() {
         for (page, (_, views)) in PAGES.iter().enumerate() {
             for (view, name) in views.iter().enumerate() {
@@ -1109,12 +1191,14 @@ mod tests {
             .accesskit_update
             .expect("Native navigation tree");
         for (label, _) in PAGES {
+            let accessible_label = format!("{label} section");
             let node = tree
                 .nodes
                 .iter()
                 .map(|(_, node)| node)
                 .find(|node| {
-                    node.role() == egui::accesskit::Role::Button && node.label() == Some(*label)
+                    node.role() == egui::accesskit::Role::Button
+                        && node.label() == Some(accessible_label.as_str())
                 })
                 .unwrap_or_else(|| panic!("Missing primary navigation: {label}"));
             let rect = node.bounds().expect("Navigation target bounds");
@@ -1169,7 +1253,7 @@ mod tests {
             .iter()
             .map(|(_, node)| node)
             .find(|node| {
-                node.role() == egui::accesskit::Role::Button && node.label() == Some("Home")
+                node.role() == egui::accesskit::Role::Button && node.label() == Some("Home section")
             })
             .unwrap()
             .bounds()
@@ -1182,6 +1266,136 @@ mod tests {
             app.operations.is_empty(),
             "Changing navigation must not dispatch a Hub operation"
         );
+    }
+
+    #[test]
+    fn compact_more_views_menu_exposes_every_destination_in_each_large_section() {
+        let cases = [
+            "Tasks",
+            "Model inventory",
+            "Recent errors",
+            "Client integrations",
+        ];
+        for current in cases {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            theme::install(&ctx);
+            let mut app = Desktop::new();
+            app.auto_probe = false;
+            let (page, view) = view_destination(current).unwrap();
+            app.page = page;
+            app.view = view;
+            app.shell.navigation_page = page;
+            app.shell.navigation_view = view;
+            let frame = |app: &mut Desktop, events| {
+                crate::run_ui_frame(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(800.0, 500.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| app.render_ui(ui),
+                )
+            };
+            let _ = frame(&mut app, vec![]);
+            let output = frame(&mut app, vec![]);
+            let tree = output.platform_output.accesskit_update.unwrap();
+            let target_menu_anchor = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.role() == egui::accesskit::Role::Button
+                        && node.label() == Some("More views")
+                })
+                .and_then(|(_, node)| node.bounds())
+                .unwrap_or_else(|| panic!("More views menu is missing for {}", PAGES[page].0));
+            let pos = egui::pos2(
+                ((target_menu_anchor.x0 + target_menu_anchor.x1) / 2.0) as f32,
+                ((target_menu_anchor.y0 + target_menu_anchor.y1) / 2.0) as f32,
+            );
+            for pressed in [true, false] {
+                let _ = frame(
+                    &mut app,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            let output = frame(&mut app, vec![]);
+            let tree = output.platform_output.accesskit_update.unwrap();
+            for name in PAGES[page].1 {
+                let label = view_label(name);
+                assert!(
+                    tree.nodes.iter().any(|(_, node)| {
+                        node.role() == egui::accesskit::Role::Button && node.label() == Some(label)
+                    }),
+                    "{} compact menu hides {label}",
+                    PAGES[page].0
+                );
+            }
+            assert!(
+                app.operations.is_empty(),
+                "Opening More views must not dispatch a Hub operation"
+            );
+            let (target, target_bounds) = PAGES[page]
+                .1
+                .iter()
+                .copied()
+                .filter(|name| *name != current)
+                .find_map(|name| {
+                    let label = view_label(name);
+                    tree.nodes
+                        .iter()
+                        .find_map(|(_, node)| {
+                            (node.role() == egui::accesskit::Role::Button
+                                && node.label() == Some(label))
+                            .then(|| node.bounds())
+                            .flatten()
+                            .filter(|bounds| {
+                                bounds.x0 >= 0.0
+                                    && bounds.y0 >= target_menu_anchor.y1
+                                    && bounds.x1 <= 800.0
+                                    && bounds.y1 <= 500.0
+                            })
+                        })
+                        .map(|bounds| (name, bounds))
+                })
+                .expect("Every large section has another visible destination");
+            let target_label = view_label(target);
+            let target_pos = egui::pos2(
+                ((target_bounds.x0 + target_bounds.x1) / 2.0) as f32,
+                ((target_bounds.y0 + target_bounds.y1) / 2.0) as f32,
+            );
+            for pressed in [true, false] {
+                let _ = frame(
+                    &mut app,
+                    vec![
+                        egui::Event::PointerMoved(target_pos),
+                        egui::Event::PointerButton {
+                            pos: target_pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            assert_eq!(
+                app.current(),
+                target,
+                "Selecting {target_label} from compact menu did not navigate"
+            );
+        }
     }
 
     #[test]
@@ -1216,6 +1430,7 @@ mod tests {
         let output = frame(&mut app, vec![]);
         let tree = output.platform_output.accesskit_update.unwrap();
         for label in [
+            "Browse…",
             "Open project",
             "Open shared · /work/one/shared",
             "Open shared · /work/two/shared",
@@ -1257,6 +1472,40 @@ mod tests {
         assert!(
             app.operations.is_empty(),
             "Switching dirty work must wait for its existing guard"
+        );
+    }
+
+    #[test]
+    fn project_picker_disables_open_without_a_repository_path() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.repo.clear();
+        app.choose_repository();
+        let frame = |app: &mut Desktop| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 500.0),
+                    )),
+                    ..Default::default()
+                },
+                |_| app.shell_dialogs(&ctx),
+            )
+        };
+        let _ = frame(&mut app);
+        let output = frame(&mut app);
+        let tree = output.platform_output.accesskit_update.unwrap();
+        assert!(
+            tree.nodes.iter().any(|(_, node)| {
+                node.role() == egui::Role::Button
+                    && node.label() == Some("Open project")
+                    && node.is_disabled()
+            }),
+            "An empty project path must keep Open project disabled"
         );
     }
 
