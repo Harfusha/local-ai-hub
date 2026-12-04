@@ -304,6 +304,12 @@ interaction tests and simulated renders establish this behavior; reconcile it
 with real registered roots and retained history before closing installed-host
 acceptance.
 
+Home's four navigation shortcuts now expose localized AccessKit button names.
+Task analytics and task-search labels, placeholder and helper text use the
+selected locale while routing retains its canonical view identity. Regression
+tests cover the rendered shortcut/search labels and route behavior; native
+screen-reader and keyboard journeys remain open.
+
 No dashboard implementation filename was found by the scoped source/tools scan.
 Names in cutover guards, package exclusion rules and revision-bound history are
 intentional audit evidence, not proof of a surviving legacy UI. Conversely,
