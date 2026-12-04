@@ -348,7 +348,9 @@ def test_sources_cannot_follow_symlinks_outside_managed_root(monkeypatch, tmp_pa
             "-Path $env:LAH_LOG_TEST_LINK -Target $env:LAH_LOG_TEST_TARGET | Out-Null",
         ], env={**os.environ, "LAH_LOG_TEST_LINK": str(root / "logs"), "LAH_LOG_TEST_TARGET": str(private)},
             check=True, capture_output=True, timeout=10)
-        assert (root / "logs").is_junction()
+        # Path.is_junction() was added in Python 3.12. samefile() works on
+        # supported 3.11+ Windows and proves the link resolves to the target.
+        assert os.path.samefile(root / "logs", private)
     elif target == "directory":
         _symlink_or_mark_reparse(monkeypatch, root / "logs", private, directory=True)
     else:

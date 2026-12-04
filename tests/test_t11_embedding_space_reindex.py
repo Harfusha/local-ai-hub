@@ -436,8 +436,9 @@ def test_embedding_space_rebuild_stat_error_preserves_previous_index(
         return original_stat(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "stat", fail_indexed_file_stat)
-    result = second.index(root=str(root), workspace=workspace, document_languages=_document_languages(root))
+    result = second.index(root=str(root), workspace=workspace)
 
+    assert stat_failed is True
     assert result["success"] is False
     assert result["retryable"] is True
     with closing(second._connect()) as con:
