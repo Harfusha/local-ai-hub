@@ -155,20 +155,29 @@ def _mcp_task_memory_wire(value: dict[str, Any], requested: int, *, include_diag
             "requested_tokens": requested, "returned_tokens": 0, "unit": "estimated_tokens",
         })
 
+        def wire_payload() -> dict[str, Any]:
+            return (payload if include_diagnostics else
+                    {key: item for key, item in payload.items() if key != "response_budget"})
+
         def text_payload() -> dict[str, Any]:
             if minimal_error_text:
                 return {"success": False, "error": payload["error"]}
-            return ({key: item for key, item in payload.items() if key != "response_budget"}
-                    if compact_error_text else payload)
+            visible = wire_payload()
+            return ({key: item for key, item in visible.items() if key != "response_budget"}
+                    if compact_error_text else visible)
 
         for _ in range(16):
             text = services_module.json_dumps(text_payload())
-            returned = services_module._task_memory_mcp_wire_tokens(payload, text_payload=text_payload())
+            returned = services_module._task_memory_mcp_wire_tokens(
+                wire_payload(), text_payload=text_payload(),
+            )
             payload["response_budget"]["returned_tokens"] = returned
             text = services_module.json_dumps(text_payload())
-            measured = services_module._task_memory_mcp_wire_tokens(payload, text_payload=text_payload())
+            measured = services_module._task_memory_mcp_wire_tokens(
+                wire_payload(), text_payload=text_payload(),
+            )
             if measured == returned and measured <= requested:
-                return [services_module.mcp_types.TextContent(type="text", text=text)], payload
+                return [services_module.mcp_types.TextContent(type="text", text=text)], wire_payload()
         return None
 
     essential = services_module._task_memory_essential_response(canonical)

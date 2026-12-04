@@ -366,10 +366,10 @@ def _round_trip(tmp_path, requests, monkeypatch, *, real_store=False, return_sto
         requested = request.get("max_response_tokens", 3200)
         assert wire_tokens <= requested
         budget = payload.get("response_budget")
-        # A small error prioritizes its no-write/recovery contract over optional
-        # accounting. Every response still satisfies the full envelope quota.
-        if payload.get("success") is True:
-            assert isinstance(budget, dict), payload
+        # Detailed quota accounting is opt-in. Every response still satisfies
+        # the full envelope quota, whether or not its accounting is visible.
+        if not detailed_diagnostics:
+            assert budget is None
         if budget is not None:
             assert budget["returned_tokens"] == wire_tokens
         if not detailed_diagnostics:
@@ -590,7 +590,8 @@ def test_stdio_default_budget_delivers_memory_without_extra_fields(tmp_path, mon
         {"action": "task_create", "contract": _task_contract_payload("wire task")}], monkeypatch)
     payload = results[0].structuredContent
     assert payload["success"] is True, payload
-    assert "response_budget" in payload
+    assert "response_budget" not in payload
+    assert json.loads(results[0].content[0].text) == payload
     assert payload["task"]["checkpoint"]["state_data"]["memory_context"] == expected
 
 
@@ -608,11 +609,12 @@ def test_task_memory_original_metadata_is_canonical_across_wrappers(
     for result in results:
         payload = result.structuredContent
         assert payload["success"] is True, payload
+        assert json.loads(result.content[0].text) == payload
         assert payload["task"]["checkpoint"]["state_data"]["memory_context"] == expected
         if detailed_diagnostics:
             assert payload["response_budget"]["original_tokens"] == task_memory_original_tokens(payload)
         else:
-            assert "original_tokens" not in payload["response_budget"]
+            assert "response_budget" not in payload
     if profile == "delta":
         assert "delta" in results[1].structuredContent
 
