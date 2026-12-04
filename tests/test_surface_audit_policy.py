@@ -330,11 +330,7 @@ def test_internal_wire_budget_detail_is_hidden_when_diagnostics_are_disabled():
                                   "original_tokens": 2000, "truncated": True}}
     assert "response_budget" not in project_agent_response(result, enabled=False)
     normal = project_agent_response(result, enabled=False, extra_fields=["response_budget"])
-    assert normal["response_budget"] == {
-        "requested_tokens": 500,
-        "returned_tokens": 100,
-        "truncated": True,
-    }
+    assert "response_budget" not in normal
     diagnostics = project_agent_response(result, enabled=True)
     assert diagnostics["response_budget"] == result["response_budget"]
     assert diagnostics["truncated"] is True
