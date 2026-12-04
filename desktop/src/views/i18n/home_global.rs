@@ -9,6 +9,8 @@ const CATALOG: &[(&str, &str)] = &[
     ("Indexing idle", "Indexování nečinné"),
     ("Indexing state unreported", "Stav indexování nebyl oznámen"),
     ("Registered projects", "Registrované projekty"),
+    ("Registered roots: {}", "Registrované kořenové složky: {}"),
+    ("Loading registered project roots…", "Načítají se registrované kořenové složky…"),
     ("Open an exact project to narrow the workspace.", "Otevřete konkrétní projekt a zúžte pracovní prostor."),
     ("Indexing disabled", "Indexování je vypnuté"),
     ("No registered projects yet", "Zatím nejsou registrované žádné projekty"),

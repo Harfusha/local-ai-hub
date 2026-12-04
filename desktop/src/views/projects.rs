@@ -298,31 +298,39 @@ impl Desktop {
             self.project_page = 0;
         }
         let query = self.filter.trim().to_lowercase();
+        let visible_projects = projects
+            .iter()
+            .filter(|project| {
+                self.project_status_filter == "all"
+                    || (self.project_status_filter == "missing" && project_is_missing(project))
+                    || records::project_state(project) == self.project_status_filter
+            })
+            .cloned()
+            .collect();
         let mut matching =
-            records::group_project_rows(projects.clone(), self.project_group_worktrees);
+            records::group_project_rows(visible_projects, self.project_group_worktrees);
         matching.retain(|group| {
-            let Some(representative) = group.first() else {
+            if group.is_empty() {
                 return false;
-            };
-            (self.project_status_filter == "all"
-                || records::project_state(representative) == self.project_status_filter)
-                && (query.is_empty()
-                    || group.iter().any(|project| {
-                        [
-                            "project",
-                            "root",
-                            "git_common_dir",
-                            "active_detail",
-                            "phase",
-                        ]
-                        .iter()
-                        .filter_map(|key| project[*key].as_str())
-                        .any(|value| value.to_lowercase().contains(&query))
-                    }))
+            }
+            query.is_empty()
+                || group.iter().any(|project| {
+                    [
+                        "project",
+                        "root",
+                        "git_common_dir",
+                        "active_detail",
+                        "phase",
+                    ]
+                    .iter()
+                    .filter_map(|key| project[*key].as_str())
+                    .any(|value| value.to_lowercase().contains(&query))
+                })
         });
         records::sort_project_groups(&mut matching, &self.project_sort);
         let project_count: usize = matching.iter().map(Vec::len).sum();
-        if project_count == 0 {
+        let group_count = matching.len();
+        if group_count == 0 {
             ui.add_space(8.0);
             theme::empty_state(
                 ui,
@@ -341,20 +349,24 @@ impl Desktop {
             }
             return;
         }
-        let page_count = project_count.saturating_sub(1) / PROJECT_PAGE_SIZE + 1;
+        let page_count = group_count.saturating_sub(1) / PROJECT_PAGE_SIZE + 1;
         self.project_page = self.project_page.min(page_count - 1);
         let page_range =
-            records::project_page_range(project_count, self.project_page, PROJECT_PAGE_SIZE);
+            records::project_page_range(group_count, self.project_page, PROJECT_PAGE_SIZE);
         if project_count != projects.len() || page_count > 1 {
             ui.horizontal_wrapped(|ui| {
                 ui.small(
                     translations::text(
                         locale,
-                        "Showing {start}–{end} of {count} matching projects",
+                        if self.project_group_worktrees {
+                            "Showing {start}–{end} of {count} matching repository groups"
+                        } else {
+                            "Showing {start}–{end} of {count} matching projects"
+                        },
                     )
                     .replace("{start}", &(page_range.start + 1).to_string())
                     .replace("{end}", &page_range.end.to_string())
-                    .replace("{count}", &project_count.to_string()),
+                    .replace("{count}", &group_count.to_string()),
                 );
                 if page_count > 1 {
                     if ui
@@ -384,34 +396,34 @@ impl Desktop {
                 }
             });
         }
-        let page_range =
-            records::project_page_range(project_count, self.project_page, PROJECT_PAGE_SIZE);
-        let page_projects = matching
-            .iter()
-            .flatten()
-            .skip(page_range.start)
-            .take(page_range.len())
-            .cloned()
-            .collect();
+        let page_groups = matching[page_range].to_vec();
+        let page_projects = page_groups.into_iter().flatten().collect::<Vec<_>>();
+        let (available_projects, missing_projects): (Vec<_>, Vec<_>) = page_projects
+            .into_iter()
+            .partition(|project| !project_is_missing(project));
         let mut page_groups =
-            records::group_project_rows(page_projects, self.project_group_worktrees);
+            records::group_project_rows(available_projects, self.project_group_worktrees);
+        let mut missing_groups =
+            records::group_project_rows(missing_projects, self.project_group_worktrees);
         records::sort_project_groups(&mut page_groups, &self.project_sort);
+        records::sort_project_groups(&mut missing_groups, &self.project_sort);
         ui.add_space(4.0);
         for group in &page_groups {
-            if group.len() > 1 {
-                ui.small(format!(
-                    "{} · {} {}",
-                    group[0]["project"]
-                        .as_str()
-                        .unwrap_or(translations::text(locale, "Repository")),
-                    group.len(),
-                    translations::text(locale, "worktrees on this page")
-                ))
-                .on_hover_text(records::project_group_identity(&group[0]));
-            }
-            for project in group {
-                self.project_entry(ui, ctx, project);
-            }
+            render_project_group(self, ui, ctx, group, locale);
+        }
+        let missing_count = missing_groups.iter().map(Vec::len).sum::<usize>();
+        if missing_count > 0 {
+            egui::CollapsingHeader::new(format!(
+                "{} · {missing_count}",
+                translations::text(locale, "Missing folders")
+            ))
+            .id_salt("missing-project-roots")
+            .default_open(self.project_status_filter == "missing" || missing_count <= 3)
+            .show(ui, |ui| {
+                for group in &missing_groups {
+                    render_project_group(self, ui, ctx, group, locale);
+                }
+            });
         }
     }
 
@@ -505,9 +517,9 @@ impl Desktop {
             .flatten()
             .filter(|value| value.is_finite() && (0.0..=100.0).contains(value));
         ui.push_id(&root, |ui| {
-            theme::card(ui).inner_margin(18).show(ui, |ui| {
+            theme::card(ui).inner_margin(9).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 10.0;
+                ui.spacing_mut().item_spacing.y = 5.0;
                 let wide = ui.available_width() >= 620.0;
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
@@ -515,7 +527,7 @@ impl Desktop {
                             ui.set_width((ui.available_width() - 238.0).max(200.0));
                         }
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(theme::title(name, 17.0));
+                            ui.label(theme::title(name, 15.0));
                             let label = match state {
                                 "complete" | "completed" | "ready" => {
                                     translations::text(self.locale, "Ready").into()
@@ -588,12 +600,20 @@ impl Desktop {
                     )
                 });
                 if let Some(progress) = progress {
-                    ui.add(
-                        egui::ProgressBar::new(progress as f32 / 100.0)
-                            .desired_width(ui.available_width())
-                            .fill(project_status_color(ui, state))
-                            .text(format!("{} · {progress:.0}%", phase.replace('_', " "))),
-                    );
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{} · {progress:.0}%",
+                                phase.replace('_', " ")
+                            ))
+                            .strong(),
+                        );
+                        ui.add(
+                            egui::ProgressBar::new(progress as f32 / 100.0)
+                                .desired_width(ui.available_width())
+                                .fill(project_status_color(ui, state)),
+                        );
+                    });
                 } else if matches!(state, "running" | "indexing") {
                     ui.small(translations::text(
                         self.locale,
@@ -992,6 +1012,46 @@ impl Desktop {
     }
 }
 
+fn project_is_missing(project: &Value) -> bool {
+    project["root_available"] == false
+        || project["status"].as_str() == Some("missing")
+        || records::project_state(project) == "missing"
+}
+
+fn render_project_group(
+    app: &mut Desktop,
+    ui: &mut egui::Ui,
+    ctx: &egui::Context,
+    group: &[Value],
+    locale: crate::settings::Locale,
+) {
+    if group.len() > 1 {
+        let name = group[0]["project"]
+            .as_str()
+            .unwrap_or(translations::text(locale, "Repository"));
+        let identity = group[0]["git_common_dir"]
+            .as_str()
+            .or_else(|| group[0]["canonical_root"].as_str())
+            .or_else(|| group[0]["root"].as_str())
+            .unwrap_or("unknown");
+        egui::CollapsingHeader::new(format!(
+            "{name} · {} {}",
+            group.len(),
+            translations::text(locale, "related folders")
+        ))
+        .id_salt(identity)
+        .show(ui, |ui| {
+            for project in group {
+                app.project_entry(ui, ctx, project);
+            }
+        })
+        .header_response
+        .on_hover_text(identity);
+    } else if let Some(project) = group.first() {
+        app.project_entry(ui, ctx, project);
+    }
+}
+
 fn project_filter_label(locale: crate::settings::Locale, value: &str) -> &'static str {
     match value {
         "running" => translations::text(locale, "Indexing"),
@@ -1257,6 +1317,11 @@ mod project_context_tests {
                 if text.galley.job.text == "47 search chunks"
                     && clipped.clip_rect.contains_rect(text.galley.rect.translate(text.pos.to_vec2())))
         }));
+        assert!(output.shapes.iter().any(|clipped| {
+            matches!(&clipped.shape, egui::Shape::Text(text)
+                if text.galley.job.text == "files · 40%"
+                    && clipped.clip_rect.contains_rect(text.galley.rect.translate(text.pos.to_vec2())))
+        }));
         assert!(app.operations.is_empty());
     }
 
@@ -1274,10 +1339,94 @@ mod project_context_tests {
         assert!(tree.nodes.iter().any(|(_, node)| {
             node.label() == Some("Open project: Shared — /repo/alpha/shared") && node.is_disabled()
         }));
-        assert!(output.shapes.iter().any(|clipped| {
-            matches!(&clipped.shape, egui::Shape::Text(text)
-                if text.galley.job.text == "Folder missing")
+        assert!(
+            tree.nodes.iter().any(|(_, node)| {
+                node.label().or_else(|| node.value()) == Some("Folder missing")
+            }),
+            "Missing-folder status is absent from the accessible tree: {:?}",
+            tree.nodes
+                .iter()
+                .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn missing_roots_are_separated_and_large_missing_section_starts_collapsed() {
+        let mut app = fixture();
+        let projects = app.snapshot.as_mut().unwrap()["projects"]
+            .as_array_mut()
+            .unwrap();
+        projects[0]["root_available"] = json!(false);
+        projects[1]["root_available"] = json!(false);
+        for index in 0..3 {
+            let mut project = projects[0].clone();
+            project["root"] = json!(format!("/repo/missing-{index}"));
+            projects.push(project);
+        }
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let size = egui::vec2(800.0, 700.0);
+        let _ = frame(&mut app, &ctx, size, true, vec![]);
+        let output = frame(&mut app, &ctx, size, true, vec![]);
+        let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+        assert!(tree
+            .nodes
+            .iter()
+            .any(|(_, node)| { node.label() == Some("Missing folders · 5") }));
+        assert!(!tree.nodes.iter().any(|(_, node)| {
+            node.label() == Some("Open project: Shared — /repo/alpha/shared")
         }));
+    }
+
+    #[test]
+    fn project_groups_use_repository_identity_and_never_project_name_alone() {
+        let groups = records::group_project_rows(
+            vec![
+                json!({"project":"Shared", "root":"/repo/one"}),
+                json!({"project":"Shared", "root":"/repo/two"}),
+                json!({"project":"Other", "root":"/worktrees/feature", "git_common_dir":"/repo/.git"}),
+                json!({"project":"Different display name", "root":"/repo", "git_common_dir":"/repo/.git"}),
+            ],
+            true,
+        );
+        let mut sizes = groups.iter().map(Vec::len).collect::<Vec<_>>();
+        sizes.sort_unstable();
+        assert_eq!(sizes, [1, 1, 2]);
+    }
+
+    #[test]
+    fn canonical_group_pagination_keeps_all_seventy_two_roots_on_one_page() {
+        let projects = (0..72)
+            .map(|index| {
+                json!({
+                    "project":"Hub",
+                    "root":format!("/worktrees/hub-{index}"),
+                    "git_common_dir":"/hub/.git",
+                    "is_worktree":true,
+                    "root_available":true
+                })
+            })
+            .collect();
+        let groups = records::group_project_rows(projects, true);
+        let page_range = records::project_page_range(groups.len(), 0, PROJECT_PAGE_SIZE);
+        let page_roots = groups[page_range].iter().map(Vec::len).sum::<usize>();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(page_roots, 72);
+    }
+
+    #[test]
+    fn explicit_missing_status_is_classified_as_missing_even_when_root_is_available() {
+        assert!(project_is_missing(
+            &json!({"root_available":true, "status":"missing"})
+        ));
+        assert!(project_is_missing(
+            &json!({"root_available":false, "status":"ready"})
+        ));
+        assert!(!project_is_missing(
+            &json!({"root_available":true, "status":"ready"})
+        ));
     }
 
     #[test]

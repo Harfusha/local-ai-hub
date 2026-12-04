@@ -92,6 +92,23 @@ fn section_views(page: usize, query: &str, locale: crate::settings::Locale) -> V
         .collect()
 }
 
+fn sync_navigation_search(
+    state: &mut State,
+    page: usize,
+    view: usize,
+    locale: crate::settings::Locale,
+) {
+    let reveal_current = state.navigation_page != page || state.navigation_view != view;
+    if reveal_current && !section_views(page, &state.navigation_query, locale).contains(&view) {
+        state.navigation_query.clear();
+    }
+    if state.navigation_page != page {
+        state.navigation_query.clear();
+        state.navigation_page = page;
+    }
+    state.navigation_view = view;
+}
+
 impl Desktop {
     pub(super) fn shell_shortcuts(&mut self, ctx: &egui::Context) {
         if self.can_navigate()
@@ -435,115 +452,12 @@ impl Desktop {
                                 }
                             }
                         });
-                    if !compact && ui.available_height() >= 150.0 {
-                        self.shell_section_directory(ui, ctx);
-                    }
                 });
             });
     }
 
-    /// Keep the complete section visible beside the workspace. The short tab
-    /// row is a shortcut, not the only discoverable route to advanced tools.
-    fn shell_section_directory(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let reveal_current =
-            self.shell.navigation_page != self.page || self.shell.navigation_view != self.view;
-        if reveal_current
-            && !section_views(self.page, &self.shell.navigation_query, self.locale)
-                .contains(&self.view)
-        {
-            self.shell.navigation_query.clear();
-        }
-        if self.shell.navigation_page != self.page {
-            self.shell.navigation_query.clear();
-            self.shell.navigation_page = self.page;
-        }
-        ui.add_space(10.0);
-        ui.separator();
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.label(theme::title(
-                localized_page_label(self.locale, PAGES[self.page].0),
-                13.0,
-            ));
-            ui.small(format!(
-                "{} {}",
-                PAGES[self.page].1.len(),
-                localized(self.locale, "views")
-            ));
-        });
-        let query_label = ui.small(localized(self.locale, "Find in this section"));
-        let query_response = ui
-            .add(
-                egui::TextEdit::singleline(&mut self.shell.navigation_query)
-                    .hint_text(localized(self.locale, "Name or purpose…"))
-                    .desired_width(f32::INFINITY),
-            )
-            .labelled_by(query_label.id);
-        query_response.widget_info(|| {
-            egui::WidgetInfo::labeled(
-                egui::Role::TextInput,
-                ui.is_enabled(),
-                localized(self.locale, "Find in this section"),
-            )
-        });
-        if !self.shell.navigation_query.is_empty()
-            && ui
-                .small_button(localized(self.locale, "Clear section filter"))
-                .clicked()
-        {
-            self.shell.navigation_query.clear();
-        }
-        let matches = section_views(self.page, &self.shell.navigation_query, self.locale);
-        if matches.is_empty() {
-            ui.add(
-                egui::Label::new(localized(
-                    self.locale,
-                    "No matching views. Try another word or use Find a view to search all sections.",
-                ))
-                .wrap(),
-            );
-            return;
-        }
-        egui::ScrollArea::vertical()
-            .id_salt(("section_directory", self.page))
-            .animated(false)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 3.0;
-                let mut group = "";
-                for view in matches {
-                    let name = PAGES[self.page].1[view];
-                    let next_group = view_group(name);
-                    if group != next_group && PAGES[self.page].1.len() > 5 {
-                        ui.add_space(9.0);
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(localized_view_group(self.locale, name))
-                                    .size(9.5)
-                                    .color(theme::muted(ui)),
-                            )
-                            .wrap(),
-                        );
-                        group = next_group;
-                    }
-                    let response = theme::view_button(
-                        ui,
-                        localized_view_label(self.locale, name),
-                        self.view == view,
-                    )
-                    .on_hover_text(localized_view_description(self.locale, name));
-                    if self.view == view && reveal_current {
-                        response.scroll_to_me(Some(egui::Align::Center));
-                    }
-                    if response.clicked() {
-                        self.open_destination(ctx, self.page, view);
-                    }
-                }
-            });
-        self.shell.navigation_view = self.view;
-    }
-
     pub(super) fn shell_page_heading(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        sync_navigation_search(&mut self.shell, self.page, self.view, self.locale);
         let short = ctx.input(|i| i.content_rect().height() < 650.0);
         let inline_tools =
             short || ((self.current() == "Overview" || self.is_task_result()) && !self.raw_view);
@@ -600,6 +514,46 @@ impl Desktop {
                             |ui| {
                                 ui.set_min_width(270.0);
                                 let views = PAGES[self.page].1;
+                                let query_label =
+                                    ui.small(localized(self.locale, "Find in this section"));
+                                let query_response = ui
+                                    .add(
+                                        egui::TextEdit::singleline(
+                                            &mut self.shell.navigation_query,
+                                        )
+                                        .hint_text(localized(self.locale, "Name or purpose…"))
+                                        .desired_width(f32::INFINITY),
+                                    )
+                                    .labelled_by(query_label.id);
+                                query_response.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::Role::TextInput,
+                                        ui.is_enabled(),
+                                        localized(self.locale, "Find in this section"),
+                                    )
+                                });
+                                if !self.shell.navigation_query.is_empty()
+                                    && ui
+                                        .small_button(localized(
+                                            self.locale,
+                                            "Clear section filter",
+                                        ))
+                                        .clicked()
+                                {
+                                    self.shell.navigation_query.clear();
+                                }
+                                let matches = section_views(
+                                    self.page,
+                                    &self.shell.navigation_query,
+                                    self.locale,
+                                );
+                                if matches.is_empty() {
+                                    ui.label(localized(
+                                        self.locale,
+                                        "No matching views. Try a shorter search.",
+                                    ));
+                                    return;
+                                }
                                 egui::ScrollArea::vertical()
                                     .id_salt(("all_section_views", self.page))
                                     .max_height(
@@ -608,7 +562,7 @@ impl Desktop {
                                     )
                                     .show(ui, |ui| {
                                         let mut group = "";
-                                        for index in ordered_view_indices(self.page) {
+                                        for index in matches {
                                             let view = views[index];
                                             let next_group = view_group(view);
                                             if group != next_group {
@@ -1131,7 +1085,7 @@ mod tests {
     }
 
     #[test]
-    fn section_directory_reaches_advanced_views_and_keeps_search_in_its_section() {
+    fn more_view_search_reaches_advanced_views_and_stays_in_its_section() {
         let (models, optimization) = view_destination("Optimization").unwrap();
         assert!(
             section_views(models, "semantic", crate::settings::Locale::English)
@@ -1146,7 +1100,31 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_exposes_full_section_and_clears_a_filter_that_hides_external_navigation() {
+    fn more_view_search_filters_and_clears_across_view_and_section_changes() {
+        let locale = crate::settings::Locale::English;
+        let (page, optimization) = view_destination("Optimization").unwrap();
+        assert!(section_views(page, "adaptive optimization", locale).contains(&optimization));
+        assert!(!section_views(page, "adaptive optimization", locale)
+            .contains(&view_destination("Hardware").unwrap().1));
+
+        let mut state = State {
+            navigation_page: page,
+            navigation_view: view_destination("Model inventory").unwrap().1,
+            navigation_query: "installed".into(),
+            ..Default::default()
+        };
+        sync_navigation_search(&mut state, page, optimization, locale);
+        assert!(state.navigation_query.is_empty());
+
+        state.navigation_query = "adaptive optimization".into();
+        let (projects_page, projects_view) = view_destination("Projects").unwrap();
+        sync_navigation_search(&mut state, projects_page, projects_view, locale);
+        assert!(state.navigation_query.is_empty());
+        assert_eq!(state.navigation_page, projects_page);
+    }
+
+    #[test]
+    fn sidebar_keeps_primary_navigation_and_clears_stale_view_search() {
         let ctx = egui::Context::default();
         theme::install(&ctx);
         ctx.enable_accesskit();
@@ -1175,30 +1153,40 @@ mod tests {
         let output = render(&mut app);
         assert!(app.shell.navigation_query.is_empty());
         let tree = output.platform_output.accesskit_update.unwrap();
-        assert!(tree
-            .nodes
-            .iter()
-            .any(|(_, node)| node.label() == Some("Find in this section")));
-        let selected = tree
-            .nodes
-            .iter()
-            .find_map(|(_, node)| {
-                (node.role() == egui::Role::Button && node.label() == Some("Adaptive optimization"))
-                    .then(|| node.bounds())
-                    .flatten()
-                    .filter(|bounds| bounds.x1 <= 228.0)
-            })
-            .expect("Current advanced view has a discoverable sidebar destination");
-        assert!(
-            selected.x1 <= 228.0 && selected.y0 >= 0.0 && selected.y1 <= 900.0,
-            "Selected destination: {selected:?}"
-        );
+        assert!(!tree.nodes.iter().any(|(_, node)| {
+            node.label() == Some("Find in this section")
+                || (node.role() == egui::Role::Button
+                    && node.label() == Some("Adaptive optimization")
+                    && node.bounds().is_some_and(|bounds| bounds.x1 <= 228.0))
+        }));
+        for (page, (name, _)) in PAGES.iter().enumerate() {
+            let label = localized_page_label(app.locale, name);
+            let accessible_label = format!("{label} section");
+            assert!(
+                tree.nodes.iter().any(|(_, node)| {
+                    node.role() == egui::Role::Button
+                        && node.label() == Some(accessible_label.as_str())
+                        && node.bounds().is_some_and(|bounds| bounds.x1 <= 228.0)
+                }),
+                "Primary page {page} missing from sidebar"
+            );
+        }
         assert!(app.operations.is_empty() && app.pending.is_none());
     }
 
     #[test]
-    fn sidebar_click_opens_a_visible_destination_in_every_section() {
+    fn more_views_opens_a_searchable_advanced_destination_list() {
         for (page, (_, destinations)) in PAGES.iter().enumerate() {
+            let quick_count = match page {
+                0 | 1 => 3,
+                2 => 4,
+                3 => 2,
+                4..=6 => 3,
+                _ => 0,
+            };
+            if destinations.len() <= quick_count {
+                continue;
+            }
             let ctx = egui::Context::default();
             theme::install(&ctx);
             ctx.enable_accesskit();
@@ -1226,33 +1214,18 @@ mod tests {
             let _ = frame(&mut app, vec![]);
             let output = frame(&mut app, vec![]);
             let tree = output.platform_output.accesskit_update.unwrap();
-            let (target, bounds) = destinations
+            let anchor = tree
+                .nodes
                 .iter()
-                .copied()
-                .enumerate()
-                .filter(|(view, _)| *view != app.view)
-                .find_map(|(view, name)| {
-                    let label = view_label(name);
-                    tree.nodes
-                        .iter()
-                        .find_map(|(_, node)| {
-                            (node.role() == egui::accesskit::Role::Button
-                                && node.label() == Some(label))
-                            .then(|| node.bounds())
-                            .flatten()
-                            .filter(|bounds| {
-                                bounds.x0 >= 0.0
-                                    && bounds.y0 >= 0.0
-                                    && bounds.x1 <= 228.0
-                                    && bounds.y1 <= 900.0
-                            })
-                        })
-                        .map(|bounds| (view, bounds))
+                .find(|(_, node)| {
+                    node.role() == egui::accesskit::Role::Button
+                        && node.label() == Some("More views")
                 })
-                .unwrap_or_else(|| panic!("No visible sidebar destination for {}", PAGES[page].0));
+                .and_then(|(_, node)| node.bounds())
+                .unwrap_or_else(|| panic!("More views menu is missing for {}", PAGES[page].0));
             let pos = egui::pos2(
-                ((bounds.x0 + bounds.x1) / 2.0) as f32,
-                ((bounds.y0 + bounds.y1) / 2.0) as f32,
+                ((anchor.x0 + anchor.x1) / 2.0) as f32,
+                ((anchor.y0 + anchor.y1) / 2.0) as f32,
             );
             for pressed in [true, false] {
                 let _ = frame(
@@ -1268,14 +1241,121 @@ mod tests {
                     ],
                 );
             }
-            assert_eq!(
-                (app.page, app.view),
-                (page, target),
-                "Sidebar selection failed in {}",
+            let tree = frame(&mut app, vec![])
+                .platform_output
+                .accesskit_update
+                .unwrap();
+            assert!(tree.nodes.iter().any(|(_, node)| {
+                node.role() == egui::Role::TextInput && node.label() == Some("Find in this section")
+            }));
+            assert!(
+                destinations.iter().all(|name| {
+                    let label = view_label(name);
+                    tree.nodes.iter().any(|(_, node)| {
+                        node.role() == egui::Role::Button && node.label() == Some(label)
+                    })
+                }),
+                "More menu omits a destination in {}",
                 PAGES[page].0
             );
             assert!(app.pending.is_none());
         }
+    }
+
+    #[test]
+    fn more_views_filter_and_clear_buttons_update_the_menu_results() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::install(&ctx);
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.repo = "/repo".into();
+        (app.page, app.view) = view_destination("Models & search").unwrap();
+        app.shell.navigation_page = app.page;
+        app.shell.navigation_view = app.view;
+        app.shell.navigation_query = "adaptive optimization".into();
+        let frame = |app: &mut Desktop, events| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 900.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            )
+        };
+        let _ = frame(&mut app, vec![]);
+        let output = frame(&mut app, vec![]);
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let anchor = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == egui::accesskit::Role::Button && node.label() == Some("More views")
+            })
+            .and_then(|(_, node)| node.bounds())
+            .expect("More views menu anchor");
+        let click = |app: &mut Desktop, bounds: egui::Rect| {
+            let pos = bounds.center();
+            for pressed in [true, false] {
+                let _ = frame(
+                    app,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        };
+        click(
+            &mut app,
+            egui::Rect::from_min_max(
+                egui::pos2(anchor.x0 as f32, anchor.y0 as f32),
+                egui::pos2(anchor.x1 as f32, anchor.y1 as f32),
+            ),
+        );
+        let tree = frame(&mut app, vec![])
+            .platform_output
+            .accesskit_update
+            .unwrap();
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.role() == egui::accesskit::Role::Button
+                && node.label() == Some("Adaptive optimization")
+        }));
+        let clear = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == egui::accesskit::Role::Button
+                    && node.label() == Some("Clear section filter")
+            })
+            .and_then(|(_, node)| node.bounds())
+            .expect("Clear filter button");
+        click(
+            &mut app,
+            egui::Rect::from_min_max(
+                egui::pos2(clear.x0 as f32, clear.y0 as f32),
+                egui::pos2(clear.x1 as f32, clear.y1 as f32),
+            ),
+        );
+        assert!(app.shell.navigation_query.is_empty());
+        let tree = frame(&mut app, vec![])
+            .platform_output
+            .accesskit_update
+            .unwrap();
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.role() == egui::accesskit::Role::Button && node.label() == Some("Hardware")
+        }));
+        assert!(app.operations.is_empty());
     }
 
     #[test]

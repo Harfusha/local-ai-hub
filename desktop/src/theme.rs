@@ -523,35 +523,6 @@ pub(super) fn nav_button(
     response
 }
 
-/// A compact, full-width destination with a persistent selected-state marker.
-pub(super) fn view_button(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
-    let color = if selected { accent(ui) } else { muted(ui) };
-    let response = ui.add_sized(
-        [ui.available_width(), 29.0],
-        egui::Button::new("")
-            .left_text(egui::RichText::new(label).size(12.0).color(color))
-            .selected(selected)
-            .frame_when_inactive(selected)
-            .corner_radius(6)
-            .truncate(),
-    );
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label)
-    });
-    if selected {
-        let rect = response.rect;
-        ui.painter().rect_filled(
-            egui::Rect::from_min_size(
-                egui::pos2(rect.left() + 2.0, rect.top() + 7.0),
-                egui::vec2(3.0, rect.height() - 14.0),
-            ),
-            2.0,
-            color,
-        );
-    }
-    response
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

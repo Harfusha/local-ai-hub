@@ -81,6 +81,16 @@ fn labels(output: &egui::FullOutput) -> Vec<&str> {
 }
 
 fn click(app: &mut Desktop, ctx: &egui::Context, label: &str, index: usize) {
+    click_role(app, ctx, label, index, egui::accesskit::Role::Button);
+}
+
+fn click_role(
+    app: &mut Desktop,
+    ctx: &egui::Context,
+    label: &str,
+    index: usize,
+    role: egui::accesskit::Role,
+) {
     let size = egui::vec2(1200.0, 1800.0);
     let _ = frame(app, ctx, size, vec![], false);
     let output = frame(app, ctx, size, vec![], false);
@@ -90,9 +100,7 @@ fn click(app: &mut Desktop, ctx: &egui::Context, label: &str, index: usize) {
         .unwrap()
         .nodes
         .into_iter()
-        .filter(|(_, node)| {
-            node.role() == egui::accesskit::Role::Button && node.label() == Some(label)
-        })
+        .filter(|(_, node)| node.role() == role && node.label() == Some(label))
         .nth(index)
         .and_then(|(_, node)| node.bounds())
         .unwrap_or_else(|| panic!("Missing {label} #{index}"));
@@ -177,6 +185,130 @@ fn global_counts_require_observed_sources_and_unique_registered_roots() {
         None
     );
     assert_eq!(count(component(Some(&degraded), "scheduler", "scheduler"), "inflight"), "2", "An unrelated failed dependency must not discard separately verified scheduler observations");
+}
+
+#[test]
+fn aggregate_home_groups_only_matching_explicit_canonical_roots() {
+    let mut snapshot = observed();
+    snapshot["preprocessing"]["projects"] = json!([
+        {"root":"C:/repo", "project":"Atlas", "git_common_dir":"C:/repo/.git", "status":"ready"},
+        {"root":"C:/repo/.worktrees/feature", "project":"Atlas", "canonical_root":"C:/repo/.git", "is_worktree":true, "status":"running"},
+        {"root":"C:/other-a", "project":"Atlas", "status":"ready"},
+        {"root":"C:/other-b", "project":"Atlas", "status":"ready"}
+    ]);
+    let inventory = project_inventory(Some(&snapshot["preprocessing"]));
+
+    assert_eq!(inventory.total, Some(4), "count each registered root");
+    assert_eq!(inventory.groups.len(), 3);
+    let grouped_roots = inventory
+        .groups
+        .iter()
+        .find(|group| group.projects.len() == 2)
+        .unwrap()
+        .projects
+        .iter()
+        .map(|project| project["root"].as_str().unwrap())
+        .collect::<std::collections::HashSet<_>>();
+    assert!(grouped_roots.contains("C:/repo"));
+    assert!(grouped_roots.contains("C:/repo/.worktrees/feature"));
+}
+
+#[test]
+fn aggregate_home_keeps_same_named_roots_without_identity_separate() {
+    let mut snapshot = observed();
+    snapshot["preprocessing"]["projects"] = json!([
+        {"root":"C:/one", "project":"Atlas"},
+        {"root":"C:/two", "project":"Atlas"}
+    ]);
+    let inventory = project_inventory(Some(&snapshot["preprocessing"]));
+
+    assert_eq!(inventory.groups.len(), 2);
+    assert!(inventory
+        .groups
+        .iter()
+        .all(|group| group.projects.len() == 1));
+}
+
+#[test]
+fn aggregate_home_grouped_roots_keep_accessible_exact_open_actions() {
+    let mut snapshot = observed();
+    snapshot["preprocessing"]["projects"] = json!([
+        {"root":"/projects/atlas", "project":"Atlas", "git_common_dir":"/projects/atlas/.git", "status":"ready"},
+        {"root":"/worktrees/atlas-feature", "project":"Atlas", "git_common_dir":"/projects/atlas/.git", "is_worktree":true, "status":"running"}
+    ]);
+    let mut app = app(snapshot);
+    let ctx = context();
+
+    click_role(
+        &mut app,
+        &ctx,
+        "Atlas · Registered roots: 2",
+        0,
+        egui::accesskit::Role::DisclosureTriangle,
+    );
+    let output = frame(&mut app, &ctx, egui::vec2(1200.0, 1800.0), vec![], false);
+    let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+    for root in ["/projects/atlas", "/worktrees/atlas-feature"] {
+        let label = format!("Open project · {root}");
+        assert!(
+            tree.nodes.iter().any(|(_, node)| {
+                node.role() == egui::accesskit::Role::Button && node.label() == Some(label.as_str())
+            }),
+            "Missing accessible action for {root}"
+        );
+    }
+
+    click(&mut app, &ctx, "Open project · /worktrees/atlas-feature", 0);
+    assert_eq!(app.repo, "/worktrees/atlas-feature");
+}
+
+#[test]
+fn aggregate_home_shows_loading_only_during_initial_or_warming_load() {
+    let warming = json!({"snapshot_warming":true});
+    let unreported = json!({"success":true});
+    let degraded = json!({"success":false,"degraded":true});
+    assert!(project_inventory_loading(None, true));
+    assert!(!project_inventory_loading(None, false));
+    assert!(project_inventory_loading(Some(&warming), false));
+    assert!(!project_inventory_loading(Some(&unreported), false));
+    assert!(!project_inventory_loading(Some(&degraded), false));
+
+    let render_card = |loading| {
+        let ctx = context();
+        let inventory = ProjectInventory {
+            total: None,
+            groups: vec![],
+        };
+        crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 500.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                project_cards(
+                    ui,
+                    settings::Locale::English,
+                    &inventory,
+                    egui::Id::unique("inventory-loading-test"),
+                    false,
+                    loading,
+                    true,
+                );
+            },
+        )
+    };
+    let loading_output = render_card(true);
+    let loading_labels = labels(&loading_output);
+    assert!(loading_labels.contains(&"Loading registered project roots…"));
+    assert!(!loading_labels.contains(&"Project inventory not reported"));
+    let unknown_output = render_card(false);
+    let unknown_labels = labels(&unknown_output);
+    assert!(unknown_labels.contains(&"Project inventory not reported"));
+    assert!(!unknown_labels.contains(&"Loading registered project roots…"));
 }
 
 #[test]

@@ -56,7 +56,7 @@ These requirements apply to every capability in the matrix below.
 | Bounded work | Inventory pages, cursor reads, process output and inspector rendering are bounded. The generic inspector caps flattened fields at 12,000 and adapter responses at 8 MiB. Missing collections are distinguished from empty collections. |
 | Freshness and visibility | The focused health cycle is lightweight and runs at 30-second intervals. Per-view refresh and F5 coalesce work for the active scope. Opt-in following pauses when hidden; background rendering does not create unrestricted polling. |
 | Honest telemetry | Missing, unavailable, stale, estimated and measured values remain distinct. Charts retain gaps instead of substituting zero. Loaded-page counts, sampled requests and recorded outcome events are identified as such. Credentials and sensitive fields remain redacted. |
-| Native usability | The expanded sidebar lists every view in its section, with a section filter and automatic selected-view reveal. Ctrl/Cmd+K searches all views; Ctrl/Cmd+L selects a project; Ctrl/Cmd+F focuses search; Back/Forward and Alt+Left/Right restore navigation. Compact windows retain the complete More views menu. Narrow/wide layouts, light/dark/system appearance, keyboard focus and text labels remain usable without relying on color alone. |
+| Native usability | Seven primary sections and focused quick tabs keep common navigation visible; searchable “More views” exposes every advanced destination without repeating the full directory beside the workspace. Its filter clears when navigation would hide the current destination. Ctrl/Cmd+K searches all views; Ctrl/Cmd+L selects a project; Ctrl/Cmd+F focuses search; Back/Forward and Alt+Left/Right restore navigation. Narrow/wide layouts, light/dark/system appearance, keyboard focus and text labels remain usable without relying on color alone. |
 
 ## Capability and acceptance matrix
 
@@ -67,6 +67,7 @@ replace the platform checks in **Remaining release acceptance**.
 | Capability | Native surface | Required behavior and acceptance boundary |
 | --- | --- | --- |
 | Connection and lifecycle | Home, toolbar, Service health | Show online, offline, warming and stale states. Explicit start is idempotent; restart/stop use verified process ownership. Never kill an unrelated listener. Hub lifetime is independent of window lifetime. |
+| Project overview | Home | Group only roots with explicit Git/canonical identity; retain exact per-root status and open actions. Show a loading skeleton only while an initial snapshot is expected, and preserve unknown/degraded inventory as unknown rather than inventing empty results. |
 | Workload overview | Home → Performance & health | Distinguish sampled active requests from total counts. Show queued/running scheduler, async job and work-order observations, failures, rates, latency and queue wait when reported. Duration ranges and drilldowns retain scope. |
 | Host resources | Hardware and Accelerators | Show reported CPU/GPU/NPU and RAM values with measurement/estimate basis. Global GPU reservations show owner, generation, expiry and unknown/reaped states; inspection provides no operator release shortcut. |
 | Request history | Requests and Active requests | Server-side action/status/time filters, search, sorting and before/after paging remain independent. Active rows retain the complete correlation ID and measured age. HTTP status, operation outcome and unreported result are separate. Trace navigation uses the exact selected request and clears conflicting saved filters. |
@@ -79,7 +80,7 @@ replace the platform checks in **Remaining release acceptance**.
 | Verified execution | Work Center, Plan execution and Knowledge | Page obligations and newest-first receipts separately; retain stale/failed/superseded evidence and retention gaps. Independent critic identity and task binding gate completion. Steering and problem defer/reject/resume/publish retain spec/plan revisions. See [Verified execution](VERIFIED_EXECUTION.md). |
 | Plans and board | Plans and Plan board | Search/filter tasks, compact Kanban, declared versus verified progress, create/edit/archive, task create/edit/delete/move, dependencies and specification references. Revision checks preserve omitted graph/JSON metadata. Editing a title cannot imply completion. |
 | Agent coordination | Session briefing, Semaphores, Leases and Worktrees | Show partial-data/plan warnings. Semaphores retain exact owner/name/capacity/TTL; release uses observed ownership. Worktree inspection/release/prune is scoped and reviewed. No implicit destructive cleanup or force release. |
-| Projects | Project inventory and Indexing controls | Register/reindex/pause/resume/unregister and purge use explicit targets. Global preprocessing/cleanup confirms broader scope. Show phases, progress, counts, hashes, age and errors; search/filter/sort pages of at most 100 entries. Group Git worktrees without dropping entries. |
+| Projects | Project inventory and Indexing controls | Register/reindex/pause/resume/unregister and purge use explicit targets. Global preprocessing/cleanup confirms broader scope. Compact rows keep measured progress labels readable. Search/filter/sort pages of at most 100 repository groups; keep a group together and move unavailable roots into a distinct missing-folder section without dropping exact-root actions. |
 | Project configuration | Projects → Settings | Edit typed scope/model/context/file handling, including entry points and pinned context. Relative paths reject traversal and invalid absolute/glob input where forbidden. Raw-file SHA revisions protect saves and preserve unrelated TOML fields/comments. |
 | Memory and incidents | Memory, Incidents and Knowledge | Agent OS memory uses permitted explicit identities/scopes with list/find/get/record/delete and confirmed compaction. Repository facts and negative knowledge use versioned Knowledge preview/save. Incidents use root-scoped query/status; retired direct repository writes are rejected. |
 | Repository knowledge | Knowledge workspace | Catalog, query, diff, impact, schema validation, reviewed preview/save, batches and remediation retain exact revision/digest authority. Published problem decisions and portable handoffs preserve ancestry and immutable receipts. Changed inputs invalidate publication; duplicate labels retain scope context. |
@@ -309,6 +310,15 @@ Task analytics and task-search labels, placeholder and helper text use the
 selected locale while routing retains its canonical view identity. Regression
 tests cover the rendered shortcut/search labels and route behavior; native
 screen-reader and keyboard journeys remain open.
+
+The December 4 local desktop checkpoint reduces duplicate section navigation,
+keeps every advanced destination searchable, groups Home and Projects only by
+explicit repository identity, keeps related roots on one Projects page, and
+separates unavailable folders. Home shows skeleton loading only when a first
+snapshot is expected. The candidate passed the complete desktop Rust suite,
+formatting and Clippy locally. These results establish source and headless UI
+coverage only; native Windows interaction with real Hub data, screen readers,
+GPU/model/Laya workflows, and other supported platforms remain unverified.
 
 No dashboard implementation filename was found by the scoped source/tools scan.
 Names in cutover guards, package exclusion rules and revision-bound history are

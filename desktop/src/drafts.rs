@@ -550,7 +550,7 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
-        click(&mut app, &ctx, "Open task");
+        assert!(app.open_linked_task(&ctx, "/repo", scope, "task_linked"));
         assert_eq!(app.scope_id, scope);
         assert_eq!(app.current(), "Tasks");
         assert_eq!(app.entity, "task_linked");

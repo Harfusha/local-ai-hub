@@ -32,19 +32,33 @@ fn count(component: Option<&Value>, field: &str) -> String {
 
 struct ProjectInventory<'a> {
     total: Option<usize>,
+    groups: Vec<ProjectGroup<'a>>,
+}
+
+struct ProjectGroup<'a> {
     projects: Vec<&'a Value>,
+}
+
+fn canonical_project_identity(project: &Value) -> Option<String> {
+    ["git_common_dir", "canonical_root"]
+        .iter()
+        .filter_map(|key| project[*key].as_str())
+        .find(|value| !value.trim().is_empty())
+        .map(|value| value.replace('\\', "/").trim_end_matches('/').to_owned())
+        .filter(|value| !value.is_empty())
 }
 
 fn project_inventory(preprocessing: Option<&Value>) -> ProjectInventory<'_> {
     let Some(rows) = preprocessing.and_then(|value| value["projects"].as_array()) else {
         return ProjectInventory {
             total: None,
-            projects: vec![],
+            groups: vec![],
         };
     };
     let mut roots = std::collections::HashSet::new();
+    let mut group_indices = std::collections::HashMap::<String, usize>::new();
     let mut complete = true;
-    let mut projects = Vec::new();
+    let mut groups = Vec::<ProjectGroup<'_>>::new();
     for row in rows {
         let Some(root) = row["root"].as_str().filter(|root| !root.trim().is_empty()) else {
             complete = false;
@@ -54,12 +68,36 @@ fn project_inventory(preprocessing: Option<&Value>) -> ProjectInventory<'_> {
             complete = false;
             continue;
         }
-        projects.push(row);
+        if let Some(identity) = canonical_project_identity(row) {
+            if let Some(index) = group_indices.get(&identity).copied() {
+                groups[index].projects.push(row);
+            } else {
+                group_indices.insert(identity, groups.len());
+                groups.push(ProjectGroup {
+                    projects: vec![row],
+                });
+            }
+        } else {
+            groups.push(ProjectGroup {
+                projects: vec![row],
+            });
+        }
     }
-    projects.sort_by_key(|project| project_priority(project));
+    for group in &mut groups {
+        group
+            .projects
+            .sort_by_key(|project| project_priority(project));
+    }
+    groups.sort_by_key(|group| {
+        group
+            .projects
+            .first()
+            .map(|project| project_priority(project))
+            .unwrap_or((true, 2))
+    });
     ProjectInventory {
-        total: complete.then_some(projects.len()),
-        projects,
+        total: complete.then_some(roots.len()),
+        groups,
     }
 }
 
@@ -71,6 +109,11 @@ fn project_path_preview(root: &str) -> String {
         }
         _ => root.to_owned(),
     }
+}
+
+fn project_inventory_loading(snapshot: Option<&Value>, connection_checking: bool) -> bool {
+    (snapshot.is_none() && connection_checking)
+        || snapshot.is_some_and(|value| value["snapshot_warming"] == true)
 }
 
 fn project_priority(project: &Value) -> (bool, u8) {
@@ -122,12 +165,96 @@ enum Action {
     Trace(String),
 }
 
+fn project_row(
+    ui: &mut egui::Ui,
+    locale: settings::Locale,
+    project: &Value,
+    can_navigate: bool,
+) -> Option<Action> {
+    let root = project["root"].as_str().expect("validated project root");
+    let name = project["project"]
+        .as_str()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| shell::repository_name(root));
+    let mut action = None;
+    ui.push_id(("global_project", root), |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.add(egui::Label::new(theme::title(name, 14.0)).truncate())
+                .on_hover_text(name);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(project_path_preview(root))
+                        .size(11.0)
+                        .color(theme::muted(ui)),
+                )
+                .truncate(),
+            )
+            .on_hover_text(root);
+            let (label, state) = project_status(project);
+            theme::badge(
+                ui,
+                translations::text(locale, label),
+                theme::state_color(ui, state),
+            );
+            if project["is_worktree"] == true {
+                ui.small(translations::text(locale, "Worktree"));
+            }
+            let enabled = can_navigate && project["root_available"] != false;
+            let response = ui
+                .add_enabled(
+                    enabled,
+                    egui::Button::new(translations::text(locale, "Open project")),
+                )
+                .on_hover_text(root);
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::Role::Button,
+                    enabled,
+                    format!("{} · {root}", translations::text(locale, "Open project")),
+                )
+            });
+            if response.clicked() {
+                action = Some(Action::Project(root.to_owned()));
+            }
+        });
+        if let Some(detail) = project["last_error_short"]
+            .as_str()
+            .filter(|detail| !detail.is_empty())
+        {
+            ui.add(
+                egui::Label::new(egui::RichText::new(detail).color(ui.visuals().warn_fg_color))
+                    .truncate(),
+            )
+            .on_hover_text(detail);
+        }
+    });
+    action
+}
+
+fn project_inventory_skeleton(ui: &mut egui::Ui, locale: settings::Locale) {
+    ui.horizontal(|ui| {
+        ui.spinner();
+        ui.label(translations::text(
+            locale,
+            "Loading registered project roots…",
+        ));
+    });
+    ui.horizontal(|ui| {
+        let fill = ui.visuals().widgets.inactive.bg_fill;
+        for width in [104.0, 72.0, 136.0] {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 12.0), egui::Sense::hover());
+            ui.painter().rect_filled(rect, 3.0, fill);
+        }
+    });
+}
+
 fn project_cards(
     ui: &mut egui::Ui,
     locale: settings::Locale,
     inventory: &ProjectInventory<'_>,
     page_id: egui::Id,
     indexing_disabled: bool,
+    loading: bool,
     can_navigate: bool,
 ) -> Option<Action> {
     let mut action = None;
@@ -139,13 +266,15 @@ fn project_cards(
     if indexing_disabled {
         ui.small(translations::text(locale, "Indexing disabled"));
     }
-    if inventory.projects.is_empty() {
+    if loading {
+        project_inventory_skeleton(ui, locale);
+    } else if inventory.groups.is_empty() {
         match inventory.total {
             Some(0) => theme::empty_state(ui, translations::text(locale, "No registered projects yet"), translations::text(locale, "Browse projects to add a folder. Hub activity is available without selecting a project.")),
             _ => theme::empty_state(ui, translations::text(locale, "Project inventory not reported"), translations::text(locale, "Refresh the overview or open Projects. An unavailable inventory is not an empty registration list.")),
         }
     }
-    let count = inventory.projects.len();
+    let count = inventory.groups.len();
     let last_page = count.saturating_sub(1) / PROJECT_PAGE_SIZE;
     let mut page = ui
         .ctx()
@@ -181,71 +310,58 @@ fn project_cards(
     }
     ui.data_mut(|data| data.insert_temp(page_id, page));
     let start = page * PROJECT_PAGE_SIZE;
-    let visible = &inventory.projects[start..count.min(start + PROJECT_PAGE_SIZE)];
-    for project in visible {
-        let root = project["root"].as_str().expect("validated project root");
-        let name = project["project"]
-            .as_str()
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or_else(|| shell::repository_name(root));
-        ui.push_id(("global_project", root), |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.add(egui::Label::new(theme::title(name, 14.0)).truncate())
-                    .on_hover_text(name);
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(project_path_preview(root))
-                            .size(11.0)
-                            .color(theme::muted(ui)),
-                    )
-                    .truncate(),
-                )
-                .on_hover_text(root);
-                let (label, state) = project_status(project);
-                theme::badge(
-                    ui,
-                    translations::text(locale, label),
-                    theme::state_color(ui, state),
-                );
-                if project["is_worktree"] == true {
-                    ui.small(translations::text(locale, "Worktree"));
-                }
-                let enabled = can_navigate && project["root_available"] != false;
-                let response = ui
-                    .add_enabled(
-                        enabled,
-                        egui::Button::new(translations::text(locale, "Open project")),
-                    )
-                    .on_hover_text(root);
-                response.widget_info(|| {
-                    egui::WidgetInfo::labeled(
-                        egui::Role::Button,
-                        enabled,
-                        format!("{} · {root}", translations::text(locale, "Open project")),
-                    )
-                });
-                if response.clicked() {
-                    action = Some(Action::Project(root.to_owned()));
-                }
-            });
-            if let Some(detail) = project["last_error_short"]
+    let visible = &inventory.groups[start..count.min(start + PROJECT_PAGE_SIZE)];
+    for group in visible {
+        if group.projects.len() == 1 {
+            action = project_row(ui, locale, group.projects[0], can_navigate).or(action);
+        } else {
+            let first = group.projects[0];
+            let root = first["root"].as_str().expect("validated project root");
+            let name = first["project"]
                 .as_str()
-                .filter(|detail| !detail.is_empty())
-            {
-                ui.add(
-                    egui::Label::new(egui::RichText::new(detail).color(ui.visuals().warn_fg_color))
-                        .truncate(),
-                )
-                .on_hover_text(detail);
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| shell::repository_name(root));
+            let title = translations::text(locale, "Registered roots: {}").replacen(
+                "{}",
+                &group.projects.len().to_string(),
+                1,
+            );
+            let label = format!("{name} · {title}");
+            let mut status_counts = std::collections::BTreeMap::<(&str, &str), usize>::new();
+            for project in &group.projects {
+                let status = project_status(project);
+                *status_counts.entry(status).or_default() += 1;
             }
-        });
+            ui.push_id(("global_project_group", root), |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.collapsing(label, |ui| {
+                        for project in &group.projects {
+                            if let Some(project_action) =
+                                project_row(ui, locale, project, can_navigate)
+                            {
+                                action = Some(project_action);
+                            }
+                            ui.separator();
+                        }
+                    });
+                    for ((status, state), count) in &status_counts {
+                        theme::badge(
+                            ui,
+                            &format!("{count} {}", translations::text(locale, status)),
+                            theme::state_color(ui, state),
+                        );
+                    }
+                });
+            });
+        }
         ui.separator();
     }
-    if inventory.total.is_none() && !inventory.projects.is_empty() {
+    if inventory.total.is_none() && !inventory.groups.is_empty() {
         ui.small(translations::text(locale, "Partial inventory · Some records had no unique project identity; the total is unavailable."));
     }
     if visible
         .iter()
+        .flat_map(|group| group.projects.iter())
         .any(|project| project["root_available"].as_bool().is_none())
     {
         ui.small(translations::text(locale, "Indexing status does not confirm that a folder is available. Check folder availability in Projects."));
@@ -425,6 +541,7 @@ impl Desktop {
         let observability = component(snapshot, "observability", "telemetry.summary");
         let scheduler = component(snapshot, "scheduler", "scheduler");
         let projects = project_inventory(preprocessing);
+        let inventory_loading = project_inventory_loading(snapshot, connection.checking);
         let project_page_id = egui::Id::unique(("home_project_page", self.scope_id));
         let indexing_disabled = preprocessing.is_some_and(|value| value["enabled"] == false);
         let mut action = None;
@@ -510,6 +627,7 @@ impl Desktop {
                     &projects,
                     project_page_id,
                     indexing_disabled,
+                    inventory_loading,
                     can_navigate,
                 )
                 .or(action.take());
@@ -523,6 +641,7 @@ impl Desktop {
                 &projects,
                 project_page_id,
                 indexing_disabled,
+                inventory_loading,
                 can_navigate,
             )
             .or(action);
