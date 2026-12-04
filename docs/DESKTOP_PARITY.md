@@ -530,3 +530,12 @@ On source revision `2b203e5c` (while only this documentation ledger was modified
 Follow-up commit `332111d6` reduces Home → Recent requests project identity to the final path component; the full observed root appears only after expanding Technical details. Duplicate basenames are allowed and the exact request identity remains in its existing trace action. Regression coverage includes Windows/POSIX separators, repeated names, absent roots and English/Czech copy. On this source revision, the desktop suite passed **648 tests, 1 ignored**, the focused Home tests passed **4**, Clippy (`-D warnings`), formatting and the native debug build passed. The current cutover source guard and distribution regressions also passed (**11 tests**); live Hub and GUI interaction remain unverified.
 
 PR #11 (`566d697c`) and PR #12 (`33196c93`) are merged upstream and both exact heads are ancestors of local master. Their added source areas map to the current native views (`changes.rs`, `execution.rs`, `records.rs`, `summary.rs` and trace workspace), with focused tests for reviewed Git staging/preview invalidation and execution snapshot identity, stale task results, publication previews and receipt paging. This verifies current source destinations and regression presence, not the live operator journeys or every historical edge case.
+
+New active branch follow-up: `codex/fix-capability-fixture-receipts` is at
+`eb24563c`, parent `395ecb21`, in the separate `pr21-budget-lineage` worktree.
+That clean commit changes five Python source/test files. Its owner asked that it
+not be cherry-picked while exact-head PR #24 checks are running. Current CI run
+`47339667268` is still in progress: Ubuntu 3.14 integration failed; Windows
+3.11 and 3.14 integration remain in progress. The branch is therefore not yet
+integrated into local master; preserve it and wait for its owner to publish the
+next exact PR head and obtain fresh checks. No remote action was taken here.
