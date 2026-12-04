@@ -1890,6 +1890,12 @@ fn render_metric_comparison(ui: &mut egui::Ui, view: &str, snapshot: &Value) {
     );
 }
 
+fn project_display_name(root: &str) -> &str {
+    root.rsplit(['/', '\\'])
+        .find(|part| !part.is_empty())
+        .unwrap_or(root)
+}
+
 fn render_projects(ui: &mut egui::Ui, snapshot: &Value) {
     if let Some(projects) = snapshot.get("projects").and_then(Value::as_array) {
         section_card(
@@ -1901,16 +1907,12 @@ fn render_projects(ui: &mut egui::Ui, snapshot: &Value) {
                     ui.weak("No projects returned");
                 }
                 for project in projects.iter().take(100) {
+                    let root = project["root"].as_str().unwrap_or("Unknown project");
                     ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(
-                                project["root"].as_str().unwrap_or("Unknown project"),
-                            )
-                            .strong(),
-                        )
-                        .truncate(),
+                        egui::Label::new(egui::RichText::new(project_display_name(root)).strong())
+                            .truncate(),
                     )
-                    .on_hover_text(project["root"].as_str().unwrap_or("Unknown project"));
+                    .on_hover_text(root);
                     if let Some(progress) = project_progress(project) {
                         ui.add(egui::ProgressBar::new(progress).show_percentage());
                     } else {
@@ -2384,6 +2386,13 @@ pub fn render(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn project_display_name_uses_last_path_component() {
+        assert_eq!(project_display_name(r"C:\Users\Adam\repo\"), "repo");
+        assert_eq!(project_display_name("/Users/Adam/repo/"), "repo");
+        assert_eq!(project_display_name("relative"), "relative");
+    }
 
     #[test]
     fn hardware_leads_with_detected_capacity_and_retains_missing_and_zero_measurements() {
