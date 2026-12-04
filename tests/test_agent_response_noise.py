@@ -122,4 +122,5 @@ def test_final_wire_projection_removes_noise_before_budgeting(budget):
     assert parsed["success"] is True
     assert not set(parsed) & {"telemetry", "retrieval", "token_efficiency", "stdout"}
     assert json_tokens(wire) <= budget
-    assert parsed["response_budget"]["returned_tokens"] == json_tokens(wire)
+    assert "response_budget" not in parsed
+    assert structured is None or parsed == structured
