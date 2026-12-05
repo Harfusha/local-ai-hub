@@ -3954,6 +3954,28 @@ mod tests {
     }
 
     #[test]
+    fn change_draft_text_localizes_pr_and_release_advisories() {
+        for (kind, expected) in [
+            (
+                "pr_draft",
+                "Orientační návrh PR; před použitím jej zkontrolujte.",
+            ),
+            (
+                "release_draft",
+                "Orientační návrh vydání; před použitím jej zkontrolujte.",
+            ),
+        ] {
+            let snapshot = json!({
+                "summary_kind": kind,
+                "draft_summary": {"title":"Draft", "items":[], "advisory_only":true}
+            });
+            let text = change_draft_text(&snapshot, crate::settings::Locale::Czech).unwrap();
+            assert!(text.contains(expected));
+            assert!(!text.contains("Advisory"));
+        }
+    }
+
+    #[test]
     fn laya_summary_renders_reported_runtime_and_explicit_missing_metrics() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
