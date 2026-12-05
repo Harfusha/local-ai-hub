@@ -22,7 +22,7 @@ If installation used `--skip-service`, setup deliberately skipped registration a
 
 ## MCP cannot reach the service
 
-For a stdio entry, inspect its generated command, interpreter, `LOCAL_AI_CONFIG` and adapter stderr. For an explicitly enabled Codex HTTP MCP entry, inspect its `/mcp` URL, the supervisor's MCP listener and the setup handshake result; REST `/health` on port 11435 does not prove MCP is listening on port 11436. After changing the integration, reconnect the client so it reloads the manifest and schema. Multiple stdio adapter processes are normal and do not establish duplicate daemons.
+For a stdio entry, inspect its generated command, interpreter, `LOCAL_AI_CONFIG` and adapter stderr. For an explicitly enabled Codex HTTP MCP entry, inspect its `/mcp` URL, the supervisor's MCP listener and the setup handshake result; REST `/health` on port 11435 does not prove MCP is listening on port 11436. After changing the integration, reconnect the client so it reloads the manifest and schema. Multiple stdio adapter processes are normal and do not establish duplicate daemons; on Windows, launcher termination also closes its owned MCP child through a Job Object.
 
 If offline, recover the single service rather than adding a service for the client. `request_not_sent` and `outcome_unknown` are different transport states: an unknown outcome must be inspected before replaying a mutation. See [MCP and agents](MCP_AND_AGENTS.md) for the bounded retry/fallback contract.
 
