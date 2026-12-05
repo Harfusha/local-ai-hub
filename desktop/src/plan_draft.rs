@@ -113,7 +113,11 @@ impl PlanDraft {
             revision,
             edited: original.clone(),
             original,
-            plan_title: plan["title"].as_str().unwrap_or("Selected plan").to_owned(),
+            plan_title: plan["title"]
+                .as_str()
+                .filter(|title| !title.trim().is_empty())
+                .unwrap_or_default()
+                .to_owned(),
             task_choices: plan["tasks"]
                 .as_object()
                 .into_iter()
@@ -730,6 +734,16 @@ mod tests {
             "tasks":{"task_ui":{"title":"Polish the UI","description":"Make work discoverable","acceptance_criteria":["All routes render"],
                 "depends_on":[{"plan_id":"plan_external","task_id":"task_check"}], "spec_refs":[]},
                 "task_backend":{"title":"Complete the backend","description":"Keep server gates"}}}})
+    }
+
+    #[test]
+    fn missing_plan_title_stays_empty_for_localized_view_fallback() {
+        let response = json!({"success":true,"file_revision":"rev1",
+            "plan":{"id":"plan","tasks":{"task":{"title":"Task","description":""}}}});
+
+        let draft = PlanDraft::from_response(&response, "plan", "task").unwrap();
+
+        assert!(draft.plan_title.is_empty());
     }
 
     #[test]

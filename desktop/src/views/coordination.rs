@@ -497,11 +497,15 @@ impl Desktop {
                     .unwrap_or(translations::text(self.locale, "Selected item")),
             );
             if !draft.task_id.is_empty() {
-                ui.small(format!(
-                    "{} {}",
-                    translations::text(self.locale, "In"),
-                    draft.plan_title
-                ));
+                if draft.plan_title.trim().is_empty() {
+                    ui.small(translations::text(self.locale, "Selected plan"));
+                } else {
+                    ui.small(format!(
+                        "{} {}",
+                        translations::text(self.locale, "In"),
+                        draft.plan_title
+                    ));
+                }
             }
         } else {
             ui.small(if self.entity.is_empty() {
@@ -1089,6 +1093,14 @@ mod plan_navigation_tests {
     #[test]
     fn selected_plan_has_an_existing_board_destination() {
         assert!(view_destination("Plan board").is_some());
+    }
+
+    #[test]
+    fn selected_plan_fallback_is_localized_in_coordination() {
+        assert_eq!(
+            super::translations::text(crate::settings::Locale::Czech, "Selected plan"),
+            "Vybraný plán"
+        );
     }
 
     #[test]

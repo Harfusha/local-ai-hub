@@ -3,6 +3,7 @@ use crate::settings::Locale;
 const CATALOG: &[(&str, &str)] = &[
     ("Task title", "Název úkolu"),
     ("Plan title", "Název plánu"),
+    ("Selected plan", "Vybraný plán"),
     ("What needs to be delivered?", "Co je potřeba dodat?"),
     ("What outcome are you planning?", "Jakého výsledku chcete dosáhnout?"),
     ("Description", "Popis"),
