@@ -25,6 +25,26 @@ mod tests {
         app
     }
 
+    #[test]
+    fn empty_draft_titles_use_locale_fallbacks_and_preserve_user_titles() {
+        for (fallback, czech) in [
+            ("Untitled plan item", "Nepojmenovaná položka plánu"),
+            ("New task", "Nová úloha"),
+            ("Knowledge record", "Záznam znalostí"),
+            ("New task in a plan", "Nová úloha v plánu"),
+        ] {
+            assert_eq!(
+                title(crate::settings::Locale::English, "", fallback),
+                fallback
+            );
+            assert_eq!(title(crate::settings::Locale::Czech, "", fallback), czech);
+        }
+        assert_eq!(
+            title(crate::settings::Locale::Czech, "  User title  ", "New task"),
+            "User title"
+        );
+    }
+
     fn dirty_plan(app: &mut Desktop) {
         let (page, view) = view_destination("Plans").unwrap();
         app.navigate(page, view);
@@ -721,10 +741,10 @@ fn localized_draft_detail(locale: crate::settings::Locale, detail: &str) -> Stri
     }
 }
 
-fn title(value: &str, fallback: &str) -> String {
+fn title(locale: crate::settings::Locale, value: &str, fallback: &'static str) -> String {
     let value = value.trim();
     if value.is_empty() {
-        fallback.into()
+        translations::text(locale, fallback).into()
     } else {
         value.chars().take(160).collect()
     }
@@ -1187,6 +1207,7 @@ impl Desktop {
             (
                 Target::Plan(draft.plan_id.clone(), draft.task_id.clone()),
                 title(
+                    self.locale,
                     draft
                         .edited
                         .get("title")
@@ -1230,7 +1251,7 @@ impl Desktop {
             push(
                 Target::Task,
                 "Tasks",
-                title(&self.goal, "New task"),
+                title(self.locale, &self.goal, "New task"),
                 "Task contract".into(),
             );
         }
@@ -1270,7 +1291,7 @@ impl Desktop {
                 push(
                     Target::Task,
                     "Tasks",
-                    title(&cached.task_form.goal, "New task"),
+                    title(self.locale, &cached.task_form.goal, "New task"),
                     "Task contract".into(),
                 );
             }
@@ -1298,6 +1319,7 @@ impl Desktop {
                 Target::Knowledge,
                 "Knowledge",
                 title(
+                    self.locale,
                     editor.draft.as_ref().map_or("", |d| d.title.as_str()),
                     "Knowledge record",
                 ),
@@ -1312,7 +1334,7 @@ impl Desktop {
             push(
                 Target::NewPlan,
                 "Plans",
-                title(&self.drafts.new_plan.title, "New plan"),
+                title(self.locale, &self.drafts.new_plan.title, "New plan"),
                 "New plan".into(),
             );
         }
@@ -1325,7 +1347,7 @@ impl Desktop {
             push(
                 Target::NewPlanTask(id.clone()),
                 "Plans",
-                title(&draft.title, "New plan task"),
+                title(self.locale, &draft.title, "New task in a plan"),
                 "New task in a plan".into(),
             );
         }

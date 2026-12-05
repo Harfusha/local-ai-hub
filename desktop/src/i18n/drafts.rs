@@ -26,6 +26,9 @@ const CATALOG: &[(&str, &str)] = &[
     ("Save outcome needs review", "Výsledek uložení je třeba zkontrolovat"),
     ("Knowledge record changes", "Změny záznamu znalostí"),
     ("New plan", "Nový plán"),
+    ("Untitled plan item", "Nepojmenovaná položka plánu"),
+    ("New task", "Nová úloha"),
+    ("Knowledge record", "Záznam znalostí"),
     ("New task in a plan", "Nová úloha v plánu"),
 ];
 

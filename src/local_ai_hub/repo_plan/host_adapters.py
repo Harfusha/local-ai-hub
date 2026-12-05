@@ -1352,7 +1352,16 @@ def inject_managed_instructions(content: str, block: str | None = None) -> str:
     )
 
     if pattern.search(content):
-        return pattern.sub(block_to_insert, content)
+        first = True
+
+        def replace_managed_block(_match: re.Match[str]) -> str:
+            nonlocal first
+            if first:
+                first = False
+                return block_to_insert
+            return ""
+
+        return pattern.sub(replace_managed_block, content)
 
     # Append to content
     trimmed = content.rstrip()
