@@ -73,6 +73,97 @@ def resolve_hub_install() -> Path | None:
     return None
 
 
+def _run_windows_child(args: list[str], env: dict[str, str]) -> int:
+    import ctypes
+    from ctypes import wintypes
+
+    class BasicLimitInformation(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_longlong),
+            ("PerJobUserTimeLimit", ctypes.c_longlong),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+        ]
+
+    class IoCounters(ctypes.Structure):
+        _fields_ = [(name, ctypes.c_ulonglong) for name in (
+            "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+            "ReadTransferCount", "WriteTransferCount", "OtherTransferCount",
+        )]
+
+    class ExtendedLimitInformation(ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", BasicLimitInformation),
+            ("IoInfo", IoCounters),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel32.SetInformationJobObject.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+    ]
+    kernel32.SetInformationJobObject.restype = wintypes.BOOL
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    job = kernel32.CreateJobObjectW(None, None)
+    if not job:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        limits = ExtendedLimitInformation()
+        limits.BasicLimitInformation.LimitFlags = 0x2000
+        if not kernel32.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+        process_handle = kernel32.OpenProcess(0x0101, False, os.getpid())
+        if not process_handle:
+            raise ctypes.WinError(ctypes.get_last_error())
+        assigned = False
+        try:
+            if not kernel32.AssignProcessToJobObject(job, process_handle):
+                raise ctypes.WinError(ctypes.get_last_error())
+            assigned = True
+        finally:
+            kernel32.CloseHandle(process_handle)
+        try:
+            process = subprocess.Popen(args, env=env)
+            return process.wait()
+        except BaseException:
+            if "process" in locals():
+                try:
+                    process.kill()
+                except OSError:
+                    pass
+                process.wait()
+            raise
+    finally:
+        if "assigned" in locals() and assigned:
+            limits.BasicLimitInformation.LimitFlags = 0
+            if not kernel32.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+                raise ctypes.WinError(ctypes.get_last_error())
+        kernel32.CloseHandle(job)
+
+
+def _launch_process(args: list[str], env: dict[str, str]) -> int:
+    if os.name == "nt":
+        return _run_windows_child(args, env)
+    os.execvpe(args[0], args, env)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] not in ALLOWED_MODULES:
@@ -111,9 +202,8 @@ def main(argv: list[str] | None = None) -> int:
     source = str(root / "src")
     existing_pythonpath = env.get("PYTHONPATH")
     env["PYTHONPATH"] = source + (os.pathsep + existing_pythonpath if existing_pythonpath else "")
-    return subprocess.call(
-        [str(python), "-m", ALLOWED_MODULES[module], *module_args],
-        env=env,
+    return _launch_process(
+        [str(python), "-m", ALLOWED_MODULES[module], *module_args], env,
     )
 
 
