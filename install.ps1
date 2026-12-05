@@ -17,6 +17,7 @@ param(
     [switch]$FullReinstall,
     [string]$ConfirmFullReinstall,
     [switch]$SkipModelPull,
+    [switch]$NoBackupExistingState,
     [switch]$SkipTools,
     [switch]$SkipAgentConfig,
     [switch]$SkipService,
@@ -134,6 +135,7 @@ if ($NonInteractive) { $argsList += '--non-interactive' }
 if ($FullReinstall) { $argsList += '--full-reinstall' }
 if ($ConfirmFullReinstall) { $argsList += @('--confirm-full-reinstall', $ConfirmFullReinstall) }
 if ($SkipModelPull) { $argsList += '--skip-model-pull' }
+if ($NoBackupExistingState) { $argsList += '--no-backup-existing-state' }
 if ($SkipTools) { $argsList += '--skip-tools' }
 if ($SkipAgentConfig) { $argsList += '--skip-agent-config' }
 if ($SkipService) { $argsList += '--skip-service' }

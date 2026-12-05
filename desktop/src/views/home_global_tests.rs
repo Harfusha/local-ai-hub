@@ -24,6 +24,82 @@ fn observed() -> Value {
     })
 }
 
+#[test]
+fn recent_request_roots_use_basename_and_remain_available_in_expanded_details() {
+    let mut snapshot = observed();
+    snapshot["observability"]["recent_http"] = json!([
+        {"id":1,"root":"C:\\Users\\Adam\\repo","action":"local_ai_repo"},
+        {"id":2,"root":"/worktrees/repo/","action":"local_ai_repo"},
+        {"id":3,"root":"","action":"local_ai_repo"},
+        {"id":4,"action":"local_ai_repo"}
+    ]);
+    let mut app = app(snapshot);
+    let ctx = context();
+    let size = egui::vec2(1200.0, 1800.0);
+    let output = frame(&mut app, &ctx, size, vec![], false);
+    let visible = labels(&output);
+    assert!(visible.iter().filter(|label| **label == "repo").count() >= 2);
+    assert!(visible.contains(&"Project not recorded"));
+    assert!(!visible.contains(&"C:\\Users\\Adam\\repo"));
+    assert!(!visible.contains(&"/worktrees/repo/"));
+
+    let output = frame(&mut app, &ctx, size, vec![], false);
+    let bounds = output
+        .platform_output
+        .accesskit_update
+        .unwrap()
+        .nodes
+        .into_iter()
+        .find(|(_, node)| {
+            node.label() == Some("Technical details") || node.value() == Some("Technical details")
+        })
+        .and_then(|(_, node)| node.bounds())
+        .unwrap();
+    let pos = egui::pos2(
+        bounds.x0 as f32 + 8.0,
+        ((bounds.y0 + bounds.y1) / 2.0) as f32,
+    );
+    for pressed in [true, false] {
+        let _ = frame(
+            &mut app,
+            &ctx,
+            size,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            false,
+        );
+    }
+    let expanded = frame(&mut app, &ctx, size, vec![], false);
+    let expanded_labels = labels(&expanded);
+    assert!(
+        expanded_labels.contains(&"Project root: /worktrees/repo/"),
+        "{expanded_labels:?}"
+    );
+}
+
+#[test]
+fn recent_request_label_handles_both_separators_and_roots() {
+    assert_eq!(project_request_label("C:\\Users\\Adam\\repo\\"), "repo");
+    assert_eq!(project_request_label("/worktrees/repo/"), "repo");
+    assert_eq!(project_request_label("/"), "/");
+    assert_eq!(project_request_label(""), "");
+    assert_eq!(
+        translations::text(settings::Locale::English, "Project root"),
+        "Project root"
+    );
+    assert_eq!(
+        translations::text(settings::Locale::Czech, "Project root"),
+        "Kořenová složka projektu"
+    );
+}
+
 fn app(snapshot: Value) -> Desktop {
     let mut app = Desktop::new();
     app.auto_probe = false;
@@ -81,6 +157,16 @@ fn labels(output: &egui::FullOutput) -> Vec<&str> {
 }
 
 fn click(app: &mut Desktop, ctx: &egui::Context, label: &str, index: usize) {
+    click_role(app, ctx, label, index, egui::accesskit::Role::Button);
+}
+
+fn click_role(
+    app: &mut Desktop,
+    ctx: &egui::Context,
+    label: &str,
+    index: usize,
+    role: egui::accesskit::Role,
+) {
     let size = egui::vec2(1200.0, 1800.0);
     let _ = frame(app, ctx, size, vec![], false);
     let output = frame(app, ctx, size, vec![], false);
@@ -90,9 +176,7 @@ fn click(app: &mut Desktop, ctx: &egui::Context, label: &str, index: usize) {
         .unwrap()
         .nodes
         .into_iter()
-        .filter(|(_, node)| {
-            node.role() == egui::accesskit::Role::Button && node.label() == Some(label)
-        })
+        .filter(|(_, node)| node.role() == role && node.label() == Some(label))
         .nth(index)
         .and_then(|(_, node)| node.bounds())
         .unwrap_or_else(|| panic!("Missing {label} #{index}"));
@@ -177,6 +261,213 @@ fn global_counts_require_observed_sources_and_unique_registered_roots() {
         None
     );
     assert_eq!(count(component(Some(&degraded), "scheduler", "scheduler"), "inflight"), "2", "An unrelated failed dependency must not discard separately verified scheduler observations");
+}
+
+#[test]
+fn global_home_distinguishes_project_groups_roots_and_worktrees_with_partial_metadata() {
+    let mut snapshot = observed();
+    snapshot["preprocessing"]["projects"] = json!([
+        {"root":"C:/repo", "project":"Atlas", "git_common_dir":"C:/repo/.git", "is_worktree":false},
+        {"root":"C:/repo/.worktrees/feature-a", "project":"Atlas", "canonical_root":"C:/repo/.git", "is_worktree":true},
+        {"root":"C:/repo/.worktrees/feature-b", "project":"Atlas", "canonical_root":"C:/repo/.git", "is_worktree":true}
+    ]);
+    let inventory = project_inventory(Some(&snapshot["preprocessing"]));
+    assert_eq!(inventory.project_groups, Some(1));
+    assert_eq!(inventory.total, Some(3));
+    assert_eq!(inventory.worktrees, Some(2));
+    let mut desktop = app(snapshot.clone());
+    let ctx = context();
+    let output = frame(
+        &mut desktop,
+        &ctx,
+        egui::vec2(1200.0, 1800.0),
+        vec![],
+        false,
+    );
+    let visible = labels(&output);
+    assert!(visible.contains(&"Project groups"), "{visible:?}");
+    assert!(visible.contains(&"1"), "{visible:?}");
+    assert!(
+        visible.contains(&"Registered roots: 3 · Worktrees: 2"),
+        "{visible:?}"
+    );
+
+    snapshot["preprocessing"]["projects"][2]
+        .as_object_mut()
+        .unwrap()
+        .remove("canonical_root");
+    snapshot["preprocessing"]["projects"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("is_worktree");
+    let inventory = project_inventory(Some(&snapshot["preprocessing"]));
+    assert_eq!(inventory.project_groups, None);
+    assert_eq!(inventory.total, Some(3));
+    assert_eq!(inventory.worktrees, None);
+    let mut desktop = app(snapshot);
+    let output = frame(
+        &mut desktop,
+        &ctx,
+        egui::vec2(1200.0, 1800.0),
+        vec![],
+        false,
+    );
+    let visible = labels(&output);
+    assert!(
+        visible.contains(&"—"),
+        "unknown project identity must not produce an exact group count: {visible:?}"
+    );
+    assert!(
+        visible.contains(&"Registered roots: 3 · Worktrees: —"),
+        "unknown worktree metadata must remain unknown: {visible:?}"
+    );
+    assert!(visible.contains(&"Partial inventory · Some records are incomplete or duplicated; affected totals are shown as —."), "{visible:?}");
+}
+
+#[test]
+fn aggregate_home_project_totals_use_number_neutral_czech_labels() {
+    let mut snapshot = observed();
+    snapshot["preprocessing"]["projects"] = json!([
+        {"root":"C:/repo", "git_common_dir":"C:/repo/.git", "is_worktree":false},
+        {"root":"C:/repo/.worktrees/feature", "canonical_root":"C:/repo/.git", "is_worktree":true}
+    ]);
+    let mut desktop = app(snapshot);
+    desktop.locale = crate::settings::Locale::Czech;
+    let ctx = context();
+    let output = frame(
+        &mut desktop,
+        &ctx,
+        egui::vec2(1200.0, 1800.0),
+        vec![],
+        false,
+    );
+    assert!(labels(&output).contains(&"Registrované kořenové složky: 2 · Pracovní stromy: 1"));
+}
+
+#[test]
+fn aggregate_home_groups_only_matching_explicit_canonical_roots() {
+    let mut snapshot = observed();
+    snapshot["preprocessing"]["projects"] = json!([
+        {"root":"C:/repo", "project":"Atlas", "git_common_dir":"C:/repo/.git", "status":"ready"},
+        {"root":"C:/repo/.worktrees/feature", "project":"Atlas", "canonical_root":"C:/repo/.git", "is_worktree":true, "status":"running"},
+        {"root":"C:/other-a", "project":"Atlas", "status":"ready"},
+        {"root":"C:/other-b", "project":"Atlas", "status":"ready"}
+    ]);
+    let inventory = project_inventory(Some(&snapshot["preprocessing"]));
+
+    assert_eq!(inventory.total, Some(4), "count each registered root");
+    assert_eq!(inventory.groups.len(), 3);
+    let grouped_roots = inventory
+        .groups
+        .iter()
+        .find(|group| group.projects.len() == 2)
+        .unwrap()
+        .projects
+        .iter()
+        .map(|project| project["root"].as_str().unwrap())
+        .collect::<std::collections::HashSet<_>>();
+    assert!(grouped_roots.contains("C:/repo"));
+    assert!(grouped_roots.contains("C:/repo/.worktrees/feature"));
+}
+
+#[test]
+fn aggregate_home_keeps_same_named_roots_without_identity_separate() {
+    let mut snapshot = observed();
+    snapshot["preprocessing"]["projects"] = json!([
+        {"root":"C:/one", "project":"Atlas"},
+        {"root":"C:/two", "project":"Atlas"}
+    ]);
+    let inventory = project_inventory(Some(&snapshot["preprocessing"]));
+
+    assert_eq!(inventory.groups.len(), 2);
+    assert!(inventory
+        .groups
+        .iter()
+        .all(|group| group.projects.len() == 1));
+}
+
+#[test]
+fn aggregate_home_grouped_roots_keep_accessible_exact_open_actions() {
+    let mut snapshot = observed();
+    snapshot["preprocessing"]["projects"] = json!([
+        {"root":"/projects/atlas", "project":"Atlas", "git_common_dir":"/projects/atlas/.git", "status":"ready"},
+        {"root":"/worktrees/atlas-feature", "project":"Atlas", "git_common_dir":"/projects/atlas/.git", "is_worktree":true, "status":"running"}
+    ]);
+    let mut app = app(snapshot);
+    let ctx = context();
+
+    click_role(
+        &mut app,
+        &ctx,
+        "Atlas · Registered roots: 2",
+        0,
+        egui::accesskit::Role::DisclosureTriangle,
+    );
+    let output = frame(&mut app, &ctx, egui::vec2(1200.0, 1800.0), vec![], false);
+    let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+    for root in ["/projects/atlas", "/worktrees/atlas-feature"] {
+        let label = format!("Open project · {root}");
+        assert!(
+            tree.nodes.iter().any(|(_, node)| {
+                node.role() == egui::accesskit::Role::Button && node.label() == Some(label.as_str())
+            }),
+            "Missing accessible action for {root}"
+        );
+    }
+
+    click(&mut app, &ctx, "Open project · /worktrees/atlas-feature", 0);
+    assert_eq!(app.repo, "/worktrees/atlas-feature");
+}
+
+#[test]
+fn aggregate_home_shows_loading_only_during_initial_or_warming_load() {
+    let warming = json!({"snapshot_warming":true});
+    let unreported = json!({"success":true});
+    let degraded = json!({"success":false,"degraded":true});
+    assert!(project_inventory_loading(None, true));
+    assert!(!project_inventory_loading(None, false));
+    assert!(project_inventory_loading(Some(&warming), false));
+    assert!(!project_inventory_loading(Some(&unreported), false));
+    assert!(!project_inventory_loading(Some(&degraded), false));
+
+    let render_card = |loading| {
+        let ctx = context();
+        let inventory = ProjectInventory {
+            total: None,
+            project_groups: None,
+            worktrees: None,
+            groups: vec![],
+        };
+        crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 500.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                project_cards(
+                    ui,
+                    settings::Locale::English,
+                    &inventory,
+                    egui::Id::unique("inventory-loading-test"),
+                    false,
+                    loading,
+                    true,
+                );
+            },
+        )
+    };
+    let loading_output = render_card(true);
+    let loading_labels = labels(&loading_output);
+    assert!(loading_labels.contains(&"Loading registered project roots…"));
+    assert!(!loading_labels.contains(&"Project inventory not reported"));
+    let unknown_output = render_card(false);
+    let unknown_labels = labels(&unknown_output);
+    assert!(unknown_labels.contains(&"Project inventory not reported"));
+    assert!(!unknown_labels.contains(&"Loading registered project roots…"));
 }
 
 #[test]
@@ -267,6 +558,115 @@ fn global_home_shows_distinguishing_project_path_tails() {
         )));
         assert!(labels(&output).contains(&format!("Open project · {root}").as_str()));
     }
+}
+
+#[test]
+fn aggregate_home_prioritizes_active_then_explicit_main_projects() {
+    let mut snapshot = observed();
+    snapshot["preprocessing"]["projects"] = json!([
+        {"root":"/worktrees/idle", "status":"ready", "is_worktree":true},
+        {"root":"/worktrees/active", "status":"running", "is_worktree":true},
+        {"root":"/projects/main", "status":"ready", "is_worktree":false},
+    ]);
+    let mut app = app(snapshot);
+    let ctx = context();
+    let output = frame(&mut app, &ctx, egui::vec2(1200.0, 1800.0), vec![], false);
+    let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+    let positions: Vec<_> = [
+        "Open project · /worktrees/active",
+        "Open project · /projects/main",
+        "Open project · /worktrees/idle",
+    ]
+    .map(|name| {
+        nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.label() == Some(name))
+                    .then(|| node.bounds().map(|bounds| bounds.y0))
+                    .flatten()
+            })
+            .unwrap_or_else(|| panic!("Missing {name}"))
+    })
+    .into_iter()
+    .collect();
+    assert!(
+        positions[0] < positions[1] && positions[1] < positions[2],
+        "{positions:?}"
+    );
+}
+
+#[test]
+fn home_navigation_shortcuts_have_accessible_button_names() {
+    let mut app = app(observed());
+    let ctx = context();
+    let output = frame(&mut app, &ctx, egui::vec2(1200.0, 1800.0), vec![], false);
+    let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+
+    for label in [
+        "Live requests",
+        "Request traces",
+        "Service logs",
+        "Changes & commits",
+    ] {
+        assert!(
+            nodes.iter().any(|(_, node)| {
+                node.role() == egui::accesskit::Role::Button && node.label() == Some(label)
+            }),
+            "Missing accessible Home shortcut {label}"
+        );
+    }
+}
+
+#[test]
+fn recent_request_action_names_are_hidden_until_technical_details_expand() {
+    let mut app = app(observed());
+    let ctx = context();
+    let size = egui::vec2(1200.0, 1800.0);
+    let _ = frame(&mut app, &ctx, size, vec![], false);
+    let output = frame(&mut app, &ctx, size, vec![], false);
+    let visible_labels = labels(&output);
+    let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.label() == Some("Technical details") || node.value() == Some("Technical details")
+    }));
+    assert!(!visible_labels
+        .iter()
+        .any(|label| label.starts_with("Action: local_ai_")));
+    let bounds = tree
+        .nodes
+        .iter()
+        .filter(|(_, node)| {
+            node.label() == Some("Technical details") || node.value() == Some("Technical details")
+        })
+        .find_map(|(_, node)| node.bounds())
+        .expect("Technical details should be keyboard and pointer accessible");
+    let pos = egui::pos2(
+        bounds.x0 as f32 + 8.0,
+        ((bounds.y0 + bounds.y1) / 2.0) as f32,
+    );
+    for pressed in [true, false] {
+        let _ = frame(
+            &mut app,
+            &ctx,
+            size,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            false,
+        );
+    }
+    let expanded = frame(&mut app, &ctx, size, vec![], false);
+    assert!(
+        labels(&expanded).contains(&"Action: local_ai_work"),
+        "{:?}",
+        labels(&expanded)
+    );
 }
 
 #[test]
@@ -362,6 +762,8 @@ fn global_home_pages_reported_roots_without_leaving_home_or_fetching() {
         .extend([
             json!({"project":"Missing root"}),
             json!({"root":"/archive/atlas-b"}),
+            json!({"root":"/projects/main-a", "is_worktree":false}),
+            json!({"root":"/projects/main-b", "is_worktree":false}),
             json!({"root":"/local/unavailable", "root_available":false}),
             json!({"root":"/local/ember", "root_available":true}),
             json!({"root":"/local/forge", "root_available":true}),
@@ -374,27 +776,21 @@ fn global_home_pages_reported_roots_without_leaving_home_or_fetching() {
     let output = frame(&mut app, &ctx, size, vec![], false);
     let text = labels(&output);
     assert!(text.contains(&"Next projects"), "{text:?}");
+    assert!(text.contains(&"Page 1 of 2"), "{text:?}");
     assert!(text.contains(&"Browse projects"));
     assert!(text.contains(&"Open project · /archive/atlas-b"));
-    assert!(!text.contains(&"Open project · /local/ember"));
-
-    click(&mut app, &ctx, "Next projects", 0);
-    let output = frame(&mut app, &ctx, size, vec![], false);
-    let text = labels(&output);
-    for expected in [
-        "Open project · /local/ember",
-        "Open project · /local/forge",
-        "Folder unavailable",
-        "Indexing disabled",
-        "Last reported · Some observations are stale. Refresh before acting on them.",
-    ] {
-        assert!(text.contains(&expected), "{expected} missing: {text:?}");
-    }
-    assert!(!text.contains(&"Open project · /archive/atlas-b"));
-    assert!(!text.contains(&"Open project · /worktrees/atlas-c"));
+    assert!(text.contains(&"Open project · /projects/atlas-a"));
+    assert!(text.contains(&"Open project · /worktrees/atlas-c"));
+    assert!(text.contains(&"Worktree"));
+    assert!(text.contains(&"Open project · /local/ember"));
+    assert!(text.contains(&"Folder unavailable"));
+    assert!(text.contains(&"Indexing disabled"));
+    assert!(text
+        .contains(&"Last reported · Some observations are stale. Refresh before acting on them."));
     assert!(output
         .platform_output
         .accesskit_update
+        .as_ref()
         .unwrap()
         .nodes
         .iter()
@@ -405,13 +801,11 @@ fn global_home_pages_reported_roots_without_leaving_home_or_fetching() {
     click(&mut app, &ctx, "Next projects", 0);
     let output = frame(&mut app, &ctx, size, vec![], false);
     let text = labels(&output);
-    assert!(text.contains(&"Open project · /worktrees/atlas-c"));
-    assert!(text.contains(&"Worktree"));
+    assert!(text.contains(&"Open project · /local/forge"));
     assert!(!text.contains(&"Open project · /local/ember"));
     click(&mut app, &ctx, "Previous projects", 0);
     let output = frame(&mut app, &ctx, size, vec![], false);
-    assert!(labels(&output).contains(&"Open project · /local/ember"));
-    click(&mut app, &ctx, "Next projects", 0);
+    assert!(labels(&output).contains(&"Open project · /worktrees/atlas-c"));
     assert!(app.repo.is_empty());
     assert_eq!(app.current(), "Overview");
     assert!(app.operations.is_empty());
@@ -474,7 +868,7 @@ fn aggregate_primary_action_and_counts_fit_both_native_window_sizes_without_fetc
         let output = frame(&mut app, &ctx, size, vec![], true);
         for expected in [
             "View all requests",
-            "All registered projects",
+            "All registered roots",
             "Active request sample",
             "Running Hub jobs",
             "Queued Hub jobs",

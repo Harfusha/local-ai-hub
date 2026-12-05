@@ -715,6 +715,8 @@ pub fn project_state(project: &Value) -> &'static str {
     } else if project["phase"] == "complete" || matches!(status, "complete" | "completed" | "ready")
     {
         "ready"
+    } else if status == "queued" {
+        "queued"
     } else if status.is_empty()
         && project["last_error"]
             .as_str()
@@ -722,17 +724,16 @@ pub fn project_state(project: &Value) -> &'static str {
     {
         "error"
     } else {
-        "queued"
+        "unknown"
     }
 }
 
-pub fn project_group_identity(project: &Value) -> String {
-    let identity = ["git_common_dir", "canonical_root", "root", "project"]
+pub fn project_group_identity(project: &Value) -> Option<String> {
+    ["git_common_dir", "canonical_root", "root"]
         .iter()
         .filter_map(|key| project[*key].as_str())
         .find(|value| !value.trim().is_empty())
-        .unwrap_or("unknown");
-    identity.replace('\\', "/").trim_end_matches('/').to_owned()
+        .map(|identity| identity.replace('\\', "/").trim_end_matches('/').to_owned())
 }
 
 pub fn group_project_rows(projects: Vec<Value>, grouped: bool) -> Vec<Vec<Value>> {
@@ -740,9 +741,11 @@ pub fn group_project_rows(projects: Vec<Value>, grouped: bool) -> Vec<Vec<Value>
         return projects.into_iter().map(|project| vec![project]).collect();
     }
     let mut groups = std::collections::BTreeMap::<String, Vec<Value>>::new();
-    for project in projects {
+    for (index, project) in projects.into_iter().enumerate() {
         groups
-            .entry(project_group_identity(&project))
+            .entry(
+                project_group_identity(&project).unwrap_or_else(|| format!("unidentified-{index}")),
+            )
             .or_default()
             .push(project);
     }
@@ -1454,6 +1457,11 @@ mod tests {
         );
         assert_eq!(project_state(&json!({"phase":"complete"})), "ready");
         assert_eq!(project_state(&json!({"status":"queued"})), "queued");
+        assert_eq!(
+            project_state(&json!({"status":"future_backend_state"})),
+            "unknown"
+        );
+        assert_eq!(project_state(&json!({})), "unknown");
     }
 
     #[test]
@@ -1495,11 +1503,29 @@ mod tests {
         assert_eq!(groups.len(), 2);
         let repo_group = groups
             .iter()
-            .find(|group| project_group_identity(&group[0]) == "C:/repo/.git")
+            .find(|group| project_group_identity(&group[0]).as_deref() == Some("C:/repo/.git"))
             .unwrap();
         assert_eq!(repo_group.len(), 2);
         assert_eq!(project_state(&repo_group[0]), "error");
         assert_eq!(group_project_rows(rows, false).len(), 3);
+    }
+
+    #[test]
+    fn project_groups_require_repository_identity_and_do_not_merge_same_names() {
+        let groups = group_project_rows(
+            vec![
+                json!({"project":"Shared", "root":"C:/repo/one"}),
+                json!({"project":"Shared", "root":"C:/repo/two"}),
+                json!({"project":"Hub", "root":"C:/worktrees/a", "git_common_dir":"C:/hub/.git"}),
+                json!({"project":"Hub copy", "root":"C:/hub", "git_common_dir":"C:/hub/.git"}),
+                json!({"project":"Unknown"}),
+                json!({"project":"Unknown"}),
+            ],
+            true,
+        );
+        let mut group_sizes = groups.iter().map(Vec::len).collect::<Vec<_>>();
+        group_sizes.sort_unstable();
+        assert_eq!(group_sizes, [1, 1, 1, 1, 2]);
     }
 
     #[test]

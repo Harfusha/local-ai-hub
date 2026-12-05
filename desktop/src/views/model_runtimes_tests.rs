@@ -115,17 +115,41 @@ fn unhealthy_store_fallback_zeros_are_unavailable_while_observed_zero_is_preserv
     for key in ["learning", "evidence_store"] {
         let mut snapshot = json!({});
         snapshot[key] = json!({"healthy": false, "entries": 0});
-        assert_eq!(store_count(&snapshot, key, "entries"), "Unavailable");
+        assert_eq!(
+            store_count(crate::settings::Locale::English, &snapshot, key, "entries"),
+            "Unavailable"
+        );
         snapshot[key]["healthy"] = json!(true);
-        assert_eq!(store_count(&snapshot, key, "entries"), "0");
-        assert_eq!(store_count(&snapshot, key, "missing"), "Not reported");
+        assert_eq!(
+            store_count(crate::settings::Locale::English, &snapshot, key, "entries"),
+            "0"
+        );
+        assert_eq!(
+            store_count(crate::settings::Locale::English, &snapshot, key, "missing"),
+            "Not reported"
+        );
         snapshot["dependency_status"][key] = json!({"degraded": true});
-        assert_eq!(store_count(&snapshot, key, "entries"), "Unavailable");
+        assert_eq!(
+            store_count(crate::settings::Locale::English, &snapshot, key, "entries"),
+            "Unavailable"
+        );
     }
-    assert_eq!(number(&json!(null), "tokens/s"), "Not reported");
-    assert_eq!(number(&json!(-5), "tokens/s"), "Not reported");
-    assert_eq!(number(&json!(false), ""), "Not reported");
-    assert_eq!(number(&json!(0), "ms"), "0 ms");
+    assert_eq!(
+        number(crate::settings::Locale::English, &json!(null), "tokens/s"),
+        "Not reported"
+    );
+    assert_eq!(
+        number(crate::settings::Locale::English, &json!(-5), "tokens/s"),
+        "Not reported"
+    );
+    assert_eq!(
+        number(crate::settings::Locale::English, &json!(false), ""),
+        "Not reported"
+    );
+    assert_eq!(
+        number(crate::settings::Locale::English, &json!(0), "ms"),
+        "0 ms"
+    );
 }
 
 #[test]
@@ -237,7 +261,7 @@ fn observed_model_search_is_bounded_and_can_reach_rows_beyond_first_hundred() {
     }
     let mut query = "observed-model-104".into();
     let output = crate::run_ui_frame(&context, egui::RawInput::default(), |ui| {
-        tuning_models(ui, &snapshot, &mut query)
+        tuning_models(ui, crate::settings::Locale::English, &snapshot, &mut query)
     });
     let text = labels(&output);
     assert!(text.contains("observed-model-104"));

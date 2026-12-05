@@ -1,4 +1,7 @@
 //! Native design system. Components share geometry, semantic color and focus states.
+#[path = "i18n/theme.rs"]
+mod translations;
+
 use eframe::egui::{self, Color32, CornerRadius, FontId, Margin, Stroke, TextStyle};
 
 pub(super) fn install(ctx: &egui::Context) {
@@ -181,13 +184,18 @@ pub(super) fn quiet_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     )
 }
 
-pub(super) fn navigation_toggle(ui: &mut egui::Ui, collapsed: bool) -> egui::Response {
+pub(super) fn navigation_toggle(
+    ui: &mut egui::Ui,
+    collapsed: bool,
+    locale: crate::settings::Locale,
+) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::click());
-    let label = if collapsed {
+    let english = if collapsed {
         "Expand navigation"
     } else {
         "Collapse navigation"
     };
+    let label = translations::text(locale, english);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
     if response.hovered() || response.has_focus() {
         ui.painter()
@@ -515,35 +523,6 @@ pub(super) fn nav_button(
     response
 }
 
-/// A compact, full-width destination with a persistent selected-state marker.
-pub(super) fn view_button(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
-    let color = if selected { accent(ui) } else { muted(ui) };
-    let response = ui.add_sized(
-        [ui.available_width(), 29.0],
-        egui::Button::new("")
-            .left_text(egui::RichText::new(label).size(12.0).color(color))
-            .selected(selected)
-            .frame_when_inactive(selected)
-            .corner_radius(6)
-            .truncate(),
-    );
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label)
-    });
-    if selected {
-        let rect = response.rect;
-        ui.painter().rect_filled(
-            egui::Rect::from_min_size(
-                egui::pos2(rect.left() + 2.0, rect.top() + 7.0),
-                egui::vec2(3.0, rect.height() - 14.0),
-            ),
-            2.0,
-            color,
-        );
-    }
-    response
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -594,5 +573,34 @@ mod tests {
             clicked,
             "The vector control must remain usable without a pointer"
         );
+    }
+
+    #[test]
+    fn navigation_toggle_accessible_name_follows_locale_and_state() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        install(&ctx);
+
+        for (locale, collapsed, expected) in [
+            (crate::settings::Locale::English, true, "Expand navigation"),
+            (crate::settings::Locale::Czech, true, "Rozbalit navigaci"),
+            (
+                crate::settings::Locale::English,
+                false,
+                "Collapse navigation",
+            ),
+            (crate::settings::Locale::Czech, false, "Sbalit navigaci"),
+        ] {
+            let output = crate::run_ui_frame(&ctx, egui::RawInput::default(), |ui| {
+                navigation_toggle(ui, collapsed, locale);
+            });
+            let tree = output
+                .platform_output
+                .accesskit_update
+                .expect("Accessible navigation toggle");
+            assert!(tree.nodes.iter().any(|(_, node)| {
+                node.role() == egui::accesskit::Role::Button && node.label() == Some(expected)
+            }));
+        }
     }
 }

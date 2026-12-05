@@ -1,6 +1,9 @@
 //! Bounded operational log snapshots with explicit sources and cursor identity.
 use super::*;
 
+#[path = "i18n/log_workspace.rs"]
+mod translations;
+
 const MAX_PAGE_HISTORY: usize = 128;
 
 #[derive(Clone, Debug)]
@@ -18,21 +21,28 @@ struct Source {
 }
 
 impl Source {
-    fn description(&self) -> String {
+    fn description(&self, locale: crate::settings::Locale) -> String {
         let mut detail = vec![self.id.clone()];
         detail.push(
             if self.archived {
-                "Retained archive"
+                translations::text(locale, "Retained archive")
             } else {
-                "Current log"
+                translations::text(locale, "Current log")
             }
             .into(),
         );
         if let Some(family) = &self.family {
-            detail.push(format!("Source family: {family}"));
+            detail.push(format!(
+                "{}: {family}",
+                translations::text(locale, "Source family")
+            ));
         }
         if let Some(bytes) = self.size_bytes {
-            detail.push(format!("Size at source refresh: {}", format_bytes(bytes)));
+            detail.push(format!(
+                "{}: {}",
+                translations::text(locale, "Size at source refresh"),
+                format_bytes(bytes)
+            ));
         }
         if let Some(timestamp) = self.modified_at {
             let now = std::time::SystemTime::now()
@@ -41,20 +51,27 @@ impl Source {
                 .map(|duration| duration.as_secs_f64());
             let relative = records::relative_time("modified_at", &json!(timestamp), now);
             detail.push(format!(
-                "Modified: {} · Unix {timestamp}",
-                relative.as_deref().unwrap_or("timestamp recorded")
+                "{}: {} · Unix {timestamp}",
+                translations::text(locale, "Modified"),
+                relative
+                    .as_deref()
+                    .unwrap_or(translations::text(locale, "timestamp recorded"))
             ));
         }
         if let Some(reason) = &self.reason {
             detail.push(reason.clone());
         }
         if let Some(mode) = &self.recording_mode {
-            detail.push(format!("Recording mode: {mode}"));
+            detail.push(format!(
+                "{}: {mode}",
+                translations::text(locale, "Recording mode")
+            ));
         }
         if let Some(enabled) = self.file_recording_enabled {
             detail.push(format!(
-                "Disk recording: {}",
-                if enabled { "on" } else { "off" }
+                "{}: {}",
+                translations::text(locale, "Disk recording"),
+                translations::text(locale, if enabled { "on" } else { "off" })
             ));
         }
         detail.join("\n")
@@ -90,14 +107,17 @@ impl Level {
         }
     }
 
-    fn label(self) -> &'static str {
-        match self {
-            Self::Debug => "Debug",
-            Self::Info => "Info",
-            Self::Warning => "Warnings",
-            Self::Error => "Errors",
-            Self::Other => "Unclassified",
-        }
+    fn label(self, locale: crate::settings::Locale) -> &'static str {
+        translations::text(
+            locale,
+            match self {
+                Self::Debug => "Debug",
+                Self::Info => "Info",
+                Self::Warning => "Warnings",
+                Self::Error => "Errors",
+                Self::Other => "Unclassified",
+            },
+        )
     }
 
     fn color(self, ui: &egui::Ui) -> egui::Color32 {
@@ -645,15 +665,20 @@ fn agent_event(value: &Value, first: usize) -> Option<Entry> {
         }
     }
     Some(Entry {
-        first, end: first + 1,
+        first,
+        end: first + 1,
         level: classification.map_or(Level::Other, |(level, _)| *level),
-        level_text: classification.map_or_else(|| "EVENT".into(), |(_, label)| label.to_ascii_uppercase()),
+        level_text: classification
+            .map_or_else(|| "EVENT".into(), |(_, label)| label.to_ascii_uppercase()),
         timestamp: Some(timestamp.into()),
         component: Some(format!("{agent} / {tool}")),
         message,
         traceback: false,
         atomic: true,
-        metadata: Some(format!("Recorded timestamp: {}\nOutcome is reported separately from severity. Copy entry preserves the original JSON line.", fields["timestamp"])),
+        metadata: Some(format!(
+            "Recorded timestamp: {}\nOutcome is reported separately from severity. Copy entry preserves the original JSON line.",
+            fields["timestamp"]
+        )),
     })
 }
 
@@ -780,7 +805,7 @@ impl Desktop {
         theme::card(ui).inner_margin(8).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                let source_label = ui.label("Source");
+                let source_label = ui.label(translations::text(self.locale, "Source"));
                 let mut selected = self.logs.selected_source.clone();
                 ui.add_enabled_ui(editable, |ui| {
                     egui::ComboBox::from_id_salt("log_source")
@@ -793,8 +818,8 @@ impl Desktop {
                             for source in &self.logs.sources {
                                 let suffix = if !source.available {
                                     match source.reason.as_deref() {
-                                        Some("Not created") => " · not recorded",
-                                        _ => " · unavailable",
+                                        Some("Not created") => translations::text(self.locale, " · not recorded"),
+                                        _ => translations::text(self.locale, " · unavailable"),
                                     }
                                 } else {
                                     ""
@@ -803,7 +828,7 @@ impl Desktop {
                                     &mut selected,
                                     source.id.clone(),
                                     format!("{}{suffix}", source.label),
-                                ).on_hover_text(source.description());
+                                ).on_hover_text(source.description(self.locale));
                             }
                         }).response.labelled_by(source_label.id);
                 });
@@ -812,15 +837,23 @@ impl Desktop {
                     self.auto_log = false;
                     refresh = true;
                 }
-                let page_size_label = ui.label("Page size");
+                let page_size_label = ui.label(translations::text(self.locale, "Page size"));
                 let previous_lines = self.log_lines;
                 ui.add_enabled_ui(editable, |ui| {
                     egui::ComboBox::from_id_salt("log_page_size")
-                        .selected_text(format!("{} lines", self.log_lines))
+                        .selected_text(format!(
+                            "{} {}",
+                            self.log_lines,
+                            translations::text(self.locale, "lines")
+                        ))
                         .width(85.0)
                         .show_ui(ui, |ui| {
                             for lines in [100, 250, 500] {
-                                ui.selectable_value(&mut self.log_lines, lines, format!("{lines} lines"));
+                                ui.selectable_value(
+                                    &mut self.log_lines,
+                                    lines,
+                                    format!("{lines} {}", translations::text(self.locale, "lines")),
+                                );
                             }
                         }).response.labelled_by(page_size_label.id);
                 });
@@ -831,38 +864,38 @@ impl Desktop {
                 }
                 let following = self.auto_log;
                 if ui
-                    .add_enabled(editable, egui::Checkbox::new(&mut self.auto_log, "Follow"))
-                    .on_hover_text("Refresh the latest bounded snapshot every 5 seconds while this view is focused. This is not a continuous stream.")
+                    .add_enabled(editable, egui::Checkbox::new(&mut self.auto_log, translations::text(self.locale, "Follow")))
+                    .on_hover_text(translations::text(self.locale, "Refresh the latest bounded snapshot every 5 seconds while this view is focused. This is not a continuous stream."))
                     .changed()
                     && !following
                 {
                     self.logs.latest();
                     refresh = true;
                 }
-                if ui.add_enabled(editable, egui::Button::new("Latest")).on_hover_text("Read a fresh tail and leave older-page history.").clicked() {
+                if ui.add_enabled(editable, egui::Button::new(translations::text(self.locale, "Latest"))).on_hover_text(translations::text(self.locale, "Read a fresh tail and leave older-page history.")).clicked() {
                     self.logs.latest();
                     refresh = true;
                 }
-                if ui.add_enabled(editable && !self.logs.history.is_empty(), egui::Button::new("Newer")).clicked() {
+                if ui.add_enabled(editable && !self.logs.history.is_empty(), egui::Button::new(translations::text(self.locale, "Newer"))).clicked() {
                     self.auto_log = false;
                     refresh |= self.logs.newer();
                 }
                 let older = self.logs.page.as_ref().is_some_and(|page| page.next_cursor.is_some());
-                if ui.add_enabled(editable && older && !self.logs.reset_required, egui::Button::new("Older")).on_hover_text("Read the previous page within the same file snapshot.").clicked() {
+                if ui.add_enabled(editable && older && !self.logs.reset_required, egui::Button::new(translations::text(self.locale, "Older"))).on_hover_text(translations::text(self.locale, "Read the previous page within the same file snapshot.")).clicked() {
                     self.auto_log = false;
                     refresh |= self.logs.older();
                 }
                 refresh_sources = ui
-                    .add_enabled(editable, egui::Button::new("Refresh sources").frame(false))
-                    .on_hover_text("Discover available current logs and retained archives.")
+                    .add_enabled(editable, egui::Button::new(translations::text(self.locale, "Refresh sources")).frame(false))
+                    .on_hover_text(translations::text(self.locale, "Discover available current logs and retained archives."))
                     .clicked();
             });
             ui.horizontal(|ui| {
-                let label = ui.label("Search");
+                let label = ui.label(translations::text(self.locale, "Search"));
                 let response = ui.add(
                     egui::TextEdit::singleline(&mut self.filter)
                         .id(egui::Id::unique("log_search"))
-                        .hint_text("Search this page…")
+                        .hint_text(translations::text(self.locale, "Search this page…"))
                         .desired_width((ui.available_width() - 115.0).max(100.0)),
                 ).labelled_by(label.id);
                 if self.can_edit_context()
@@ -870,25 +903,25 @@ impl Desktop {
                 {
                     response.request_focus();
                 }
-                if ui.add_enabled(!self.filter.is_empty(), egui::Button::new("Clear").frame(false)).clicked() {
+                if ui.add_enabled(!self.filter.is_empty(), egui::Button::new(translations::text(self.locale, "Clear")).frame(false)).clicked() {
                     self.filter.clear();
                     response.request_focus();
                 }
-                ui.checkbox(&mut self.logs.wrap, "Wrap");
+                ui.checkbox(&mut self.logs.wrap, translations::text(self.locale, "Wrap"));
             });
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().interact_size.y = 24.0;
                 ui.spacing_mut().button_padding = egui::vec2(6.0, 2.0);
                 let total = self.logs.page.as_ref().map_or(0, |page| page.entries.len());
-                if ui.selectable_label(self.logs.severity.is_none(), format!("All {total}")).clicked() {
+                if ui.selectable_label(self.logs.severity.is_none(), format!("{} {total}", translations::text(self.locale, "All"))).clicked() {
                     self.logs.severity = None;
                 }
                 for level in Level::ALL {
                     let count = self.logs.page.as_ref().map_or(0, |page| page.entries.iter().filter(|entry| entry.level == level).count());
                     if ui.selectable_label(
                         self.logs.severity == Some(level),
-                        egui::RichText::new(format!("{} {count}", level.label())).color(level.color(ui)),
-                    ).on_hover_text("Filter recognized entries in this loaded page. Continuation lines stay with their entry.").clicked() {
+                        egui::RichText::new(format!("{} {count}", level.label(self.locale))).color(level.color(ui)),
+                    ).on_hover_text(translations::text(self.locale, "Filter recognized entries in this loaded page. Continuation lines stay with their entry.")).clicked() {
                         self.logs.severity = Some(level);
                     }
                 }
@@ -919,12 +952,12 @@ impl Desktop {
                 .show(ui, |ui| {
                     theme::section_heading(
                     ui,
-                    "Detailed telemetry is off",
-                    "Enable Detailed telemetry to read these logs. It can retain request content.",
+                    translations::text(self.locale, "Detailed telemetry is off"),
+                    translations::text(self.locale, "Enable Detailed telemetry to read these logs. It can retain request content."),
                 );
                     ui.add_enabled(
                         self.can_navigate(),
-                        egui::Button::new("Open telemetry settings"),
+                        egui::Button::new(translations::text(self.locale, "Open telemetry settings")),
                     )
                     .clicked()
                 })
@@ -959,9 +992,15 @@ impl Desktop {
             theme::card(ui).inner_margin(10).show(ui, |ui| {
                 ui.label(
                     egui::RichText::new(if self.logs.reset_required {
-                        "Log changed on disk · load Latest to continue"
+                        translations::text(
+                            self.locale,
+                            "Log changed on disk · load Latest to continue",
+                        )
                     } else {
-                        "Log read failed · the last successful page is preserved"
+                        translations::text(
+                            self.locale,
+                            "Log read failed · the last successful page is preserved",
+                        )
                     })
                     .strong()
                     .color(ui.visuals().warn_fg_color),
@@ -977,12 +1016,12 @@ impl Desktop {
             theme::card(ui).show(ui, |ui| {
                 if pending {
                     ui.spinner();
-                    ui.label("Reading the selected log…");
+                    ui.label(translations::text(self.locale, "Reading the selected log…"));
                 } else {
                     theme::section_heading(
                         ui,
-                        "No log page loaded",
-                        "Choose a source and select Latest. Use Older to browse retained entries.",
+                        translations::text(self.locale, "No log page loaded"),
+                        translations::text(self.locale, "Choose a source and select Latest. Use Older to browse retained entries."),
                     );
                 }
             });
@@ -999,22 +1038,22 @@ impl Desktop {
         let is_filtering = !self.filter.trim().is_empty() || self.logs.severity.is_some();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().interact_size.y = 24.0;
-            ui.label(egui::RichText::new(format!("{} entries · {} lines{}", visible.len(), visible_lines, if is_filtering { format!(" of {}", page.lines.len()) } else { String::new() })).strong().size(12.0));
+                    ui.label(egui::RichText::new(format!("{} {} · {} {}{}", visible.len(), translations::text(self.locale, "entries"), visible_lines, translations::text(self.locale, "lines"), if is_filtering { format!(" {} {}", translations::text(self.locale, "of"), page.lines.len()) } else { String::new() })).strong().size(12.0));
             let context = match (page.range_start, page.range_end, page.snapshot_end) {
-                (Some(start), Some(end), Some(snapshot)) => format!("{} · bytes {start}–{end} of {snapshot}\nFilters apply to this page. Follow refreshes a bounded snapshot every 5 seconds and can skip bursts between reads.", page.source),
-                _ => "Filters apply to this page. Follow refreshes a bounded snapshot every 5 seconds and can skip bursts between reads.".into(),
+                (Some(start), Some(end), Some(snapshot)) => format!("{} · bytes {start}–{end} of {snapshot}\n{}", page.source, translations::text(self.locale, "Filters apply to this page. Follow refreshes a bounded snapshot every 5 seconds and can skip bursts between reads.")),
+                _ => translations::text(self.locale, "Filters apply to this page. Follow refreshes a bounded snapshot every 5 seconds and can skip bursts between reads.").into(),
             };
-            ui.label(egui::RichText::new(if self.auto_log && self.logs.can_follow(self.scope_id) { "Following · 5s" } else if page.before.is_some() { "Older snapshot" } else { "Latest snapshot" }).size(11.0).color(theme::muted(ui))).on_hover_text(context);
+            ui.label(egui::RichText::new(if self.auto_log && self.logs.can_follow(self.scope_id) { translations::text(self.locale, "Following · 5s") } else if page.before.is_some() { translations::text(self.locale, "Older snapshot") } else { translations::text(self.locale, "Latest snapshot") }).size(11.0).color(theme::muted(ui))).on_hover_text(context);
             if pending {
                 ui.spinner();
-                ui.small("Reading…").on_hover_text("The previous successful page remains visible while reading.");
+                ui.small(translations::text(self.locale, "Reading…")).on_hover_text(translations::text(self.locale, "The previous successful page remains visible while reading."));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add_enabled(!visible.is_empty(), egui::Button::new("Copy visible").frame(false)).on_hover_text("Copy complete original lines for every visible entry, including multiline continuations.").clicked() {
+                if ui.add_enabled(!visible.is_empty(), egui::Button::new(translations::text(self.locale, "Copy visible")).frame(false)).on_hover_text(translations::text(self.locale, "Copy complete original lines for every visible entry, including multiline continuations.")).clicked() {
                     ctx.copy_text(visible_text(page, &visible));
                 }
                 let selected = self.logs.selected_entry.filter(|index| visible.contains(index));
-                if ui.add_enabled(selected.is_some(), egui::Button::new("Copy entry").frame(false)).clicked() {
+                if ui.add_enabled(selected.is_some(), egui::Button::new(translations::text(self.locale, "Copy entry")).frame(false)).clicked() {
                     if let Some(index) = selected {
                         ctx.copy_text(visible_text(page, &[index]));
                     }
@@ -1036,11 +1075,11 @@ impl Desktop {
                 .or_else(|| source.and_then(|source| source.recording_mode.as_deref()));
             if let Some(enabled) = enabled {
                 let state = if enabled {
-                    "Disk recording on"
+                    translations::text(self.locale, "Disk recording on")
                 } else if page.available && !page.lines.is_empty() {
-                    "Retained events · disk recording off"
+                    translations::text(self.locale, "Retained events · disk recording off")
                 } else {
-                    "Disk recording off"
+                    translations::text(self.locale, "Disk recording off")
                 };
                 let mode = mode.map(|mode| format!(" ({mode})")).unwrap_or_default();
                 ui.label(
@@ -1054,17 +1093,20 @@ impl Desktop {
                 );
             } else if let Some(mode) = mode {
                 ui.label(
-                    egui::RichText::new(format!("Recording mode: {mode}"))
-                        .size(11.0)
-                        .color(theme::muted(ui)),
+                    egui::RichText::new(format!(
+                        "{}: {mode}",
+                        translations::text(self.locale, "Recording mode")
+                    ))
+                    .size(11.0)
+                    .color(theme::muted(ui)),
                 );
             }
         }
         if page.truncated || page.byte_limit_reached {
             ui.add(egui::Label::new(egui::RichText::new(if page.truncated {
-                "A line was clipped at the server byte limit. This page does not contain its complete text."
+                translations::text(self.locale, "A line was clipped at the server byte limit. This page does not contain its complete text.")
             } else {
-                "The server byte limit was reached before the selected line count. Use Older for earlier content."
+                translations::text(self.locale, "The server byte limit was reached before the selected line count. Use Older for earlier content.")
             }).small().color(ui.visuals().warn_fg_color)).wrap());
         }
         let reader_height = ui.available_height().max(60.0);
@@ -1079,16 +1121,16 @@ impl Desktop {
                 ui.set_min_width(ui.available_width());
                 if !page.available {
                     if page.source == "agent_telemetry" {
-                        theme::section_heading(ui, "No agent event log is available", page.reason.as_deref().unwrap_or("The configured recorder has no readable event file. Its reported recording mode is shown above when available."));
+                        theme::section_heading(ui, translations::text(self.locale, "No agent event log is available"), page.reason.as_deref().unwrap_or(translations::text(self.locale, "The configured recorder has no readable event file. Its reported recording mode is shown above when available.")));
                     } else if page.reason.as_deref() == Some("Not created") {
-                        theme::section_heading(ui, "This source has not recorded a log yet", "The source is known to the Hub. Its file will appear when the related service produces output. Refresh Latest after that service runs.");
+                        theme::section_heading(ui, translations::text(self.locale, "This source has not recorded a log yet"), translations::text(self.locale, "The source is known to the Hub. Its file will appear when the related service produces output. Refresh Latest after that service runs."));
                     } else {
-                        theme::section_heading(ui, "This log source is unavailable", page.reason.as_deref().unwrap_or("The Hub did not return readable content for this source. Refresh sources to check its current availability."));
+                        theme::section_heading(ui, translations::text(self.locale, "This log source is unavailable"), page.reason.as_deref().unwrap_or(translations::text(self.locale, "The Hub did not return readable content for this source. Refresh sources to check its current availability.")));
                     }
                 } else if page.lines.is_empty() {
-                    theme::section_heading(ui, "The log is empty", "The file is available but this snapshot contains no lines. Follow can check for new output every 5 seconds.");
+                    theme::section_heading(ui, translations::text(self.locale, "The log is empty"), translations::text(self.locale, "The file is available but this snapshot contains no lines. Follow can check for new output every 5 seconds."));
                 } else if visible.is_empty() {
-                    theme::section_heading(ui, "No matching entries in this page", "Clear Search or choose All. Search and severity filters apply to the loaded page; use Older to inspect earlier content.");
+                    theme::section_heading(ui, translations::text(self.locale, "No matching entries in this page"), translations::text(self.locale, "Clear Search or choose All. Search and severity filters apply to the loaded page; use Older to inspect earlier content."));
                 } else {
                     egui::ScrollArea::both()
                         .id_salt(("log_reader", &page.source, &page.before))
@@ -1115,7 +1157,7 @@ impl Desktop {
                                         if wrap { ui.set_max_width((width - 10.0).max(0.0)); }
                                         ui.horizontal_top(|ui| {
                                             let line_label = if entry.end == entry.first + 1 { format!("{}", entry.first + 1) } else { format!("{}–{}", entry.first + 1, entry.end) };
-                                            if ui.selectable_label(*selected == Some(*index), egui::RichText::new(line_label).size(11.0).monospace().color(theme::muted(ui))).on_hover_text("Select this entry for Copy entry. Numbers are local to this page.").clicked() {
+                                            if ui.selectable_label(*selected == Some(*index), egui::RichText::new(line_label).size(11.0).monospace().color(theme::muted(ui))).on_hover_text(translations::text(self.locale, "Select this entry for Copy entry. Numbers are local to this page.")).clicked() {
                                                 *selected = Some(*index);
                                             }
                                             let mut line = egui::text::LayoutJob::default();
@@ -1131,7 +1173,7 @@ impl Desktop {
                                             line.append(&entry.message, 0.0, egui::TextFormat { font_id: font, color: ui.visuals().text_color(), ..Default::default() });
                                             let label = egui::Label::new(line).selectable(true);
                                             ui.add(if wrap { label.wrap() } else { label.extend() })
-                                                .on_hover_text(format!("{}{}{}", entry.timestamp.as_deref().unwrap_or("No recognized timestamp"), entry.component.as_ref().map(|component| format!(" · {component}")).unwrap_or_default(), entry.metadata.as_ref().map(|metadata| format!("\n{metadata}")).unwrap_or_default()));
+                                                .on_hover_text(format!("{}{}{}", entry.timestamp.as_deref().unwrap_or(translations::text(self.locale, "No recognized timestamp")), entry.component.as_ref().map(|component| format!(" · {component}")).unwrap_or_default(), entry.metadata.as_ref().map(|metadata| format!("\n{metadata}")).unwrap_or_default()));
                                         });
                                     });
                                 });
@@ -1497,13 +1539,17 @@ mod tests {
         let mut app = Desktop::new();
         app.auto_probe = false;
         (app.page, app.view) = view_destination("Service health").unwrap();
-        let value = response("hub", None, &[
-            "2026-11-30 20:12:34,123 ERROR local_ai_hub.worker Visible failure in compact reader",
-            "Traceback (most recent call last):",
-            "  raise ValueError('needle')",
-            "ValueError: needle",
-            "2026-11-30 20:12:35,123 INFO local_ai_hub.scheduler Queue ready",
-        ]);
+        let value = response(
+            "hub",
+            None,
+            &[
+                "2026-11-30 20:12:34,123 ERROR local_ai_hub.worker Visible failure in compact reader",
+                "Traceback (most recent call last):",
+                "  raise ValueError('needle')",
+                "ValueError: needle",
+                "2026-11-30 20:12:35,123 INFO local_ai_hub.scheduler Queue ready",
+            ],
+        );
         assert_eq!(read(&mut app.logs, 1, app.scope_id, value), Receipt::Page);
         app
     }

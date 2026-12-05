@@ -1,5 +1,8 @@
 use super::super::*;
 
+#[path = "i18n/settings.rs"]
+mod translations;
+
 const ACTIVITY_MODES: &[(&str, &str, &str)] = &[
     (
         "active",
@@ -35,23 +38,29 @@ fn observed_activity_mode(snapshot: Option<&Value>) -> Option<&str> {
 
 impl Desktop {
     fn agent_setup(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.small("Generate current agent integration files. Deployment is an explicit, confirmed choice.");
+        ui.small(translations::text(self.locale, "Generate current agent integration files. Deployment is an explicit, confirmed choice."));
         if self.operator_catalog.is_empty() {
-            if ui.button("Load agent setup actions").clicked() {
+            if ui
+                .button(translations::text(self.locale, "Load agent setup actions"))
+                .clicked()
+            {
                 self.refresh(ctx);
             }
             return;
         }
         ui.checkbox(
             &mut self.install_agent_artifacts,
-            "Deploy generated files to configured agents",
+            translations::text(self.locale, "Deploy generated files to configured agents"),
         );
         let registered = self
             .operator_catalog
             .iter()
             .any(|operation| operation["name"] == AGENT_OPERATIONS[1].1);
         if ui
-            .add_enabled(registered, egui::Button::new("Generate agent files"))
+            .add_enabled(
+                registered,
+                egui::Button::new(translations::text(self.locale, "Generate agent files")),
+            )
             .clicked()
         {
             self.run_operator_operation(
@@ -63,9 +72,18 @@ impl Desktop {
     }
 
     fn client_integrations(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.small("Inspect and manage agent-client integration through named, scoped workflows.");
+        ui.small(translations::text(
+            self.locale,
+            "Inspect and manage agent-client integration through named, scoped workflows.",
+        ));
         if self.operator_catalog.is_empty() {
-            if ui.button("Load client integration actions").clicked() {
+            if ui
+                .button(translations::text(
+                    self.locale,
+                    "Load client integration actions",
+                ))
+                .clicked()
+            {
                 self.refresh(ctx);
             }
             return;
@@ -81,23 +99,36 @@ impl Desktop {
             .map(|choices| choices.iter().filter_map(Value::as_str).collect::<Vec<_>>())
             .unwrap_or_default();
         if clients.is_empty() {
-            ui.label("Client integration choices are unavailable. Reload the catalog.");
-            if ui.button("Reload client integration actions").clicked() {
+            ui.label(translations::text(
+                self.locale,
+                "Client integration choices are unavailable. Reload the catalog.",
+            ));
+            if ui
+                .button(translations::text(
+                    self.locale,
+                    "Reload client integration actions",
+                ))
+                .clicked()
+            {
                 self.refresh(ctx);
             }
             return;
         }
 
         ui.horizontal(|ui| {
-            ui.label("Agent client");
+            ui.label(translations::text(self.locale, "Agent client"));
             egui::ComboBox::from_id_salt("client_integration_target")
                 .selected_text(if self.client_name.is_empty() {
-                    "Auto-detect"
+                    translations::text(self.locale, "Auto-detect")
                 } else {
                     &self.client_name
                 })
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.client_name, String::new(), "Auto-detect");
+                    ui.selectable_value(
+                        &mut self.client_name,
+                        String::new(),
+                        translations::text(self.locale, "Auto-detect"),
+                    );
                     for client in &clients {
                         ui.selectable_value(&mut self.client_name, (*client).to_owned(), *client);
                     }
@@ -105,7 +136,10 @@ impl Desktop {
         });
         let root_ready = !self.repo.trim().is_empty();
         if !root_ready {
-            ui.label("Select a repository root in the toolbar first.");
+            ui.label(translations::text(
+                self.locale,
+                "Select a repository root in the toolbar first.",
+            ));
         }
 
         for (title, description, operations) in [
@@ -127,7 +161,11 @@ impl Desktop {
         ] {
             theme::card(ui).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                theme::section_heading(ui, title, description);
+                theme::section_heading(
+                    ui,
+                    translations::text(self.locale, title),
+                    translations::text(self.locale, description),
+                );
                 ui.horizontal_wrapped(|ui| {
                     for &(label, name) in operations {
                         self.client_operation_button(ui, ctx, root_ready, label, name);
@@ -175,8 +213,11 @@ impl Desktop {
     fn activity_mode_settings(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         theme::section_heading(
             ui,
-            "Activity mode",
-            "Choose how the Hub uses this machine. The change applies to the whole Hub.",
+            translations::text(self.locale, "Activity mode"),
+            translations::text(
+                self.locale,
+                "Choose how the Hub uses this machine. The change applies to the whole Hub.",
+            ),
         );
         let snapshot = self
             .snapshot
@@ -184,11 +225,14 @@ impl Desktop {
             .filter(|_| self.snapshot_view == "Settings — activity mode");
         let observed = observed_activity_mode(snapshot).map(str::to_owned);
         ui.horizontal_wrapped(|ui| {
-            ui.label("Current observed mode");
+            ui.label(translations::text(self.locale, "Current observed mode"));
             let label = observed
                 .as_deref()
                 .and_then(|mode| ACTIVITY_MODES.iter().find(|(value, _, _)| *value == mode))
-                .map_or("Not reported", |(_, label, _)| *label);
+                .map_or(
+                    translations::text(self.locale, "Not reported"),
+                    |(_, label, _)| translations::text(self.locale, label),
+                );
             let color = if observed.is_some() {
                 theme::accent(ui)
             } else {
@@ -199,17 +243,22 @@ impl Desktop {
         if let Some(mode) = &observed {
             self.mode = mode.clone();
         } else {
-            ui.small("Refresh to read the current mode. Choosing a mode below does not change the Hub until you confirm.");
+            ui.small(translations::text(self.locale, "Refresh to read the current mode. Choosing a mode below does not change the Hub until you confirm."));
         }
         if snapshot.is_some_and(|snapshot| snapshot["degraded"] == true) {
-            ui.colored_label(ui.visuals().warn_fg_color, "The Hub reports invalid mode state. Review the result before choosing a recovery mode.");
+            ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale, "The Hub reports invalid mode state. Review the result before choosing a recovery mode."));
         }
         if observed.as_deref() == Some("preprocessing") {
             ui.small(
                 match snapshot.and_then(|value| value["preprocessing_ready"].as_bool()) {
-                    Some(true) => "Preprocessing is ready.",
-                    Some(false) => "Preprocessing is not ready yet.",
-                    None => "Preprocessing readiness has not been reported.",
+                    Some(true) => translations::text(self.locale, "Preprocessing is ready."),
+                    Some(false) => {
+                        translations::text(self.locale, "Preprocessing is not ready yet.")
+                    }
+                    None => translations::text(
+                        self.locale,
+                        "Preprocessing readiness has not been reported.",
+                    ),
                 },
             );
         }
@@ -221,7 +270,11 @@ impl Desktop {
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
             for (value, label, _) in ACTIVITY_MODES {
-                ui.selectable_value(&mut selected, (*value).to_owned(), *label);
+                ui.selectable_value(
+                    &mut selected,
+                    (*value).to_owned(),
+                    translations::text(self.locale, label),
+                );
             }
         });
         ctx.data_mut(|data| data.insert_temp(selection_id, selected.clone()));
@@ -229,7 +282,7 @@ impl Desktop {
             .iter()
             .find(|(value, _, _)| *value == selected)
         {
-            ui.label(*description);
+            ui.label(translations::text(self.locale, description));
         }
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
@@ -238,16 +291,29 @@ impl Desktop {
                     ACTIVITY_MODES
                         .iter()
                         .any(|(value, _, _)| *value == selected),
-                    egui::Button::new("Apply activity mode"),
+                    egui::Button::new(translations::text(self.locale, "Apply activity mode")),
                 )
                 .clicked()
             {
                 self.confirm(
-                    &format!("Set Hub activity mode to {selected}"),
+                    &format!(
+                        "{} {}",
+                        translations::text(self.locale, "Set Hub activity mode to"),
+                        ACTIVITY_MODES
+                            .iter()
+                            .find(|(value, _, _)| *value == selected)
+                            .map_or(selected.as_str(), |(_, label, _)| translations::text(
+                                self.locale,
+                                label
+                            ))
+                    ),
                     request("mode", json!({"mode": selected, "confirmed": true})),
                 );
             }
-            if ui.button("Refresh current mode").clicked() {
+            if ui
+                .button(translations::text(self.locale, "Refresh current mode"))
+                .clicked()
+            {
                 self.refresh(ctx);
             }
         });
@@ -269,17 +335,23 @@ impl Desktop {
         if self.current() == "Instruction compression" {
             theme::section_heading(
                 ui,
-                "1. Prepare instructions",
-                "Create a candidate before applying any changes.",
+                translations::text(self.locale, "1. Prepare instructions"),
+                translations::text(
+                    self.locale,
+                    "Create a candidate before applying any changes.",
+                ),
             );
-            ui.small("Stage generates a local candidate and semantic review without replacing source files. Inspect the exact manifest before apply or restore; the reviewed digest must match.");
+            ui.small(translations::text(self.locale, "Stage generates a local candidate and semantic review without replacing source files. Inspect the exact manifest before apply or restore; the reviewed digest must match."));
             ui.horizontal(|ui| {
-                let label = ui.label("Model override (optional)");
+                let label = ui.label(translations::text(self.locale, "Model override (optional)"));
                 ui.text_edit_singleline(&mut self.compression_model)
                     .labelled_by(label.id);
             });
             ui.horizontal(|ui| {
-                let label = ui.label("Staging directory override (optional)");
+                let label = ui.label(translations::text(
+                    self.locale,
+                    "Staging directory override (optional)",
+                ));
                 if ui
                     .text_edit_singleline(&mut self.compression_staging_dir)
                     .labelled_by(label.id)
@@ -288,7 +360,10 @@ impl Desktop {
                     self.revision.clear();
                     self.clear_response();
                 }
-                if ui.button("Choose folder…").clicked() {
+                if ui
+                    .button(translations::text(self.locale, "Choose folder…"))
+                    .clicked()
+                {
                     if let Some(path) = rfd::FileDialog::new().pick_folder() {
                         self.compression_staging_dir = path.to_string_lossy().into_owned();
                         self.revision.clear();
@@ -298,23 +373,32 @@ impl Desktop {
             });
             ui.checkbox(
                 &mut self.compression_all_agents,
-                "Scan configured agent directories across detected user homes",
+                translations::text(
+                    self.locale,
+                    "Scan configured agent directories across detected user homes",
+                ),
             );
             if self.compression_all_agents {
-                ui.small("Uses .gemini, .codex, .claude, .agents, .cursor and .copilot directories; repository selection is not used.");
+                ui.small(translations::text(self.locale, "Uses .gemini, .codex, .claude, .agents, .cursor and .copilot directories; repository selection is not used."));
             }
             let stage_enabled = self.compression_all_agents || !self.repo.trim().is_empty();
             if ui
                 .add_enabled(
                     stage_enabled,
-                    egui::Button::new("Stage compressed instructions"),
+                    egui::Button::new(translations::text(
+                        self.locale,
+                        "Stage compressed instructions",
+                    )),
                 )
                 .clicked()
             {
                 let label = if self.compression_all_agents {
-                    "Stage compressed instructions across detected user homes"
+                    translations::text(
+                        self.locale,
+                        "Stage compressed instructions across detected user homes",
+                    )
                 } else {
-                    "Stage compressed instructions"
+                    translations::text(self.locale, "Stage compressed instructions")
                 };
                 self.confirm(
                     label,
@@ -330,12 +414,21 @@ impl Desktop {
             ui.separator();
             theme::section_heading(
                 ui,
-                "2. Review the candidate",
-                "Select the generated manifest and inspect its exact contents.",
+                translations::text(self.locale, "2. Review the candidate"),
+                translations::text(
+                    self.locale,
+                    "Select the generated manifest and inspect its exact contents.",
+                ),
             );
-            if ui.button("Choose staged manifest…").clicked() {
+            if ui
+                .button(translations::text(self.locale, "Choose staged manifest…"))
+                .clicked()
+            {
                 if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Instruction manifest", &["json"])
+                    .add_filter(
+                        translations::text(self.locale, "Instruction manifest"),
+                        &["json"],
+                    )
                     .set_file_name("manifest.json")
                     .pick_file()
                 {
@@ -344,20 +437,23 @@ impl Desktop {
                         self.revision.clear();
                         self.clear_response();
                     } else {
-                        self.status =
-                            "Select manifest.json from an instruction staging folder.".into();
+                        self.status = translations::text(
+                            self.locale,
+                            "Select manifest.json from an instruction staging folder.",
+                        )
+                        .into();
                     }
                 }
             }
             ui.label(if self.entity.is_empty() {
-                "No staged manifest selected."
+                translations::text(self.locale, "No staged manifest selected.")
             } else {
                 &self.entity
             });
             if ui
                 .add_enabled(
                     !self.repo.trim().is_empty() && !self.entity.trim().is_empty(),
-                    egui::Button::new("Review staged bytes"),
+                    egui::Button::new(translations::text(self.locale, "Review staged bytes")),
                 )
                 .clicked()
             {
@@ -379,13 +475,16 @@ impl Desktop {
             ui.separator();
             theme::section_heading(
                 ui,
-                "3. Apply or restore",
-                "Use the reviewed candidate, or restore its original files.",
+                translations::text(self.locale, "3. Apply or restore"),
+                translations::text(
+                    self.locale,
+                    "Use the reviewed candidate, or restore its original files.",
+                ),
             );
             ui.horizontal_wrapped(|ui| {
                 for (title, action, allowed) in [
-                    ("Apply reviewed instructions", "apply", staged),
-                    ("Restore original instructions", "restore", applied),
+                    (translations::text(self.locale, "Apply reviewed instructions"), "apply", staged),
+                    (translations::text(self.locale, "Restore original instructions"), "restore", applied),
                 ] {
                     if ui.add_enabled(allowed && !self.revision.is_empty(), egui::Button::new(title)).clicked() {
                         self.confirm(title, request("instruction_manifest", json!({
@@ -406,11 +505,14 @@ impl Desktop {
                 ui.set_width(ui.available_width());
                 theme::section_heading(
                     ui,
-                    "Appearance",
-                    "Your theme preference is saved on this device.",
+                    translations::text(self.locale, "Appearance"),
+                    translations::text(
+                        self.locale,
+                        "Your theme preference is saved on this device.",
+                    ),
                 );
                 let previous = self.appearance;
-                let label = ui.label("Theme");
+                let label = ui.label(translations::text(self.locale, "Theme"));
                 ui.horizontal_wrapped(|ui| {
                     for appearance in [
                         crate::settings::Appearance::System,
@@ -419,9 +521,12 @@ impl Desktop {
                     ] {
                         if ui
                             .add(
-                                egui::Button::new(appearance.label())
-                                    .selected(self.appearance == appearance)
-                                    .min_size(egui::vec2(106.0, 40.0)),
+                                egui::Button::new(translations::text(
+                                    self.locale,
+                                    appearance.label(),
+                                ))
+                                .selected(self.appearance == appearance)
+                                .min_size(egui::vec2(106.0, 40.0)),
                             )
                             .labelled_by(label.id)
                             .clicked()
@@ -433,38 +538,55 @@ impl Desktop {
                 if self.appearance != previous {
                     ctx.set_theme(self.appearance.preference());
                 }
+                ui.add_space(12.0);
+                ui.label(translations::text(self.locale, "Language"));
+                ui.small(translations::text(
+                    self.locale,
+                    "Choose the language used by the desktop interface.",
+                ));
+                ui.horizontal_wrapped(|ui| {
+                    for (locale, label) in [
+                        (settings::Locale::English, "English"),
+                        (settings::Locale::Czech, "Čeština"),
+                    ] {
+                        ui.selectable_value(&mut self.locale, locale, label);
+                    }
+                });
             });
             theme::card(ui).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                theme::section_heading(ui, "Hub configuration", "Review changes before saving.");
-                if self.settings_draft.render(ui) {
+                theme::section_heading(ui, translations::text(self.locale, "Hub configuration"), translations::text(self.locale, "Review changes before saving."));
+                if self.settings_draft.render(ui, self.locale) {
                     let patch = self.settings_draft.patch();
                     if !patch.is_empty() {
-                        self.confirm("Save settings", request("settings_batch", json!({"settings": patch, "expected_revision": self.settings_draft.revision(), "confirmed": true})));
+                        self.confirm(translations::text(self.locale, "Save settings"), request("settings_batch", json!({"settings": patch, "expected_revision": self.settings_draft.revision(), "confirmed": true})));
                     }
                 }
             });
             theme::card(ui).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                theme::section_heading(ui, "Telemetry", "Choose how much detail is recorded for requests and runtime activity.");
-                ui.small("Detailed telemetry may retain sensitive request content.");
+                theme::section_heading(ui, translations::text(self.locale, "Telemetry"), translations::text(self.locale, "Choose how much detail is recorded for requests and runtime activity."));
+                ui.small(translations::text(self.locale, "Detailed telemetry may retain sensitive request content."));
                 ui.horizontal_wrapped(|ui| {
                     for (title, mode) in [("Telemetry off", "off"), ("Minimal telemetry", "minimal"), ("Detailed telemetry", "full")] {
-                        if ui.add_enabled(!self.settings_draft.revision().is_empty(), egui::Button::new(title)).clicked() {
-                            self.confirm(&format!("{title} (may retain sensitive request content)"), request("telemetry", json!({"mode": mode, "expected_revision": self.settings_draft.revision(), "confirmed": true})));
+                        if ui.add_enabled(!self.settings_draft.revision().is_empty(), egui::Button::new(translations::text(self.locale, title))).clicked() {
+                            self.confirm(&format!("{} ({})", translations::text(self.locale, title), translations::text(self.locale, "may retain sensitive request content")), request("telemetry", json!({"mode": mode, "expected_revision": self.settings_draft.revision(), "confirmed": true})));
                         }
                     }
                 });
             });
             theme::card(ui).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                theme::section_heading(ui, "Restore defaults", "Remove configuration overrides and return to the Hub's default settings.");
-                if ui.add_enabled(!self.settings_draft.revision().is_empty(), egui::Button::new("Reset configuration overrides")).clicked() {
-                    self.confirm("Reset configuration overrides", request("config_reset", json!({"expected_revision": self.settings_draft.revision(), "confirmed": true})));
+                theme::section_heading(ui, translations::text(self.locale, "Restore defaults"), translations::text(self.locale, "Remove configuration overrides and return to the Hub's default settings."));
+                if ui.add_enabled(!self.settings_draft.revision().is_empty(), egui::Button::new(translations::text(self.locale, "Reset configuration overrides"))).clicked() {
+                    self.confirm(translations::text(self.locale, "Reset configuration overrides"), request("config_reset", json!({"expected_revision": self.settings_draft.revision(), "confirmed": true})));
                 }
             });
         } else {
-            ui.small("Change activity mode from the top toolbar.");
+            ui.small(translations::text(
+                self.locale,
+                "Change activity mode from the top toolbar.",
+            ));
         }
     }
 
@@ -498,38 +620,38 @@ impl Desktop {
             if busy {
                 theme::section_heading(
                     ui,
-                    "Update in progress",
-                    "Use Refresh to check the latest progress.",
+                    translations::text(self.locale, "Update in progress"),
+                    translations::text(self.locale, "Use Refresh to check the latest progress."),
                 );
             } else if let Some((version, revision)) = candidate.as_ref() {
                 theme::section_heading(
                     ui,
-                    &format!("Version {version} is available"),
-                    "Installing this release restarts the Hub.",
+                    &format!("{} {version} {}", translations::text(self.locale, "Version"), translations::text(self.locale, "is available")),
+                    translations::text(self.locale, "Installing this release restarts the Hub."),
                 );
-                if theme::primary_button(ui, "Review installation").clicked() {
+                if theme::primary_button(ui, translations::text(self.locale, "Review installation")).clicked() {
                     self.confirm(
-                        &format!("Install {version} and restart the Hub"),
+                        &format!("{} {version} {}", translations::text(self.locale, "Install"), translations::text(self.locale, "and restart the Hub")),
                         update_install_request(version, revision),
                     );
                 }
             } else if git_checkout {
                 theme::section_heading(
                     ui,
-                    "Git checkout",
-                    "Compares this checkout with its last fetched upstream. Use Git to apply repository updates.",
+                    translations::text(self.locale, "Git checkout"),
+                    translations::text(self.locale, "Compares this checkout with its last fetched upstream. Use Git to apply repository updates."),
                 );
                 match status.as_deref() {
-                    Some("checking") => ui.label("Checking Git status…"),
-                    Some("check_failed") => ui.label("Git status could not be read."),
+                    Some("checking") => ui.label(translations::text(self.locale, "Checking Git status…")),
+                    Some("check_failed") => ui.label(translations::text(self.locale, "Git status could not be read.")),
                     Some("checkout") => match (checkout_reference.as_deref(), checkout_counts) {
                         (Some(upstream), Some((ahead, behind))) => {
-                            ui.label(format!("{upstream} · {ahead} ahead · {behind} behind"))
+                            ui.label(format!("{upstream} · {ahead} {} · {behind} {}", translations::text(self.locale, "ahead"), translations::text(self.locale, "behind")))
                         }
-                        (None, _) => ui.label("This checkout has no tracked upstream."),
-                        _ => ui.label("Git has no comparison for this checkout."),
+                        (None, _) => ui.label(translations::text(self.locale, "This checkout has no tracked upstream.")),
+                        _ => ui.label(translations::text(self.locale, "Git has no comparison for this checkout.")),
                     },
-                    _ => ui.label("Check the current Git status."),
+                    _ => ui.label(translations::text(self.locale, "Check the current Git status.")),
                 };
             } else {
                 let (title, detail) = match status.as_deref() {
@@ -550,7 +672,7 @@ impl Desktop {
                         "Check for a newer release for this installation.",
                     ),
                 };
-                theme::section_heading(ui, title, detail);
+                theme::section_heading(ui, translations::text(self.locale, title), translations::text(self.locale, detail));
             }
             if ui
                 .add_enabled(
@@ -558,14 +680,14 @@ impl Desktop {
                         && !busy
                         && status.as_deref() != Some("checking"),
                     egui::Button::new(if git_checkout {
-                        "Check Git status"
+                        translations::text(self.locale, "Check Git status")
                     } else {
-                        "Check for updates"
+                        translations::text(self.locale, "Check for updates")
                     }),
                 )
                 .clicked()
             {
-                self.confirm("Updates", update_check_request());
+                self.confirm(translations::text(self.locale, "Updates"), update_check_request());
             }
         });
     }
@@ -687,5 +809,71 @@ mod activity_mode_tests {
             )),
             Some("gaming")
         );
+    }
+
+    #[test]
+    fn language_selector_switches_the_settings_ui_to_czech() {
+        let mut app = Desktop::new();
+        let (page, view) = view_destination("Settings").unwrap();
+        app.navigate(page, view);
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(800.0, 500.0),
+        ));
+        let draw = |app: &mut Desktop, events| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect,
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.settings(ui, &ctx),
+            )
+        };
+        let _ = draw(&mut app, vec![]);
+        let output = draw(&mut app, vec![]);
+        let language = output
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.role() == egui::accesskit::Role::Button && node.label() == Some("Čeština"))
+                    .then_some(node.bounds())
+                    .flatten()
+            })
+            .expect("Czech language choice is accessible");
+        let pos = egui::pos2(
+            ((language.x0 + language.x1) * 0.5) as f32,
+            ((language.y0 + language.y1) * 0.5) as f32,
+        );
+        for pressed in [true, false] {
+            let _ = draw(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert_eq!(app.locale, settings::Locale::Czech);
+        let output = draw(&mut app, vec![]);
+        assert!(output
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .iter()
+            .any(|(_, node)| node.label().or_else(|| node.value()) == Some("Jazyk")));
     }
 }

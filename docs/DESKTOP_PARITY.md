@@ -22,6 +22,12 @@ owns service state, authorization, storage, task verification, scheduling and
 model execution. Closing the window leaves the Hub running. Reads do not start
 the Hub; Start, Stop and Restart are explicit lifecycle operations.
 
+Desktop copy defaults to English, independent of the host language. The Czech
+option is persisted with the local desktop preferences. Screen-scoped catalogs
+hold translations while canonical destinations, operation keys, provider/model
+identifiers, backend values, paths and user-authored content remain unchanged.
+Missing catalog entries fall back to English.
+
 | Component | Responsibility and boundary |
 | --- | --- |
 | [Shell](../desktop/src/shell.rs), [navigation](../desktop/src/navigation.rs) and [views](../desktop/src/views.rs) | Native controls, project selection, view history, scoped drafts and explicit operation review. There is no embedded browser engine or resident Python GUI. |
@@ -50,7 +56,7 @@ These requirements apply to every capability in the matrix below.
 | Bounded work | Inventory pages, cursor reads, process output and inspector rendering are bounded. The generic inspector caps flattened fields at 12,000 and adapter responses at 8 MiB. Missing collections are distinguished from empty collections. |
 | Freshness and visibility | The focused health cycle is lightweight and runs at 30-second intervals. Per-view refresh and F5 coalesce work for the active scope. Opt-in following pauses when hidden; background rendering does not create unrestricted polling. |
 | Honest telemetry | Missing, unavailable, stale, estimated and measured values remain distinct. Charts retain gaps instead of substituting zero. Loaded-page counts, sampled requests and recorded outcome events are identified as such. Credentials and sensitive fields remain redacted. |
-| Native usability | The expanded sidebar lists every view in its section, with a section filter and automatic selected-view reveal. Ctrl/Cmd+K searches all views; Ctrl/Cmd+L selects a project; Ctrl/Cmd+F focuses search; Back/Forward and Alt+Left/Right restore navigation. Compact windows retain the complete More views menu. Narrow/wide layouts, light/dark/system appearance, keyboard focus and text labels remain usable without relying on color alone. |
+| Native usability | Seven primary sections and focused quick tabs keep common navigation visible; searchable “More views” exposes every advanced destination without repeating the full directory beside the workspace. Its filter clears when navigation would hide the current destination. Ctrl/Cmd+K searches all views; Ctrl/Cmd+L selects a project; Ctrl/Cmd+F focuses search; Back/Forward and Alt+Left/Right restore navigation. Narrow/wide layouts, light/dark/system appearance, keyboard focus and text labels remain usable without relying on color alone. |
 
 ## Capability and acceptance matrix
 
@@ -61,6 +67,7 @@ replace the platform checks in **Remaining release acceptance**.
 | Capability | Native surface | Required behavior and acceptance boundary |
 | --- | --- | --- |
 | Connection and lifecycle | Home, toolbar, Service health | Show online, offline, warming and stale states. Explicit start is idempotent; restart/stop use verified process ownership. Never kill an unrelated listener. Hub lifetime is independent of window lifetime. |
+| Project overview | Home | Group only roots with explicit Git/canonical identity; retain exact per-root status and open actions. Show a loading skeleton only while an initial snapshot is expected, and preserve unknown/degraded inventory as unknown rather than inventing empty results. |
 | Workload overview | Home → Performance & health | Distinguish sampled active requests from total counts. Show queued/running scheduler, async job and work-order observations, failures, rates, latency and queue wait when reported. Duration ranges and drilldowns retain scope. |
 | Host resources | Hardware and Accelerators | Show reported CPU/GPU/NPU and RAM values with measurement/estimate basis. Global GPU reservations show owner, generation, expiry and unknown/reaped states; inspection provides no operator release shortcut. |
 | Request history | Requests and Active requests | Server-side action/status/time filters, search, sorting and before/after paging remain independent. Active rows retain the complete correlation ID and measured age. HTTP status, operation outcome and unreported result are separate. Trace navigation uses the exact selected request and clears conflicting saved filters. |
@@ -73,7 +80,7 @@ replace the platform checks in **Remaining release acceptance**.
 | Verified execution | Work Center, Plan execution and Knowledge | Page obligations and newest-first receipts separately; retain stale/failed/superseded evidence and retention gaps. Independent critic identity and task binding gate completion. Steering and problem defer/reject/resume/publish retain spec/plan revisions. See [Verified execution](VERIFIED_EXECUTION.md). |
 | Plans and board | Plans and Plan board | Search/filter tasks, compact Kanban, declared versus verified progress, create/edit/archive, task create/edit/delete/move, dependencies and specification references. Revision checks preserve omitted graph/JSON metadata. Editing a title cannot imply completion. |
 | Agent coordination | Session briefing, Semaphores, Leases and Worktrees | Show partial-data/plan warnings. Semaphores retain exact owner/name/capacity/TTL; release uses observed ownership. Worktree inspection/release/prune is scoped and reviewed. No implicit destructive cleanup or force release. |
-| Projects | Project inventory and Indexing controls | Register/reindex/pause/resume/unregister and purge use explicit targets. Global preprocessing/cleanup confirms broader scope. Show phases, progress, counts, hashes, age and errors; search/filter/sort pages of at most 100 entries. Group Git worktrees without dropping entries. |
+| Projects | Project inventory and Indexing controls | Register/reindex/pause/resume/unregister and purge use explicit targets. Global preprocessing/cleanup confirms broader scope. Compact rows keep measured progress labels readable. Search/filter/sort pages of at most 100 repository groups; keep a group together and move unavailable roots into a distinct missing-folder section without dropping exact-root actions. |
 | Project configuration | Projects → Settings | Edit typed scope/model/context/file handling, including entry points and pinned context. Relative paths reject traversal and invalid absolute/glob input where forbidden. Raw-file SHA revisions protect saves and preserve unrelated TOML fields/comments. |
 | Memory and incidents | Memory, Incidents and Knowledge | Agent OS memory uses permitted explicit identities/scopes with list/find/get/record/delete and confirmed compaction. Repository facts and negative knowledge use versioned Knowledge preview/save. Incidents use root-scoped query/status; retired direct repository writes are rejected. |
 | Repository knowledge | Knowledge workspace | Catalog, query, diff, impact, schema validation, reviewed preview/save, batches and remediation retain exact revision/digest authority. Published problem decisions and portable handoffs preserve ancestry and immutable receipts. Changed inputs invalidate publication; duplicate labels retain scope context. |
@@ -117,10 +124,15 @@ The final retained web dashboard sources at `027ea609` include 91 static
 buttons, 23 selectors and 37 inputs, alongside dynamically rendered actions.
 The inventory below uses those sources and their authenticated Hub operations
 as the comparison point for the native workflows. See the [historical HTML](https://github.com/Harfusha/local-ai-hub/blob/027ea609b0ef3eef52d643f429503371c6aafa2e/src/local_ai_hub/ui_static/dashboard.html).
+The current master crosswalk names all **141 unique static control IDs** and all
+**59 literal interactive IDs** found in the 20 deleted TypeScript modules; the
+60th generated control, the event pager, is created dynamically and is mapped
+separately. This proves ID-to-surface mapping only, not complete behavior or
+installed interaction parity.
 
 | Web section | Native workflow | Current evidence |
 | --- | --- | --- |
-| Overview | Home, Performance & health, Hardware and Models | Native cards map reported counts, health, pricing-profile estimates, timing and cache evidence. The Windows window displayed aggregate project scope against an isolated live Hub. |
+| Overview | Home, Performance & health, Hardware and Models | Native cards map reported counts, health, pricing-profile estimates, timing and cache evidence. Recent request rows and the Performance project list show the final project path component; exact roots remain in Technical details or on hover. The Windows window displayed aggregate project scope against an isolated live Hub. |
 | Requests | Request history, Active requests, Request traces and Endpoint analytics | Native filters, cursor reads, exact request identities and structured event redaction have focused tests. Request lifecycle and recorded outcomes stay separate. |
 | Tasks | Tasks, Run history, Work Center, Incidents, Memory and verification | Task forms and retained runs use exact project scope. The Windows window accepted keyboard input and marked the task draft unsaved. Trace payload reads retain their selected-field confirmation. |
 | Coordination | Plans, Plan board, Semaphores, File leases, Session briefing and Worktrees | Native list navigation uses the observed Hub continuation cursor. Tests cover its passage through the desktop adapter, scope preservation and plan drafts. Mutating controls retain their explicit review. |
@@ -131,6 +143,53 @@ as the comparison point for the native workflows. See the [historical HTML](http
 | Settings | Settings, Activity mode, Updates, Agent setup and Client integrations | Native scope and revision checks protect settings changes. Telemetry and activity changes use the explicit confirmation flows. |
 | Transfers | Export & restore and Maintenance | Native dialogs and exact-root receipts cover archive selection, partial results and recovery. Windows archive behavior has targeted export and restore tests. |
 | Activity | Activity, Agent events and full-page records | Native history and event views keep exact request links and distinguish retained evidence, failed operations and unknown outcomes. |
+
+### Current source crosswalk: Projects and Knowledge
+
+The following legacy controls are mapped against the current local master. “Present” is source and headless-test evidence; live registered data and OS-level interaction remain separate acceptance checks.
+
+| Historical controls | Current native behavior | Evidence and status |
+| --- | --- | --- |
+| `projectSearch`, `projectFilter`, `projectSort`, `projectGroupWorktrees` | Projects searches, filters, sorts and groups by repository identity while preserving each checkout's actions. | [Projects controls and rendering](../desktop/src/views/projects.rs#L147), [grouping and page tests](../desktop/src/views/projects.rs#L1514). **Present** in source and regression tests; actual installed inventory remains **unverified**. |
+| `prepAllToggle`, `regProjectBtn`, `cleanMissingBtn`, `regProjRoot`, `regProjForce`, `delOpt1`, `delOpt2` | Projects exposes global pause/resume, registration, missing-project cleanup and reviewed per-root registration/removal choices. | [Project actions](../desktop/src/views/projects.rs#L223), [exact-root operations](../desktop/src/views/projects.rs#L691). **Present** in source and bridge contracts; live confirmation/result journeys remain **unverified**. |
+| `knowledgeRefreshBtn`, `knowledgeSyncBtn`, `knowledgeQueryBtn`, `knowledgeImpactBtn`, `knowledgeReviewPreviewBtn`, `knowledgeReviewApplyBtn`, `knowledgeRemediationBtn`, `knowledgeRemediationCreateBtn`, `knowledgeRecordPreviewBtn`, `knowledgeRecordPublishBtn` | The Knowledge workspace refreshes its catalog, syncs status, searches and inspects impact, and gates remediation or record writes behind preview/review. | [Knowledge workspace](../desktop/src/views/knowledge.rs#L329), [knowledge workflow contracts](../desktop/src/knowledge_workflow.rs#L288). **Present** in source; current-user data and installed click paths remain **unverified**. |
+| `requestHistorySearch`, `requestHistoryAction`, `requestHistoryStatus`, `requestHistoryPeriod`, `requestHistoryReset` | Requests filters the loaded history by exact request text, endpoint, status and period; Reset restores the default newest-first view and reloads. | [Requests history controls](../desktop/src/views/requests.rs#L1082), [exact trace drilldown and filter reset tests](../desktop/src/views/requests_search_tests.rs#L190). **Present** in source and headless interactions; installed live-history behavior remains **unverified**. |
+| `workSearch`, `workState`, `requestHistorySort` | Work orders and async jobs retain typed search, state and sort controls; exact task links open the selected record without inheriting list filters. | [Work-order controls](../desktop/src/views/requests.rs#L856), [exact task-link regression](../desktop/src/views/requests.rs#L1619). **Present** in source; live scheduler records remain **unverified**. |
+| `traceHistorySearch`, `traceHistoryState`, `traceKind`, `traceTableSearch`, `traceTableState`, `traceTableSort`, `traceTechnicalDetails`, `traceRefresh` | Trace index filters and sorts before paging; the selected trace opens its bounded retained-content workspace, with technical details disclosed separately. | [Trace controls](../desktop/src/views/requests.rs#L1357), [trace workspace](../desktop/src/trace_workspace.rs#L1350). **Present** in source and trace regressions; installed retained-history behavior remains **unverified**. |
+| `subtabTasks`, `subtabMemory`, `subtabIncidents`, `subtabTrajectories`, `agentOsCreateTaskBtn`, `agentOsTasksMore`, `agentOsRecordMemBtn`, `trajEventPager`, `visionReviewOpen` | The old Agent OS subtabs are native Tasks, Memory, Incidents, Run history and Vision Review destinations. Task and memory writes keep their typed scope and confirmation; run events page by the returned cursor. | [Tasks and memory views](../desktop/src/views/tasks.rs#L2356), [Vision review destination](../desktop/src/window.rs#L211), [task search and paging tests](../desktop/src/views/tasks.rs#L4161). **Present** in source and headless tests; installed task/memory data and native picker journeys remain **unverified**. |
+| `subtabCoordBoard`, `subtabCoordSemaphores`, `subtabCoordPlanProgress`, `subtabCoordBriefing`, `coordNewPlanBtn`, `coordEditPlanBtn`, `coordNewCardBtn`, `coordAcquireSemBtn`, `coordGenerateBriefingBtn` | The former Coordination subtabs map to Plan board, Semaphores, Plan progress and Session briefing. Plan/task edits retain revision fences; semaphore acquire/release and worktree maintenance require reviewed exact identities. | [Coordination views](../desktop/src/views/coordination.rs#L1), [plan request contract tests](../desktop/src/views/coordination.rs#L1229). **Present** in source and request regressions; installed coordination state and keyboard journeys remain **unverified**. |
+| `refreshWorktreesBtn`, `pruneWorktreesBtn`, `worktreeRoot` | Worktrees loads the repository-scoped list into the native result panel, which shows path, branch, HEAD and status. Selection is keyed by exact path; prune is confirmed at repository scope and release requires the selected exact path. | [Worktree record fields](../desktop/src/records.rs#L382), [worktree selection identity](../desktop/src/records.rs#L633), [reviewed actions](../desktop/src/views.rs#L91). **Present** in source and bridge contracts; installed repository inventory and prune/release result remain **unverified**. |
+| `detailedTelemetryToggle`, `activityModeActive`, `activityModeGaming`, `activityModeMaintenance`, `activityModePreprocessing`, `pauseEvents`, `prepToggle`, `purgeDebugTracesBtn`, `purgeCacheBtn`, `purgeStatsBtn`, `optDbBtn`, `doctorBtn` | Global telemetry/activity controls are in Settings and the toolbar; preprocessing controls are in Projects; purge, database and diagnostic actions are in Maintenance/Service health with exact reviewed scope. | [Toolbar state and operation routing](../desktop/src/window.rs#L180), [Settings](../desktop/src/views/settings.rs#L1), [Projects](../desktop/src/views/projects.rs#L223). **Present** in source and bridge contracts; actual confirmation/result flow remains **unverified**. |
+| `overviewHealthAction`, `pricingProfileSelect`, `sloScope`, `residentInventoryRefresh`, `diagramVisionReviewOpen`, `ragWorkspaceReviewBtn`, `arenaRunBtn` | Overview and Performance controls map to Runtime health, recorded token efficiency, period selection, Resident inventory, Vision review, read-only index review and confirmed route comparison. | [Aggregate Home](../desktop/src/views/home_global.rs#L1), [Models and benchmark views](../desktop/src/views/models.rs#L1), [Vision review](../desktop/src/window.rs#L211). **Present** in source/render regressions; actual hardware/model measurements remain **unverified**. |
+| `diagnosticsExportBtn`, `diagnosticsCopyPassword`, `loadLogs`, `copyLogsBtn` | Service health provides readable diagnostics/log pages; encrypted support export uses Transfers and reveals/copies the password only from its exact receipt. | [Observability](../desktop/src/observability.rs#L1), [log workspace](../desktop/src/log_workspace.rs#L1), [Transfers](../desktop/src/views/transfers.rs#L1). **Present** in source and focused receipt/redaction tests; live log and archive journeys remain **unverified**. |
+| `cfgSave`, `cfgReload`, `cfgReset`, `bundleImport`, `bundleFile`, `bundleTargetRoot` | Settings edits the allowlisted observed config through review; reset has a separate confirmation. Transfers uses native archive pickers, exact project scope and an explicit import review. | [Settings drafts](../desktop/src/views/settings.rs#L1), [Transfer workflows](../desktop/src/views/transfers.rs#L1). **Present** in source and contract tests; installed persistence, picker cancellation and recovery remain **unverified**. |
+| `eventSeverity`, `eventSource` | Activity restores severity and source filters on retained events and preserves request/trace identity. | [Activity view](../desktop/src/views/activity.rs#L1), [event filtering](../desktop/src/activity_center.rs#L1). **Present** in source and filter regressions; current recorder data remains **unverified**. |
+| `agentOsRefresh`, `agentOsCleanup`, `agentOsRepoSelect`, `agentOsRoot`, `agentOsSearch`, `agentOsTaskStatus`, `agentOsMemSearch`, `agentOsMemScope`, `agentOsMemKind`, `agentOsIncSearch`, `agentOsIncFilter`, `subtabEndpointStatsJump`, `trajRefreshBtn`, `trajSearch` | Task, Memory, Incident and Run history views keep repository scope, typed status/query filters and refresh/paging; cleanup is a reviewed Maintenance action; endpoint analytics has its own Requests destination. | [Tasks and memory controls](../desktop/src/views/tasks.rs#L2356), [Requests/analytics controls](../desktop/src/views/requests.rs#L1217), [Maintenance actions](../desktop/src/views.rs#L91). **Present** in source and focused contracts; native live records and full keyboard journeys remain **unverified**. |
+| `coordBoardPlan`, `coordBoardRoot`, `coordBoardSearch`, `coordCompactBtn`, `coordRefreshBoardBtn`, `coordRefreshPlanProgressBtn`, `coordRefreshSemBtn` | Plan board keeps selected repository/plan scope, task search, compact-card preference and refresh actions; Plan progress and Semaphores reload their scoped snapshots. | [Coordination UI](../desktop/src/views/coordination.rs#L1), [plan board rendering](../desktop/src/work_board.rs#L1). **Present** in source and headless tests; installed filter combinations remain **unverified**. |
+| `knowledgeDecision`, `knowledgeFinding`, `knowledgeImpactPath`, `knowledgeQuery`, `knowledgeRecordJson`, `knowledgeReviewNote`, `knowledgeRoot` | Knowledge keeps scoped query/impact fields and review inputs; record import/save and finding decisions bind to the observed revision and require preview/review. | [Knowledge workflows](../desktop/src/views/knowledge.rs#L1204), [revision-bound writes](../desktop/src/knowledge_workflow.rs#L288). **Present** in source and contract tests; installed data/write results remain **unverified**. |
+| `epScopeActive`, `epScopeAll`, `epScopeUnused`, `epStatsProjectSelect`, `epStatsRefreshBtn`, `epStatsResetBtn`, `epStatsSortSelect`, `epStatsTypeSelect` | Endpoint analytics retains active/all/unused scope, repository scope, type and sort filters; reset requires confirmation and exact scope. | [Endpoint analytics](../desktop/src/views/requests.rs#L1217), [request reset and scope regressions](../desktop/src/views/requests_search_tests.rs#L190). **Present** in source and targeted tests; live counters and reset result remain **unverified**. |
+| `cfgProfile`, `cfgFeatStatus`, `cfgFeatRepo`, `cfgFeatTasks`, `cfgFeatRag`, `cfgFeatCommands`, `cfgFeatCoord`, `cfgFeatArtifacts`, `cfgFeatAgentOs`, `cfgFeatSubagents`, `cfgIntel`, `cfgPreprocess`, `cfgSerena` | Settings exposes observed profile and supported feature controls as typed, revision-bound drafts; only reviewed allowlisted changes are submitted. | [Settings view](../desktop/src/views/settings.rs#L1). **Present** in source and contract tests; persistence in the user's installation remains **unverified**. |
+| `arenaPromptInput`, `ragWorkspaceSearch`, `ragWorkspaceStateFilter` | Benchmark binds both compared routes to one reviewed prompt; Search workspaces filters only observed inventory and distinguishes available, missing, unverified and unknown. | [Benchmark and search workspaces](../desktop/src/views/models.rs#L1), [availability classifier](../desktop/src/records.rs#L610). **Present** in source and regressions; real inference and current index inventory remain **unverified**. |
+| `diagnosticsExportPassword`, `diagnosticsClosePassword`, `logFilterInput`, `logLinesSelect`, `reliabilityAction` | Encrypted-export passwords stay inside the explicit receipt controls; Logs filters a bounded page and selects its line count; the reliability shortcut opens failed Requests with the corresponding filter. | [Transfers](../desktop/src/views/transfers.rs#L327), [log workspace](../desktop/src/log_workspace.rs#L1), [Home drilldown](../desktop/src/views/home.rs#L1). **Present** in source and secret/filter tests; installed log and archive results remain **unverified**. |
+| `visionScreenshot`, `visionPrompt`, `visionReviewSubmit`, `visionReviewClose` | Vision Review selects and locally inspects an image, then confirms the exact prompt and inspected bytes before transmission; leaving the page clears its review state. | [Vision Review controls](../desktop/src/window.rs#L211), [image inspection and submission](../desktop/src/views/models.rs#L1). **Present** in source and integrity tests; OS picker and live inference remain **unverified**. |
+| `cfgFeatDashboard`, `visionFindingId`, `visionCaptureCurrentTab`, `coordBriefingAgentId` | These old controls are intentionally retired: the dashboard feature key is removed by migration; a frontend finding ID is not a trusted identity; browser-tab capture belongs to the browser extension; arbitrary briefing agent labels are replaced by the canonical session. | [Cutover and migration guards](../tools/check_desktop_cutover.py), [Vision identity contract](../desktop/src/views/models.rs#L1), [Session briefing](../desktop/src/views/coordination.rs#L1). **Intentionally retired**; native code does not add compatibility shims. |
+| `modalClose` | Native operation confirmations and record-detail surfaces use the window close control; closing a confirmation cancels without dispatching its mutation. | [Confirmation and record detail window](../desktop/src/window.rs#L211). **Present** in source; OS-level close/cancel remains **unverified**. |
+
+The deleted dashboard also generated controls from TypeScript templates. These
+IDs were independently parsed from the 20 modules at the deletion commit's
+parent; the pager ID is created dynamically and does not appear as a literal
+static HTML control.
+
+| Generated historical controls | Current native behavior | Evidence and status |
+| --- | --- | --- |
+| `newPlanId`, `newPlanTitle`, `newPlanDescription`, `editPlanTitle`, `editPlanDescription`, `newCardTitle`, `newCardDescription`, `newCardStatus`, `newCardOwner`, `newCardNextAction`, `newCardAcceptance`, `editTaskStatus`, `editTaskTitle`, `editTaskDescription`, `editTaskOwner`, `editTaskNextAction`, `editTaskBlocker`, `editTaskAcceptance` | Plans and Plan board use typed create/edit drafts bound to exact root, plan and observed revision; validation preserves graph metadata. | [Coordination forms](../desktop/src/views/coordination.rs#L1), [Plan board](../desktop/src/work_board.rs#L1). **Present** in source and request regressions; installed editing remains **unverified**. |
+| `newSemName`, `newSemOwner`, `newSemCapacity`, `newSemTtl`, `newSemTimeout` | Semaphores validates the name/owner and bounded capacity, TTL and wait timeout before a confirmed acquire. | [Semaphore controls](../desktop/src/views/coordination.rs#L1). **Present** in source and bridge tests; live acquisition/release remains **unverified**. |
+| `regProjRoot`, `regProjForce`, `delOpt1`, `delOpt2`, `confirmDeleteProjectBtn`, `confirmCleanMissingBtn` | Project registration, force and unregister/purge choices are explicit and root-scoped; missing-project cleanup uses its canonical action. | [Project registration and actions](../desktop/src/views/projects.rs#L223), [exact-root confirmation](../desktop/src/views/projects.rs#L691). **Present** in source and bridge regressions; live path and confirmation outcomes remain **unverified**. |
+| `newTaskRoot`, `newTaskGoal`, `newTaskCriteria`, `newTaskScope`, `newTaskRisk`, `taskTransStatus`, `failTaskReason`, `taskCriteriaRefresh` | Tasks creates canonical scoped contracts, validates criteria, reviews status transitions and failure reasons, and reloads the exact completion gate. | [Task forms and transitions](../desktop/src/views/tasks.rs#L2863), [task contract tests](../desktop/src/views/tasks.rs#L4161). **Present** in source and payload tests; live completion evidence remains **unverified**. |
+| `newMemKey`, `newMemVal`, `newMemScope`, `newMemKind`, `newMemTaskId` | Memory records preserve exact scope and task binding; repository knowledge writes use the revision-bound Knowledge preview/save path. | [Memory form](../desktop/src/views/tasks.rs#L2499), [Knowledge write workflow](../desktop/src/views/knowledge.rs#L1513). **Present** in source and contract tests; installed record results remain **unverified**. |
+| `newIncClass`, `newIncMsg`, `newIncCause`, `newIncFix` | Incidents capture classification, description, cause and verified fix through Knowledge preview/save; direct legacy incident writes are rejected. | [Knowledge incident editor](../desktop/src/views/knowledge.rs#L1417). **Present** in source and bridge tests; installed review/save remains **unverified**. |
+| `traceTableReset`, `workReset`, `trajEventPager` | Trace and Work orders resets clear their own filters/cursors; Run history retries the current event page or advances only to the server's `next_seq`. | [Requests controls](../desktop/src/views/requests.rs#L1357), [trace/event paging](../desktop/src/trace_workspace.rs#L2164). **Present** in source and cursor regressions; live retained-event gaps remain **unverified**. |
+| `confirmConfigReset`, `confirmControlAction` | Configuration reset and other mutations show the exact reviewed request; cancel or close does not dispatch. | [Confirmation window](../desktop/src/window.rs#L211). **Present** in source and confirmation tests; installed result journeys remain **unverified**. |
 
 The browser extension owns permission and capture for the exact tab. The
 native Vision workspace lists committed captures with their reported readiness
@@ -254,7 +313,7 @@ and the acceptance requirements below.
 | P1 | **Task payload visibility depends on what telemetry retained.** Activity now has separate “Read task input” and “Read task output” actions when payload is absent and a trace is linked; they request a selected field and retain explicit confirmation. This fixes the navigation affordance, but it cannot recover content that was never captured. Detailed telemetry is opt-in and its setting affects future captures; old records may therefore remain without input/output. | [Activity actions](../desktop/src/window.rs#L211), [trace policy](#capability-and-acceptance-matrix). | In the running Hub, inspect records with retained input/output, output-only, input-only and no recorded payload. Prove each action requests only its field, displays missing/disabled retention honestly, preserves redaction and confirmation, and never substitutes another request's trace. Confirm users can reach the setting without losing selected record context. |
 | P1 | **Run history has a live benchmark.** The guide documents staged prefetch, invalidation after desktop writes, two-second local-file change checks and a 30-second recheck when reopening an unchanged cached view. | Windows desktop frame test on `d83cb606` against an isolated live Hub with six task rows measured 785 ms on first display and 16 ms on cached reopen. The user reported 8.7 seconds with a different workload. [Cache and prefetch contract](DESKTOP.md#build-and-launch). | Compare the installed build and current master on the same history. Measure first open, cached reopen, reload, external task changes, file replacement, offline recovery and large pages. Record request counts and p50/p95 under comparable conditions. |
 | P1 | **The data-preserving update migration is still an acceptance item.** Update documentation describes atomic cleanup of the retired unversioned executable. That is different from proving migration of dashboard-era configuration, project associations, task/history pointers or other persisted Hub data. The active UX-foundation task still asks to verify offline state migration with data preservation. | [Update guide](DESKTOP.md#portable-build), [active plan task](../.local-ai-hub/plans/plan_pr10_native_desktop.plan.json), [binding migration rule](superpowers/specs/2026-11-27-pr10-native-desktop-design.md#binding-compatibility-decision). | Use a disposable copy of a real old-format installation. Compare preserved project/config/history records before and after update. Cover success, no-network, interrupted migration, rerun/recovery and already-migrated state. Prove migration runs once, is idempotent and recoverable, and does not restore an old dashboard route or binary fallback. Keep real user data untouched. |
-| P1 | **Historical feature parity is not fully reconciled to current source.** The existing capability matrix describes contracts, but it is not itself a row-by-row, five-state comparison of every historical dashboard workflow against current native, CLI, HTTP and MCP behavior. The active `task_pr10_ux_inventory` still requires that inventory and a current PR #11/#12 cross-check. The dated history is revision-bound and explicitly warns that its old test counts are not current receipts. | [Capability matrix](#capability-and-acceptance-matrix), [historical report and its revision warning](history/2026-12-01-desktop-parity.md), active plan `task_pr10_ux_inventory`. | Map each old dashboard page, action, field, filter, result detail, empty/error state and keyboard path to current owner/source and evidence. Mark each `present`, `partial`, `missing`, `intentionally retired` or `unverified`; link exact current source/tests/runtime receipts. Reconcile PR #11/#12 changes against canonical master and remove duplicate or obsolete implementation only after proving it is unused. |
+| P1 | **Historical behavior acceptance is incomplete.** All static dashboard control IDs and literal generated interaction IDs now map to current native surfaces with evidence states. A current PR #11/#12 file/symbol comparison is recorded in the refreshed consolidation checkpoint; their exact heads are ancestors of local master. The remaining crosswalk work is to verify each action's data source, result/empty/error/loading behavior and keyboard path against native, CLI, HTTP and MCP contracts. The dated history is revision-bound; its old test counts are not current receipts. | [Current control-level crosswalk](#current-source-crosswalk-projects-and-knowledge), [capability matrix](#capability-and-acceptance-matrix), [historical report](history/2026-12-01-desktop-parity.md), plan `task_pr10_ux_inventory`. | Exercise and trace each mapped flow against current source and candidate-bound tests/runtime receipts; mark behavior `present`, `partial`, `missing`, `intentionally retired` or `unverified`. Remove duplicate or obsolete code only after proving it is unused. |
 | P1 | **Old-dashboard removal needs a current runtime/package proof.** A filename scan found no dashboard or `ui_static` implementation files under `src/local_ai_hub` or `tools`; cutover/package guards still mention forbidden names intentionally. A filename scan alone does not prove that HTTP routes, import paths, wheels, installers or release archives contain no dashboard entrypoint or assets. | [Cutover guard](../tools/check_desktop_cutover.py), [package guard](../tools/check_package_artifacts.py), architecture boundary above. | Run current cutover and clean-package checks on the exact candidate. Inspect route registration, imports, wheels and produced install archive; request old UI routes and verify they are absent. Keep guard strings/tests; remove only actual runtime remnants. |
 | P1 | **Home/project data and missing-folder states need real-data proof.** The user reported that registered projects were not visible despite existing data. The current source has a project inventory and distinguishes an empty registration list, but this report has no current screenshot/runtime receipt proving the user's registered roots, deleted/moved folders and indexes are represented accurately. | [Project empty state](../desktop/src/views/projects.rs#L139); indexed project and missing-index behavior is specified in the capability matrix. | With the user's registered project inventory, reconcile counts and roots against Hub records without fabricating folders. Show each missing/unavailable path distinctly, preserve its stored project identity, and make index availability/status separate from folder availability. Check no-project, many-project and duplicate-name cases. |
 | P2 | **Copy, hierarchy and page density still lack a complete UX pass.** Earlier screenshot showed clipped table columns behind a detail overlay, dense controls and a detail panel that obscured Activity. Source now uses a full-page inspector and direct task payload actions, but no current Windows screenshot verifies the new layout or establishes that every page uses consistent headings, primary actions, spacing and terminology. | [Current detail implementation](../desktop/src/window.rs#L180); user-provided Activity screenshot from 2026-12-01. | Capture current Home, Projects, Work/Tasks, Knowledge, Models, Diagnostics and Settings at standard/compact sizes. Review the first useful action, primary/secondary hierarchy, repeated labels, long values, table overflow, error/loading/empty copy, keyboard focus and back navigation on each. Keep evidence for any retained dense expert view. |
@@ -297,6 +356,27 @@ links. Its primary history action clears prior request filters. Source, native
 interaction tests and simulated renders establish this behavior; reconcile it
 with real registered roots and retained history before closing installed-host
 acceptance.
+
+Home's four navigation shortcuts now expose localized AccessKit button names.
+Task analytics and task-search labels, placeholder and helper text use the
+selected locale while routing retains its canonical view identity. Regression
+tests cover the rendered shortcut/search labels and route behavior; native
+screen-reader and keyboard journeys remain open.
+
+The December 4 local desktop checkpoint reduces duplicate section navigation,
+keeps every advanced destination searchable, groups Home and Projects only by
+explicit repository identity, keeps related roots on one Projects page, and
+separates unavailable folders. Home shows skeleton loading only when a first
+snapshot is expected. Projects also has an interaction regression proving the
+bulk “Cleanup missing” control is accessible, produces the exact reviewed
+action, and does not dispatch before confirmation. The candidate passed 643
+desktop Rust tests (1 ignored), formatting and Clippy locally. These results establish source and headless UI
+coverage only; native Windows interaction with real Hub data, screen readers,
+GPU/model/Laya workflows, and other supported platforms remain unverified.
+On the same local master candidate, all 48 changed Python test files from PRs
+#24 and #26 passed: 1,064 passed, 4 platform/environment skips, with one
+Starlette/httpx deprecation warning. The selected fixtures and wire tests did
+not use the shared live Hub; this does not replace full CI or runtime acceptance.
 
 No dashboard implementation filename was found by the scoped source/tools scan.
 Names in cutover guards, package exclusion rules and revision-bound history are
@@ -400,3 +480,132 @@ for these distinct requirements:
 
 Unverified platform requirements stay explicit in the canonical audit. Neither
 this matrix nor the presence of a button is a completion receipt.
+
+## Local master consolidation checkpoint (2026-12-04)
+
+Code checkpoint: checkout `desktop-master-polish` was clean on `master` at `3e3d83776ce472039702424d7ebfe6844eb8307c`, 80 commits ahead of its recorded `origin/master`. This is a local integration only; no remote refs, PRs, release or live Hub were changed.
+
+- PR #9 (`72323812`), PR #20 (`d700a391`) and PR #23 (`db41cb69`) are merged upstream and are ancestors of local `master`.
+- PR #10 (`feat/native-desktop-hub`) is closed without merge. Its archived snapshots remain divergent; the current master has newer native implementations of the touched views and observability modules. The historical workflow crosswalk below remains open, so this is not a claim that every old control has been reconciled individually.
+- Current heads for open draft PR #24 (`395ecb21`), #25 (`8c2d6a20`) and #26 (`b2668fac`) are ancestors of local `master`. Their GitHub PRs remain open; local ancestry does not close or merge them remotely.
+- On exact current PR heads, #24 CI remains in progress with three full integration jobs active; Native desktop and Documentation passed. #25 CI failed in its full integration suite on the PR merge ref, while Documentation and Native desktop passed. Its targeted `test_task_canonical_inputs.py` failure is fixed on local `master` (86 passed), but the full matrix has not been rerun on this candidate. #26 CI failed in three full integration jobs; Documentation, Native desktop, critical coverage and the other completed checks passed. The exact current master has not rerun those full Python suites.
+- Of 84 local branches, only three old archived snapshots are not ancestors of `master`: `archived/codex/pr10-preserve-history-fde90376` (`fde90376`), `archived/codex/pr9-v4-completion` (`7cdbcf46`) and `archived/codex/preserve-original-history-20261201` (`7a12f2e9`). Their desktop changes were reviewed as superseded; merging those divergent snapshots wholesale would remove current desktop files. No `origin/*` ref is outside local `master`.
+
+Candidate-local verification after the current merge: desktop Rust suite **646 passed, 1 ignored**; merge-specific Python cohort **455 passed, 3 skipped**; canonical task-input tests **86 passed**; Rust format, Clippy (`-D warnings`) and `git diff --check` passed. The ignored/live-Hub and opt-in benchmark cases were not run.
+
+Follow-up on local master `3917f2f8`: **43 targeted Python tests passed** across representative failures from the older PR #26 full-integration run, including Whisper cleanup/limits, RAG centroid and routing behavior, semantic-only retrieval, SQLite degraded fallback and canonical task inputs. This bounded rerun does not replace the three failed full CI suites on PR #26's exact head or prove the complete Python matrix on current master.
+
+Projects follow-up: the missing-folder summary now uses the same predicate as the project filter and missing-project section, so an explicit `status: missing` remains countable when `root_available` is omitted. Its accessible summary regression failed before the one-line fix; the full desktop suite passes **646 tests, 1 ignored** afterward.
+
+Commit `c5b82298` removes repeated section destinations from the top quick-navigation row, keeps every route in the searchable `More views` menu, and lets clicking the active sidebar section return to its primary view. Regression checks cover duplicate destinations, the default-route click and all shell navigation tests. A real Windows GUI journey, live Hub/model/GPU/Laya behavior and the full Python integration suite on this candidate remain **NOT VERIFIED**.
+
+### Projects phase labels follow-up (2026-12-04)
+
+Commit `b932f512` localizes all 14 exact preprocessing phase IDs from `Preprocessor.PHASES` in English and Czech. Unknown future values remain visible, with underscores rendered as spaces. The regression test fails against the old raw label, then passes for every known phase in both locales and for the unknown-value fallback. The full desktop Rust suite on this code commit passes **646 tests, 1 ignored**; format, Clippy (`-D warnings`) and `git diff --check` pass. This remains headless/source verification, not a live inventory or Windows visual receipt.
+
+Commit `1d7107f5` distinguishes explicit `queued` from missing or future status values. Unknown project state no longer appears as an invented queue entry; Projects renders the existing localized unknown-state badge. Regression test covers both unrecognized and absent status. Full Rust suite passes **646 tests, 1 ignored**.
+
+Current cutover verification: `python tools/check_desktop_cutover.py` passed; the source-distribution guard and retired HTTP route regressions passed **4 tests**. Package artifact inspection remains **NOT RUN** because this checkout has no built wheel/source archive under `dist`; no package build was created for this check.
+
+### Refreshed local integration checkpoint (2026-12-04)
+
+At the start of this refresh, the integration checkout was clean on `master` at `2b203e5c` (`docs(desktop): crosswalk legacy dashboard controls`). Commit `0c0b906b` (English/Czech localization) and PR #20 head `8abe0dc6` are ancestors of this master. The current GitHub default-master revision `01e34e7b` is also an ancestor. The local `origin/master` tracking ref is older (`5d6fc74c`), so the checkout reports **89 commits ahead** of that recorded ref; no fetch, push, or remote mutation was performed for this checkpoint.
+
+All **84** local branches were checked against this master. Only three archived snapshots are divergent: `archived/codex/pr10-preserve-history-fde90376`, `archived/codex/pr9-v4-completion`, and `archived/codex/preserve-original-history-20261201`. Every local remote-tracking ref is an ancestor. PR #10 remains closed without upstream merge; its old native-dashboard snapshots are superseded by current views and are not merged wholesale.
+
+The upstream PR disposition checked on 2026-12-04 is: #1, #4–9, and #11–23 are merged; #2, #3, and #10 are closed without merge; #24–26 remain open drafts. The current relevant PR disposition is:
+
+| PR | Upstream state | Local master disposition | Current checks on exact PR head |
+| --- | --- | --- | --- |
+| #9, #20, #23 | Merged | Their relevant heads are present in local history; #20 head `8abe0dc6` is an ancestor. | Historical checks are not a current-master receipt. |
+| #24 | Open draft | Head `395ecb21` is an ancestor of local master. | CI in progress; Native desktop and Documentation passed. |
+| #25 | Open draft | Head `8c2d6a20` is an ancestor of local master. | CI failed; Native desktop and Documentation passed. |
+| #26 | Open draft | Head `b2668fac` is an ancestor of local master. | CI failed; Native desktop and Documentation passed. |
+| #10 | Closed, not merged | Legacy UI behavior was selectively superseded; divergent archive snapshots remain preserved. | Not applicable. |
+
+Thus the open PR changes are integrated **locally**, but the PRs remain open upstream. The failed full integration suites for #25 and #26 have not been rerun as complete suites on the current local master; passing focused checks do not replace them. The 141 static dashboard IDs and 59 literal generated interaction IDs are mapped in the crosswalk, while exact behavior/data/result parity, live GUI journeys, physical GPU/model/Laya behavior, package contents, and cross-platform acceptance remain separately unverified.
+
+On source revision `2b203e5c` (while only this documentation ledger was modified), the native desktop suite passed **646 tests, 1 ignored**. `cargo build`, `cargo fmt --check`, Clippy with `-D warnings`, `python tools/check_docs.py` (**123 maintained Markdown files, 0 errors**) and `git diff --check` all passed. The build used the existing `desktop/target` and produced `desktop/target/debug/local-ai-hub-desktop.exe`, isolated from the installed Hub. It was not launched because the shared live Hub remains explicitly fenced.
+
+Follow-up commit `332111d6` reduces Home → Recent requests project identity to the final path component; the full observed root appears only after expanding Technical details. Duplicate basenames are allowed and the exact request identity remains in its existing trace action. Regression coverage includes Windows/POSIX separators, repeated names, absent roots and English/Czech copy. On this source revision, the desktop suite passed **648 tests, 1 ignored**, the focused Home tests passed **4**, Clippy (`-D warnings`), formatting and the native debug build passed. The current cutover source guard and distribution regressions also passed (**11 tests**); live Hub and GUI interaction remain unverified.
+
+PR #11 (`566d697c`) and PR #12 (`33196c93`) are merged upstream and both exact heads are ancestors of local master. Their added source areas map to the current native views (`changes.rs`, `execution.rs`, `records.rs`, `summary.rs` and trace workspace), with focused tests for reviewed Git staging/preview invalidation and execution snapshot identity, stale task results, publication previews and receipt paging. This verifies current source destinations and regression presence, not the live operator journeys or every historical edge case.
+
+New active branch follow-up: `codex/fix-capability-fixture-receipts` is at
+`eb24563c`, parent `395ecb21`, in the separate `pr21-budget-lineage` worktree.
+That clean commit changes five Python source/test files. Its owner asked that it
+not be cherry-picked while exact-head PR #24 checks are running. Current CI run
+`47339667268` is still in progress: Ubuntu 3.14 integration failed; Windows
+3.11 and 3.14 integration remain in progress. The branch is therefore not yet
+integrated into local master; preserve it and wait for its owner to publish the
+next exact PR head and obtain fresh checks. No remote action was taken here.
+
+Current-master Python regression cohort: all 69 Python test modules changed
+between PR #24 base `5d6fc74c` and head `395ecb21` were run on local master
+`c677aaa1` (the only intervening commit to Python source was none; the later
+`1c2fad97` change is Rust UI-only). Result: **1,525 passed, 7 skipped, 4
+failed**. The failures are the two minimal/compact cases in
+`test_agent_response_noise.py`, the explicit-profile case in
+`test_mcp_response_budget.py`, and `local_ai_status` in
+`test_operation_contracts.py`; all fail with `max_response_tokens too small`.
+They are within the scope of the pending capability-fixture branch. Do not
+count the branch's reported focused result as a current-master pass; wait for
+the exact PR head and fresh CI before integration.
+
+Commit `1c2fad97` applies the same path-label rule to the Performance project
+list: show the final path component and retain the full root in its hover
+details. The targeted path-label test passed, then the full desktop suite passed
+**649 tests, 1 ignored** on current master. `cargo fmt --check`, Clippy
+(`-D warnings`) and the native debug build passed. This remains headless/render
+verification; actual Windows hover behavior has not been exercised.
+
+### Latest local branch and PR inventory (2026-12-04)
+
+Snapshot: local `master` at `7438f3e8e1b2fa5fba68e12839f217286794f267`,
+clean and **114 commits ahead** of the stale `origin/master`
+`5d6fc74c044249b65537ae0afb37096899252b67`. No fetch, push, release, or
+remote PR mutation was performed.
+
+Of **57** local branches, **53** are ancestors of this master. The four
+divergent refs are:
+
+| Branch | Local disposition |
+| --- | --- |
+| `codex/fix-capability-fixture-receipts` | PR #24 head `484bf545`; three unique commits remain unintegrated: `eb24563c`, `98892ee5`, `484bf545`. The preprocessing project-label change from `da658116` is already present in `1c2fad97`; the personal-path fixture change from `08fa2c11` is covered by `7438f3e8`. Exact-head CI is still running. |
+| `archived/codex/pr10-preserve-history-fde90376` | Preserved historical snapshot; desktop changes are superseded. |
+| `archived/codex/pr9-v4-completion` | Preserved historical snapshot; not a current integration candidate. |
+| `archived/codex/preserve-original-history-20261201` | Preserved original-history snapshot; not a current integration candidate. |
+
+Seven of eight local remote-tracking refs are ancestors of `master`; the only
+divergent remote ref is `origin/codex/adaptive-local-ai-hub`, the same PR #24
+head. All other local branches and remote-tracking refs are represented in
+master history.
+
+| PR | Current upstream state | Exact head | Local master | Exact-head checks observed |
+| --- | --- | --- | --- | --- |
+| #20 | Merged | `8abe0dc6` | Integrated | Historical checks only. |
+| #23 | Merged | `db41cb69` | Integrated | Historical checks only. |
+| #24 | Open draft | `484bf545` | Not an ancestor. Its desktop label behavior is already present locally; three unique commits listed above remain. | CI `47426628146`: **29/30 jobs succeeded**, Windows/Python 3.14 full integration is active. Native desktop `47426627981` and Documentation `47426628077` passed. |
+| #25 | Open draft | `8c2d6a20` | Integrated; its head is an ancestor. | CI `47244456776` failed in Windows/Python 3.11 and 3.14 full integration. Native desktop and Documentation passed. |
+| #26 | Open draft | `b2668fac` | Integrated; its head is an ancestor. | CI `47319231683` failed in Windows/Python 3.11 and 3.14 and Ubuntu/Python 3.14 full integration. Native desktop and Documentation passed. |
+
+The focused `project_display_name_uses_last_path_component` test passes on
+`7438f3e8` (**1 passed**); Rust formatting and `git diff --check` pass. The
+full desktop suite passed **662 tests, 1 ignored** on `a32502f9`, before the
+fixture-only commit. PR #25 and #26 exact-head failures remain unverified on
+the combined local master as full Python suites.
+
+The shared Hub remains frozen. Installed Windows journeys, real project data,
+physical GPU/model/Laya behavior and cross-platform native interaction remain
+unverified; source and headless tests do not close those acceptance items.
+
+### Capability task label localization follow-up (2026-12-04)
+
+Commit `4d595486` adds English and Czech labels for all 17 known
+execution-capability task IDs. Unknown future IDs use a localized generic
+label; the exact source ID remains available in the hover detail. Follow-up
+`f29fc085` applies the mapping to the second capability-card renderer. The
+render regression failed on the old `Classify` label, then passed after the
+change. The full desktop Rust suite passed **662 tests, 1 ignored**; Clippy
+(`-D warnings`), formatting and `git diff --check` passed. Native GUI,
+screen-reader and live manifest behavior were not exercised.

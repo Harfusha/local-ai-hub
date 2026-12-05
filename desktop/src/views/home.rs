@@ -1,5 +1,8 @@
 use super::super::*;
 
+#[path = "i18n/home.rs"]
+mod translations;
+
 #[path = "home_global.rs"]
 mod global;
 
@@ -29,14 +32,17 @@ struct HomeConnection {
 }
 
 impl HomePrimaryAction {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Resume => "Continue draft",
-            Self::AllRequests => "View all requests",
-            Self::StartHub => "Start Hub",
-            Self::CheckConnection => "Check connection",
-            Self::OpenTasks => "Open tasks",
-        }
+    fn label(self, locale: settings::Locale) -> &'static str {
+        translations::text(
+            locale,
+            match self {
+                Self::Resume => "Continue draft",
+                Self::AllRequests => "View all requests",
+                Self::StartHub => "Start Hub",
+                Self::CheckConnection => "Check connection",
+                Self::OpenTasks => "Open tasks",
+            },
+        )
     }
 }
 
@@ -61,9 +67,15 @@ fn home_primary_action(
     }
 }
 
-fn home_heading(ui: &mut egui::Ui, title: &str, subtitle: &str, root: &str) {
+fn home_heading(
+    ui: &mut egui::Ui,
+    locale: settings::Locale,
+    title: &str,
+    subtitle: &str,
+    root: &str,
+) {
     if !root.is_empty() {
-        theme::section(ui, "CURRENT PROJECT");
+        theme::section(ui, translations::text(locale, "CURRENT PROJECT"));
     }
     ui.add(egui::Label::new(theme::title(title, 28.0)).truncate())
         .on_hover_text(if root.is_empty() { title } else { root });
@@ -72,9 +84,10 @@ fn home_heading(ui: &mut egui::Ui, title: &str, subtitle: &str, root: &str) {
 
 fn home_action_card(
     ui: &mut egui::Ui,
-    title: &str,
-    detail: &str,
-    action: &str,
+    locale: settings::Locale,
+    title: &'static str,
+    detail: &'static str,
+    action: &'static str,
     icon: usize,
 ) -> bool {
     let frame = theme::card(ui).inner_margin(15).show(ui, |ui| {
@@ -85,11 +98,11 @@ fn home_action_card(
             ui.painter()
                 .rect_filled(rect, 9.0, ui.visuals().selection.bg_fill);
             theme::icon(ui.painter(), rect.shrink(7.0), icon, theme::accent(ui));
-            ui.add(egui::Label::new(theme::title(title, 16.0)).wrap());
+            ui.add(egui::Label::new(theme::title(translations::text(locale, title), 16.0)).wrap());
         });
         ui.add(
             egui::Label::new(
-                egui::RichText::new(detail)
+                egui::RichText::new(translations::text(locale, detail))
                     .size(12.0)
                     .color(theme::muted(ui)),
             )
@@ -97,7 +110,7 @@ fn home_action_card(
         );
         ui.horizontal(|ui| {
             ui.label(
-                egui::RichText::new(action)
+                egui::RichText::new(translations::text(locale, action))
                     .size(12.0)
                     .color(theme::accent(ui)),
             );
@@ -113,7 +126,13 @@ fn home_action_card(
             egui::Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), action));
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::Button,
+            ui.is_enabled(),
+            translations::text(locale, action),
+        )
+    });
     if response.hovered() || response.has_focus() {
         ui.painter().rect_stroke(
             frame.response.rect,
@@ -125,12 +144,18 @@ fn home_action_card(
     response.clicked()
 }
 
-fn home_metric_link(ui: &mut egui::Ui, label: &str, value: &str, action: &str) -> bool {
+fn home_metric_link(
+    ui: &mut egui::Ui,
+    locale: settings::Locale,
+    label: &'static str,
+    value: &str,
+    action: &'static str,
+) -> bool {
     let frame = egui::Frame::new()
         .inner_margin(egui::Margin::symmetric(4, 6))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.small(label);
+            ui.small(translations::text(locale, label));
             ui.add(egui::Label::new(theme::title(value, 27.0)).truncate())
                 .on_hover_text(value);
         });
@@ -141,8 +166,18 @@ fn home_metric_link(ui: &mut egui::Ui, label: &str, value: &str, action: &str) -
             egui::Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(format!("Open {action} · {value}"));
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), action));
+        .on_hover_text(format!(
+            "{} {} · {value}",
+            translations::text(locale, "Open"),
+            translations::text(locale, action)
+        ));
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::Button,
+            ui.is_enabled(),
+            translations::text(locale, action),
+        )
+    });
     if response.hovered() || response.has_focus() {
         ui.painter().rect_stroke(
             frame.response.rect,
@@ -165,20 +200,31 @@ fn home_latency_values(samples: &[summary::LiveTelemetrySample]) -> Vec<Option<f
         .collect()
 }
 
-fn home_latency_chart(ui: &mut egui::Ui, samples: &[summary::LiveTelemetrySample], sampling: bool) {
+fn home_latency_chart(
+    ui: &mut egui::Ui,
+    locale: settings::Locale,
+    samples: &[summary::LiveTelemetrySample],
+    sampling: bool,
+) {
     let values = home_latency_values(samples);
     let latest = values.last().copied().flatten();
     ui.horizontal_wrapped(|ui| {
-        ui.label(theme::title("Response time", 13.0));
-        ui.small("p95 latency")
-            .on_hover_text("95% of requests finished within this time.");
+        ui.label(theme::title(
+            translations::text(locale, "Response time"),
+            13.0,
+        ));
+        ui.small(translations::text(locale, "p95 latency"))
+            .on_hover_text(translations::text(
+                locale,
+                "95% of requests finished within this time.",
+            ));
         if let Some(value) = latest {
             ui.label(theme::title(format!("{value:.0} ms"), 13.0));
         }
     });
     if values.iter().all(Option::is_none) {
-        ui.add(egui::Label::new(egui::RichText::new("No response-time samples yet.").size(12.0).color(theme::muted(ui))).wrap())
-            .on_hover_text("Latency appears after requests are recorded. An unavailable measurement is not a zero response time.");
+        ui.add(egui::Label::new(egui::RichText::new(translations::text(locale, "No response-time samples yet.")).size(12.0).color(theme::muted(ui))).wrap())
+            .on_hover_text(translations::text(locale, "Latency appears after requests are recorded. An unavailable measurement is not a zero response time."));
         return;
     }
     let (rect, response) = ui.allocate_exact_size(
@@ -225,14 +271,23 @@ fn home_latency_chart(ui: &mut egui::Ui, samples: &[summary::LiveTelemetrySample
             * denominator)
             .round() as usize;
         response.on_hover_text(match values.get(index).copied().flatten() {
-            Some(value) => format!("Observation {} · p95 {value:.1} ms", index + 1),
-            None => "No latency measurement for this observation".into(),
+            Some(value) => format!(
+                "{} {} · p95 {value:.1} ms",
+                translations::text(locale, "Observation"),
+                index + 1
+            ),
+            None => {
+                translations::text(locale, "No latency measurement for this observation").into()
+            }
         });
     }
     ui.small(if sampling {
-        "Updates while this window is focused · current session"
+        translations::text(
+            locale,
+            "Updates while this window is focused · current session",
+        )
     } else {
-        "Sampling paused · current session observations"
+        translations::text(locale, "Sampling paused · current session observations")
     });
 }
 
@@ -246,8 +301,8 @@ impl Desktop {
         let mut resume = None;
         theme::card(ui).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(theme::title("Continue working", 18.0));
-            ui.small("Unsaved changes stay in this window until you save them.");
+            ui.label(theme::title(translations::text(self.locale, "Continue working"), 18.0));
+            ui.small(translations::text(self.locale, "Unsaved changes stay in this window until you save them."));
             ui.add_space(4.0);
             for (index, entry) in entries.iter().take(3).enumerate() {
                 if index > 0 {
@@ -267,14 +322,14 @@ impl Desktop {
                                 ui.set_width(text_width);
                                 ui.add(egui::Label::new(theme::title(&entry.title, 14.0)).truncate())
                                     .on_hover_text(&entry.title);
-                                let detail = format!("{} · {}", view_label(entry.view), entry.detail);
+                                let detail = format!("{} · {}", translations::text(self.locale, view_label(entry.view)), entry.detail);
                                 ui.add(egui::Label::new(egui::RichText::new(&detail).small()).truncate())
                                     .on_hover_text(&detail);
                             },
                         );
-                        if ui.add_enabled(can_resume, egui::Button::new("Resume")
+                        if ui.add_enabled(can_resume, egui::Button::new(translations::text(self.locale, "Resume"))
                             .min_size(egui::vec2(button_width, 30.0)))
-                            .on_disabled_hover_text("Close the current confirmation or installation dialog before resuming a draft.")
+                            .on_disabled_hover_text(translations::text(self.locale, "Close the current confirmation or installation dialog before resuming a draft."))
                             .clicked() {
                             resume = Some(entry.clone());
                         }
@@ -283,7 +338,7 @@ impl Desktop {
             }
             if entries.len() > 3 {
                 ui.add_space(4.0);
-                if ui.add_enabled(can_resume, egui::Button::new("Review all drafts")).clicked() {
+                if ui.add_enabled(can_resume, egui::Button::new(translations::text(self.locale, "Review all drafts"))).clicked() {
                     self.shell.drafts_open = true;
                 }
             }
@@ -301,10 +356,15 @@ impl Desktop {
             .unwrap_or(false);
         if insights {
             ui.horizontal_wrapped(|ui| {
-                if theme::quiet_button(ui, "Back to overview").clicked() {
+                if theme::quiet_button(ui, translations::text(self.locale, "Back to overview"))
+                    .clicked()
+                {
                     ctx.data_mut(|data| data.insert_temp(insight_id, false));
                 }
-                ui.label(theme::title("Performance & health", 23.0));
+                ui.label(theme::title(
+                    translations::text(self.locale, "Performance & health"),
+                    23.0,
+                ));
             });
             self.home_metrics_period(ui, ctx);
             if let Some(snapshot) = self
@@ -312,13 +372,19 @@ impl Desktop {
                 .as_ref()
                 .filter(|_| self.snapshot_view == "Overview")
             {
-                summary::render_live_telemetry(ui, &self.live_telemetry_samples, self.auto_probe);
+                summary::render_live_telemetry(
+                    ui,
+                    &self.live_telemetry_samples,
+                    self.auto_probe,
+                    self.locale,
+                );
                 if summary::render(
                     ui,
                     "Overview",
                     snapshot,
                     &mut self.selected_pricing_profile,
                     &mut self.request_period,
+                    self.locale,
                 ) {
                     let (page, view) = view_destination("Requests").unwrap();
                     self.open_destination(ctx, page, view);
@@ -326,8 +392,11 @@ impl Desktop {
             } else {
                 theme::empty_state(
                     ui,
-                    "No observations yet",
-                    "Refresh to load health, capacity and performance from the Hub.",
+                    translations::text(self.locale, "No observations yet"),
+                    translations::text(
+                        self.locale,
+                        "Refresh to load health, capacity and performance from the Hub.",
+                    ),
                 );
             }
             return;
@@ -355,23 +424,23 @@ impl Desktop {
         let drafts = self.draft_inventory();
         let primary = home_primary_action(entry, !self.repo.is_empty(), !drafts.is_empty());
         let title = if self.repo.is_empty() {
-            "Workspace overview".to_owned()
+            translations::text(self.locale, "Workspace overview").to_owned()
         } else {
             shell::repository_name(&self.repo).to_owned()
         };
-        let subtitle = match primary {
+        let subtitle = translations::text(self.locale, match primary {
             HomePrimaryAction::Resume => "Continue where you left off. Your draft is still open.",
             HomePrimaryAction::StartHub => {
                 "Start the local Hub to load project data and run operations."
             }
             HomePrimaryAction::AllRequests => {
-                "Registered projects and Hub activity in one place. No project selection needed."
+                "Browse registered project roots and worktrees, then review recent Hub requests."
             }
             HomePrimaryAction::CheckConnection => {
                 "Check the connection to load current project data."
             }
             HomePrimaryAction::OpenTasks => "Open project tasks or choose a workspace below.",
-        };
+        });
         let can_act = if primary == HomePrimaryAction::Resume {
             self.can_navigate()
         } else {
@@ -387,22 +456,26 @@ impl Desktop {
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
                         ui.set_width(text_width);
-                        home_heading(ui, &title, subtitle, &self.repo);
+                        home_heading(ui, self.locale, &title, subtitle, &self.repo);
                     },
                 );
                 ui.vertical(|ui| {
                     ui.add_space(17.0);
                     primary_clicked = ui
-                        .add_enabled_ui(can_act, |ui| theme::primary_button(ui, primary.label()))
+                        .add_enabled_ui(can_act, |ui| {
+                            theme::primary_button(ui, primary.label(self.locale))
+                        })
                         .inner
                         .clicked();
                 });
             });
         } else {
-            home_heading(ui, &title, subtitle, &self.repo);
+            home_heading(ui, self.locale, &title, subtitle, &self.repo);
             ui.add_space(3.0);
             primary_clicked = ui
-                .add_enabled_ui(can_act, |ui| theme::primary_button(ui, primary.label()))
+                .add_enabled_ui(can_act, |ui| {
+                    theme::primary_button(ui, primary.label(self.locale))
+                })
                 .inner
                 .clicked();
         }
@@ -485,8 +558,11 @@ impl Desktop {
         theme::card(ui).inner_margin(14).show(ui, |ui| {
             theme::section_heading(
                 ui,
-                "Monitor & troubleshoot",
-                "Follow current work or go straight to the evidence.",
+                translations::text(self.locale, "Monitor & troubleshoot"),
+                translations::text(
+                    self.locale,
+                    "Follow current work or go straight to the evidence.",
+                ),
             );
             let columns = if ui.available_width() >= 760.0 {
                 4
@@ -517,21 +593,23 @@ impl Desktop {
             {
                 ui.columns(row.len(), |uis| {
                     for (ui, (label, detail, destination)) in uis.iter_mut().zip(row) {
-                        if ui
-                            .add_sized(
-                                [ui.available_width(), 32.0],
-                                egui::Button::new("")
-                                    .left_text(theme::title(*label, 13.0).color(theme::accent(ui)))
-                                    .right_text("›")
-                                    .frame_when_inactive(false),
-                            )
-                            .clicked()
-                        {
+                        let label = translations::text(self.locale, label);
+                        let response = ui.add_sized(
+                            [ui.available_width(), 32.0],
+                            egui::Button::new("")
+                                .left_text(theme::title(label, 13.0).color(theme::accent(ui)))
+                                .right_text("›")
+                                .frame_when_inactive(false),
+                        );
+                        response.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
+                        });
+                        if response.clicked() {
                             target = Some(*destination);
                         }
                         ui.add(
                             egui::Label::new(
-                                egui::RichText::new(*detail)
+                                egui::RichText::new(translations::text(self.locale, detail))
                                     .size(11.0)
                                     .color(theme::muted(ui)),
                             )
@@ -551,7 +629,10 @@ impl Desktop {
         ctx: &egui::Context,
     ) -> Option<&'static str> {
         let mut target = None;
-        ui.label(theme::title("Workspaces", 19.0));
+        ui.label(theme::title(
+            translations::text(self.locale, "Workspaces"),
+            19.0,
+        ));
         ui.add_space(7.0);
         let columns = if ui.available_width() >= 470.0 { 2 } else { 1 };
         ui.columns(columns, |uis| {
@@ -589,7 +670,7 @@ impl Desktop {
             .enumerate()
             {
                 let ui = &mut uis[index % columns];
-                if home_action_card(ui, title, detail, action, icon) {
+                if home_action_card(ui, self.locale, title, detail, action, icon) {
                     target = Some(destination);
                 }
                 ui.add_space(8.0);
@@ -597,12 +678,13 @@ impl Desktop {
         });
         ui.add_space(5.0);
         ui.horizontal_wrapped(|ui| {
-            if theme::quiet_button(ui, "Browse projects").clicked() {
+            if theme::quiet_button(ui, translations::text(self.locale, "Browse projects")).clicked()
+            {
                 target = Some("Projects");
             }
-            ui.menu_button("More tools", |ui| {
+            ui.menu_button(translations::text(self.locale, "More tools"), |ui| {
                 for &(label, destination) in OVERVIEW_DRILLDOWNS {
-                    if ui.button(label).clicked() {
+                    if ui.button(translations::text(self.locale, label)).clicked() {
                         target = Some(destination);
                         ui.close();
                     }
@@ -613,12 +695,15 @@ impl Desktop {
                     ("Recent errors", "Recent errors"),
                     ("Settings", "Settings"),
                 ] {
-                    if ui.button(label).clicked() {
+                    if ui.button(translations::text(self.locale, label)).clicked() {
                         target = Some(destination);
                         ui.close();
                     }
                 }
-                if ui.button("Failed request history").clicked() {
+                if ui
+                    .button(translations::text(self.locale, "Failed request history"))
+                    .clicked()
+                {
                     self.open_failed_request_history(ctx);
                     ui.close();
                 }
@@ -644,30 +729,30 @@ impl Desktop {
         theme::card(ui).inner_margin(16).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                ui.label(theme::title("At a glance", 17.0));
+                ui.label(theme::title(translations::text(self.locale, "At a glance"), 17.0));
                 let color = match entry {
                     settings::HubEntryStatus::Error => ui.visuals().error_fg_color,
                     settings::HubEntryStatus::Checking => theme::accent(ui),
                     _ => theme::status_color(ui, reported_online),
                 };
-                theme::badge(ui, entry.label(), color);
+                theme::badge(ui, translations::text(self.locale, entry.label()), color);
                 if checking { ui.spinner(); }
             });
             let snapshot = self.snapshot.as_ref().filter(|_| self.snapshot_view == "Overview");
             if let Some(profile) = snapshot.and_then(|value| value["hardware_profile"].as_str()) {
-                ui.small(format!("Hardware profile: {profile}"));
+                ui.small(format!("{}: {profile}", translations::text(self.locale, "Hardware profile")));
             }
             if let Some(snapshot) = snapshot {
-                let (health, notes) = summary::health(snapshot);
+                let (health, notes) = summary::health(snapshot, self.locale);
                 if health == "Attention" {
                     ui.horizontal_wrapped(|ui| {
-                        theme::badge(ui, "Needs attention", ui.visuals().warn_fg_color);
-                        if ui.small_button("Inspect health").clicked() { target = Some("Runtime health"); }
+                        theme::badge(ui, translations::text(self.locale, "Needs attention"), ui.visuals().warn_fg_color);
+                        if ui.small_button(translations::text(self.locale, "Inspect health")).clicked() { target = Some("Runtime health"); }
                     });
                     for note in notes.iter().take(3) {
                         ui.add(egui::Label::new(egui::RichText::new(note).size(12.0).color(ui.visuals().warn_fg_color)).wrap());
                     }
-                    if notes.len() > 3 { ui.small(format!("{} more observations in health", notes.len() - 3)); }
+                    if notes.len() > 3 { ui.small(format!("{} {}", notes.len() - 3, translations::text(self.locale, "more observations in health"))); }
                 }
             }
             self.home_metrics_period(ui, ctx);
@@ -683,35 +768,35 @@ impl Desktop {
             ui.columns(count, |columns| {
                 for (index, (label, value, action, destination)) in values.into_iter().enumerate() {
                     let ui = &mut columns[index % count];
-                    if home_metric_link(ui, label, &value, action) { target = Some(destination); }
+                    if home_metric_link(ui, self.locale, label, &value, action) { target = Some(destination); }
                 }
             });
             ui.add_space(9.0);
-            home_latency_chart(ui, &self.live_telemetry_samples, self.auto_probe);
+            home_latency_chart(ui, self.locale, &self.live_telemetry_samples, self.auto_probe);
             ui.add_space(6.0);
             if missing_count {
-                ui.small("— means the Hub did not report a count.");
+                ui.small(translations::text(self.locale, "— means the Hub did not report a count."));
             }
             if snapshot.is_some() && reported_online != Some(true) {
-                ui.colored_label(ui.visuals().warn_fg_color, "Last reported · Showing cached observations. Refresh after the Hub reconnects.");
+                ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale, "Last reported · Showing cached observations. Refresh after the Hub reconnects."));
             }
             if snapshot.is_some_and(|value| value["snapshot_stale"] == true || value["snapshot_warming"] == true) {
-                ui.colored_label(ui.visuals().warn_fg_color, "These observations are stale or warming. Refresh before acting on them.");
+                ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale, "These observations are stale or warming. Refresh before acting on them."));
             }
             ui.horizontal_wrapped(|ui| {
-                if theme::quiet_button(ui, "Performance & health").clicked() {
+                if theme::quiet_button(ui, translations::text(self.locale, "Performance & health")).clicked() {
                     ctx.data_mut(|data| data.insert_temp(insight_id, true));
                 }
                 if reported_online == Some(false) && primary != HomePrimaryAction::StartHub
-                    && ui.add_enabled_ui(self.can_edit_context(), |ui| theme::quiet_button(ui, "Start Hub")).inner.clicked() {
+                    && ui.add_enabled_ui(self.can_edit_context(), |ui| theme::quiet_button(ui, translations::text(self.locale, "Start Hub"))).inner.clicked() {
                     self.lifecycle(ctx, "start");
                 }
                 if reported_online != Some(true) {
                     if primary != HomePrimaryAction::CheckConnection
-                        && ui.add_enabled_ui(self.can_edit_context() && !checking, |ui| theme::quiet_button(ui, "Check connection")).inner.clicked() {
+                        && ui.add_enabled_ui(self.can_edit_context() && !checking, |ui| theme::quiet_button(ui, translations::text(self.locale, "Check connection"))).inner.clicked() {
                         self.submit(ctx, "Check service".into(), request("probe", json!({})));
                     }
-                    if theme::quiet_button(ui, "Check installation").clicked() { self.installation_open = true; }
+                    if theme::quiet_button(ui, translations::text(self.locale, "Check installation")).clicked() { self.installation_open = true; }
                 }
             });
         });
@@ -721,19 +806,23 @@ impl Desktop {
     fn home_metrics_period(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let previous = self.metrics_period.clone();
         ui.add_enabled_ui(self.can_edit_context(), |ui| {
-            egui::ComboBox::from_label("Metrics period")
+            egui::ComboBox::from_label(translations::text(self.locale, "Metrics period"))
                 .selected_text(if self.metrics_period == "process" {
-                    "Since restart"
+                    translations::text(self.locale, "Since restart")
                 } else {
-                    "Last 30 days"
+                    translations::text(self.locale, "Last 30 days")
                 })
                 .show_ui(ui, |ui| {
                     ui.selectable_value(
                         &mut self.metrics_period,
                         "process".into(),
-                        "Since restart",
+                        translations::text(self.locale, "Since restart"),
                     );
-                    ui.selectable_value(&mut self.metrics_period, "window".into(), "Last 30 days");
+                    ui.selectable_value(
+                        &mut self.metrics_period,
+                        "window".into(),
+                        translations::text(self.locale, "Last 30 days"),
+                    );
                 });
         });
         if self.metrics_period != previous {
@@ -810,6 +899,7 @@ mod tests {
                 |ui| {
                     if home_action_card(
                         ui,
+                        settings::Locale::English,
                         "Plans & tasks",
                         "Organize tasks and next steps.",
                         "View plan board",
@@ -908,6 +998,47 @@ mod tests {
                 "A running probe should not invite a duplicate check"
             );
         }
+    }
+
+    #[test]
+    fn global_home_describes_projects_and_reports_missing_inventory_honestly() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.service = Some(true);
+        let context = egui::Context::default();
+        theme::install(&context);
+        context.enable_accesskit();
+        let output = crate::run_ui_frame(
+            &context,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 900.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.home(ui, &context),
+        );
+        let labels: Vec<_> = output
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.value().map(str::to_owned))
+            .collect();
+        assert!(labels.iter().any(|label| {
+            label == "Browse registered project roots and worktrees, then review recent Hub requests."
+        }));
+        assert!(labels.iter().any(|label| {
+            label.starts_with("Overview not loaded · Refresh to load registered projects")
+        }));
+        assert!(labels
+            .iter()
+            .any(|label| label == "Project inventory not reported"));
+        assert!(!labels
+            .iter()
+            .any(|label| label.contains("Loading projects")));
     }
 
     #[test]
