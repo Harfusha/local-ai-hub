@@ -660,7 +660,7 @@ mod tests {
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
-                        egui::vec2(1200.0, 1800.0),
+                        egui::vec2(1200.0, 760.0),
                     )),
                     ..Default::default()
                 },
@@ -693,7 +693,7 @@ mod tests {
         let warm_output = frame(&mut app);
         let warm_us = warm.elapsed().as_micros();
         println!(
-            "synthetic desktop run history: {count} rows, first frame {first_us} us, warm frame {warm_us} us"
+            "synthetic desktop run history (1200x760): {count} rows, first frame {first_us} us, warm frame {warm_us} us"
         );
         assert!(
             app.operations.is_empty(),
