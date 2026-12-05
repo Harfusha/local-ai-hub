@@ -59,15 +59,57 @@ def rag_with_many_chunks(tmp_path: Path) -> tuple[RAGStore, str]:
 
     # Mock services.embed
     class DummyEmbedServices:
-        def embed(self, texts, priority=3, query=True, wait_timeout=None, cancel_event=None):
+        model = "test-embedder"
+        backend = "test"
+        device = "cpu"
+        model_digest = "a" * 64
+
+        def embed(self, texts, priority=3, query=True, wait_timeout=None, cancel_event=None, **_kwargs):
             return {
                 "success": True,
                 "embedding_space_id": "default_space",
                 "embeddings": [np.ones(dimension, dtype=np.float32).tolist()],
+                "model": self.model,
+                "backend": self.backend,
+                "device": self.device,
+                "model_digest": self.model_digest,
             }
     rag.services = DummyEmbedServices()
 
+    def qualified_embedding_route(operation, *, language=None):
+        if operation not in {"query", "document"} or language != "en":
+            return None
+        return {
+            "purpose": f"embedding_retrieval.{operation}.v1",
+            "model": DummyEmbedServices.model,
+            "backend": DummyEmbedServices.backend,
+            "device": DummyEmbedServices.device,
+            "language": language,
+            "model_digest": DummyEmbedServices.model_digest,
+            "receipt_id": "synthetic-test-receipt",
+            "host_fingerprint": "synthetic-test-host",
+            "runtime_fingerprint": "synthetic-test-runtime",
+            "artifact_attestation": {
+                "artifact_digest": DummyEmbedServices.model_digest,
+                "pin_mode": "immutable_digest",
+                "attestation_id": "synthetic-test-attestation",
+            },
+        }
+
+    rag._embedding_retrieval_route = qualified_embedding_route
+
     return rag, workspace
+
+
+def _use_legacy_ollama_path_for_scheduler_test(services):
+    # These cases cover scheduler cancellation and uncertainty, not qualification.
+    embed = services.embed
+
+    def embed_without_rag_qualification(texts, **kwargs):
+        kwargs.pop("_embedding_operation", None)
+        return embed(texts, **kwargs)
+
+    services.embed = embed_without_rag_qualification
 
 
 def test_rag_search_aborts_immediately_on_cancel_event(rag_with_many_chunks, monkeypatch):
@@ -76,9 +118,9 @@ def test_rag_search_aborts_immediately_on_cancel_event(rag_with_many_chunks, mon
     cancel_event = threading.Event()
     cancel_event.set()  # Pre-cancelled
 
-    result = rag.search("compute_task", workspace=ws, cancel_event=cancel_event)
+    result = rag.search("compute_task", workspace=ws, cancel_event=cancel_event, language="en")
     assert result["success"] is True
-    assert "deadline_exceeded" in result.get("fallbacks", [])
+    assert result["fallback"] == "deadline_exceeded" and result["results"] == []
 
 
 def test_cancelling_rag_owner_removes_pending_ollama_embedding(rag_with_many_chunks, monkeypatch):
@@ -93,6 +135,7 @@ def test_cancelling_rag_owner_removes_pending_ollama_embedding(rag_with_many_chu
     scheduler = AffinityScheduler(runtime, config)
     services = object.__new__(LocalAIServices)
     services.config, services.scheduler, services.runtime = config, scheduler, runtime
+    _use_legacy_ollama_path_for_scheduler_test(services)
     rag.services = services
     queue_job = scheduler._queue_job_locked
 
@@ -105,7 +148,7 @@ def test_cancelling_rag_owner_removes_pending_ollama_embedding(rag_with_many_chu
     try:
         with ThreadPoolExecutor(max_workers=1) as pool:
             deadline = time.perf_counter() + 4
-            future = pool.submit(rag.search, "compute_task", workspace=workspace, deadline=deadline, cancel_event=cancel)
+            future = pool.submit(rag.search, "compute_task", workspace=workspace, deadline=deadline, cancel_event=cancel, language="en")
             assert queued.wait(2)
             cancel.set()
             result = future.result(timeout=1)
@@ -136,10 +179,11 @@ def test_rag_preserves_uncertain_ollama_embedding_outcome(rag_with_many_chunks, 
     services = object.__new__(LocalAIServices)
     services.config = {"models": {"embedding_backend": "ollama"}}
     services.scheduler = SimpleNamespace(submit=submit)
+    _use_legacy_ollama_path_for_scheduler_test(services)
     rag.services = services
     monkeypatch.setattr(rag, "_search_fts_candidates", lambda *_args, **_kwargs: pytest.fail("unresolved embedding triggered fallback"))
 
-    result = rag.search("compute_task", workspace=workspace, cancel_event=parent_cancel)
+    result = rag.search("compute_task", workspace=workspace, cancel_event=parent_cancel, language="en")
 
     assert result[outcome] is True and result["outcome_unknown"] is True
     assert result["retryable"] is False and result["results"] == []
@@ -161,10 +205,10 @@ def test_cancelled_rag_waiter_leaves_shared_search_running(rag_with_many_chunks,
 
     monkeypatch.setattr(rag, "_search_uncached", search)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        owner = pool.submit(rag.search, "shared query", workspace=workspace)
+        owner = pool.submit(rag.search, "shared query", workspace=workspace, language="en")
         try:
             assert owner_started.wait(3)
-            waiter = pool.submit(rag.search, "shared query", workspace=workspace, cancel_event=cancel)
+            waiter = pool.submit(rag.search, "shared query", workspace=workspace, cancel_event=cancel, language="en")
             wait_until = time.monotonic() + 3
             while not rag.search_flight.coalesced_waiters and time.monotonic() < wait_until:
                 time.sleep(0.01)
@@ -179,7 +223,7 @@ def test_cancelled_rag_waiter_leaves_shared_search_running(rag_with_many_chunks,
             release_owner.set()
         assert owner.result(timeout=3)["success"] is True
 
-    assert rag.search("shared query", workspace=workspace)["search_cache"]["hit"] is True
+    assert rag.search("shared query", workspace=workspace, language="en")["search_cache"]["hit"] is True
     assert calls == ["search"]
 
 
@@ -200,10 +244,10 @@ def test_coalesced_rag_waiter_keeps_unknown_outcome_without_replay(rag_with_many
 
     monkeypatch.setattr(rag.services, "embed", embed)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        owner = pool.submit(rag.search, "shared query", workspace=workspace)
+        owner = pool.submit(rag.search, "shared query", workspace=workspace, language="en")
         try:
             assert owner_started.wait(3)
-            waiter = pool.submit(rag.search, "shared query", workspace=workspace)
+            waiter = pool.submit(rag.search, "shared query", workspace=workspace, language="en")
             wait_until = time.monotonic() + 3
             while not rag.search_flight.coalesced_waiters and time.monotonic() < wait_until:
                 time.sleep(0.01)
@@ -258,7 +302,7 @@ def test_rag_passes_short_remaining_budget_to_embedder(rag_with_many_chunks, mon
     monkeypatch.setattr(rag.services, "embed", embed)
     monkeypatch.setattr(rag_module, "time", SimpleNamespace(perf_counter=lambda: 10.0))
 
-    rag._search_uncached("compute_task", workspace, deadline=10.01, semantic_only=True)
+    rag._search_uncached("compute_task", workspace, deadline=10.01, semantic_only=True, embedding_language="en")
 
     assert timeouts == pytest.approx([0.01])
 
@@ -276,7 +320,7 @@ def test_rag_skips_lexical_fallback_when_embedding_spends_budget(rag_with_many_c
     monkeypatch.setattr(rag_module, "time", SimpleNamespace(perf_counter=lambda: now))
     monkeypatch.setattr(rag, "_search_fts_candidates", lambda *_args, **_kwargs: pytest.fail("deadline must stop FTS"))
 
-    result = rag._search_uncached("compute_task", workspace, deadline=10.5)
+    result = rag._search_uncached("compute_task", workspace, deadline=10.5, embedding_language="en")
 
     assert result["fallback"] == "deadline_exceeded"
 

@@ -5,7 +5,7 @@ use super::*;
 const FRESH_FOR: Duration = Duration::from_secs(30);
 const CHECK_CHANGES_EVERY: Duration = Duration::from_secs(2);
 const MAX_PREFETCH_BYTES: usize = 2 * 1024 * 1024;
-const PREFETCH_VIEWS: &[&str] = &["Projects", "Search workspaces", "Tasks", "Run history"];
+const PREFETCH_VIEWS: &[&str] = &["Projects", "Run history", "Search workspaces", "Tasks"];
 const INVENTORY_FILES: [&str; 3] = ["preprocess.sqlite3", "rag.sqlite3", "agent_state.sqlite"];
 
 type FileStamp = Option<(std::time::SystemTime, u64, Option<(u64, u64)>)>;
@@ -554,12 +554,25 @@ mod tests {
     use super::*;
     use std::time::SystemTime;
 
+    #[test]
+    fn run_history_is_the_first_background_inventory_after_projects() {
+        assert_eq!(PREFETCH_VIEWS[0], "Projects");
+        assert_eq!(
+            PREFETCH_VIEWS
+                .iter()
+                .copied()
+                .find(|view| *view != "Projects"),
+            Some("Run history")
+        );
+    }
+
     struct LiveFailureDiagnostics<'a> {
         reason: &'a str,
         status: &'a str,
         elapsed: Duration,
         prefetch_wait: Duration,
         prefetch_in_flight: Option<Duration>,
+        prefetch_completed: bool,
         first_display: Option<Duration>,
         cpu_time: Duration,
         max_render_frame: Duration,
@@ -576,8 +589,16 @@ mod tests {
             d.status,
             d.elapsed,
             d.prefetch_wait,
-            d.prefetch_in_flight
-                .map_or_else(|| "not started".to_owned(), |duration| format!("{duration:?}")),
+            d.prefetch_in_flight.map_or_else(
+                || {
+                    if d.prefetch_completed {
+                        "completed before observation; launch-to-prefetch unavailable".to_owned()
+                    } else {
+                        "not started".to_owned()
+                    }
+                },
+                |duration| format!("{duration:?}"),
+            ),
             d.first_display
                 .map_or_else(|| "not reached".to_owned(), |duration| format!("{duration:?}")),
             d.cpu_time,
@@ -590,6 +611,51 @@ mod tests {
                 |count| format!("{count} first-navigation requests"),
             ),
         )
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum ObservedPrefetch {
+        Running(Instant),
+        Completed,
+    }
+
+    fn observed_prefetch(state: &State, request: &InventoryRequest) -> Option<ObservedPrefetch> {
+        state
+            .running
+            .as_ref()
+            .filter(|running| running.request == *request)
+            .map(|running| ObservedPrefetch::Running(running.started_at))
+            .or_else(|| {
+                state
+                    .ready
+                    .iter()
+                    .any(|(ready_request, _, read_at, _)| {
+                        ready_request == request && read_at.elapsed() < FRESH_FOR
+                    })
+                    .then_some(ObservedPrefetch::Completed)
+            })
+    }
+
+    #[test]
+    fn live_benchmark_accepts_prefetch_that_completed_before_observation() {
+        let mut state = State::default();
+        let request = InventoryRequest {
+            view: "Run history",
+            payload: json!({"history": true}),
+        };
+        state.cache(
+            InventoryRequest {
+                view: "Run history",
+                payload: json!({"history": true}),
+            },
+            json!({"tasks": [{"id": "run-1"}]}),
+            Instant::now(),
+        );
+
+        assert_eq!(
+            observed_prefetch(&state, &request),
+            Some(ObservedPrefetch::Completed)
+        );
     }
 
     #[test]
@@ -887,6 +953,7 @@ mod tests {
             elapsed: Duration::from_millis(1250),
             prefetch_wait: Duration::from_millis(400),
             prefetch_in_flight: Some(Duration::from_millis(850)),
+            prefetch_completed: false,
             first_display: Some(Duration::from_millis(850)),
             cpu_time: Duration::from_millis(72),
             max_render_frame: Duration::from_millis(18),
@@ -1019,12 +1086,8 @@ mod tests {
             frame(&mut app);
             thread::sleep(Duration::from_millis(8));
         }
-        let prefetch_running = app
-            .inventory_prefetch
-            .running
-            .as_ref()
-            .is_some_and(|running| running.request == history_request);
-        if !prefetch_running {
+        let prefetch_started = observed_prefetch(&app.inventory_prefetch, &history_request);
+        if prefetch_started.is_none() {
             measure_render_frames.set(false);
             let rss = resident_memory_bytes();
             current_rss.set(rss);
@@ -1037,6 +1100,7 @@ mod tests {
                     elapsed: measurement_started.elapsed(),
                     prefetch_wait: prefetch_wait_started.elapsed(),
                     prefetch_in_flight: None,
+                    prefetch_completed: false,
                     first_display: None,
                     cpu_time: process_cpu_time().saturating_sub(cpu_started),
                     max_render_frame: max_render_frame.get(),
@@ -1046,14 +1110,17 @@ mod tests {
                     first_navigation_requests: None,
                 })
             );
-            assert!(prefetch_running, "Run history prefetch did not start");
+            assert!(
+                prefetch_started.is_some(),
+                "Run history prefetch did not start"
+            );
         }
-        let history_prefetch_started = app
-            .inventory_prefetch
-            .running
-            .as_ref()
-            .expect("Run history prefetch started")
-            .started_at;
+        let prefetch_completed = prefetch_started == Some(ObservedPrefetch::Completed);
+        let history_prefetch_started = match prefetch_started.expect("Run history prefetch started")
+        {
+            ObservedPrefetch::Running(started_at) => Some(started_at),
+            ObservedPrefetch::Completed => None,
+        };
         let prefetch_requests = app.inventory_prefetch.attempted.len();
         let cold = Instant::now();
         let requests_before_navigation = app.next_request_id;
@@ -1068,7 +1135,12 @@ mod tests {
         let rss = resident_memory_bytes();
         current_rss.set(rss);
         peak_sampled_rss.set(peak_sampled_rss.get().max(rss));
-        let prefetch_ms = history_prefetch_started.elapsed().as_millis();
+        let prefetch_ms =
+            history_prefetch_started.map(|started_at| started_at.elapsed().as_millis());
+        let prefetch_timing = prefetch_ms.map_or_else(
+            || "unavailable (completed before observation)".to_owned(),
+            |duration| format!("{duration} ms"),
+        );
         let first_ms = cold.elapsed().as_millis();
         let first_navigation_requests = app.next_request_id - requests_before_navigation;
         assert_eq!(
@@ -1087,7 +1159,9 @@ mod tests {
                     status: &app.status,
                     elapsed: measurement_started.elapsed(),
                     prefetch_wait: prefetch_wait_started.elapsed(),
-                    prefetch_in_flight: Some(history_prefetch_started.elapsed()),
+                    prefetch_in_flight: history_prefetch_started
+                        .map(|started_at| started_at.elapsed()),
+                    prefetch_completed,
                     first_display: Some(cold.elapsed()),
                     cpu_time,
                     max_render_frame: max_render_frame.get(),
@@ -1113,7 +1187,7 @@ mod tests {
             "warm visit must reuse cached data"
         );
         println!(
-            "desktop run history: in-flight prefetch {prefetch_ms} ms, first display {first_ms} ms, test-process CPU time during prefetch/first display {cpu_time:?}, current sampled test-process RSS {} bytes, peak sampled test-process RSS {} bytes, maximum render-frame duration while waiting {:?}, cached display {} ms, {prefetch_requests} background inventory requests, {first_navigation_requests} first-navigation requests, {warm_navigation_requests} warm-navigation requests, {count} rows",
+            "desktop run history: launch-to-prefetch {prefetch_timing}, first display {first_ms} ms, test-process CPU time during prefetch/first display {cpu_time:?}, current sampled test-process RSS {} bytes, peak sampled test-process RSS {} bytes, maximum render-frame duration while waiting {:?}, cached display {} ms, {prefetch_requests} background inventory requests, {first_navigation_requests} first-navigation requests, {warm_navigation_requests} warm-navigation requests, {count} rows",
             current_rss.get(),
             peak_sampled_rss.get(),
             max_render_frame.get(),

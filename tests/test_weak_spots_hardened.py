@@ -11,6 +11,12 @@ from local_ai_hub.sqlite_support import incremental_vacuum, optimize_db
 
 
 class _FailingServices:
+    model = "test-embedding-model"
+    backend = "test-backend"
+    device = "cpu"
+    model_digest = "a" * 64
+    space_id = f"test-space:{model_digest}"
+
     def __init__(self, succeed_init: bool = True) -> None:
         self.should_succeed = succeed_init
 
@@ -18,7 +24,12 @@ class _FailingServices:
         if not self.should_succeed:
             return {"success": False, "error": "ollama embeddings unavailable"}
         batch = list(texts)
-        return {"success": True, "embeddings": [[float(len(text)), 1.0] for text in batch]}
+        return {
+            "success": True, "embeddings": [[float(len(text)), 1.0] for text in batch],
+            "embedding_space_id": self.space_id, "model": self.model,
+            "backend": self.backend, "device": self.device,
+            "model_digest": self.model_digest,
+        }
 
 
 class _MockReranker:
@@ -27,7 +38,7 @@ class _MockReranker:
         return {"success": True, "results": results[:top_k]}
 
 
-def test_rag_bm25_fts_fallback_when_embedding_fails(tmp_path: Path):
+def test_rag_bm25_fts_fallback_when_embedding_fails(tmp_path: Path, monkeypatch):
     services = _FailingServices(succeed_init=True)
     store = RAGStore(
         {
@@ -42,19 +53,35 @@ def test_rag_bm25_fts_fallback_when_embedding_fails(tmp_path: Path):
         services,
         _MockReranker(),
     )
+    def synthetic_admitted_route(operation, *, language=None):
+        return {
+            "purpose": f"embedding_retrieval.{operation}.v1", "language": language or "en",
+            "model": services.model, "backend": services.backend, "device": services.device,
+            "model_digest": services.model_digest,
+            "receipt_id": f"synthetic-{operation}-receipt",
+            "host_fingerprint": "synthetic-host", "runtime_fingerprint": "synthetic-runtime",
+            "artifact_attestation": {
+                "artifact_digest": services.model_digest,
+                "pin_mode": "immutable_digest", "attestation_id": f"synthetic-{operation}-attestation",
+            },
+        }
+    monkeypatch.setattr(store, "_embedding_retrieval_route", synthetic_admitted_route)
     root = tmp_path / "project"
     root.mkdir()
     (root / "token_service.py").write_text("def validate_secret_token(token):\n    return token.is_active()\n", encoding="utf-8")
     (root / "other.py").write_text("def placeholder(): pass\n", encoding="utf-8")
 
     workspace = store.workspace_id(str(root))
-    res = store.index_step(root=str(root), workspace=workspace, max_files=10)
+    res = store.index_step(
+        root=str(root), workspace=workspace, max_files=10,
+        document_languages={"token_service.py": "en", "other.py": "en"},
+    )
     assert res["success"] is True
 
     # Now make embeddings fail completely
     services.should_succeed = False
 
-    search_res = store.search("validate_secret_token", workspace=workspace, top_k=5)
+    search_res = store.search("validate_secret_token", workspace=workspace, top_k=5, language="en")
     assert search_res["success"] is True
     assert search_res.get("degraded") is True
     assert search_res.get("fallback") == "bm25_fts"

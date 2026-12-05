@@ -646,18 +646,7 @@ def test_local_ai_coord_feature_disabled_rejects_valid_action_before_backend_dis
     )
     monkeypatch.setattr(mcp_server.FEATURES, "coord", False)
     monkeypatch.setattr(mcp_server, "CLIENT", NeverDispatch())
-    tool_result = asyncio.run(
-        mcp_server.mcp.call_tool(
-            "local_ai_coord", {"action": "task_rollback", "task_id": "disabled-task"}
-        )
-    )
-    if isinstance(tool_result, tuple):
-        content = tool_result[0][0]
-    else:
-        assert isinstance(tool_result, list)
-        content = tool_result[0]
-    assert isinstance(content, mcp_types.TextContent)
-    result = json.loads(content.text)
+    result = mcp_server.local_ai_coord(action="task_rollback", task_id="disabled-task")
 
     assert result["success"] is False
     assert result.get("unsupported") is True, result

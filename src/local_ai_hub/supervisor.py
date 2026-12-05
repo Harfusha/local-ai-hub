@@ -61,8 +61,9 @@ class Supervisor:
         self.config = load_config(config_path)
         self.config_path = self.config["_config_path"]
         self.cfg = self.config.get("headless", {})
-        self.state_dir = Path(self.config["server"]["state_dir"])
-        self.state_dir.mkdir(parents=True, exist_ok=True)
+        from .state_paths import configured_state_dir
+
+        self.state_dir = configured_state_dir(self.config)
         self.pid_path = self.state_dir / "supervisor.pid"
         self.owner_path = self.state_dir / "supervisor.owner.json"
         self.lock_path = self.state_dir / "supervisor.lock"

@@ -24,9 +24,15 @@
         "HUB-011–015: source-derived contracts, bounded modularization, strict boundary typing, SQLite integrity/repair/no-I/O boundaries, seven-tool schema and response-budget evidence are reconciled.",
         "HUB-016–024: frontend parity, accessibility, guided/advanced flows, diagnostics and measured token accounting are reconciled.",
         "HUB-025–026: onboarding setup, backup, rollback and recovery are reconciled.",
-        "HUB-027–030: E2E/evaluation baselines, model capability matrix, documentation, hygiene and release gates are reconciled."
+        "HUB-027–030: E2E/evaluation baselines, model capability matrix, documentation, hygiene and release gates are reconciled.",
+        "The canonical file-backed plan is the only live task board for this project; do not create a competing Markdown backlog.",
+        "Every still-open item in docs/AUDIT*, docs/audits/*, docs/superpowers/plans/*, docs/handoffs/* and docs/FINAL_COMPLETION_PLAN.md maps to this plan or has evidence-backed blocked/superseded status.",
+        "A completed action leaves the live view only after current acceptance is verified; retain authentic receipts, historical plan state and audit evidence.",
+        "AGENTS.md and affected technical documentation/links are kept current in the same source change.",
+        "Other active scoped plans are reconciled, then archived after verified transfer; retain active plans only for distinct, owner-confirmed scope and link them from this canonical plan.",
+        "Do not repeat archive work for plan_a543955bee5d: current plan interface already reports archived; preserve its historical record."
       ],
-      "blocker": "Working tree remains uncommitted with 58 preserved paths. Current CI and audit_acceptance receipts are not bound to a final candidate SHA; repository plan forbids merge, push, release, runtime/model operations without their specific gates.",
+      "blocker": "Current checkout has an owner-held edit in src/local_ai_hub/preprocess_cards.py. Final-candidate CI and audit receipts are not yet bound to the exact final SHA. Do not merge, push, release, or change runtime/model state without their specific gates.",
       "clarifications": [],
       "depends_on": [
         {
@@ -34,14 +40,14 @@
           "task_id": "task_inventory"
         }
       ],
-      "description": "Reconcile overlapping HUB-001–030 and 031–048 plans, later HUB-049–075, audit HUB-076–112, HUB-113–140, rounds 3–6, and prompt coverage. Carry forward only current items. Explicitly reconcile stale duplicate draft plan_a543955bee5d, whose tasks carry HUB-001–015, HUB-016–024, HUB-025–026 and HUB-027–030; verify every criterion against current source and receipts, then archive the duplicate board after transfer. Preserve plan_8a8d211b8ccc as the current HUB-001–030 audit board, including HUB-002 blocked.",
+      "description": "Reconcile overlapping HUB-001–030 and 031–048 plans, later HUB-049–075, audit HUB-076–112, HUB-113–140, rounds 3–6, and prompt coverage. Carry forward only current items. plan_a543955bee5d is already archived; preserve its historical record and verify its open criteria were transferred before considering its content superseded. Preserve plan_8a8d211b8ccc as current HUB-001–030 audit detail, including HUB-002 blocked. Reconcile all other scoped plans and handoffs into this canonical plan; archive or supersede only after confirming current acceptance, ownership, and evidence.",
       "kind": "code",
-      "next_action": "Continue validation from master HEAD ba1551ef. Locally fixed the RAG MCP input schema and regenerated API coverage; operation contracts 107/107, task-memory wire 42/42, surface inventory 678 rows, Ruff, and git diff --check pass. Next reconcile remaining audit findings against current source and acquire authentic candidate-bound CI/audit receipts; verify clean-clone, installed wheel, desktop/live runtime and cross-platform checks where gates permit.",
+      "next_action": "Reconcile remaining findings against current source and receipts; transfer only still-open items into this canonical plan; update AGENTS.md and affected technical docs/links in the same source change. Current checkout is 329d7fe with one pre-existing owner edit in src/local_ai_hub/preprocess_cards.py. Candidate-bound CI, audit receipts, clean-clone, installed-wheel, live-runtime and cross-platform evidence remain unverified.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
           "revision": {
-            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+            "content_sha256": "b5774dd1a6408d459bf9dd0b1885979acf319280a2cc8a92dff1e0161f4feb96",
             "kind": "working"
           }
         }
@@ -164,14 +170,15 @@
       "acceptance_criteria": [
         "Every requirement has current status, source, evidence or blocker.",
         "No historical PASS or stale task is treated as current acceptance.",
-        "No existing work is repeated without evidence of a new defect."
+        "No existing work is repeated without evidence of a new defect.",
+        "Every still-open task in an active scoped plan is mapped to this canonical plan or has a verified owner and explicit evidence-backed blocker before any source plan is archived."
       ],
-      "blocker": null,
+      "blocker": "The global task_list returned no Agent OS records, and plan_board_view exposes no individual owners. Do not archive active scoped plans until current owner and acceptance evidence is available. The checkout also retains an owner-held edit in src/local_ai_hub/preprocess_cards.py.",
       "clarifications": [],
       "depends_on": [],
       "description": "Crosswalk all current design specs (16 files at this checkout, including the 2026-11-19 managed-autoupdates spec), docs/superpowers/plans, audit rounds 1-6 and HUB-001-140, status/missing-work documents, all persisted plan records, and handoffs. Compare every claim with current HEAD and live task evidence. Mark DONE/OPEN/BLOCKED/SUPERSEDED with source and exact evidence. Preserve original task criteria and deduplicate overlap, especially HUB-001-030 across plan_8a8d211b8ccc and plan_a543955bee5d.",
       "kind": "code",
-      "next_action": "Inventura kompletně uzavřena k 19. 11. 2026: 16 designových specifikací, 10 markdown plánů a 32 Agent OS plánů sesouhlaseno v docs/FINAL_COMPLETION_PLAN.md. Všech 5 oblastí systematicky prověřeno a doloženo 791 cílenými testy.",
+      "next_action": "Reconcile the current plan inventory: the plan API lists 45 records (20 active), and board views show 34 in-progress plus 6 blocked tasks across those active scoped plans. Map open items to this canonical plan; verify owners and acceptance before archival. Preserve historical receipts and prior inventory evidence.",
       "results": [
         {
           "evidence_id": "2efbd29a9751e011906d430f5d7b4257e779f0b7ee571f9b998cc62c2236c6bb",
@@ -225,7 +232,7 @@
       ],
       "title": "Reconcile all specs, audits, handoffs, and open plans",
       "work_phase": "verification",
-      "work_status": "done"
+      "work_status": "in_progress"
     },
     "task_laya": {
       "acceptance_criteria": [

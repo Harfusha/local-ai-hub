@@ -10,12 +10,27 @@ from local_ai_hub.rag import RAGStore
 
 class _Embeddings:
     space_id = "centroid-test-space"
+    route = {
+        "model": "centroid-test-model",
+        "backend": "sentence-transformers",
+        "device": "cpu",
+        "model_digest": "a" * 64,
+        "receipt_id": "centroid-test-receipt",
+        "host_fingerprint": "centroid-test-host",
+        "runtime_fingerprint": "centroid-test-runtime",
+        "artifact_attestation": {
+            "artifact_digest": "a" * 64,
+            "pin_mode": "immutable_digest",
+            "attestation_id": "centroid-test-attestation",
+        },
+    }
 
     def embed(self, texts, **kwargs):
         return {
             "success": True,
             "embeddings": [[1.0, 0.0] for _ in texts],
             "embedding_space_id": self.space_id,
+            **self.route,
         }
 
 
@@ -23,11 +38,25 @@ def _store(tmp_path):
     return _store_with_embeddings(tmp_path, _Embeddings())
 
 
+def test_missing_capability_evidence_keeps_embedding_route_unavailable(tmp_path):
+    store = RAGStore(
+        {"server": {"state_dir": str(tmp_path)}, "models": {"embedding_dimension": 2}},
+        _Embeddings(),
+    )
+    assert store._embedding_retrieval_route("query", language="text") is None
+
+
 def _store_with_embeddings(tmp_path, embeddings):
     store = RAGStore(
         {"server": {"state_dir": str(tmp_path)}, "models": {"embedding_dimension": 2}},
         embeddings,
     )
+    # Synthetic route evidence is injected at the store boundary for algorithm tests only.
+    store._embedding_retrieval_route = lambda operation, language=None: {
+        **embeddings.route,
+        "purpose": f"embedding_retrieval.{operation}.v1",
+        "language": language or "text",
+    }
     root = tmp_path / "workspace-a-root"
     root.mkdir(exist_ok=True)
     (root / "binding.txt").write_text("", encoding="utf-8")
@@ -35,10 +64,36 @@ def _store_with_embeddings(tmp_path, embeddings):
         str(root), workspace="workspace-a", paths=["binding.txt"]
     )
     assert indexed["success"], indexed
+    _register_chunk_paths(store, ["binding.txt"])
     return store
 
 
+def _register_chunk_paths(store, paths):
+    route = store._embedding_retrieval_route("document", language="text")
+    route_id = store._document_route_id(route)
+    with closing(store._connect()) as con:
+        con.executemany(
+            "INSERT OR REPLACE INTO files(workspace,path,mtime_ns,size,content_hash,source_hash,language,route_id,chunk_count) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (
+                ("workspace-a", path, 0, 0, f"file-{path}", f"file-{path}", "text", route_id, 1)
+                for path in paths
+            ),
+        )
+        con.commit()
+
+
+def _route_pairs(store):
+    route = store._embedding_retrieval_route("document", language="text")
+    return (("text", store._document_route_id(route)),)
+
+
 def _seed_direction_clusters(store, cluster_count=200, rows_per_cluster=60, embedding_space=None, path_prefix="cluster"):
+    paths = [
+        f"{path_prefix}/cluster-{cluster:03d}/chunk-{row:03d}.txt"
+        for cluster in range(cluster_count)
+        for row in range(rows_per_cluster)
+    ]
     with closing(store._connect()) as con:
         con.executemany(
             "INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) "
@@ -61,6 +116,7 @@ def _seed_direction_clusters(store, cluster_count=200, rows_per_cluster=60, embe
             ),
         )
         con.commit()
+    _register_chunk_paths(store, paths)
 
 
 def test_centroid_filter_is_opt_in_and_preserves_fine_scoring(tmp_path, monkeypatch):
@@ -158,7 +214,8 @@ def test_generation_change_rebuilds_cached_centroids(tmp_path, monkeypatch):
     monkeypatch.setattr(rag_module, "_CENTROID_FILTER_MIN_CHUNKS", 100)
     store = _store(tmp_path)
     _seed_direction_clusters(store, cluster_count=20, rows_per_cluster=6)
-    first = store._centroid_index_for_search("workspace-a", _Embeddings.space_id, [1.0, 0.0])
+    route_pairs = _route_pairs(store)
+    first = store._centroid_index_for_search("workspace-a", _Embeddings.space_id, [1.0, 0.0], route_pairs)
     assert first is not None
     generation_before = first[0]
 
@@ -171,8 +228,9 @@ def test_generation_change_rebuilds_cached_centroids(tmp_path, monkeypatch):
         )
         generation_after = other_store._bump_workspace_index_generation(con, "workspace-a")
         con.commit()
+    _register_chunk_paths(other_store, ["cluster-000/new.txt"])
 
-    second = store._centroid_index_for_search("workspace-a", _Embeddings.space_id, [1.0, 0.0])
+    second = store._centroid_index_for_search("workspace-a", _Embeddings.space_id, [1.0, 0.0], route_pairs)
     assert second is not None
     assert generation_after > generation_before
     assert second[0] == generation_after
@@ -202,10 +260,15 @@ def test_candidate_filter_keeps_embedding_space_and_scope_path_filters(tmp_path,
             ("workspace-a", "outside/best.txt", 0, "other-space", "outside best", "[1.0,0.0]", "space-b"),
         )
         con.execute(
+            "UPDATE files SET path='allowed/' || path WHERE workspace=? AND language=? AND path LIKE 'cluster/%'",
+            ("workspace-a", "text"),
+        )
+        con.execute(
             "UPDATE chunks SET path='allowed/' || path WHERE workspace=? AND embedding_space=? AND path LIKE 'cluster/%'",
             ("workspace-a", "space-a"),
         )
         con.commit()
+    _register_chunk_paths(store, ["outside/best.txt"])
 
     result = store.search("nearest vector", top_k=1, use_reranker=False, scope_path="allowed", workspace="workspace-a")
     assert result["success"] is True
@@ -227,6 +290,7 @@ def test_large_scoped_query_keeps_nearest_outside_global_probe_buckets(tmp_path,
             ("workspace-a", "z-allowed/nearest.txt", 0, "allowed-nearest", "scoped nearest", "[-1.0,0.0]", _Embeddings.space_id),
         )
         con.commit()
+    _register_chunk_paths(store, ["z-allowed/nearest.txt"])
 
     result = store.search("nearest vector", top_k=1, use_reranker=False, scope_path="z-allowed", workspace="workspace-a")
     assert result["success"] is True

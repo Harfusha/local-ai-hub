@@ -1811,7 +1811,7 @@ impl Desktop {
 
     pub(super) fn tasks(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.current() == "Vision review" {
-            ui.small("Review a saved Browser Bridge capture or choose a local image. Listing never starts a capture or review.");
+            ui.small("To review a browser page, open the Browser Bridge extension popup. Review its capture notice and any extra confirmation, then click Capture page. Return here and click Refresh saved captures, or choose a local image below.");
             ui.heading("Saved Browser Bridge captures");
             if ui.button("Refresh saved captures").clicked() {
                 self.vision_page_cursor = None;
@@ -2799,6 +2799,7 @@ mod tests {
         event_trace_id, memory_record_enabled, plan_binding_request, receipt_outcome,
         safe_event_summary, task_run_events_request, task_text, TaskResultKind,
     };
+    use eframe::egui;
     use serde_json::json;
     use std::sync::mpsc;
 
@@ -4372,6 +4373,39 @@ mod tests {
         );
         assert!(!labels.contains(&"Search tasks"));
         assert!(!labels.contains(&"Create a task"));
+    }
+
+    #[test]
+    fn vision_capture_help_names_the_browser_extension_and_refresh_action() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        (app.page, app.view) = crate::view_destination("Vision review").unwrap();
+        app.snapshot = Some(json!({"success":true,"artifacts":[]}));
+
+        let ctx = egui::Context::default();
+        ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
+        let output = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 760.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.tasks(ui, &ctx),
+        );
+        let help = "To review a browser page, open the Browser Bridge extension popup. Review its capture notice and any extra confirmation, then click Capture page. Return here and click Refresh saved captures, or choose a local image below.";
+        let shows_text = |expected| {
+            output.shapes.iter().any(|clipped| {
+                matches!(
+                    &clipped.shape,
+                    egui::Shape::Text(text) if text.galley.text() == expected
+                )
+            })
+        };
+        assert!(shows_text(help));
+        assert!(shows_text("Refresh saved captures"));
     }
 
     #[test]

@@ -8,8 +8,10 @@ running Hub govern use of that installation. A clone does not imply that
 current agent host.
 
 1. Read the user's task, inspect the current branch and worktree, and preserve
-   unrelated edits. Use a branch when a PR is requested; do not merge or publish
-   a release merely because a local unit is complete.
+   unrelated edits. Publish ordinary authorized source checkpoints on the
+   primary branch when repository rules permit; use a PR when requested or when
+   parallel isolation is necessary. Never bypass branch protections. A source
+   checkpoint is not a release or deployment.
 2. Follow [the integration workflow](docs/WORKTREE_INTEGRATION.md) and
    [contributor setup](CONTRIBUTING.md). The primary agent owns the scope,
    review, validation and final integration. Parallel implementation should
@@ -69,13 +71,15 @@ examples, follow [documentation maintenance](docs/DOCUMENTATION.md). Edit
 canonical instruction templates in `src/local_ai_hub/generator.py` or
 `src/local_ai_hub/repo_plan/host_adapters.py`, then regenerate snapshots. Do not
 hand-edit every provider copy or copy an installed machine's generated output
-into the repository. Include the actual validation result and any baseline
-runtime blocker in the PR.
+into the repository. Record the actual focused validation result and any
+remaining blocker once, in the commit or existing task; no separate report is
+required.
 
 <!-- BEGIN LOCAL AI HUB PLANNER -->
 ## LOCAL AI HUB FILE-BACKED PROJECT PLANNER & AGENT WORKFLOW
 - **Authoritative Plans**: Hub-managed project goals, tasks, dependencies, and deliverables are stored in `.local-ai-hub/plans/<plan-id>.plan.json`.
 - **Single Source of Truth**: Use the supported file-backed planner via `local_ai_coord(action="plan_*")`; do not maintain a competing Markdown task board. Specifications and dated evidence reports may explain a plan, but do not replace its current task state.
+- **Same-change maintenance**: Update the canonical plan and affected technical docs/links in the same source change. Remove completed actions from the live view only after verifying current acceptance; preserve plan history and authentic receipts.
 - **Availability**: Inspect the host's actual MCP schema before calling a plan action. A source checkout does not connect a Hub. If the required plan interface is unavailable, report that limitation, preserve existing state, and do not edit plan JSON or invent successful synchronization. Follow the contributor workflow for authorized work outside an installed Hub.
 - **Pre-execution Resolution**: Resolve the repository root, then inspect `plan_list` or `plan_board_view` through the available plan interface. Adopt or reuse an existing plan and task rather than duplicating goals. Update an existing task with `plan_task_edit` and the current `expected_revision` when the live schema exposes it.
 - **Contract & Clarifications**: Create or update the specification through the available specification workflow (Superpowers when installed). For changed requirements, record the clarification on the task and call `plan_reconcile_steering` with a stable steering ID, current plan revision, current spec revision, spec path/content, summary, and acceptance criteria before dependent edits when exposed by the active MCP schema. If unavailable, use the Hub's supported project-plan interface or report the precise blocker; never edit plan storage directly.

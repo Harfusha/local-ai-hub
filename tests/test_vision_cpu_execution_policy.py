@@ -10,7 +10,7 @@ import json
 from PIL import Image
 import pytest
 
-from capability_evidence_support import config as evidence_config, evidence
+from capability_evidence_support import config as evidence_config, evidence, sync_host_result_task_identity
 from local_ai_hub.artifacts import ArtifactStore
 from local_ai_hub.model_capability_matrix import execution_settings_identity, load_execution_manifest
 from local_ai_hub.model_policy import ModelExecutionPolicy
@@ -103,6 +103,7 @@ def _fixture(tmp_path, *, controls=True):
                                 execution_settings_hash=execution_settings_identity(payload))
     source["qualifications"][0].update(task_kind="vision", purpose="local_ai_task.vision", modality="vision", max_images=1,
                                        role="vision", execution_parameters=copy.deepcopy(payload))
+    sync_host_result_task_identity(source)
     source["host_results"][0]["p95_total_ms"] = 5
     path = tmp_path / "model-capability-evidence.json"
     path.write_text(json.dumps(source))

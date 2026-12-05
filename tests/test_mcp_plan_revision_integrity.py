@@ -19,7 +19,7 @@ def _wire(action, payload, budget=2048):
         "structuredContent": result, "isError": False,
     })
     assert measured <= budget
-    assert result["response_budget"]["returned_tokens"] == measured
+    assert "response_budget" not in result
     return result
 
 

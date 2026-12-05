@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import platform
 import socket
 import subprocess
 import sys
@@ -58,6 +59,9 @@ def _roundtrip(source_root: Path, scratch: Path) -> dict:
         # HOME/USERPROFILE. This test owns exactly one synthetic home.
         patch.object(setup, "get_user_homes", return_value=[home]),
         patch.object(hardware, "detect_hardware", return_value={"profile": "balanced"}),
+        patch.object(platform, "node", return_value="t19-portable-fixture-host"),
+        patch.object(platform, "system", return_value="fixture-os"),
+        patch.object(platform, "machine", return_value="fixture-machine"),
         patch.object(subprocess, "Popen", side_effect=forbidden),
         patch.object(socket, "socket", side_effect=forbidden),
     ):

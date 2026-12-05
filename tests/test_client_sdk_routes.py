@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import threading
 from pathlib import Path
 
@@ -856,6 +857,20 @@ def test_sdk_resume_and_verification_use_real_agent_state_handlers(live_client, 
 
 def test_continue_conversation_uses_real_http_handler_and_store(live_client, http_post_paths):
     app, client = live_client
+    from tests.capability_evidence_support import config as evidence_config, evidence, sync_host_result_task_identity
+
+    test_config = evidence_config(profile=app.config["_hardware"]["profile"])
+    app.config["_capability_host_id"] = test_config["_capability_host_id"]
+    app.config["_hardware"] = test_config["_hardware"]
+    records = evidence(hardware_config=app.config)
+    records["qualifications"][0].update(
+        task_kind="semantic_analysis", purpose="local_ai_task.continue",
+        output_schema_id="test.semantic_analysis.v1",
+    )
+    sync_host_result_task_identity(records)
+    evidence_path = Path(app.config["server"]["state_dir"]) / "model-capability-evidence.json"
+    evidence_path.write_text(json.dumps(records), encoding="utf-8")
+
     conversation = app.services.conversations.start({
         "model": "test-model",
         "system": "test system",
@@ -876,7 +891,7 @@ def test_continue_conversation_uses_real_http_handler_and_store(live_client, htt
     result = client.continue_conversation(conversation.conversation_id, "follow-up question")
 
     assert http_post_paths == ["/api/conversations/continue"]
-    assert result["success"] is True
+    assert result["success"] is True, result
     assert result["text"] == "continued answer"
     assert result["conversation_id"] == conversation.conversation_id
     assert conversation.messages == [

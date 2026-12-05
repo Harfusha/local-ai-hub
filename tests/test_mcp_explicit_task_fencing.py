@@ -16,6 +16,7 @@ from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub.agent_tasks import TaskCheckpoint
 from local_ai_hub.operation_contracts import TASK_FENCE_MUTATION_ACTIONS, validate_operation_arguments
 from local_ai_hub.operational_mode import OperationalModeSnapshot
+from local_ai_hub.token_accounting import json_tokens
 
 
 def _fence(task_id: str = "task-1") -> dict:
@@ -497,12 +498,22 @@ def test_budgeted_adoption_response_keeps_explicit_fence(active_mcp, monkeypatch
     }
     response = {"success": True, "task": task, "attempt_fence": fence}
     monkeypatch.setattr(mcp_server, "CLIENT", SimpleNamespace(coord=lambda **_: copy.deepcopy(response)))
-    result = _call({
+    raw = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
         "action": "task_claim", "root": str(tmp_path), "task_id": "task-1",
         "session_id": "session-1", "client_instance_id": "client-1",
         "max_response_tokens": 512, "response_profile": profile, "reuse_key": f"explicit-fence-{profile}",
-    })
+    }))
+    contents, structured = raw if isinstance(raw, tuple) else (raw, None)
+    public_text = next(item.text for item in contents if item.type == "text")
+    result = json.loads(public_text)
+    wire = {"content": [{"type": "text", "text": public_text}]}
+    if structured is not None:
+        wire.update(structuredContent=structured, isError=False)
     assert result["success"] is True, result
     assert result["attempt_fence"] == fence
     assert result["partial"] is True
-    assert result["response_budget"]["returned_tokens"] <= 512
+    assert "response_budget" not in result
+    if structured is not None:
+        assert "response_budget" not in structured
+        assert structured["attempt_fence"] == fence
+    assert json_tokens(wire) <= 512

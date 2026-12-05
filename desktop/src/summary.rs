@@ -1890,6 +1890,12 @@ fn render_metric_comparison(ui: &mut egui::Ui, view: &str, snapshot: &Value) {
     );
 }
 
+fn project_display_name(root: &str) -> &str {
+    root.rsplit(['/', '\\'])
+        .find(|part| !part.is_empty())
+        .unwrap_or(root)
+}
+
 fn render_projects(ui: &mut egui::Ui, snapshot: &Value) {
     if let Some(projects) = snapshot.get("projects").and_then(Value::as_array) {
         section_card(
@@ -1901,16 +1907,12 @@ fn render_projects(ui: &mut egui::Ui, snapshot: &Value) {
                     ui.weak("No projects returned");
                 }
                 for project in projects.iter().take(100) {
+                    let root = project["root"].as_str().unwrap_or("Unknown project");
                     ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(
-                                project["root"].as_str().unwrap_or("Unknown project"),
-                            )
-                            .strong(),
-                        )
-                        .truncate(),
+                        egui::Label::new(egui::RichText::new(project_display_name(root)).strong())
+                            .truncate(),
                     )
-                    .on_hover_text(project["root"].as_str().unwrap_or("Unknown project"));
+                    .on_hover_text(root);
                     if let Some(progress) = project_progress(project) {
                         ui.add(egui::ProgressBar::new(progress).show_percentage());
                     } else {
@@ -2384,6 +2386,13 @@ pub fn render(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn project_display_name_uses_last_path_component() {
+        assert_eq!(project_display_name(r"C:\work\repo\"), "repo");
+        assert_eq!(project_display_name("/work/repo/"), "repo");
+        assert_eq!(project_display_name("relative"), "relative");
+    }
 
     #[test]
     fn hardware_leads_with_detected_capacity_and_retains_missing_and_zero_measurements() {
@@ -3330,6 +3339,76 @@ mod tests {
         assert!(text.contains("2 more groups are not shown on this page"));
         assert!(text.contains("Not assessed for the compared commit range."));
         assert!(text.contains("Advisory PR draft; review before use."));
+    }
+
+    #[test]
+    fn laya_summary_renders_reported_runtime_and_explicit_missing_metrics() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::install(&ctx);
+        let snapshot = json!({
+            "features":{"laya":true},
+            "laya":{"enabled":true},
+            "laya_runtime":{
+                "available":true,
+                "runtime_verification":"verified",
+                "model_configuration":"laya-local",
+                "inflight":1,
+                "idle_unload_seconds":600
+            },
+            "observability":{
+                "data_available":true,
+                "scope":"process",
+                "laya_decisions":{
+                    "records":2,
+                    "invalid_records":0,
+                    "by_mode":{"advisory":{
+                        "records":2,
+                        "uncalibrated_estimates":1,
+                        "coverage":{
+                            "available":true,
+                            "rate":0.5,
+                            "recorded_decisions":1,
+                            "eligible_decisions":2
+                        },
+                        "latency_ms":{"available":false}
+                    }}
+                }
+            }
+        });
+        let mut profile = String::new();
+        let mut period = "Since restart".to_owned();
+        let output = crate::run_ui_frame(&ctx, Default::default(), |root_ui| {
+            egui::CentralPanel::default().show(root_ui, |ui| {
+                let _ = render(ui, "Laya", &snapshot, &mut profile, &mut period);
+            });
+        });
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let labels: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        for expected in [
+            "Laya advisory runtime",
+            "Resident",
+            "Runtime: Resident · verification: verified",
+            "Model configuration: laya-local",
+            "Recorded decisions",
+            "Invalid records",
+            "Coverage: 50.0% (1 / 2 eligible decisions)",
+            "Latency unavailable",
+            "Server metric scope: process",
+        ] {
+            assert!(
+                labels.contains(&expected),
+                "Missing {expected} in {labels:?}"
+            );
+        }
+        assert!(
+            labels.contains(&"0"),
+            "Reported zero invalid records must remain visible"
+        );
     }
 
     #[test]

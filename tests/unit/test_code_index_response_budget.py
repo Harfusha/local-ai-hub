@@ -179,8 +179,7 @@ def test_registered_code_index_returns_bounded_symbol_instead_of_413(tmp_path, m
     assert payload["symbols"][0]["line"] == 120
     assert payload["has_more"] is True
     assert payload["next_offset"] == 1
-    assert payload["response_budget"]["requested_tokens"] == 768
-    assert payload["response_budget"]["returned_tokens"] <= 768
+    assert "response_budget" not in payload
     assert payload["partial"] is True
     assert "coverage" in payload["omitted_fields"]
-    assert payload["response_budget"]["unit"] == "estimated_tokens"
+    assert mcp_server.json_tokens(wire) <= 768

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import json
-from contextlib import closing
 from pathlib import Path
 from unittest.mock import MagicMock
 import pytest
@@ -18,6 +16,10 @@ class _Embeddings:
             "success": True,
             "embeddings": [[1.0, 0.0] for _ in texts],
             "embedding_space_id": self.space_id,
+            "model": "fixture-embedder",
+            "backend": "fixture",
+            "device": "cpu",
+            "model_digest": "b" * 64,
         }
 
 
@@ -110,7 +112,7 @@ def test_reranker_cuda_prediction_failure_falls_back_to_cpu() -> None:
     assert rr.active_device == "cpu"
 
 
-def test_rag_store_uses_reranker_on_cpu(tmp_path: Path) -> None:
+def test_rag_store_uses_reranker_on_cpu(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     mock_reranker = MagicMock()
     mock_reranker.active_device = "cpu"
     mock_reranker.device = "cpu"
@@ -125,26 +127,38 @@ def test_rag_store_uses_reranker_on_cpu(tmp_path: Path) -> None:
         "models": {"reranker_device": "cpu"},
     }
     rag = RAGStore(config, _Embeddings(), reranker=mock_reranker)
+    monkeypatch.setattr(
+        rag, "_embedding_retrieval_route",
+        lambda operation, *, language=None: {
+            "purpose": f"embedding_retrieval.{operation}.v1",
+            "language": language or "python",
+            "model": "fixture-embedder",
+            "backend": "fixture",
+            "device": "cpu",
+            "model_digest": "b" * 64,
+            "receipt_id": f"fixture-{operation}-receipt",
+            "host_fingerprint": "fixture-host",
+            "runtime_fingerprint": "fixture-runtime",
+            "artifact_attestation": {
+                "artifact_digest": "b" * 64,
+                "pin_mode": "immutable_digest",
+                "attestation_id": f"fixture-{operation}-attestation",
+            },
+        },
+    )
     root = tmp_path / "workspace-root"
     root.mkdir()
-    (root / "binding.txt").write_text("", encoding="utf-8")
-    indexed = rag.index_paths_step(str(root), workspace="test_workspace", paths=["binding.txt"])
+    for index in range(2):
+        (root / f"doc{index}.py").write_text(f"text {index}", encoding="utf-8")
+    indexed = rag.index_paths_step(
+        str(root), workspace="test_workspace", paths=["doc0.py", "doc1.py"],
+        document_languages={"doc0.py": "python", "doc1.py": "python"},
+    )
     assert indexed["success"], indexed
-    with closing(rag._connect()) as con:
-        con.executemany(
-            "INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) "
-            "VALUES(?,?,?,?,?,?,?)",
-            [
-                ("test_workspace", f"doc{index}.py", 0, f"hash-{index}", f"text {index}",
-                 json.dumps([1.0, 0.0]), _Embeddings.space_id)
-                for index in range(2)
-            ],
-        )
-        con.commit()
 
     res = rag._search_uncached("test query", "test_workspace", top_k=2, use_reranker=True)
 
-    assert mock_reranker.rerank.called
+    assert mock_reranker.rerank.called, res
     args, kwargs = mock_reranker.rerank.call_args
     assert kwargs.get("allow_cpu_fallback") is True
     assert res["results"][0]["path"] == "doc1.py"

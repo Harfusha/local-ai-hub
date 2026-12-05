@@ -322,7 +322,10 @@ def test_registered_relation_budget_reaches_fixed_point_for_one_long_item(monkey
 
     assert structured is not None
     assert len(structured["callers"]) == 1
-    assert structured["response_budget"]["returned_tokens"] == json_tokens(
-        mcp_server._mcp_wire_view(structured, structured=True),
-    )
+    assert "response_budget" not in structured
     assert len(content) == 1
+    assert json_tokens({
+        "content": [item.model_dump(mode="json", exclude_none=True) for item in content],
+        "structuredContent": structured,
+        "isError": False,
+    }) <= 1200

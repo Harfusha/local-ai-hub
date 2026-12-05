@@ -70,6 +70,7 @@ def test_installed_completion_without_qualification_does_not_start_backend(tmp_p
 
 def test_qualified_completion_keeps_raw_payload_and_reuses_only_current_receipt(tmp_path):
     from test_generation_execution_policy import MODEL, _service
+    from capability_evidence_support import sync_host_result_task_identity
     from local_ai_hub.budget import estimate_tokens
     from local_ai_hub.model_capability_matrix import execution_settings_identity
 
@@ -87,6 +88,7 @@ def test_qualified_completion_keeps_raw_payload_and_reuses_only_current_receipt(
     for group in ("installed", "qualifications", "host_results"):
         records[group][0].update(prompt_contract="qwen-fim-v1", execution_settings_hash=execution_settings_identity(payload))
     records["qualifications"][0].update(task_kind="code_generation", purpose="complete_code", domain="code")
+    sync_host_result_task_identity(records)
     path.write_text(json.dumps(records))
     runtime.identity = records["installed"][0]
     runtime.behavior = lambda **_kw: {"response": "    return 42\n", "done": True, "done_reason": "stop",

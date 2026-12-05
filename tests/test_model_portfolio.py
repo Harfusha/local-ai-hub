@@ -5,7 +5,7 @@ from copy import deepcopy
 import pytest
 
 from capability_evidence_support import config, model, perf, receipt
-from local_ai_hub.model_capability_matrix import resolve_execution_manifest
+from local_ai_hub.model_capability_matrix import ASSIST_OUTPUT_SCHEMAS, resolve_execution_manifest
 from local_ai_hub.model_portfolio import plan_model_portfolio
 
 
@@ -18,8 +18,11 @@ def manifest(models=None, receipts=None, measurements=None):
 def test_multiple_roles_share_one_weight_identity_without_extra_download():
     installed = [model(), {**model(), "model": "small-alias"}]
     extraction = {**receipt(), "model": "small-alias", "task_kind": "extract",
-                  "purpose": "invoice_fields", "max_fields": 4}
-    resolved = manifest(installed, [receipt(), extraction], [perf(), {**perf(), "model": "small-alias"}])
+                  "purpose": "invoice_fields", "max_fields": 4,
+                  "output_schema_id": ASSIST_OUTPUT_SCHEMAS["extract"]}
+    extraction_perf = {**perf(), "model": "small-alias", "task_kind": "extract",
+                       "purpose": "invoice_fields", "output_schema_id": extraction["output_schema_id"]}
+    resolved = manifest(installed, [receipt(), extraction], [perf(), extraction_perf])
     result = plan_model_portfolio(resolved, installed, required_tasks=["classify", "extract"])
     assert len(result["selected"]) == 1
     assert result["selected"][0]["models"] == ["small-alias", "small:1.5b"]
@@ -48,8 +51,12 @@ def test_qualified_complete_coverage_prefers_one_model_over_role_downloads():
     second_model = {**model(), "model": "second", "model_digest": "e" * 64}
     second_perf = {**perf(), "model": "second", "model_digest": "e" * 64, "p95_total_ms": 2000}
     second_receipt = {**receipt(), "model": "second", "model_digest": "e" * 64}
-    extraction = {**second_receipt, "task_kind": "extract", "purpose": "invoice_fields", "max_fields": 4}
-    resolved = manifest([model(), second_model], [receipt(), second_receipt, extraction], [perf(), second_perf])
+    extraction = {**second_receipt, "task_kind": "extract", "purpose": "invoice_fields", "max_fields": 4,
+                  "output_schema_id": ASSIST_OUTPUT_SCHEMAS["extract"]}
+    extraction_perf = {**second_perf, "task_kind": "extract", "purpose": "invoice_fields",
+                       "output_schema_id": extraction["output_schema_id"]}
+    resolved = manifest([model(), second_model], [receipt(), second_receipt, extraction],
+                        [perf(), second_perf, extraction_perf])
     result = plan_model_portfolio(resolved, [model(), second_model], required_tasks=["classify", "extract"])
     assert len(result["selected"]) == 1
     assert result["selected"][0]["models"] == ["second"]

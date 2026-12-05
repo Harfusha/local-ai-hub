@@ -57,7 +57,7 @@ def test_unqualified_compress_is_rejected_with_compact_error_over_mcp(tmp_path):
 
 def test_invalid_compress_input_returns_actionable_compact_error_over_mcp(tmp_path):
     from tools.state_migrations import run_state_migrations
-    from capability_evidence_support import evidence
+    from capability_evidence_support import evidence, sync_host_result_task_identity
     from local_ai_hub.config import load_config
     from local_ai_hub.model_capability_matrix import current_hardware_fingerprint, current_host_identity
 
@@ -71,6 +71,7 @@ def test_invalid_compress_input_returns_actionable_compact_error_over_mcp(tmp_pa
     for qualification in capability["qualifications"]:
         qualification.update(model=model_name, host_id=host_id, task_kind="compress",
                              purpose="local_ai_task.compress", domain="general")
+    sync_host_result_task_identity(capability)
     config = tmp_path / "config.toml"
     config.write_text(
         '[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nport = 1\nauto_start_ollama = false\nstate_dir = "'

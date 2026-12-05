@@ -447,7 +447,12 @@ pub(super) fn nav_button(
         egui::Sense::click(),
     );
     response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label)
+        egui::WidgetInfo::selected(
+            egui::Role::Button,
+            ui.is_enabled(),
+            selected,
+            format!("{label} section"),
+        )
     });
     let color = if selected {
         accent(ui)
@@ -551,7 +556,7 @@ mod tests {
         let mut clicked = false;
         let output = crate::run_ui_frame(&ctx, egui::RawInput::default(), |ui| {
             ui.set_width(68.0);
-            let response = nav_button(ui, "Knowledge", 3, false, true);
+            let response = nav_button(ui, "Knowledge", 3, true, true);
             response.request_focus();
         });
         let tree = output
@@ -562,7 +567,12 @@ mod tests {
             .nodes
             .iter()
             .any(|(_, node)| node.role() == egui::accesskit::Role::Button
-                && node.label() == Some("Knowledge")));
+                && node.label() == Some("Knowledge section")
+                && node.toggled() == Some(egui::accesskit::Toggled::True)));
+        assert!(output.shapes.iter().any(|clipped| matches!(
+            &clipped.shape,
+            egui::Shape::Text(text) if text.galley.text() == "Knowledge"
+        )));
         let _ = crate::run_ui_frame(
             &ctx,
             egui::RawInput {
@@ -577,7 +587,7 @@ mod tests {
             },
             |ui| {
                 ui.set_width(68.0);
-                clicked = nav_button(ui, "Knowledge", 3, false, true).clicked();
+                clicked = nav_button(ui, "Knowledge", 3, true, true).clicked();
             },
         );
         assert!(

@@ -19,12 +19,29 @@ def test_live_status_contract_accepts_brief_without_internal_metrics(monkeypatch
         "scheduler": {"active_model": None, "queued": 0, "inflight": 0},
         "observability": {"net_cloud_token_delta_est": 9, "cache_hits": 2, "coalesced_waiters": 1},
     })
-    contents, _ = asyncio.run(mcp_server.mcp.call_tool("local_ai_status", {
+    contents, structured = asyncio.run(mcp_server.mcp.call_tool("local_ai_status", {
         "detail": "brief", "response_profile": profile, "max_response_tokens": 512,
     }))
     result = json.loads(contents[0].text)
     assert result["success"] is True, result
     assert result["version"] == "4.0.0"
+    assert result == structured
+    assert mcp_server.validate_operation_output("local_ai_status", "brief", result) is None
+    assert result["hub_online"] is True
+    assert result["truncated"] is True
+    assert result["capabilities_truncated"] is True
+    source_capabilities = mcp_server.FEATURES.capability_status()
+    assert result["capabilities"]
+    for name, capability in result["capabilities"].items():
+        assert {key: capability[key] for key in ("available", "state", "operational_state")} == {
+            key: source_capabilities[name][key]
+            for key in ("available", "state", "operational_state")
+        }
+    assert json_tokens({
+        "content": [{"type": "text", "text": contents[0].text}],
+        "structuredContent": structured,
+        "isError": False,
+    }) <= 512
     assert not set(result) & {"net_cloud_token_delta_est", "cache_hits", "coalesced_waiters"}
 
 
@@ -122,4 +139,5 @@ def test_final_wire_projection_removes_noise_before_budgeting(budget):
     assert parsed["success"] is True
     assert not set(parsed) & {"telemetry", "retrieval", "token_efficiency", "stdout"}
     assert json_tokens(wire) <= budget
-    assert parsed["response_budget"]["returned_tokens"] == json_tokens(wire)
+    assert "response_budget" not in parsed
+    assert structured is None or parsed == structured

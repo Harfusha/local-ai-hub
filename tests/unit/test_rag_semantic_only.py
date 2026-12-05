@@ -5,7 +5,11 @@ from local_ai_hub.rag import RAGStore
 
 
 class _Embeddings:
-    space_id = "semantic-only-test"
+    model = "semantic-only-test"
+    backend = "test"
+    device = "cpu"
+    model_digest = "a" * 64
+    space_id = f"space:{model_digest}"
 
     def __init__(self):
         self.available = True
@@ -15,19 +19,48 @@ class _Embeddings:
         self.inputs.append(list(texts))
         if not self.available:
             return {"success": False, "error": "offline"}
-        return {"success": True, "embeddings": [[1.0, 0.0] for _ in texts],
-                "embedding_space_id": self.space_id}
+        return {
+            "success": True, "embeddings": [[1.0, 0.0] for _ in texts],
+            "embedding_space_id": self.space_id, "model": self.model,
+            "backend": self.backend, "device": self.device,
+            "model_digest": self.model_digest,
+        }
 
 
-def _store(tmp_path):
+def _synthetic_admitted_route(operation, language=None):
+    return {
+        "purpose": f"embedding_retrieval.{operation}.v1", "language": language or "en",
+        "model": _Embeddings.model, "backend": _Embeddings.backend,
+        "device": _Embeddings.device, "model_digest": _Embeddings.model_digest,
+        "receipt_id": f"synthetic-{operation}-receipt",
+        "host_fingerprint": "synthetic-host", "runtime_fingerprint": "synthetic-runtime",
+        "artifact_attestation": {
+            "artifact_digest": _Embeddings.model_digest,
+            "pin_mode": "immutable_digest", "attestation_id": f"synthetic-{operation}-attestation",
+        },
+    }
+
+
+def _store(tmp_path, monkeypatch):
     embeddings = _Embeddings()
     store = RAGStore({"server": {"state_dir": str(tmp_path)},
                       "models": {"embedding_dimension": 2}}, embeddings)
+    # Isolate search behavior after admission; this is synthetic test evidence, not capability approval.
+    monkeypatch.setattr(
+        store, "_embedding_retrieval_route",
+        lambda operation, *, language=None: _synthetic_admitted_route(operation, language),
+    )
     root = tmp_path / "root"
     root.mkdir()
     (root / "binding.txt").write_text("", encoding="utf-8")
     assert store.index_paths_step(str(root), workspace="test", paths=["binding.txt"])["success"]
+    document_route = _synthetic_admitted_route("document", "en")
     with closing(store._connect()) as con:
+        con.execute(
+            "INSERT INTO files(workspace,path,mtime_ns,size,content_hash,source_hash,language,route_id) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            ("test", "doc.txt", 1, 7, "hash", "source", "en", store._document_route_id(document_route)),
+        )
         con.execute("INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) VALUES(?,?,?,?,?,?,?)",
                     ("test", "doc.txt", 0, "hash", "example", json.dumps([1.0, 0.0]), embeddings.space_id))
         con.commit()
@@ -35,7 +68,7 @@ def _store(tmp_path):
 
 
 def test_semantic_only_does_not_query_lexical_backend(tmp_path, monkeypatch):
-    store, _ = _store(tmp_path)
+    store, _ = _store(tmp_path, monkeypatch)
     def unexpected(*args, **kwargs):
         raise AssertionError("semantic-only search consulted FTS")
     monkeypatch.setattr(store, "_search_fts_candidates", unexpected)
@@ -45,7 +78,7 @@ def test_semantic_only_does_not_query_lexical_backend(tmp_path, monkeypatch):
 
 
 def test_semantic_only_does_not_mislabel_lexical_fallback(tmp_path, monkeypatch):
-    store, embeddings = _store(tmp_path)
+    store, embeddings = _store(tmp_path, monkeypatch)
     embeddings.available = False
     def unexpected(*args, **kwargs):
         raise AssertionError("semantic-only fallback consulted FTS")
@@ -55,16 +88,16 @@ def test_semantic_only_does_not_mislabel_lexical_fallback(tmp_path, monkeypatch)
     assert result["degraded"] and result["fallback"] == "embedding_backend"
 
 
-def test_semantic_only_has_separate_cache_identity(tmp_path):
-    store, _ = _store(tmp_path)
+def test_semantic_only_has_separate_cache_identity(tmp_path, monkeypatch):
+    store, _ = _store(tmp_path, monkeypatch)
     hybrid = store.search("example", workspace="test", use_reranker=False)
     semantic = store.search("example", workspace="test", use_reranker=False, semantic_only=True)
     assert hybrid["success"] and semantic["success"]
     assert semantic["search_cache"]["hit"] is False
 
 
-def test_semantic_only_recovers_after_embedding_outage(tmp_path):
-    store, embeddings = _store(tmp_path)
+def test_semantic_only_recovers_after_embedding_outage(tmp_path, monkeypatch):
+    store, embeddings = _store(tmp_path, monkeypatch)
     embeddings.available = False
     unavailable = store.search("example", workspace="test", use_reranker=False, semantic_only=True)
     embeddings.available = True
@@ -73,8 +106,8 @@ def test_semantic_only_recovers_after_embedding_outage(tmp_path):
     assert recovered["success"] and recovered["results"]
 
 
-def test_semantic_only_expands_english_install_intent_for_embedding(tmp_path):
-    store, embeddings = _store(tmp_path)
+def test_semantic_only_expands_english_install_intent_for_embedding(tmp_path, monkeypatch):
+    store, embeddings = _store(tmp_path, monkeypatch)
     embeddings.inputs.clear()
 
     result = store.search(
@@ -85,8 +118,8 @@ def test_semantic_only_expands_english_install_intent_for_embedding(tmp_path):
     assert embeddings.inputs == [["Local AI Hub installation setup bootstrap getting started"]]
 
 
-def test_semantic_only_expands_czech_install_intent_for_embedding(tmp_path):
-    store, embeddings = _store(tmp_path)
+def test_semantic_only_expands_czech_install_intent_for_embedding(tmp_path, monkeypatch):
+    store, embeddings = _store(tmp_path, monkeypatch)
     embeddings.inputs.clear()
 
     result = store.search(
@@ -97,8 +130,8 @@ def test_semantic_only_expands_czech_install_intent_for_embedding(tmp_path):
     assert embeddings.inputs == [["Jak nainstalovat Local AI Hub install installation setup bootstrap getting started"]]
 
 
-def test_semantic_only_preserves_exact_identifier_query(tmp_path):
-    store, embeddings = _store(tmp_path)
+def test_semantic_only_preserves_exact_identifier_query(tmp_path, monkeypatch):
+    store, embeddings = _store(tmp_path, monkeypatch)
     embeddings.inputs.clear()
 
     result = store.search(
@@ -109,8 +142,8 @@ def test_semantic_only_preserves_exact_identifier_query(tmp_path):
     assert embeddings.inputs == [["repo_search"]]
 
 
-def test_hybrid_search_keeps_original_embedding_query(tmp_path):
-    store, embeddings = _store(tmp_path)
+def test_hybrid_search_keeps_original_embedding_query(tmp_path, monkeypatch):
+    store, embeddings = _store(tmp_path, monkeypatch)
     embeddings.inputs.clear()
 
     result = store.search("Local AI Hub installation", workspace="test", use_reranker=False)

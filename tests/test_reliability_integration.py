@@ -233,7 +233,9 @@ def test_setup_supports_explicit_generic_mcp_config_paths(tmp_path: Path, monkey
     setup.configure_agents(install, tmp_path / "python", None, cfg, include_companion=False)
     assert json.loads(generic.read_text(encoding="utf-8"))["mcpServers"]["local-ai"]["env"]["LOCAL_AI_AGENT"] == "generic"
     assert json.loads(vscode.read_text(encoding="utf-8"))["servers"]["local-ai"]["type"] == "stdio"
-    assert (install / "generated" / "agent-policy.md").read_text(encoding="utf-8") == setup.GLOBAL_POLICY + "\n"
+    from local_ai_hub.model_capability_matrix import load_execution_manifest
+    generated_policy_cfg = {**cfg, "_execution_manifest": load_execution_manifest(cfg)}
+    assert (install / "generated" / "agent-policy.md").read_text(encoding="utf-8") == setup.generate_global_policy(generated_policy_cfg) + "\n"
     assert (install / "generated" / "token-economy-policy.md").read_text(encoding="utf-8") == setup.generate_token_economy_policy(cfg) + "\n"
     generated = json.loads((install / "generated" / "mcp-servers.json").read_text(encoding="utf-8"))
     assert generated["mcpServers"]["local-ai"]["env"]["LOCAL_AI_AGENT_PROFILE"] == "generic"

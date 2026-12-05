@@ -12,7 +12,7 @@ _TEST_SOURCE_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_TEST_SOURCE_ROOT / "src"))
 sys.path.insert(0, str(_TEST_SOURCE_ROOT / "tests"))
 
-from capability_evidence_support import config as evidence_config, evidence
+from capability_evidence_support import config as evidence_config, evidence, sync_host_result_task_identity
 from local_ai_hub.budget import estimate_tokens, fit_text
 from local_ai_hub.model_capability_matrix import execution_settings_identity
 import local_ai_hub.operational_mode as operational_mode
@@ -103,6 +103,7 @@ def _qualify_generation_fixture(service, tmp_path: Path) -> None:
         task_kind="semantic_analysis", purpose="local_ai_task.delegate", domain="general",
         max_context_tokens=32768,
     )
+    sync_host_result_task_identity(record)
     record["host_results"][0].update(
         device_kind="gpu", max_context_tokens=32768,
         vram_budget_bytes=12 * 1024**3, peak_vram_bytes=1024**3,

@@ -275,11 +275,20 @@ def test_lah_009_diff_vs_full_prompt_selection_and_previous_card_key(tmp_path, m
         prep.register(key)
 
         # Seed initial card in content_cards and file_refs
-        initial_card_key = "card_v1"
+        initial_card_key = prep._content_card_key(initial_hash)
+        initial_card = {
+            "purpose": "Initial summary",
+            "symbols": [],
+            "dependencies": [],
+            "side_effects": [],
+            "risks": [],
+            "tests": [],
+            "keywords": ["mod"],
+        }
         with closing(prep._connect()) as con:
             con.execute(
                 "INSERT INTO content_cards(card_key,content_hash,model,analyzer_version,card_json,created_at,accessed_at) VALUES(?,?,?,?,?,?,?)",
-                (initial_card_key, initial_hash, "test-model", PREPROCESS_ANALYZER_VERSION, '{"purpose": "Initial summary"}', 0, 0),
+                (initial_card_key, initial_hash, "test-model", PREPROCESS_ANALYZER_VERSION, json.dumps(initial_card), 0, 0),
             )
             con.execute(
                 "INSERT INTO file_refs(root,path,content_hash,size,needs_hash,generation,card_key,updated_at) VALUES(?,?,?,?,?,?,?,?)",

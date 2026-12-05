@@ -4,14 +4,35 @@ import pytest
 from local_ai_hub.rag import RAGStore
 
 
-def test_rag_chunks_reused_across_workspaces_without_embedding_calls(tmp_path: Path):
+def test_rag_chunks_reused_across_workspaces_without_embedding_calls(tmp_path: Path, monkeypatch):
     cfg = {"server": {"state_dir": str(tmp_path / "state")}}
     services = MagicMock()
+    services.embeddings = None
+    services.space_id = "test-embedding-space-v1"
     # Mock embed return
     services.embed.return_value = {
         "success": True,
         "embeddings": [[0.1] * 384],
+        "model": "test-embedding-model",
+        "backend": "test-backend",
+        "device": "cpu",
+        "model_digest": "a" * 64,
+        "embedding_space_id": "test-embedding-space-v1",
     }
+
+    # This CAS test exercises reuse behavior with an explicitly qualified,
+    # deterministic test route; it does not depend on host capability evidence.
+    monkeypatch.setattr(
+        "local_ai_hub.model_capability_matrix.current_embedding_retrieval_route",
+        lambda _config, *, operation, language=None, **_kwargs: {
+            "operation": operation,
+            "language": language,
+            "model": "test-embedding-model",
+            "backend": "test-backend",
+            "device": "cpu",
+            "model_digest": "a" * 64,
+        },
+    )
 
     rag = RAGStore(cfg, services)
 
@@ -25,14 +46,20 @@ def test_rag_chunks_reused_across_workspaces_without_embedding_calls(tmp_path: P
     file_b.write_text("def hello(): return 123\n", encoding="utf-8")
 
     # Index in workspace A
-    res_a = rag.index_paths_step(str(file_a.parent), workspace=ws_a, paths=["file.py"])
+    res_a = rag.index_paths_step(
+        str(file_a.parent), workspace=ws_a, paths=["file.py"],
+        document_languages={"file.py": "en"},
+    )
     assert res_a.get("success") is True
     assert res_a.get("embedded_chunks") == 1
     assert res_a.get("reused_chunks") == 0
     assert services.embed.call_count == 1
 
     # Now index in workspace B with identical content
-    res_b = rag.index_paths_step(str(file_b.parent), workspace=ws_b, paths=["file.py"])
+    res_b = rag.index_paths_step(
+        str(file_b.parent), workspace=ws_b, paths=["file.py"],
+        document_languages={"file.py": "en"},
+    )
     assert res_b.get("success") is True
     # Should reuse chunks from workspace A via CAS matching content_hash
     assert res_b.get("embedded_chunks") == 0

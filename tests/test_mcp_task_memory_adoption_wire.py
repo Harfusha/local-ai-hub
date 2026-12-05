@@ -366,10 +366,10 @@ def _round_trip(tmp_path, requests, monkeypatch, *, real_store=False, return_sto
         requested = request.get("max_response_tokens", 3200)
         assert wire_tokens <= requested
         budget = payload.get("response_budget")
-        # A small error prioritizes its no-write/recovery contract over optional
-        # accounting. Every response still satisfies the full envelope quota.
-        if payload.get("success") is True:
-            assert isinstance(budget, dict), payload
+        # Detailed quota accounting is opt-in. Every response still satisfies
+        # the full envelope quota, whether or not its accounting is visible.
+        if not detailed_diagnostics:
+            assert budget is None
         if budget is not None:
             assert budget["returned_tokens"] == wire_tokens
         if not detailed_diagnostics:
@@ -481,10 +481,11 @@ def test_registered_mcp_checkpoint_preflight_allows_full_memory_wire(
     if "request_id" in payload:
         assert payload["request_id"] == calls[-1]["request_id"]
     assert payload["task"]["checkpoint"]["state_data"]["memory_audit"] == audit
+    assert json.loads(results[1].content[0].text) == payload
     if detailed_diagnostics:
         assert payload["response_budget"]["original_tokens"] == task_memory_original_tokens(payload)
     else:
-        assert "original_tokens" not in payload["response_budget"]
+        assert "response_budget" not in payload
     assert tasks.get(TASK_ID).checkpoint.state_data["memory_audit"] == audit
     assert tasks.state_store.event_page(f"task:{TASK_ID}")["last_seq"] == 3
     assert calls[-1]["body"]["response_budget_tokens"] == 3200
@@ -590,7 +591,8 @@ def test_stdio_default_budget_delivers_memory_without_extra_fields(tmp_path, mon
         {"action": "task_create", "contract": _task_contract_payload("wire task")}], monkeypatch)
     payload = results[0].structuredContent
     assert payload["success"] is True, payload
-    assert "response_budget" in payload
+    assert "response_budget" not in payload
+    assert json.loads(results[0].content[0].text) == payload
     assert payload["task"]["checkpoint"]["state_data"]["memory_context"] == expected
 
 
@@ -608,11 +610,12 @@ def test_task_memory_original_metadata_is_canonical_across_wrappers(
     for result in results:
         payload = result.structuredContent
         assert payload["success"] is True, payload
+        assert json.loads(result.content[0].text) == payload
         assert payload["task"]["checkpoint"]["state_data"]["memory_context"] == expected
         if detailed_diagnostics:
             assert payload["response_budget"]["original_tokens"] == task_memory_original_tokens(payload)
         else:
-            assert "original_tokens" not in payload["response_budget"]
+            assert "response_budget" not in payload
     if profile == "delta":
         assert "delta" in results[1].structuredContent
 
@@ -719,7 +722,7 @@ def test_task_memory_wire_cannot_succeed_with_overlong_identity_at_tiny_budget(t
     wire = {"content": [{"type": "text", "text": contents[0].text}],
             "structuredContent": structured, "isError": False}
     assert json_tokens(wire) <= 128
-    assert structured["response_budget"]["returned_tokens"] == json_tokens(wire)
+    assert "response_budget" not in structured
 
 
 def test_task_memory_wire_keeps_unchanged_and_replay_metadata_when_optional_fields_are_trimmed(tmp_path):

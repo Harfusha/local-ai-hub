@@ -1035,7 +1035,12 @@ fn all_native_views_render_offline_without_spawning_adapter() {
         theme::install(&ctx);
         for (page, (_, views)) in PAGES.iter().enumerate() {
             for (view, name) in views.iter().enumerate() {
-                app.navigate(page, view);
+                assert!(app.navigate(page, view), "Could not navigate to {name}");
+                assert_eq!(
+                    app.current(),
+                    *name,
+                    "Rendered the wrong destination for {name}"
+                );
                 let input = egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
                     ..Default::default()
@@ -1048,6 +1053,21 @@ fn all_native_views_render_offline_without_spawning_adapter() {
                 assert!(
                     output.platform_output.accesskit_update.is_some(),
                     "No {layout} accessibility tree for {name}"
+                );
+                let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+                assert!(
+                    tree.nodes.iter().any(|(_, node)| {
+                        node.role() == egui::accesskit::Role::Button
+                            && node.label() == Some("Refresh")
+                            && !node.is_disabled()
+                            && node.bounds().is_some_and(|bounds| {
+                                bounds.x0 >= 0.0
+                                    && bounds.y0 >= 0.0
+                                    && bounds.x1 <= size.x as f64
+                                    && bounds.y1 <= size.y as f64
+                            })
+                    }),
+                    "No on-screen Refresh control for {name} in the {layout} layout"
                 );
                 assert!(
                     app.busy.is_none() && app.operations.is_empty(),

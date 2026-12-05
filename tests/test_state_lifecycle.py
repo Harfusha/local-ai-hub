@@ -188,3 +188,52 @@ def test_fresh_initialization_failure_does_not_publish_current_marker(tmp_path: 
         ensure_state_version(state)
     assert read_state_version(state) is None
 
+
+def _activation_startup_worker(state_dir: str, started, results) -> None:
+    from local_ai_hub.state_paths import configured_state_dir
+
+    started.set()
+    root = configured_state_dir({"server": {"state_dir": state_dir}})
+    results.put(ensure_state_version(root, target_version=6)["status"])
+
+
+def test_startup_waits_during_state_activation(tmp_path: Path) -> None:
+    from local_ai_hub.state_lifecycle import state_activation_lock
+
+    state = tmp_path / "state"
+    candidate = tmp_path / "candidate"
+    write_state_version(candidate, version=6)
+    (candidate / "cache.sqlite").write_bytes(b"preserve")
+    ctx = multiprocessing.get_context("spawn")
+    started = ctx.Event()
+    results = ctx.Queue()
+    process = ctx.Process(target=_activation_startup_worker, args=(str(state), started, results))
+    try:
+        with state_activation_lock(state):
+            process.start()
+            assert started.wait(timeout=15)
+            import time
+            time.sleep(0.2)
+            assert not state.exists()
+            candidate.rename(state)
+        process.join(timeout=15)
+        assert process.exitcode == 0
+        assert results.get(timeout=2) == "current"
+        assert (state / "cache.sqlite").read_bytes() == b"preserve"
+    finally:
+        if process.is_alive():
+            process.terminate()
+        process.join(timeout=2)
+        results.close()
+
+
+def test_interrupted_activation_refuses_empty_startup(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    original = tmp_path / ".state.pre-migration-123"
+    original.mkdir()
+    write_state_version(original, version=6)
+    (original / "cache.sqlite").write_bytes(b"preserve")
+    with pytest.raises(RuntimeError, match="Interrupted state activation"):
+        ensure_state_version(state, target_version=6)
+    assert read_state_version(state) is None
+    assert (original / "cache.sqlite").read_bytes() == b"preserve"

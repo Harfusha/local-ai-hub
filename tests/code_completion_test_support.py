@@ -6,7 +6,7 @@ import json
 
 def qualify_http_completion(app, *, prefix: str, suffix: str = "", max_tokens: int = 80) -> dict:
     """Install scoped synthetic evidence for this exact FIM request; no model evaluation occurs."""
-    from tests.capability_evidence_support import config, evidence
+    from tests.capability_evidence_support import config, evidence, sync_host_result_task_identity
     from local_ai_hub.budget import estimate_tokens
     from local_ai_hub.model_capability_matrix import execution_settings_identity
 
@@ -48,6 +48,7 @@ def qualify_http_completion(app, *, prefix: str, suffix: str = "", max_tokens: i
     records["qualifications"][0].update(
         task_kind="code_generation", purpose="complete_code", language="en", domain="code",
     )
+    sync_host_result_task_identity(records)
     records["host_results"][0]["p95_total_ms"] = 1
     path = app.config["server"]["state_dir"]
     with open(f"{path}/model-capability-evidence.json", "w", encoding="utf-8") as evidence_file:

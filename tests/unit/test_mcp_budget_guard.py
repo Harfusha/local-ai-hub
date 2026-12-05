@@ -139,18 +139,23 @@ def test_registered_mcp_wire_budget_is_clamped(monkeypatch) -> None:
     monkeypatch.setattr(mcp_server, "_REUSE_VALUES", mcp_server.OrderedDict())
     monkeypatch.setattr(mcp_server, "RESPONSE_BUDGET_ENABLED", True)
 
+    requested, _, _, enabled = mcp_server._response_budget("status", {
+        "max_response_tokens": 10_000_000, "response_profile": "compact",
+    })
+    assert enabled is True
+    assert requested == max(
+        mcp_server.RESPONSE_DEFAULT_TOKENS,
+        int(mcp_server.RESPONSE_BUDGET_CFG.get("max_tokens", mcp_server.RESPONSE_DEFAULT_TOKENS * 2)),
+    )
     content, structured = mcp_server._mcp_budget_payload(
         "local_ai_status",
-        {"max_response_tokens": 10_000_000},
+        {"max_response_tokens": 10_000_000, "response_profile": "compact"},
         {"success": True, "status": "ready"},
     )
 
     text = content[0].text
     payload = json.loads(text)
-    requested = payload["response_budget"]["requested_tokens"]
-    assert requested <= max(
-        mcp_server.RESPONSE_DEFAULT_TOKENS,
-        int(mcp_server.RESPONSE_BUDGET_CFG.get("max_tokens", mcp_server.RESPONSE_DEFAULT_TOKENS * 2)),
-    )
+    assert "response_budget" not in payload
+    assert "response_budget" not in structured
     assert json_tokens({"content": [{"type": "text", "text": text}],
                         "structuredContent": structured, "isError": False}) <= requested

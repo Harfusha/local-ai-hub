@@ -166,7 +166,7 @@ def test_space_id_does_not_mix_generation_during_resolution(tmp_path, monkeypatc
     assert current == calls[1]
 
 
-def test_rag_reports_partial_rebuild_for_new_unresolved_model_instance(tmp_path):
+def test_rag_marks_new_unresolved_model_instance_unqualified(tmp_path):
     from local_ai_hub.rag import RAGStore
 
     root = tmp_path / 'project'
@@ -189,8 +189,5 @@ def test_rag_reports_partial_rebuild_for_new_unresolved_model_instance(tmp_path)
     service.embeddings._active_cache_identity = 'sentence-transformers:cpu:unit-model'
     second = store.index_paths_step(str(root), workspace='test', paths=['one.py'])
     assert second['success'] is True and second['reused_chunks'] == 0, second
-    search = store.search('unmatched query', workspace='test', use_reranker=False)
-    assert search['reindex_required'] is True and search['degraded'] is True, search
-    assert search['fallback'] == 'embedding_space_rebuild_pending'
-    final = store.index_step(str(root), workspace='test', max_files=1)
-    assert final['success'] is True and final['done'] is True, final
+    assert second['fallback'] == 'embedding_qualification_unavailable', second
+    assert second['unqualified_paths'] == ['one.py'], second

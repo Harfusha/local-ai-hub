@@ -36,6 +36,7 @@ class ConfigIdentityEmbedder:
             "success": True,
             "embeddings": [[float(len(text)), 1.0] for text in texts],
             "backend": "test",
+            **getattr(self, "route_identity", {}),
         }
 
 
@@ -164,19 +165,41 @@ def test_linked_worktree_skip_rag_override_reaches_rag_entrypoints(
     assert _stored_paths(store, workspace) == set()
 
 
-def test_embedding_fingerprint_change_requires_offline_rebuild_and_preserves_rows(tmp_path: Path):
+def test_embedding_fingerprint_change_requires_offline_rebuild_and_preserves_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    original_route = RAGStore._embedding_retrieval_route
+
+    def qualified_route(store, operation, *, language=None):
+        if not isinstance(store.services, ConfigIdentityEmbedder):
+            return original_route(store, operation, language=language)
+        identity = {
+            "model": store.config["models"]["embedding"],
+            "backend": store.config["models"]["embedding_backend"],
+            "device": "cpu",
+            "model_digest": store.config["models"]["embedding_digest"],
+        }
+        store.services.route_identity = identity
+        return {"language": language, **identity}
+
+    monkeypatch.setattr(RAGStore, "_embedding_retrieval_route", qualified_route)
     root = tmp_path / "repo"
     root.mkdir()
     (root / "stable.py").write_text("stable project knowledge\n", encoding="utf-8")
     workspace = RAGStore.workspace_id(str(root))
     first_config = {
         "server": {"state_dir": str(tmp_path / "state")},
-        "models": {"embedding": "configured-test", "embedding_digest": "sha256:first"},
+        "models": {
+            "embedding": "configured-test", "embedding_backend": "test",
+            "embedding_digest": "sha256:first",
+        },
         "rag": {"extensions": [".py"], "max_file_bytes": 1024},
     }
     embedder = ConfigIdentityEmbedder()
     first = RAGStore(first_config, services=embedder)
-    assert first.index(root=str(root),  workspace=workspace)["success"] is True
+    result = first.index(root=str(root), workspace=workspace,
+                         document_languages={"stable.py": "en"})
+    assert result["success"] is True, result
     with closing(first._connect()) as con:
         before_rows = con.execute(
             "SELECT path,content_hash,text,embedding,embedding_space FROM chunks WHERE workspace=?",
@@ -186,7 +209,10 @@ def test_embedding_fingerprint_change_requires_offline_rebuild_and_preserves_row
 
     second_config = {
         "server": {"state_dir": str(tmp_path / "state")},
-        "models": {"embedding": "configured-test", "embedding_digest": "sha256:second"},
+        "models": {
+            "embedding": "configured-test", "embedding_backend": "test",
+            "embedding_digest": "sha256:second",
+        },
         "rag": {"extensions": [".py"], "max_file_bytes": 1024},
     }
     second = RAGStore(second_config, services=embedder)

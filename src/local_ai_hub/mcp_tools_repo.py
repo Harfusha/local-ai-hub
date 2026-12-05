@@ -1061,6 +1061,7 @@ def _local_ai_repo_impl(
         if (isinstance(result, dict) and result.get("success") is True
                 and isinstance(result.get("endpoints"), list) and len(result["endpoints"]) > 50):
             result = {**result, "truncated": True}
+        was_truncated = isinstance(result, dict) and result.get("truncated") is True
         compacted = services_module._compact(result, "architecture")
         if (isinstance(result, dict) and result.get("success") is True
                 and isinstance(result.get("endpoints"), list)
@@ -1072,6 +1073,8 @@ def _local_ai_repo_impl(
                 "error_code": "request_larger_response_budget",
                 "error": "api_spec cannot fit endpoint evidence in the requested response budget",
             }
+        if was_truncated and isinstance(compacted, dict) and compacted.get("success") is True:
+            compacted["truncated"] = True
         return compacted
     if action == "dependency_slice":
         return services_module._compact(_post("/api/repo/dependency_slice", {
