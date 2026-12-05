@@ -27,6 +27,80 @@ class _Scheduler:
         return False
 
 
+class _Registry(PreprocessRegistryMixin):
+    def __init__(self, connection: sqlite3.Connection, dirty: bool = False) -> None:
+        self.connection = connection
+        self.dirty = dirty
+
+    def _read_connection(self) -> sqlite3.Connection:
+        return self.connection
+
+    def _dirty_paths_pending(self, _root: str) -> bool:
+        return self.dirty
+
+
+def _registry(**overrides: object) -> _Registry:
+    values = {
+        "status": "complete",
+        "phase": "complete",
+        "paused": 0,
+        "force_refresh": 0,
+        "last_complete_at": 1,
+        "inventory_hash": "inventory",
+        "structural_hash": "structure",
+    }
+    values.update(overrides)
+    connection = sqlite3.connect(":memory:")
+    connection.row_factory = sqlite3.Row
+    connection.execute(
+        "CREATE TABLE projects(root TEXT, status TEXT, phase TEXT, paused INTEGER, "
+        "force_refresh INTEGER, last_complete_at REAL, inventory_hash TEXT, structural_hash TEXT)"
+    )
+    connection.execute(
+        "INSERT INTO projects VALUES('parent', ?, ?, ?, ?, ?, ?, ?)",
+        tuple(values[key] for key in (
+            "status", "phase", "paused", "force_refresh", "last_complete_at",
+            "inventory_hash", "structural_hash",
+        )),
+    )
+    return _Registry(connection, bool(overrides.get("dirty", False)))
+
+
+def test_parent_snapshot_gate_rejects_incomplete_or_unknown_state() -> None:
+    registries = (
+        _registry(status="running"),
+        _registry(phase="inventory"),
+        _registry(paused=1),
+        _registry(force_refresh=1),
+        _registry(last_complete_at=0),
+        _registry(inventory_hash=None),
+        _registry(structural_hash=None),
+        _registry(dirty=True),
+    )
+    try:
+        assert all(not registry._parent_snapshot_is_current("parent") for registry in registries)
+    finally:
+        for registry in registries:
+            registry.connection.close()
+
+
+def test_parent_snapshot_gate_accepts_complete_current_state() -> None:
+    registry = _registry()
+    try:
+        assert registry._parent_snapshot_is_current("parent") is True
+    finally:
+        registry.connection.close()
+
+
+def test_parent_snapshot_gate_fails_closed_when_project_is_missing() -> None:
+    registry = _registry()
+    try:
+        registry.connection.execute("DELETE FROM projects")
+        assert registry._parent_snapshot_is_current("parent") is False
+    finally:
+        registry.connection.close()
+
+
 def test_linked_worktree_waits_for_current_parent_and_retries_after_delay(tmp_path: Path, monkeypatch) -> None:
     parent = tmp_path / "parent"
     parent.mkdir()

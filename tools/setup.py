@@ -552,10 +552,12 @@ def copy_install_tree(
 
 
 def migrate_release_state(
-    state_dir: Path, *, config: dict[str, Any], create_backup: bool = True,
+    state_dir: Path, *, config: dict[str, Any], create_backup: bool | None = None,
     migrate_project_state: bool = True,
 ) -> dict[str, Any]:
     """Run project and ordered state migrations, then apply the v8 vector reset."""
+    if create_backup is None:
+        create_backup = bool(config.get("setup", {}).get("backup_existing_configs", True))
     project_migration: dict[str, Any] | None = None
     project_manifest = SOURCE_ROOT / ".local-ai-hub" / "project.json"
     git_marker = SOURCE_ROOT / ".git"
@@ -586,6 +588,7 @@ def migrate_release_state(
         if version_parts(version) >= (8, 0, 0):
             reset = apply_embedding_reset(
                 state_dir, index_fingerprint=rag_index_fingerprint(config),
+                create_backup=create_backup,
             )
             result["embedding_reset"] = reset["status"]
             result["embedding_reset_backup"] = reset.get("backup")
@@ -5600,6 +5603,8 @@ def prepared_setup_config(
     for key in vars(persistent_args):
         if key.startswith("skip_"):
             setattr(persistent_args, key, None)
+    if getattr(args, "no_backup_existing_state", False):
+        persistent.setdefault("setup", {})["backup_existing_configs"] = False
     apply_setup_choices(persistent_args, persistent, selection)
     if args.profile is not None:
         persistent.setdefault("hardware", {})["profile"] = args.profile
@@ -5611,6 +5616,8 @@ def prepared_setup_config(
     explicit_keys = getattr(args, "explicit_setup_choice_keys", None)
     if explicit_keys is not None:
         allowed_fields = _setup_wizard_module.config_fields_for_choices(explicit_keys)
+        if getattr(args, "no_backup_existing_state", False):
+            allowed_fields.add(("setup", "backup_existing_configs"))
         changes = {
             table: {key: value for key, value in values.items() if (table, key) in allowed_fields}
             for table, values in changes.items()
@@ -5696,6 +5703,7 @@ def main() -> int:
     parser.add_argument("--full-reinstall", action="store_true", help="Remove the managed virtual environment, Hub state, and Hub model cache before reinstalling")
     parser.add_argument("--confirm-full-reinstall", help="Non-interactive confirmation; must exactly equal `DELETE <resolved state directory>`")
     parser.add_argument("--generate-only", action="store_true", help="Generate dynamic skill, instructions, MCP manifests, and schemas without re-installing dependencies or service.")
+    parser.add_argument("--no-backup-existing-state", action="store_true", help="Persistently disable setup-config and state-migration backups. Failed migrations may lose existing runtime data.")
     parser.add_argument("--expected-revision", help="Exact verified 40-character source commit required for install/update.")
     parser.add_argument("--setup-choices", type=Path, help="Explicit setup choices JSON for non-interactive runs")
     parser.add_argument("--progress-events", action="store_true", help="Emit installation phase events for a setup front end")
@@ -5915,7 +5923,10 @@ def install_managed_runtime(
     migration_error: BaseException | None = None
     core_runtime_error: BaseException | None = None
     embedding_reset_backup: str | None = None
-    runtime_transaction = SetupRuntimeTransaction(install_dir)
+    runtime_transaction = SetupRuntimeTransaction(
+        install_dir,
+        copy_reusable_runtime=bool(cfg.get("setup", {}).get("backup_existing_configs", True)),
+    )
     hub_python = venv_python(install_dir / ".venv")
     previous_state_version = _state_migrations_module.read_state_version(state_dir)
     resume_previous_service = (
@@ -5943,7 +5954,8 @@ def install_managed_runtime(
                 # the candidate; project migration dependencies come from it.
                 _add_runtime_site_packages(venv_python(runtime_transaction.backup))
             migration_result = migrate_release_state(
-                state_dir, config=cfg, migrate_project_state=migrate_project_state,
+                state_dir, config=cfg,
+                migrate_project_state=migrate_project_state,
             )
             embedding_reset_backup = migration_result.get("embedding_reset_backup")
             return True, str(migration_result.get("status", "completed"))

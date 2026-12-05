@@ -200,6 +200,21 @@ fn pricing_profile_selection_persists_as_a_desktop_preference() {
 }
 
 #[test]
+fn language_selection_persists_and_defaults_to_english() {
+    let mut storage = MemoryStorage::default();
+    assert_eq!(
+        settings::Locale::load(Some(&storage)),
+        settings::Locale::English
+    );
+
+    settings::Locale::Czech.save(&mut storage);
+    assert_eq!(
+        settings::Locale::load(Some(&storage)),
+        settings::Locale::Czech
+    );
+}
+
+#[test]
 fn compact_board_uses_narrower_cards_and_shorter_titles() {
     assert!(Desktop::new().board_compact);
     let (compact_width, compact_title_chars, compact_spacing) = board_density(true);

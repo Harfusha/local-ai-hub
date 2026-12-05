@@ -148,7 +148,7 @@ def test_registered_candidate_handler_requires_canonical_fields(action, argument
     ("complete_code", {"prompt": "prefix", "candidate": "suffix"}, "/api/complete",
      {"prefix": "prefix", "suffix": "suffix", "max_tokens": 80}),
     ("complete_code", {}, "/api/complete", {"prefix": "", "suffix": "", "max_tokens": 80}),
-    ("scaffold", {"prompt": "spec", "language": "auto", "context": "ctx"}, "/api/task/scaffold",
+    ("scaffold", {"prompt": "spec", "language": "python", "context": "ctx"}, "/api/task/scaffold",
      {"spec": "spec", "context": "ctx", "language": "python", "max_tokens": 4096, "model": ""}),
     ("transcribe", {"candidate": "audio.wav", "model": "m", "language": "fr"}, "/api/task/transcribe",
      {"audio_path": "audio.wav", "model": "m", "language": "fr"}),

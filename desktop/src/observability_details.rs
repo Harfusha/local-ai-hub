@@ -1,5 +1,8 @@
 //! Read-only diagnostic destinations. Task and repository identities stay
 //! explicit; missing measurements never become reassuring zeroes.
+#[path = "i18n/observability_details.rs"]
+mod translations;
+
 use super::*;
 
 #[derive(Clone, Default)]
@@ -18,6 +21,14 @@ pub(super) struct State {
 fn text(value: &Value) -> String {
     match inspector::sanitized_record(value) {
         Value::Null => "Not reported".into(),
+        Value::String(value) => value,
+        value => value.to_string(),
+    }
+}
+
+fn display_text(locale: crate::settings::Locale, value: &Value) -> String {
+    match inspector::sanitized_record(value) {
+        Value::Null => translations::text(locale, "Not reported").into(),
         Value::String(value) => value,
         value => value.to_string(),
     }
@@ -57,7 +68,7 @@ fn repair_count(data: &Value, key: &str) -> String {
 
 /// Shorten the ISO timestamp emitted by the source without inventing a local
 /// timezone. Exact seconds, fractions and offset remain in the caller's hover.
-fn concise_iso_timestamp(value: &str) -> Option<String> {
+fn concise_iso_timestamp(value: &str, locale: crate::settings::Locale) -> Option<String> {
     if value.get(4..5)? != "-"
         || value.get(7..8)? != "-"
         || !matches!(value.get(10..11)?, "T" | " ")
@@ -112,14 +123,24 @@ fn concise_iso_timestamp(value: &str) -> Option<String> {
     let months = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
+    let czech_months = [
+        "led", "úno", "bře", "dub", "kvě", "čvn", "čvc", "srp", "zář", "říj", "lis", "pro",
+    ];
     Some(format!(
         "{day} {} {year} · {hour:02}:{minute:02}{zone}",
-        months[month - 1]
+        if locale == crate::settings::Locale::Czech {
+            czech_months[month - 1]
+        } else {
+            months[month - 1]
+        }
     ))
 }
 
-fn timestamp(field: &str, value: &Value) -> String {
-    if let Some(timestamp) = value.as_str().and_then(concise_iso_timestamp) {
+fn timestamp(field: &str, value: &Value, locale: crate::settings::Locale) -> String {
+    if let Some(timestamp) = value
+        .as_str()
+        .and_then(|value| concise_iso_timestamp(value, locale))
+    {
         return timestamp;
     }
     let now = std::time::SystemTime::now()
@@ -135,18 +156,60 @@ fn timestamp(field: &str, value: &Value) -> String {
         value,
         now,
     )
-    .unwrap_or_else(|| text(value))
+    .map(|relative| localize_relative_time(&relative, locale))
+    .unwrap_or_else(|| display_text(locale, value))
 }
 
-fn duration(value: &Value) -> String {
+fn localize_relative_time(value: &str, locale: crate::settings::Locale) -> String {
+    if locale != crate::settings::Locale::Czech {
+        return value.to_owned();
+    }
+    if value == "Just now" {
+        return "Právě teď".into();
+    }
+    let (future, body) = if let Some(body) = value.strip_prefix("In ") {
+        (true, body)
+    } else if let Some(body) = value.strip_suffix(" ago") {
+        (false, body)
+    } else {
+        return value.to_owned();
+    };
+    let Some((amount, unit)) = body.split_once(' ') else {
+        return value.to_owned();
+    };
+    let unit = match unit {
+        "sec" => "s",
+        "min" => "min",
+        "hr" => "h",
+        "day" | "days" => "dní",
+        _ => return value.to_owned(),
+    };
+    if future {
+        format!("Za {amount} {unit}")
+    } else {
+        format!("Před {amount} {unit}")
+    }
+}
+
+fn duration(value: &Value, locale: crate::settings::Locale) -> String {
     match value
         .as_f64()
         .filter(|value| value.is_finite() && *value >= 0.0)
     {
-        Some(seconds) if seconds < 60.0 => format!("{seconds:.0} sec"),
-        Some(seconds) if seconds < 3600.0 => format!("{:.1} min", seconds / 60.0),
-        Some(seconds) => format!("{:.1} hr", seconds / 3600.0),
-        None => "Not reported".into(),
+        Some(seconds) if seconds < 60.0 => {
+            format!("{seconds:.0} {}", translations::text(locale, "sec"))
+        }
+        Some(seconds) if seconds < 3600.0 => format!(
+            "{:.1} {}",
+            seconds / 60.0,
+            translations::text(locale, "min")
+        ),
+        Some(seconds) => format!(
+            "{:.1} {}",
+            seconds / 3600.0,
+            translations::text(locale, "hr")
+        ),
+        None => translations::text(locale, "Not reported").into(),
     }
 }
 
@@ -158,7 +221,24 @@ fn title(key: &str) -> String {
     })
 }
 
-fn metric_row(ui: &mut egui::Ui, values: &[(&str, String, &str)]) {
+fn swarm_state_label(locale: crate::settings::Locale, state: &str) -> String {
+    let label = match state {
+        "PENDING" => "Pending",
+        "CODING" => "Coding",
+        "TESTING" => "Testing",
+        "REVIEWING" => "Reviewing",
+        "COMPLETED" => "Completed",
+        "FAILED" => "Failed",
+        _ => return title(state),
+    };
+    translations::text(locale, label).into()
+}
+
+fn metric_row(
+    ui: &mut egui::Ui,
+    values: &[(&'static str, String, &'static str)],
+    locale: crate::settings::Locale,
+) {
     let count = if ui.available_width() >= 560.0 { 4 } else { 2 };
     for row in values.chunks(count) {
         ui.columns(row.len(), |columns| {
@@ -168,18 +248,24 @@ fn metric_row(ui: &mut egui::Ui, values: &[(&str, String, &str)]) {
                     ui.spacing_mut().item_spacing.y = 4.0;
                     ui.add(
                         egui::Label::new(
-                            egui::RichText::new(*label)
+                            egui::RichText::new(translations::text(locale, label))
                                 .size(11.0)
                                 .color(theme::muted(ui)),
                         )
                         .truncate(),
                     )
-                    .on_hover_text(*label);
+                    .on_hover_text(translations::text(locale, label));
                     let unavailable =
                         matches!(value.as_str(), "Unknown" | "Not reported" | "Unavailable");
+                    let value = match value.as_str() {
+                        "Unknown" => translations::text(locale, "Unknown").to_owned(),
+                        "Not reported" => translations::text(locale, "Not reported").to_owned(),
+                        "Unavailable" => translations::text(locale, "Unavailable").to_owned(),
+                        _ => value.clone(),
+                    };
                     ui.add(
                         egui::Label::new(
-                            theme::title(value, if unavailable { 17.0 } else { 24.0 }).color(
+                            theme::title(&value, if unavailable { 17.0 } else { 24.0 }).color(
                                 if unavailable {
                                     theme::muted(ui)
                                 } else {
@@ -189,16 +275,16 @@ fn metric_row(ui: &mut egui::Ui, values: &[(&str, String, &str)]) {
                         )
                         .truncate(),
                     )
-                    .on_hover_text(value);
+                    .on_hover_text(&value);
                     ui.add(
                         egui::Label::new(
-                            egui::RichText::new(*note)
+                            egui::RichText::new(translations::text(locale, note))
                                 .size(10.5)
                                 .color(theme::muted(ui)),
                         )
                         .truncate(),
                     )
-                    .on_hover_text(*note);
+                    .on_hover_text(translations::text(locale, note));
                 });
             }
         });
@@ -206,7 +292,7 @@ fn metric_row(ui: &mut egui::Ui, values: &[(&str, String, &str)]) {
     }
 }
 
-fn evidence(ui: &mut egui::Ui, value: &Value) {
+fn evidence(ui: &mut egui::Ui, locale: crate::settings::Locale, value: &Value) {
     let value = inspector::sanitized_record(value);
     if let Some(fields) = value.as_object() {
         let mut fields: Vec<_> = fields.iter().collect();
@@ -221,17 +307,25 @@ fn evidence(ui: &mut egui::Ui, value: &Value) {
                 egui::CollapsingHeader::new(title(key))
                     .id_salt(key)
                     .show(ui, |ui| {
-                        inspector::render_record(ui, key, value);
+                        inspector::render_record(ui, locale, key, value);
                     });
             } else {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(egui::RichText::new(title(key)).color(theme::muted(ui)));
-                    ui.add(egui::Label::new(text(value)).wrap().selectable(true));
+                    ui.add(
+                        egui::Label::new(display_text(locale, value))
+                            .wrap()
+                            .selectable(true),
+                    );
                 });
             }
         }
     } else {
-        ui.add(egui::Label::new(text(&value)).wrap().selectable(true));
+        ui.add(
+            egui::Label::new(display_text(locale, &value))
+                .wrap()
+                .selectable(true),
+        );
     }
 }
 
@@ -278,18 +372,28 @@ fn daily_samples(daily: &[Value]) -> Vec<DailySample<'_>> {
         .collect()
 }
 
-fn daily_chart(ui: &mut egui::Ui, daily: &[Value]) {
+fn daily_chart(ui: &mut egui::Ui, daily: &[Value], locale: crate::settings::Locale) {
     let rows = daily_samples(daily);
     let measured = rows.iter().filter(|row| row.total.is_some()).count();
     if measured == 0 {
-        ui.label(theme::title("Daily history unavailable", 13.0));
-        ui.small("No complete daily measurements were returned.");
+        ui.label(theme::title(
+            translations::text(locale, "Daily history unavailable"),
+            13.0,
+        ));
+        ui.small(translations::text(
+            locale,
+            "No complete daily measurements were returned.",
+        ));
         return;
     }
     let maximum = rows.iter().filter_map(|row| row.total).max().unwrap_or(0);
     ui.horizontal_wrapped(|ui| {
         for (key, label) in OUTCOMES {
-            theme::badge(ui, label, outcome_color(ui, key));
+            theme::badge(
+                ui,
+                translations::text(locale, label),
+                outcome_color(ui, key),
+            );
         }
     });
     let width = ui.available_width();
@@ -318,7 +422,7 @@ fn daily_chart(ui: &mut egui::Ui, daily: &[Value]) {
     ui.painter().text(
         rect.left_top(),
         egui::Align2::LEFT_TOP,
-        "Events / day",
+        translations::text(locale, "Events / day"),
         egui::FontId::proportional(11.0),
         theme::muted(ui),
     );
@@ -331,8 +435,12 @@ fn daily_chart(ui: &mut egui::Ui, daily: &[Value]) {
         let mut tooltip = row.day.to_owned();
         for ((key, label), count) in OUTCOMES.iter().zip(row.counts) {
             tooltip.push_str(&format!(
-                "\n{label}: {}",
-                count.map_or_else(|| "Not reported".into(), |count| count.to_string())
+                "\n{}: {}",
+                translations::text(locale, label),
+                count.map_or_else(
+                    || translations::text(locale, "Not reported").into(),
+                    |count| count.to_string()
+                )
             ));
             if let (Some(_), Some(count)) = (row.total, count) {
                 let height = if maximum > 0 {
@@ -354,7 +462,10 @@ fn daily_chart(ui: &mut egui::Ui, daily: &[Value]) {
             }
         }
         if row.total.is_none() {
-            tooltip.push_str("\nIncomplete day · excluded from the chart");
+            tooltip.push_str(&format!(
+                "\n{}",
+                translations::text(locale, "Incomplete day · excluded from the chart")
+            ));
             ui.painter().text(
                 egui::pos2(center, plot.bottom() - 4.0),
                 egui::Align2::CENTER_BOTTOM,
@@ -394,15 +505,24 @@ fn daily_chart(ui: &mut egui::Ui, daily: &[Value]) {
         response.on_hover_text(tooltip);
     }
     if maximum == 0 {
-        ui.small("All reported daily outcomes are zero.");
-    }
-    if measured != rows.len() {
-        ui.small(format!(
-            "{} days have incomplete measurements and are excluded.",
-            rows.len() - measured
+        ui.small(translations::text(
+            locale,
+            "All reported daily outcomes are zero.",
         ));
     }
-    ui.small("Outcome events; one workflow can record several outcomes.");
+    if measured != rows.len() {
+        ui.small(
+            translations::text(
+                locale,
+                "{} days have incomplete measurements and are excluded.",
+            )
+            .replace("{}", &(rows.len() - measured).to_string()),
+        );
+    }
+    ui.small(translations::text(
+        locale,
+        "Outcome events; one workflow can record several outcomes.",
+    ));
 }
 
 fn distribution(ui: &mut egui::Ui, heading: &str, rows: &Value, label_key: &str) {
@@ -479,33 +599,67 @@ fn capability_color(ui: &egui::Ui, state: &str) -> egui::Color32 {
     }
 }
 
-fn capability_reason(cell: &Value) -> String {
+fn capability_reason(cell: &Value, locale: crate::settings::Locale) -> String {
     if cell["state"] == "green" && capability_state(cell).0 == "grey" {
-        return "No eligible execution route was reported. Refresh the capability snapshot.".into();
+        return translations::text(
+            locale,
+            "No eligible execution route was reported. Refresh the capability snapshot.",
+        )
+        .into();
     }
     match cell["reason"].as_str() {
-        Some("qualified_and_measured") => "Task qualification and host measurements match.".into(),
-        Some("compatible_host_envelope_missing") => {
-            "Task evidence is qualified; compatible host measurements are missing.".into()
+        Some("qualified_and_measured") => {
+            translations::text(locale, "Task qualification and host measurements match.").into()
         }
-        Some("qualification_or_installation_unavailable") => {
-            "Qualification or an installation prerequisite is unavailable.".into()
+        Some("compatible_host_envelope_missing") => translations::text(
+            locale,
+            "Task evidence is qualified; compatible host measurements are missing.",
+        )
+        .into(),
+        Some("qualification_or_installation_unavailable") => translations::text(
+            locale,
+            "Qualification or an installation prerequisite is unavailable.",
+        )
+        .into(),
+        Some("tasks_disabled") => {
+            translations::text(locale, "Local model tasks are disabled by configuration.").into()
         }
-        Some("tasks_disabled") => "Local model tasks are disabled by configuration.".into(),
-        Some("insufficient_task_evidence") => {
-            "Current task qualification is missing or insufficient.".into()
+        Some("insufficient_task_evidence") => translations::text(
+            locale,
+            "Current task qualification is missing or insufficient.",
+        )
+        .into(),
+        Some(reason) => format!(
+            "{}: {reason}",
+            translations::text(locale, "Reported reason")
+        ),
+        None => {
+            translations::text(locale, "The source did not report an eligibility reason.").into()
         }
-        Some(reason) => title(reason),
-        None => "The source did not report an eligibility reason.".into(),
     }
 }
 
-fn capability_envelope(route: &Value) -> String {
+fn capability_envelope(route: &Value, locale: crate::settings::Locale) -> String {
     let limits = &route["limits"];
     let mut parts = vec![
-        format!("Input ≤ {} tokens", number(&limits["max_input_tokens"])),
-        format!("Output ≤ {} tokens", number(&limits["max_output_tokens"])),
-        format!("Context ≤ {} tokens", number(&limits["max_context_tokens"])),
+        format!(
+            "{} ≤ {} {}",
+            translations::text(locale, "Input"),
+            number(&limits["max_input_tokens"]),
+            translations::text(locale, "tokens")
+        ),
+        format!(
+            "{} ≤ {} {}",
+            translations::text(locale, "Output"),
+            number(&limits["max_output_tokens"]),
+            translations::text(locale, "tokens")
+        ),
+        format!(
+            "{} ≤ {} {}",
+            translations::text(locale, "Context"),
+            number(&limits["max_context_tokens"]),
+            translations::text(locale, "tokens")
+        ),
     ];
     for (field, label) in [
         ("max_labels", "labels"),
@@ -517,7 +671,7 @@ fn capability_envelope(route: &Value) -> String {
         ("max_payload_bytes", "payload bytes"),
     ] {
         if let Some(limit) = limits[field].as_u64() {
-            parts.push(format!("≤ {limit} {label}"));
+            parts.push(format!("≤ {limit} {}", translations::text(locale, label)));
         }
     }
     parts.join(" · ")
@@ -594,8 +748,9 @@ fn inventory_pager(
     data: &Value,
     offset: u64,
     returned: usize,
-    noun: &str,
+    noun: &'static str,
     enabled: bool,
+    locale: crate::settings::Locale,
 ) -> Option<u64> {
     let mut selected = None;
     let next = data["next_offset"]
@@ -604,26 +759,35 @@ fn inventory_pager(
     ui.horizontal_wrapped(|ui| {
         if offset > 0 || data["has_more"] == true {
             if ui
-                .add_enabled(enabled && offset > 0, egui::Button::new("First page"))
+                .add_enabled(
+                    enabled && offset > 0,
+                    egui::Button::new(translations::text(locale, "First page")),
+                )
                 .clicked()
             {
                 selected = Some(0);
             }
             if ui
-                .add_enabled(enabled && offset > 0, egui::Button::new("Previous page"))
+                .add_enabled(
+                    enabled && offset > 0,
+                    egui::Button::new(translations::text(locale, "Previous page")),
+                )
                 .clicked()
             {
                 selected = Some(offset.saturating_sub(100));
             }
             if ui
-                .add_enabled(enabled && next.is_some(), egui::Button::new("Next page"))
+                .add_enabled(
+                    enabled && next.is_some(),
+                    egui::Button::new(translations::text(locale, "Next page")),
+                )
                 .clicked()
             {
                 selected = next;
             }
         }
         let range = if returned == 0 {
-            "0 returned".to_owned()
+            format!("0 {}", translations::text(locale, "returned"))
         } else {
             format!("{}–{}", offset + 1, offset.saturating_add(returned as u64))
         };
@@ -633,25 +797,33 @@ fn inventory_pager(
         {
             let label = if returned == 1 {
                 match noun {
-                    "swarms" => "swarm",
-                    "task processes" => "task process",
+                    "swarms" => translations::text(locale, "swarm"),
+                    "task processes" => translations::text(locale, "task process"),
                     _ => noun,
                 }
             } else {
-                noun
+                translations::text(locale, noun)
             };
             format!("{returned} {label}")
         } else {
-            format!("{range} of {} {noun}", number(&data["total"]))
+            format!(
+                "{range} {} {} {}",
+                translations::text(locale, "of"),
+                number(&data["total"]),
+                translations::text(locale, noun)
+            )
         };
         ui.small(count);
     });
     if data["pagination_limited"] == true {
         ui.add(
             egui::Label::new(
-                egui::RichText::new("More records exist beyond the server's paging limit.")
-                    .size(12.0)
-                    .color(ui.visuals().warn_fg_color),
+                egui::RichText::new(translations::text(
+                    locale,
+                    "More records exist beyond the server's paging limit.",
+                ))
+                .size(12.0)
+                .color(ui.visuals().warn_fg_color),
             )
             .wrap(),
         );
@@ -659,14 +831,14 @@ fn inventory_pager(
     selected
 }
 
-fn swarm_heading(ui: &mut egui::Ui, data: &Value, size: f32) {
+fn swarm_heading(ui: &mut egui::Ui, data: &Value, size: f32, locale: crate::settings::Locale) {
     let has_goal = data["goal"]
         .as_str()
         .is_some_and(|goal| !goal.trim().is_empty());
     ui.horizontal_wrapped(|ui| {
         ui.add(
             egui::Label::new(theme::title(
-                text(&data[if has_goal { "goal" } else { "swarm_id" }]),
+                display_text(locale, &data[if has_goal { "goal" } else { "swarm_id" }]),
                 size,
             ))
             .wrap()
@@ -674,16 +846,16 @@ fn swarm_heading(ui: &mut egui::Ui, data: &Value, size: f32) {
         );
         theme::badge(
             ui,
-            &text(&data["state"]),
+            &display_text(locale, &data["state"]),
             theme::state_color(ui, data["state"].as_str().unwrap_or("")),
         );
     });
     if has_goal {
         ui.horizontal_wrapped(|ui| {
-            ui.small("Swarm ID");
+            ui.small(translations::text(locale, "Swarm ID"));
             ui.add(
                 egui::Label::new(
-                    egui::RichText::new(text(&data["swarm_id"]))
+                    egui::RichText::new(display_text(locale, &data["swarm_id"]))
                         .monospace()
                         .size(11.0)
                         .color(theme::muted(ui)),
@@ -790,23 +962,23 @@ impl Desktop {
                     ui.set_min_width(ui.available_width());
                     ui.add_enabled_ui(enabled, |ui| {
                         ui.horizontal_wrapped(|ui| {
-                            let label = ui.label("Task");
-                            let field = ui.add(egui::TextEdit::singleline(&mut self.insights.task_id).hint_text("Registered task ID").desired_width(220.0)).labelled_by(label.id);
+                            let label = ui.label(translations::text(self.locale, "Task"));
+                            let field = ui.add(egui::TextEdit::singleline(&mut self.insights.task_id).hint_text(translations::text(self.locale, "Registered task ID")).desired_width(220.0)).labelled_by(label.id);
                             changed |= field.changed();
                             load |= field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                            load |= ui.add_enabled_ui(!self.insights.task_id.trim().is_empty(), |ui| theme::primary_button(ui, "Load task data")).inner.clicked();
-                            if ui.button("Choose from Tasks").clicked() { self.open_observability_target(ctx, "Tasks"); }
+                            load |= ui.add_enabled_ui(!self.insights.task_id.trim().is_empty(), |ui| theme::primary_button(ui, translations::text(self.locale, "Load task data"))).inner.clicked();
+                            if ui.button(translations::text(self.locale, "Choose from Tasks")).clicked() { self.open_observability_target(ctx, "Tasks"); }
                         });
                         if current == "Task blackboard" {
                             ui.horizontal_wrapped(|ui| {
-                                let label = ui.label("Board");
-                                changed |= ui.add(egui::TextEdit::singleline(&mut self.insights.board_id).hint_text("Default: task ID").desired_width(170.0)).labelled_by(label.id).changed();
-                                let label = ui.label("Section");
-                                changed |= ui.add(egui::TextEdit::singleline(&mut self.insights.section).hint_text("All sections").desired_width(160.0)).labelled_by(label.id).changed();
+                                let label = ui.label(translations::text(self.locale, "Board"));
+                                changed |= ui.add(egui::TextEdit::singleline(&mut self.insights.board_id).hint_text(translations::text(self.locale, "Default: task ID")).desired_width(170.0)).labelled_by(label.id).changed();
+                                let label = ui.label(translations::text(self.locale, "Section"));
+                                changed |= ui.add(egui::TextEdit::singleline(&mut self.insights.section).hint_text(translations::text(self.locale, "All sections")).desired_width(160.0)).labelled_by(label.id).changed();
                             });
                         }
                     });
-                    ui.small("Only data belonging to this task in the selected repository is requested.");
+                    ui.small(translations::text(self.locale, "Only data belonging to this task in the selected repository is requested."));
                 });
                 if self.insights.task_id != previous_task {
                     self.insights.board_id.clear();
@@ -823,15 +995,15 @@ impl Desktop {
                 ui.add_enabled_ui(enabled, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         if !self.insights.swarm_id.is_empty() {
-                            if ui.button("All swarms").clicked() {
+                            if ui.button(translations::text(self.locale, "All swarms")).clicked() {
                                 self.insights.swarm_id.clear(); self.invalidate_insight(); self.refresh(ctx);
                             }
                         } else {
                             let before = self.insights.swarm_state.clone();
-                            egui::ComboBox::from_label("State").selected_text(if before.is_empty() { "All states" } else { &before }).show_ui(ui, |ui| {
-                                ui.selectable_value(&mut self.insights.swarm_state, String::new(), "All states");
+                            egui::ComboBox::from_label(translations::text(self.locale, "State")).selected_text(if before.is_empty() { translations::text(self.locale, "All states") } else { &before }).show_ui(ui, |ui| {
+                                ui.selectable_value(&mut self.insights.swarm_state, String::new(), translations::text(self.locale, "All states"));
                                 for state in ["PENDING","CODING","TESTING","REVIEWING","COMPLETED","FAILED"] {
-                                    ui.selectable_value(&mut self.insights.swarm_state, state.into(), title(&state.to_lowercase()));
+                                    ui.selectable_value(&mut self.insights.swarm_state, state.into(), swarm_state_label(self.locale, state));
                                 }
                             });
                             if before != self.insights.swarm_state { self.insights.swarm_offset = 0; self.invalidate_insight(); self.refresh(ctx); }
@@ -841,18 +1013,18 @@ impl Desktop {
             }
             let data = self.snapshot.as_ref().filter(|_| self.snapshot_view == current).cloned();
             let Some(data) = data else {
-                if busy { ui.horizontal(|ui| { ui.spinner(); ui.label("Loading diagnostic evidence…"); }); }
+                if busy { ui.horizontal(|ui| { ui.spinner(); ui.label(translations::text(self.locale, "Loading diagnostic evidence…")); }); }
                 else if self.response_error.is_none() {
-                    theme::empty_state(ui, "Ready to inspect", if matches!(current, "Task blackboard" | "Managed processes") {
-                        "Open a task and choose its Blackboard or Processes, or enter its ID above."
-                    } else { "Refresh to load the current source data." });
+                    theme::empty_state(ui, translations::text(self.locale, "Ready to inspect"), if matches!(current, "Task blackboard" | "Managed processes") {
+                        translations::text(self.locale, "Open a task and choose its Blackboard or Processes, or enter its ID above.")
+                    } else { translations::text(self.locale, "Refresh to load the current source data.") });
                 }
                 return;
             };
             // Cached views can outlive task, filter and paging selections.
             // The bridge stamps provenance after validating the fixed read.
             if !selection_matches(current, &self.insights, &self.repo, &data) {
-                theme::empty_state(ui, "Selection not verified", "Refresh to load data matching the current repository and selection.");
+                theme::empty_state(ui, translations::text(self.locale, "Selection not verified"), translations::text(self.locale, "Refresh to load data matching the current repository and selection."));
                 return;
             }
             match current {
@@ -874,27 +1046,34 @@ impl Desktop {
         let mut open = None;
         if let Some(tasks) = tasks {
             ui.horizontal_wrapped(|ui| {
-                ui.strong("Qualified local tasks");
+                ui.strong(translations::text(self.locale, "Qualified local tasks"));
                 theme::badge(
                     ui,
-                    &format!("{} profile", text(&manifest["profile"])),
+                    &format!(
+                        "{} {}",
+                        display_text(self.locale, &manifest["profile"]),
+                        translations::text(self.locale, "profile")
+                    ),
                     theme::accent(ui),
                 );
-                ui.small(format!("Hub {}", text(&data["version"])));
+                ui.small(format!(
+                    "Hub {}",
+                    display_text(self.locale, &data["version"])
+                ));
             });
-            ui.small("Eligibility uses task evidence and host measurements. Resource admission is checked for each request.");
+            ui.small(translations::text(self.locale, "Eligibility uses task evidence and host measurements. Resource admission is checked for each request."));
             ui.horizontal_wrapped(|ui| {
-                ui.small("Capability generation");
+                ui.small(translations::text(self.locale, "Capability generation"));
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new(text(&manifest["generation_id"]))
+                        egui::RichText::new(display_text(self.locale, &manifest["generation_id"]))
                             .monospace()
                             .size(10.0),
                     )
                     .truncate()
                     .selectable(true),
                 )
-                .on_hover_text(text(&manifest["generation_id"]));
+                .on_hover_text(display_text(self.locale, &manifest["generation_id"]));
             });
             ui.horizontal_wrapped(|ui| {
                 for (state, label) in [
@@ -907,7 +1086,11 @@ impl Desktop {
                         .values()
                         .filter(|cell| capability_state(cell).0 == state)
                         .count();
-                    theme::badge(ui, &format!("{count} {label}"), capability_color(ui, state));
+                    theme::badge(
+                        ui,
+                        &format!("{count} {}", translations::text(self.locale, label)),
+                        capability_color(ui, state),
+                    );
                 }
             });
             ui.add_space(8.0);
@@ -936,35 +1119,36 @@ impl Desktop {
                         theme::card(ui).inner_margin(12).show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             ui.horizontal_wrapped(|ui| {
-                                ui.strong(title(kind));
+                                ui.strong(translations::capability_task_label(self.locale, kind))
+                                    .on_hover_text(*kind);
                                 let (state, label) = capability_state(cell);
-                                theme::badge(ui, label, capability_color(ui, state));
+                                theme::badge(ui, translations::text(self.locale, label), capability_color(ui, state));
                             });
-                            ui.add(egui::Label::new(capability_reason(cell)).wrap());
-                            ui.small(format!("Task evidence: {}", text(&cell["quality"])));
+                            ui.add(egui::Label::new(capability_reason(cell, self.locale)).wrap());
+                            ui.small(format!("{} {}", translations::text(self.locale, "Task evidence:"), display_text(self.locale, &cell["quality"])));
                             if let Some(routes) = cell["routes"].as_array() {
                                 for (index, route) in routes.iter().take(8).enumerate() {
                                     ui.separator();
-                                    ui.add(egui::Label::new(egui::RichText::new(text(&route["model"])).strong()).wrap());
-                                    ui.add(egui::Label::new(format!("Purpose: {}", text(&route["purpose"]))).wrap());
-                                    ui.small(format!("{} · {} · {}", text(&route["language"]), text(&route["domain"]), text(&route["modality"])));
-                                    ui.add(egui::Label::new(capability_envelope(route)).wrap());
-                                    ui.small(format!("{} · {} · {}", text(&route["provider"]), text(&route["device_kind"]), text(&route["device"])));
-                                    egui::CollapsingHeader::new("Qualification evidence")
+                                    ui.add(egui::Label::new(egui::RichText::new(display_text(self.locale, &route["model"])).strong()).wrap());
+                                    ui.add(egui::Label::new(format!("{} {}", translations::text(self.locale, "Purpose:"), display_text(self.locale, &route["purpose"]))).wrap());
+                                    ui.small(format!("{} · {} · {}", display_text(self.locale, &route["language"]), display_text(self.locale, &route["domain"]), display_text(self.locale, &route["modality"])));
+                                    ui.add(egui::Label::new(capability_envelope(route, self.locale)).wrap());
+                                    ui.small(format!("{} · {} · {}", display_text(self.locale, &route["provider"]), display_text(self.locale, &route["device_kind"]), display_text(self.locale, &route["device"])));
+                                    egui::CollapsingHeader::new(translations::text(self.locale, "Qualification evidence"))
                                         .id_salt(("capability-evidence", *kind, index))
                                         .show(ui, |ui| {
                                             for field in ["receipt_id", "model_digest"] {
-                                                ui.add(egui::Label::new(format!("{}: {}", title(field), text(&route[field]))).wrap().selectable(true));
+                                                ui.add(egui::Label::new(format!("{}: {}", title(field), display_text(self.locale, &route[field]))).wrap().selectable(true));
                                             }
                                             if let Some(p95) = route["p95_total_ms"].as_f64().filter(|value| value.is_finite() && *value > 0.0) {
-                                                ui.small(format!("Host p95 estimate: {p95:.0} ms; current queue and reservations are checked at admission."));
+                                                ui.small(format!("{} {p95:.0} ms; {}", translations::text(self.locale, "Host p95 estimate:"), translations::text(self.locale, "current queue and reservations are checked at admission.")));
                                             }
-                                            evidence(ui, &route["limits"]);
+                                            evidence(ui, self.locale, &route["limits"]);
                                         });
                                 }
                             }
                             if cell["routes_truncated"] == true {
-                                ui.small("Additional qualified routes were omitted from this bounded snapshot.");
+                                ui.small(translations::text(self.locale, "Additional qualified routes were omitted from this bounded snapshot."));
                             }
                         });
                     }
@@ -972,13 +1156,16 @@ impl Desktop {
                 ui.add_space(6.0);
             }
         } else {
-            theme::empty_state(ui, "Task qualification unavailable", "Refresh to obtain one current capability generation. Configured model names and switches do not establish task competence.");
+            theme::empty_state(ui, translations::text(self.locale, "Task qualification unavailable"), translations::text(self.locale, "Refresh to obtain one current capability generation. Configured model names and switches do not establish task competence."));
         }
 
         let configured = |ui: &mut egui::Ui| {
-            ui.small("Configuration availability. These switches control access; task eligibility is reported separately above.");
+            ui.small(translations::text(self.locale, "Configuration availability. These switches control access; task eligibility is reported separately above."));
             let Some(features) = data["features"].as_object() else {
-                ui.small("Configured tool switches were not reported.");
+                ui.small(translations::text(
+                    self.locale,
+                    "Configured tool switches were not reported.",
+                ));
                 return;
             };
             let columns = if ui.available_width() >= 800.0 {
@@ -996,16 +1183,20 @@ impl Desktop {
                             ui.set_min_width(ui.available_width());
                             ui.strong(title(key));
                             let label = match value.as_bool() {
-                                Some(true) => "Configured on",
-                                Some(false) => "Configured off",
-                                None => "Configuration unknown",
+                                Some(true) => translations::text(self.locale, "Configured on"),
+                                Some(false) => translations::text(self.locale, "Configured off"),
+                                None => translations::text(self.locale, "Configuration unknown"),
                             };
                             theme::badge(ui, label, theme::muted(ui));
                             if let Some(target) = feature_destination(key) {
                                 if ui
                                     .add_enabled(
                                         self.can_navigate(),
-                                        egui::Button::new(format!("Open {}", view_label(target))),
+                                        egui::Button::new(format!(
+                                            "{} {}",
+                                            translations::text(self.locale, "Open"),
+                                            translations::text(self.locale, view_label(target))
+                                        )),
                                     )
                                     .clicked()
                                 {
@@ -1018,7 +1209,10 @@ impl Desktop {
                 ui.add_space(6.0);
             }
             if let Some(models) = data["models"].as_object() {
-                ui.strong("Configured model preferences");
+                ui.strong(translations::text(
+                    self.locale,
+                    "Configured model preferences",
+                ));
                 for (name, value) in models {
                     ui.add(
                         egui::Label::new(format!(
@@ -1027,7 +1221,7 @@ impl Desktop {
                             if value.as_str() == Some("") {
                                 "Not configured".into()
                             } else {
-                                text(value)
+                                display_text(self.locale, value)
                             }
                         ))
                         .wrap(),
@@ -1035,16 +1229,20 @@ impl Desktop {
                 }
             }
         };
-        egui::CollapsingHeader::new("Configured tool switches")
+        egui::CollapsingHeader::new(translations::text(self.locale, "Configured tool switches"))
             .default_open(tasks.is_none())
             .show(ui, configured);
         if let Some(target) = open {
             self.open_observability_target(ctx, target);
         }
         if let Some(items) = data["token_saving"].as_array() {
-            egui::CollapsingHeader::new("How the Hub reduces repeated work").show(ui, |ui| {
+            egui::CollapsingHeader::new(translations::text(
+                self.locale,
+                "How the Hub reduces repeated work",
+            ))
+            .show(ui, |ui| {
                 for item in items {
-                    ui.label(format!("• {}", text(item)));
+                    ui.label(format!("• {}", display_text(self.locale, item)));
                 }
             });
         }
@@ -1052,29 +1250,40 @@ impl Desktop {
             theme::card(ui).show(ui, |ui| {
                 theme::section_heading(
                     ui,
-                    "Model task capability",
-                    "Qualification states and bounded routes from the current Hub manifest.",
+                    translations::text(self.locale, "Model task capability"),
+                    translations::text(
+                        self.locale,
+                        "Qualification states and bounded routes from the current Hub manifest.",
+                    ),
                 );
                 if let Some(generation_id) = manifest.get("generation_id") {
-                    ui.small(format!("Generation ID · {}", text(generation_id)));
+                    ui.small(format!(
+                        "{} · {}",
+                        translations::text(self.locale, "Generation ID"),
+                        display_text(self.locale, generation_id)
+                    ));
                 }
                 let Some(tasks) = manifest.get("tasks").and_then(Value::as_object) else {
                     theme::empty_state(
                         ui,
-                        "Task states unavailable",
-                        "The manifest did not return task capability entries.",
+                        translations::text(self.locale, "Task states unavailable"),
+                        translations::text(
+                            self.locale,
+                            "The manifest did not return task capability entries.",
+                        ),
                     );
                     return;
                 };
                 for (task, capability) in tasks {
                     ui.separator();
                     ui.horizontal_wrapped(|ui| {
-                        ui.strong(title(task));
+                        ui.strong(translations::capability_task_label(self.locale, task))
+                            .on_hover_text(task);
                         let (label, color) =
                             task_capability_status(ui, capability["state"].as_str());
-                        theme::badge(ui, label, color);
+                        theme::badge(ui, translations::text(self.locale, label), color);
                     });
-                    let reason = text(&capability["reason"]);
+                    let reason = display_text(self.locale, &capability["reason"]);
                     if reason != "Not reported" && !reason.is_empty() {
                         ui.small(reason);
                     }
@@ -1082,10 +1291,10 @@ impl Desktop {
                         for route in routes {
                             ui.label(format!(
                                 "{} · {} · {} · {}",
-                                text(&route["model"]),
-                                text(&route["purpose"]),
-                                text(&route["language"]),
-                                text(&route["limits"]),
+                                display_text(self.locale, &route["model"]),
+                                display_text(self.locale, &route["purpose"]),
+                                display_text(self.locale, &route["language"]),
+                                display_text(self.locale, &route["limits"]),
                             ));
                         }
                     }
@@ -1094,15 +1303,15 @@ impl Desktop {
         } else {
             theme::empty_state(
                 ui,
-                "Model task capability unavailable",
-                "The Hub did not return a task qualification manifest; no model-task status is inferred.",
+                translations::text(self.locale, "Model task capability unavailable"),
+                translations::text(self.locale, "The Hub did not return a task qualification manifest; no model-task status is inferred."),
             );
         }
     }
 
     fn workflow_usage(&self, ui: &mut egui::Ui, data: &Value) {
         if data["available"] != true {
-            theme::empty_state(ui, "Workflow usage is unavailable", "The Hub did not report an available adoption store. No zero values have been inferred.");
+            theme::empty_state(ui, translations::text(self.locale, "Workflow usage is unavailable"), translations::text(self.locale, "The Hub did not report an available adoption store. No zero values have been inferred."));
             return;
         }
         let usage = &data["adoption"];
@@ -1130,21 +1339,26 @@ impl Desktop {
                     "Recorded terminal failures",
                 ),
             ],
+            self.locale,
         );
         theme::card(ui).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             theme::section_heading(
                 ui,
-                "Workflow outcomes",
-                &format!("{} days of recorded activity", number(&usage["days"])),
+                translations::text(self.locale, "Workflow outcomes"),
+                &format!(
+                    "{} {}",
+                    number(&usage["days"]),
+                    translations::text(self.locale, "days of recorded activity")
+                ),
             );
             if let Some(daily) = usage["daily"].as_array() {
-                daily_chart(ui, daily);
+                daily_chart(ui, daily, self.locale);
             } else {
                 theme::empty_state(
                     ui,
-                    "Daily history unavailable",
-                    "No daily measurements were returned.",
+                    translations::text(self.locale, "Daily history unavailable"),
+                    translations::text(self.locale, "No daily measurements were returned."),
                 );
             }
         });
@@ -1176,16 +1390,23 @@ impl Desktop {
         if let Some(actions) = usage["action_adoption"].as_array() {
             theme::card(ui).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.strong("Recorded actions");
+                ui.strong(translations::text(self.locale, "Recorded actions"));
                 if actions.is_empty() {
-                    ui.small("No action outcomes in this window.");
+                    ui.small(translations::text(
+                        self.locale,
+                        "No action outcomes in this window.",
+                    ));
                 }
                 for row in actions {
                     ui.horizontal_wrapped(|ui| {
-                        ui.strong(format!("{} · {}", text(&row["tool"]), text(&row["action"])));
+                        ui.strong(format!(
+                            "{} · {}",
+                            display_text(self.locale, &row["tool"]),
+                            display_text(self.locale, &row["action"])
+                        ));
                         theme::badge(
                             ui,
-                            &text(&row["outcome"]),
+                            &display_text(self.locale, &row["outcome"]),
                             outcome_color(ui, row["outcome"].as_str().unwrap_or("")),
                         );
                         ui.label(number(&row["count"]));
@@ -1203,7 +1424,7 @@ impl Desktop {
             ))
             .show(ui, |ui| {
                 for row in dormant {
-                    ui.label(text(row));
+                    ui.label(display_text(self.locale, row));
                 }
             });
         }
@@ -1232,10 +1453,11 @@ impl Desktop {
                 },
             );
             ui.small(format!(
-                "7-day window · generated {}",
-                timestamp("generated_at", &data["generated_at"])
+                "{} {}",
+                translations::text(self.locale, "7-day window · generated"),
+                timestamp("generated_at", &data["generated_at"], self.locale)
             ))
-            .on_hover_text(text(&data["generated_at"]));
+            .on_hover_text(display_text(self.locale, &data["generated_at"]));
         });
         metric_row(
             ui,
@@ -1261,14 +1483,15 @@ impl Desktop {
                     "No recent samples; health unknown",
                 ),
             ],
+            self.locale,
         );
         if data["diagnostic_details_available"] != true {
-            ui.colored_label(ui.visuals().warn_fg_color, "Detailed diagnostics are off or unavailable. Recommendations use only the permitted evidence.");
+            ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale, "Detailed diagnostics are off or unavailable. Recommendations use only the permitted evidence."));
         }
         if data["telemetry_available"] != true {
             ui.colored_label(
                 ui.visuals().warn_fg_color,
-                "Telemetry evidence is unavailable.",
+                translations::text(self.locale, "Telemetry evidence is unavailable."),
             );
         }
         if self.insights.repair_offset > 0 || coverage["next_error_offset"].as_u64().is_some() {
@@ -1276,7 +1499,7 @@ impl Desktop {
                 if ui
                     .add_enabled(
                         enabled && self.insights.repair_offset > 0,
-                        egui::Button::new("First evidence page"),
+                        egui::Button::new(translations::text(self.locale, "First evidence page")),
                     )
                     .clicked()
                 {
@@ -1286,7 +1509,13 @@ impl Desktop {
                 }
                 if let Some(next) = coverage["next_error_offset"].as_u64() {
                     if ui
-                        .add_enabled(enabled, egui::Button::new("Next error evidence"))
+                        .add_enabled(
+                            enabled,
+                            egui::Button::new(translations::text(
+                                self.locale,
+                                "Next error evidence",
+                            )),
+                        )
                         .clicked()
                     {
                         self.insights.repair_offset = next;
@@ -1295,7 +1524,8 @@ impl Desktop {
                     }
                 }
                 ui.small(format!(
-                    "Error evidence starts at {}",
+                    "{} {}",
+                    translations::text(self.locale, "Error evidence starts at"),
                     self.insights.repair_offset
                 ));
             });
@@ -1303,16 +1533,19 @@ impl Desktop {
         let Some(priorities) = data["priorities"].as_array() else {
             theme::empty_state(
                 ui,
-                "Repair priorities unavailable",
-                "No recommendation list was returned.",
+                translations::text(self.locale, "Repair priorities unavailable"),
+                translations::text(self.locale, "No recommendation list was returned."),
             );
             return;
         };
         if priorities.is_empty() {
             theme::empty_state(
                 ui,
-                "No priorities in the available evidence",
-                "This does not establish health for unobserved routes or disabled diagnostics.",
+                translations::text(self.locale, "No priorities in the available evidence"),
+                translations::text(
+                    self.locale,
+                    "This does not establish health for unobserved routes or disabled diagnostics.",
+                ),
             );
         }
         for (index, item) in priorities.iter().enumerate() {
@@ -1330,11 +1563,15 @@ impl Desktop {
                                 ui.visuals().warn_fg_color
                             },
                         );
-                        ui.strong(text(&item["name"]));
-                        ui.small(format!("{} confidence", text(&item["confidence"])));
+                        ui.strong(display_text(self.locale, &item["name"]));
+                        ui.small(format!(
+                            "{} {}",
+                            display_text(self.locale, &item["confidence"]),
+                            translations::text(self.locale, "confidence")
+                        ));
                     });
-                    ui.label(text(&item["action"]));
-                    evidence(ui, &item["evidence"]);
+                    ui.label(display_text(self.locale, &item["action"]));
+                    evidence(ui, self.locale, &item["evidence"]);
                     let target = match item["kind"].as_str() {
                         Some("error") => "Recent errors",
                         Some("endpoint_error_rate" | "endpoint_latency" | "endpoint_queue") => {
@@ -1346,7 +1583,11 @@ impl Desktop {
                     if ui
                         .add_enabled(
                             self.can_navigate(),
-                            egui::Button::new(format!("Open {}", view_label(target))),
+                            egui::Button::new(format!(
+                                "{} {}",
+                                translations::text(self.locale, "Open"),
+                                translations::text(self.locale, view_label(target))
+                            )),
                         )
                         .clicked()
                     {
@@ -1356,10 +1597,14 @@ impl Desktop {
             });
             ui.add_space(6.0);
         }
-        egui::CollapsingHeader::new("Coverage and recommendation policy").show(ui, |ui| {
-            evidence(ui, coverage);
-            evidence(ui, &data["quality_evidence"]);
-            evidence(ui, &data["priority_policy"]);
+        egui::CollapsingHeader::new(translations::text(
+            self.locale,
+            "Coverage and recommendation policy",
+        ))
+        .show(ui, |ui| {
+            evidence(ui, self.locale, coverage);
+            evidence(ui, self.locale, &data["quality_evidence"]);
+            evidence(ui, self.locale, &data["priority_policy"]);
         });
     }
 
@@ -1367,8 +1612,8 @@ impl Desktop {
         if data["desktop_root"] != self.repo {
             theme::empty_state(
                 ui,
-                "Repository changed",
-                "Refresh to inspect matching swarms.",
+                translations::text(self.locale, "Repository changed"),
+                translations::text(self.locale, "Refresh to inspect matching swarms."),
             );
             return;
         }
@@ -1380,6 +1625,7 @@ impl Desktop {
                 rows.len(),
                 "swarms",
                 enabled,
+                self.locale,
             ) {
                 self.insights.swarm_offset = offset;
                 self.invalidate_insight();
@@ -1388,31 +1634,32 @@ impl Desktop {
             if rows.is_empty() {
                 theme::empty_state(
                     ui,
-                    "No swarms on this page",
+                    translations::text(self.locale, "No swarms on this page"),
                     if self.insights.swarm_offset > 0 {
-                        "The live inventory may have changed. Return to the first page or adjust the state filter."
+                        translations::text(self.locale, "The live inventory may have changed. Return to the first page or adjust the state filter.")
                     } else {
-                        "No matching coordinated agent work was returned for this repository and state."
+                        translations::text(self.locale, "No matching coordinated agent work was returned for this repository and state.")
                     },
                 );
             }
             for row in rows {
                 theme::card(ui).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    swarm_heading(ui, row, 15.0);
+                    swarm_heading(ui, row, 15.0, self.locale);
                     ui.small(format!(
-                        "Updated {} · {}",
-                        timestamp("updated_at", &row["updated_at"]),
-                        text(&row["author"])
+                        "{} {} · {}",
+                        translations::text(self.locale, "Updated"),
+                        timestamp("updated_at", &row["updated_at"], self.locale),
+                        display_text(self.locale, &row["author"])
                     ))
-                    .on_hover_text(text(&row["updated_at"]));
+                    .on_hover_text(display_text(self.locale, &row["updated_at"]));
                     if ui
                         .add_enabled(
                             enabled
                                 && row["swarm_id"]
                                     .as_str()
                                     .is_some_and(|id| !id.trim().is_empty()),
-                            egui::Button::new("Open swarm"),
+                            egui::Button::new(translations::text(self.locale, "Open swarm")),
                         )
                         .clicked()
                     {
@@ -1427,7 +1674,7 @@ impl Desktop {
         } else if data["swarm_id"] == self.insights.swarm_id {
             theme::card(ui).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                swarm_heading(ui, data, 18.0);
+                swarm_heading(ui, data, 18.0, self.locale);
                 for key in [
                     "author",
                     "updated_at",
@@ -1439,43 +1686,58 @@ impl Desktop {
                         "{} · {}",
                         title(key),
                         if key == "updated_at" {
-                            timestamp(key, &data[key])
+                            timestamp(key, &data[key], self.locale)
                         } else {
-                            text(&data[key])
+                            display_text(self.locale, &data[key])
                         }
                     ))
-                    .on_hover_text(text(&data[key]));
+                    .on_hover_text(display_text(self.locale, &data[key]));
                 }
-                ui.strong("Target paths");
+                ui.strong(translations::text(self.locale, "Target paths"));
                 if let Some(paths) = data["target_paths"].as_array() {
                     for path in paths {
-                        ui.monospace(text(path));
+                        ui.monospace(display_text(self.locale, path));
                     }
                 }
             });
             ui.add_space(8.0);
-            ui.strong("Recorded history");
+            ui.strong(translations::text(self.locale, "Recorded history"));
             if let Some(history) = data["history"].as_array() {
                 if history.is_empty() {
-                    ui.small("No history entries recorded.");
+                    ui.small(translations::text(
+                        self.locale,
+                        "No history entries recorded.",
+                    ));
                 }
                 for (index, row) in history.iter().enumerate() {
                     ui.push_id(index, |ui| {
-                        theme::card(ui).show(ui, |ui| evidence(ui, row));
+                        theme::card(ui).show(ui, |ui| evidence(ui, self.locale, row));
                     });
                 }
             } else {
-                ui.small("History was not reported.");
+                ui.small(translations::text(self.locale, "History was not reported."));
             }
         } else {
-            theme::empty_state(ui, "Selection changed", "Refresh the selected swarm.");
+            theme::empty_state(
+                ui,
+                translations::text(self.locale, "Selection changed"),
+                translations::text(self.locale, "Refresh the selected swarm."),
+            );
         }
     }
 
     fn blackboard_cards(&self, ui: &mut egui::Ui, data: &Value) {
         ui.horizontal_wrapped(|ui| {
-            ui.strong(format!("Board {}", text(&data["board_id"])));
-            theme::badge(ui, "Task scoped", theme::accent(ui));
+            ui.strong(format!(
+                "{} {}",
+                translations::text(self.locale, "Board"),
+                display_text(self.locale, &data["board_id"])
+            ));
+            theme::badge(
+                ui,
+                translations::text(self.locale, "Task scoped"),
+                theme::accent(ui),
+            );
         });
         let rows: Vec<Value> = if let Some(sections) = data["sections"].as_object() {
             sections.values().cloned().collect()
@@ -1483,29 +1745,29 @@ impl Desktop {
             data.get("section").cloned().into_iter().collect()
         };
         if rows.is_empty() {
-            theme::empty_state(ui,"No shared sections yet","The selected task board exists as an empty result. No shared notes have been returned.");
+            theme::empty_state(ui,translations::text(self.locale, "No shared sections yet"),translations::text(self.locale, "The selected task board exists as an empty result. No shared notes have been returned."));
         }
         for row in rows {
             theme::card(ui).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
-                    ui.strong(text(&row["section"]));
+                    ui.strong(display_text(self.locale, &row["section"]));
                     theme::badge(
                         ui,
-                        &format!("v{}", text(&row["version"])),
+                        &format!("v{}", display_text(self.locale, &row["version"])),
                         theme::accent(ui),
                     );
                 });
                 ui.small(format!(
                     "{} · {}",
-                    text(&row["author"]),
-                    timestamp("timestamp", &row["timestamp"])
+                    display_text(self.locale, &row["author"]),
+                    timestamp("timestamp", &row["timestamp"], self.locale)
                 ))
-                .on_hover_text(text(&row["timestamp"]));
-                evidence(ui, &row["content"]);
-                egui::CollapsingHeader::new("Version clock")
-                    .id_salt(text(&row["section"]))
-                    .show(ui, |ui| evidence(ui, &row["clock"]));
+                .on_hover_text(display_text(self.locale, &row["timestamp"]));
+                evidence(ui, self.locale, &row["content"]);
+                egui::CollapsingHeader::new(translations::text(self.locale, "Version clock"))
+                    .id_salt(display_text(self.locale, &row["section"]))
+                    .show(ui, |ui| evidence(ui, self.locale, &row["clock"]));
             });
             ui.add_space(6.0);
         }
@@ -1526,6 +1788,7 @@ impl Desktop {
                 rows.len(),
                 "task processes",
                 enabled,
+                self.locale,
             ) {
                 self.insights.daemon_offset = offset;
                 self.invalidate_insight();
@@ -1534,11 +1797,11 @@ impl Desktop {
             if rows.is_empty() {
                 theme::empty_state(
                     ui,
-                    "No managed processes on this page",
+                    translations::text(self.locale, "No managed processes on this page"),
                     if self.insights.daemon_offset > 0 {
-                        "The live inventory may have changed. Return to the first page to review the current task processes."
+                        translations::text(self.locale, "The live inventory may have changed. Return to the first page to review the current task processes.")
                     } else {
-                        "Only processes started and tracked by the Hub for this task appear here."
+                        translations::text(self.locale, "Only processes started and tracked by the Hub for this task appear here.")
                     },
                 );
             }
@@ -1546,28 +1809,32 @@ impl Desktop {
                 theme::card(ui).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.horizontal_wrapped(|ui| {
-                        ui.strong(text(&row["name"]));
+                        ui.strong(display_text(self.locale, &row["name"]));
                         theme::badge(
                             ui,
-                            &text(&row["status"]),
+                            &display_text(self.locale, &row["status"]),
                             theme::state_color(ui, row["status"].as_str().unwrap_or("")),
                         );
                     });
                     ui.add(
-                        egui::Label::new(text(&row["command"]))
+                        egui::Label::new(display_text(self.locale, &row["command"]))
                             .wrap()
                             .selectable(true),
                     );
                     ui.small(format!(
-                        "PID {} · uptime {} · TTL {}",
-                        text(&row["pid"]),
-                        duration(&row["uptime_seconds"]),
-                        duration(&row["ttl_remaining_seconds"])
+                        "PID {} · {} {} · TTL {}",
+                        display_text(self.locale, &row["pid"]),
+                        translations::text(self.locale, "uptime"),
+                        duration(&row["uptime_seconds"], self.locale),
+                        duration(&row["ttl_remaining_seconds"], self.locale)
                     ))
                     .on_hover_text(format!(
-                        "Uptime: {} seconds\nTTL: {} seconds",
-                        text(&row["uptime_seconds"]),
-                        text(&row["ttl_remaining_seconds"])
+                        "{}: {} {}\nTTL: {} {}",
+                        translations::text(self.locale, "Uptime"),
+                        display_text(self.locale, &row["uptime_seconds"]),
+                        translations::text(self.locale, "seconds"),
+                        display_text(self.locale, &row["ttl_remaining_seconds"]),
+                        translations::text(self.locale, "seconds")
                     ));
                     if ui
                         .add_enabled(
@@ -1575,7 +1842,10 @@ impl Desktop {
                                 && row["daemon_id"]
                                     .as_str()
                                     .is_some_and(|id| !id.trim().is_empty()),
-                            egui::Button::new("Inspect process & output"),
+                            egui::Button::new(translations::text(
+                                self.locale,
+                                "Inspect process & output",
+                            )),
                         )
                         .clicked()
                     {
@@ -1589,7 +1859,10 @@ impl Desktop {
             }
         } else if data["daemon_id"] == self.insights.daemon_id {
             if ui
-                .add_enabled(enabled, egui::Button::new("All processes"))
+                .add_enabled(
+                    enabled,
+                    egui::Button::new(translations::text(self.locale, "All processes")),
+                )
                 .clicked()
             {
                 self.insights.daemon_id.clear();
@@ -1599,18 +1872,23 @@ impl Desktop {
             metric_row(
                 ui,
                 &[
-                    ("Process", text(&data["pid"]), "Reported process ID"),
+                    (
+                        "Process",
+                        display_text(self.locale, &data["pid"]),
+                        "Reported process ID",
+                    ),
                     (
                         "Status",
-                        text(&data["status"]),
+                        display_text(self.locale, &data["status"]),
                         "Latest observed process state",
                     ),
                 ],
+                self.locale,
             );
             theme::card(ui).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.strong(text(&data["name"]));
-                ui.label(text(&data["command"]));
+                ui.strong(display_text(self.locale, &data["name"]));
+                ui.label(display_text(self.locale, &data["command"]));
                 for key in [
                     "daemon_id",
                     "owner_id",
@@ -1624,26 +1902,30 @@ impl Desktop {
                         "{} · {}",
                         title(key),
                         if key.ends_with("_seconds") {
-                            duration(&data[key])
+                            duration(&data[key], self.locale)
                         } else {
-                            text(&data[key])
+                            display_text(self.locale, &data[key])
                         }
                     ))
-                    .on_hover_text(text(&data[key]));
+                    .on_hover_text(display_text(self.locale, &data[key]));
                 }
             });
             theme::card(ui).show(ui,|ui| {
-                ui.set_min_width(ui.available_width()); ui.strong("Latest captured output");
-                ui.small("Up to 30 lines / 8 KiB from the task-owned process buffer. Refresh for the latest sample.");
+                ui.set_min_width(ui.available_width()); ui.strong(translations::text(self.locale, "Latest captured output"));
+                ui.small(translations::text(self.locale, "Up to 30 lines / 8 KiB from the task-owned process buffer. Refresh for the latest sample."));
                 if let Some(output)=data["log_tail"].as_str() {
-                    let output = text(&Value::String(output.into()));
-                    if ui.add_enabled(!output.is_empty(),egui::Button::new("Copy process output")).clicked() { ui.ctx().copy_text(output.clone()); }
-                    if output.is_empty() { ui.small("No output is retained in this buffer."); }
+                    let output = display_text(self.locale, &Value::String(output.into()));
+                    if ui.add_enabled(!output.is_empty(),egui::Button::new(translations::text(self.locale, "Copy process output"))).clicked() { ui.ctx().copy_text(output.clone()); }
+                    if output.is_empty() { ui.small(translations::text(self.locale, "No output is retained in this buffer.")); }
                     else { ui.add(egui::Label::new(egui::RichText::new(&output).monospace()).wrap().selectable(true)); }
-                } else { ui.small("Captured output was not reported."); }
+                } else { ui.small(translations::text(self.locale, "Captured output was not reported.")); }
             });
         } else {
-            theme::empty_state(ui, "Selection changed", "Refresh the selected process.");
+            theme::empty_state(
+                ui,
+                translations::text(self.locale, "Selection changed"),
+                translations::text(self.locale, "Refresh the selected process."),
+            );
         }
     }
 }
@@ -1686,6 +1968,24 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn czech_task_blackboard_renders_localized_controls_and_empty_state() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut app = app(
+            "Task blackboard",
+            json!({"desktop_root":"/repo","desktop_task_id":"task-a","board_id":"task-a","desktop_section":"","sections":{}}),
+        );
+        app.locale = crate::settings::Locale::Czech;
+        let output = crate::run_ui_frame(&ctx, input(egui::vec2(900.0, 700.0), vec![]), |ui| {
+            assert!(app.render_insight(ui, &ctx));
+        });
+        let rendered = painted(&output);
+        assert!(rendered.contains("Načíst data úlohy"));
+        assert!(rendered.contains("Omezeno na úlohu"));
+        assert!(rendered.contains("Zatím žádné sdílené sekce"));
     }
 
     fn button(output: &egui::FullOutput, label: &str) -> egui::Rect {
@@ -1752,20 +2052,55 @@ mod tests {
             capability_state(&json!({"state":"future-state"})),
             ("grey", "Unknown")
         );
-        assert!(capability_reason(&json!({"state":"green","routes":[]}))
-            .contains("No eligible execution route"));
+        assert!(capability_reason(
+            &json!({"state":"green","routes":[]}),
+            crate::settings::Locale::English
+        )
+        .contains("No eligible execution route"));
+    }
+
+    #[test]
+    fn unknown_qualification_reason_keeps_source_id_with_localized_label() {
+        let data = json!({"reason":"future_reason_code"});
+        assert_eq!(
+            capability_reason(&data, crate::settings::Locale::English),
+            "Reported reason: future_reason_code"
+        );
+        assert_eq!(
+            capability_reason(&data, crate::settings::Locale::Czech),
+            "Nahlášený důvod: future_reason_code"
+        );
+    }
+
+    #[test]
+    fn swarm_states_use_localized_labels() {
+        assert_eq!(
+            swarm_state_label(crate::settings::Locale::Czech, "COMPLETED"),
+            "Dokončeno"
+        );
+        assert_eq!(
+            swarm_state_label(crate::settings::Locale::Czech, "TESTING"),
+            "Testování"
+        );
+        assert_eq!(
+            swarm_state_label(crate::settings::Locale::English, "FUTURE"),
+            "FUTURE"
+        );
     }
 
     #[test]
     fn route_limits_keep_actual_context_zero_generation_and_unknown_fields_distinct() {
         let route = json!({"limits":{"max_input_tokens":512,"max_output_tokens":0,
             "max_context_tokens":512,"max_items":4}});
-        let rendered = capability_envelope(&route);
+        let rendered = capability_envelope(&route, crate::settings::Locale::English);
         assert!(rendered.contains("Input ≤ 512 tokens"));
         assert!(rendered.contains("Output ≤ 0 tokens"));
         assert!(rendered.contains("≤ 4 items"));
         assert!(!rendered.contains("131072"));
-        assert!(capability_envelope(&json!({"limits":{}})).contains("Unknown"));
+        assert!(
+            capability_envelope(&json!({"limits":{}}), crate::settings::Locale::English)
+                .contains("Unknown")
+        );
     }
 
     #[test]
@@ -1787,6 +2122,7 @@ mod tests {
         let content = painted(&output);
         for expected in [
             "Qualified local tasks",
+            "Classification",
             "generation-a",
             "1 eligible",
             "1 unknown",
@@ -1825,12 +2161,20 @@ mod tests {
         let ctx = egui::Context::default();
         theme::install(&ctx);
         let missing = crate::run_ui_frame(&ctx, input(egui::vec2(800.0, 500.0), vec![]), |ui| {
-            daily_chart(ui, &[json!({"day":"2026-11-30"})])
+            daily_chart(
+                ui,
+                &[json!({"day":"2026-11-30"})],
+                crate::settings::Locale::English,
+            )
         });
         assert!(painted(&missing).contains("Daily history unavailable"));
         assert!(!painted(&missing).contains("outcomes are zero"));
         let zero = crate::run_ui_frame(&ctx, input(egui::vec2(800.0, 500.0), vec![]), |ui| {
-            daily_chart(ui, &[day("2026-11-30", 0)])
+            daily_chart(
+                ui,
+                &[day("2026-11-30", 0)],
+                crate::settings::Locale::English,
+            )
         });
         assert!(painted(&zero).contains("All reported daily outcomes are zero"));
     }
@@ -2079,6 +2423,7 @@ mod tests {
             .join(" ");
         for expected in [
             "Model task capability",
+            "Classification",
             "Eligible",
             "model-a",
             "up to 256 tokens",
@@ -2103,7 +2448,15 @@ mod tests {
             let data = json!({"total":301,"next_offset":200,"has_more":true});
             let size = egui::vec2(800.0, 500.0);
             let output = crate::run_ui_frame(&ctx, input(size, vec![]), |ui| {
-                inventory_pager(ui, &data, 100, 100, "swarms", enabled);
+                inventory_pager(
+                    ui,
+                    &data,
+                    100,
+                    100,
+                    "swarms",
+                    enabled,
+                    crate::settings::Locale::English,
+                );
             });
             let position = button(&output, "Next page").center();
             let mut selected = None;
@@ -2123,8 +2476,16 @@ mod tests {
                         ],
                     ),
                     |ui| {
-                        selected =
-                            inventory_pager(ui, &data, 100, 100, "swarms", enabled).or(selected);
+                        selected = inventory_pager(
+                            ui,
+                            &data,
+                            100,
+                            100,
+                            "swarms",
+                            enabled,
+                            crate::settings::Locale::English,
+                        )
+                        .or(selected);
                     },
                 );
             }
@@ -2216,20 +2577,53 @@ mod tests {
     #[test]
     fn iso_timestamps_are_concise_without_changing_the_reported_timezone() {
         assert_eq!(
-            timestamp("generated_at", &json!("2026-11-30T12:34:56.123456+00:00")),
+            timestamp(
+                "generated_at",
+                &json!("2026-11-30T12:34:56.123456+00:00"),
+                crate::settings::Locale::English
+            ),
             "30 Nov 2026 · 12:34 UTC"
         );
         assert_eq!(
-            timestamp("generated_at", &json!("2026-11-30T12:34:56Z")),
+            timestamp(
+                "generated_at",
+                &json!("2026-11-30T12:34:56Z"),
+                crate::settings::Locale::English
+            ),
             "30 Nov 2026 · 12:34 UTC"
         );
         assert_eq!(
-            timestamp("generated_at", &json!("2026-11-30T12:34:56.12+02:30")),
+            timestamp(
+                "generated_at",
+                &json!("2026-11-30T12:34:56.12+02:30"),
+                crate::settings::Locale::English
+            ),
             "30 Nov 2026 · 12:34 UTC+02:30"
         );
         assert_eq!(
-            timestamp("generated_at", &json!("2026-11-30T12:34:56")),
+            timestamp(
+                "generated_at",
+                &json!("2026-11-30T12:34:56"),
+                crate::settings::Locale::English
+            ),
             "30 Nov 2026 · 12:34"
+        );
+        assert_eq!(
+            timestamp(
+                "generated_at",
+                &json!("2026-11-30T12:34:56Z"),
+                crate::settings::Locale::Czech
+            ),
+            "30 lis 2026 · 12:34 UTC"
+        );
+        assert_eq!(duration(&json!(2), crate::settings::Locale::Czech), "2 s");
+        assert_eq!(
+            display_text(crate::settings::Locale::Czech, &json!("model-x")),
+            "model-x"
+        );
+        assert_eq!(
+            display_text(crate::settings::Locale::Czech, &Value::Null),
+            "Nenahlášeno"
         );
         for invalid in [
             "2026-02-31T12:34:56Z",
@@ -2237,7 +2631,14 @@ mod tests {
             "2026-11-30T12:34:56.bad",
             "not a timestamp",
         ] {
-            assert_eq!(timestamp("generated_at", &json!(invalid)), invalid);
+            assert_eq!(
+                timestamp(
+                    "generated_at",
+                    &json!(invalid),
+                    crate::settings::Locale::English
+                ),
+                invalid
+            );
         }
     }
 
@@ -2255,7 +2656,15 @@ mod tests {
             ctx.enable_accesskit();
             let data = json!({"total":total,"next_offset":next,"has_more":more});
             let output = crate::run_ui_frame(&ctx, input(egui::vec2(800.0, 500.0), vec![]), |ui| {
-                inventory_pager(ui, &data, offset, returned, "swarms", true);
+                inventory_pager(
+                    ui,
+                    &data,
+                    offset,
+                    returned,
+                    "swarms",
+                    true,
+                    crate::settings::Locale::English,
+                );
             });
             let controls = output
                 .platform_output
@@ -2288,7 +2697,7 @@ mod tests {
         theme::install(&ctx);
         let data = json!({"a_incidental":"Retained evidence","Goal":"Operational goal","NEXT_STEP":"Useful next step","Summary":"Useful summary","z_other":"Other retained data"});
         let output = crate::run_ui_frame(&ctx, input(egui::vec2(800.0, 600.0), vec![]), |ui| {
-            evidence(ui, &data)
+            evidence(ui, crate::settings::Locale::English, &data)
         });
         let position = |value: &str| {
             output

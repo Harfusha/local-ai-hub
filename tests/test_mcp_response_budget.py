@@ -343,7 +343,7 @@ def test_public_explicit_subminimum_budget_is_rejected_before_dispatch(monkeypat
     assert calls == []
 
 
-@pytest.mark.parametrize("profile", [None, "minimal", "compact", "debug"])
+@pytest.mark.parametrize("profile", [None, "minimal", "compact", "standard", "delta", "debug"])
 def test_call_tool_response_budget_visibility_obeys_explicit_profile(profile, monkeypatch, mcp_diagnostics_enabled) -> None:
     monkeypatch.setattr(mcp_server, "load_operational_mode", lambda _: OperationalModeSnapshot("active", 0, None))
     monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **kw: None)
@@ -469,7 +469,8 @@ def test_http_mcp_response_budget_visibility_obeys_explicit_profile(monkeypatch,
         assert initialized.status_code == 200
         headers["Mcp-Session-Id"] = initialized.headers["mcp-session-id"]
         results = []
-        for request_id, profile in ((2, None), (3, "debug")):
+        profiles = (None, "minimal", "compact", "standard", "delta", "debug")
+        for request_id, profile in enumerate(profiles, start=2):
             arguments = {"detail": "brief", "max_response_tokens": 640, "extra_fields": ["response_budget"]}
             if profile is not None:
                 arguments["response_profile"] = profile

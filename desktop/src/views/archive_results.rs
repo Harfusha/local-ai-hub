@@ -1,5 +1,8 @@
 //! Readable receipts for explicit archive transfers. No action replays a transfer.
 use super::super::*;
+
+#[path = "i18n/archive_results.rs"]
+mod translations;
 use std::path::Path;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -27,11 +30,11 @@ impl ArchiveKind {
         }
     }
 
-    fn title(self) -> &'static str {
+    fn title(self, locale: crate::settings::Locale) -> &'static str {
         match self {
-            Self::Export => "Project export",
-            Self::Import => "Project import",
-            Self::Diagnostics => "Encrypted support archive",
+            Self::Export => translations::text(locale, "Project export"),
+            Self::Import => translations::text(locale, "Project import"),
+            Self::Diagnostics => translations::text(locale, "Encrypted support archive"),
         }
     }
 }
@@ -100,9 +103,14 @@ fn receipt_bytes(kind: ArchiveKind, receipt: &Value) -> Option<u64> {
     }
 }
 
+#[cfg(test)]
 fn archive_size(bytes: Option<u64>) -> String {
+    archive_size_locale(bytes, crate::settings::Locale::English)
+}
+
+fn archive_size_locale(bytes: Option<u64>, locale: crate::settings::Locale) -> String {
     let Some(bytes) = bytes else {
-        return "Not reported".into();
+        return translations::text(locale, "Not reported").into();
     };
     if bytes >= 1024 * 1024 * 1024 {
         format!(
@@ -121,13 +129,15 @@ fn archive_size(bytes: Option<u64>) -> String {
     }
 }
 
-fn safe_message(text: &str, limit: usize) -> String {
+fn safe_message(text: &str, limit: usize, locale: crate::settings::Locale) -> String {
     let clipped = text
         .char_indices()
         .nth(8192)
         .map(|(index, _)| &text[..index]);
     let safe = inspector::sanitized_record(&json!(clipped.unwrap_or(text)));
-    let text = safe.as_str().unwrap_or("Details unavailable");
+    let text = safe
+        .as_str()
+        .unwrap_or(translations::text(locale, "Details unavailable"));
     let mut chars = text.chars();
     let mut bounded: String = chars.by_ref().take(limit).collect();
     if chars.next().is_some() || clipped.is_some() {
@@ -136,7 +146,13 @@ fn safe_message(text: &str, limit: usize) -> String {
     bounded
 }
 
-fn path_fact(ui: &mut egui::Ui, title: &str, path: Option<&str>, copy_label: &str) {
+fn path_fact(
+    ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
+    title: &str,
+    path: Option<&str>,
+    copy_label: &str,
+) {
     ui.horizontal_wrapped(|ui| {
         ui.small(title);
         if let Some(path) = path {
@@ -146,7 +162,11 @@ fn path_fact(ui: &mut egui::Ui, title: &str, path: Option<&str>, copy_label: &st
         }
     });
     ui.add(
-        egui::Label::new(egui::RichText::new(path.unwrap_or("Not reported")).monospace()).wrap(),
+        egui::Label::new(
+            egui::RichText::new(path.unwrap_or(translations::text(locale, "Not reported")))
+                .monospace(),
+        )
+        .wrap(),
     );
 }
 
@@ -160,7 +180,7 @@ fn destination_mismatch(receipt: &Value) -> bool {
     }
 }
 
-fn import_counts(ui: &mut egui::Ui, receipt: &Value) {
+fn import_counts(ui: &mut egui::Ui, receipt: &Value, locale: crate::settings::Locale) {
     let mut metrics = vec![
         ("File references restored", "files_imported"),
         ("Content cards restored", "cards_imported"),
@@ -171,7 +191,10 @@ fn import_counts(ui: &mut egui::Ui, receipt: &Value) {
         metrics = vec![("Records restored", "restored_records")];
     }
     if !metrics.iter().any(|(_, key)| receipt.get(*key).is_some()) {
-        ui.small("Restored counts were not reported.");
+        ui.small(translations::text(
+            locale,
+            "Restored counts were not reported.",
+        ));
         return;
     }
     let columns = if ui.available_width() >= 680.0 { 4 } else { 2 };
@@ -180,16 +203,17 @@ fn import_counts(ui: &mut egui::Ui, receipt: &Value) {
             for (ui, (label, key)) in uis.iter_mut().zip(row) {
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new(*label)
+                        egui::RichText::new(translations::text(locale, label))
                             .size(12.0)
                             .color(theme::muted(ui)),
                     )
                     .wrap(),
                 );
                 ui.label(theme::title(
-                    receipt[*key]
-                        .as_u64()
-                        .map_or_else(|| "Not reported".into(), |count| count.to_string()),
+                    receipt[*key].as_u64().map_or_else(
+                        || translations::text(locale, "Not reported").into(),
+                        |count| count.to_string(),
+                    ),
                     22.0,
                 ));
             }
@@ -202,35 +226,41 @@ fn receipt_warnings(
     kind: ArchiveKind,
     receipt: &Value,
     outcome: &ArchiveOutcome,
+    locale: crate::settings::Locale,
 ) {
     let warning = ui.visuals().warn_fg_color;
     if *outcome == ArchiveOutcome::Incomplete {
         ui.add(egui::Label::new(egui::RichText::new(if receipt["recovery_pending"] == true {
-            "Import recovery is pending. Some data may already have been restored. Check the project's state before starting another import."
+            translations::text(locale, "Import recovery is pending. Some data may already have been restored. Check the project's state before starting another import.")
         } else {
-            "The Hub reported an incomplete transfer. Check the recorded result before starting another transfer."
+            translations::text(locale, "The Hub reported an incomplete transfer. Check the recorded result before starting another transfer.")
         }).color(warning)).wrap());
     } else if *outcome == ArchiveOutcome::Unknown {
-        ui.add(egui::Label::new(egui::RichText::new("Completion could not be established from this receipt. Check the destination and current Hub state before trying again.").color(warning)).wrap());
+        ui.add(egui::Label::new(egui::RichText::new(translations::text(locale, "Completion could not be established from this receipt. Check the destination and current Hub state before trying again.")).color(warning)).wrap());
     }
     if receipt["cleanup_pending"] == true {
-        ui.add(egui::Label::new(egui::RichText::new("Temporary import files still await cleanup. The import result and restored counts are shown separately below.").color(warning)).wrap());
+        ui.add(egui::Label::new(egui::RichText::new(translations::text(locale, "Temporary import files still await cleanup. The import result and restored counts are shown separately below.")).color(warning)).wrap());
     }
     if receipt["degraded"] == true && receipt["recovery_pending"] != true {
         ui.add(
             egui::Label::new(
-                egui::RichText::new("The Hub marked this result as degraded.").color(warning),
+                egui::RichText::new(translations::text(
+                    locale,
+                    "The Hub marked this result as degraded.",
+                ))
+                .color(warning),
             )
             .wrap(),
         );
     }
     if kind == ArchiveKind::Import && destination_mismatch(receipt) {
-        ui.add(egui::Label::new(egui::RichText::new("The reported destination differs from the reviewed project. Inspect both paths before using the restored data.").color(ui.visuals().error_fg_color)).wrap());
+        ui.add(egui::Label::new(egui::RichText::new(translations::text(locale, "The reported destination differs from the reviewed project. Inspect both paths before using the restored data.")).color(ui.visuals().error_fg_color)).wrap());
     }
     if let Some(error) = receipt_text(&receipt["error"]) {
         ui.add(
             egui::Label::new(
-                egui::RichText::new(safe_message(error, 4000)).color(ui.visuals().error_fg_color),
+                egui::RichText::new(safe_message(error, 4000, locale))
+                    .color(ui.visuals().error_fg_color),
             )
             .wrap(),
         );
@@ -239,13 +269,13 @@ fn receipt_warnings(
         for warning_text in warnings.iter().take(8).filter_map(receipt_text) {
             ui.add(
                 egui::Label::new(
-                    egui::RichText::new(safe_message(warning_text, 800)).color(warning),
+                    egui::RichText::new(safe_message(warning_text, 800, locale)).color(warning),
                 )
                 .wrap(),
             );
         }
         if warnings.len() > 8 {
-            ui.small(format!("Showing the first 8 of {} reported warnings. All fields remain in the technical result.", warnings.len()));
+            ui.small(translations::text(locale, "Showing the first 8 of {} reported warnings. All fields remain in the technical result.").replace("{}", &warnings.len().to_string()));
         }
     }
 }
@@ -269,28 +299,44 @@ impl Desktop {
         let (state, color) = match outcome {
             ArchiveOutcome::Complete => (
                 if kind == ArchiveKind::Import {
-                    "Import completed"
+                    translations::text(self.locale, "Import completed")
                 } else {
-                    "Archive saved"
+                    translations::text(self.locale, "Archive saved")
                 },
                 theme::status_color(ui, Some(true)),
             ),
-            ArchiveOutcome::Incomplete => ("Incomplete", ui.visuals().warn_fg_color),
-            ArchiveOutcome::Failed => ("Failed", ui.visuals().error_fg_color),
-            ArchiveOutcome::NotStarted => ("Not started", ui.visuals().error_fg_color),
-            ArchiveOutcome::Unknown => ("Outcome unknown", ui.visuals().warn_fg_color),
+            ArchiveOutcome::Incomplete => (
+                translations::text(self.locale, "Incomplete"),
+                ui.visuals().warn_fg_color,
+            ),
+            ArchiveOutcome::Failed => (
+                translations::text(self.locale, "Failed"),
+                ui.visuals().error_fg_color,
+            ),
+            ArchiveOutcome::NotStarted => (
+                translations::text(self.locale, "Not started"),
+                ui.visuals().error_fg_color,
+            ),
+            ArchiveOutcome::Unknown => (
+                translations::text(self.locale, "Outcome unknown"),
+                ui.visuals().warn_fg_color,
+            ),
         };
-        let back_to_actions = theme::quiet_button(ui, "Back to archive actions").clicked();
+        let back_to_actions = theme::quiet_button(
+            ui,
+            translations::text(self.locale, "Back to archive actions"),
+        )
+        .clicked();
         theme::card(ui).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                ui.label(theme::title(kind.title(), 20.0));
+                ui.label(theme::title(kind.title(self.locale), 20.0));
                 theme::badge(ui, state, color);
                 if receipt["cleanup_pending"] == true {
-                    theme::badge(ui, "Cleanup pending", ui.visuals().warn_fg_color);
+                    theme::badge(ui, translations::text(self.locale, "Cleanup pending"), ui.visuals().warn_fg_color);
                 }
             });
-            receipt_warnings(ui, kind, receipt, &outcome);
+            receipt_warnings(ui, kind, receipt, &outcome, self.locale);
             let file_label = if kind == ArchiveKind::Import {
                 "Source ZIP"
             } else if outcome == ArchiveOutcome::Complete {
@@ -298,34 +344,34 @@ impl Desktop {
             } else {
                 "Requested ZIP destination"
             };
-            path_fact(ui, file_label, receipt_path(kind, receipt), "Copy ZIP path");
-            ui.small(format!("{}: {}", if kind == ArchiveKind::Import { "Uploaded" } else { "Written" }, archive_size(receipt_bytes(kind, receipt))));
+            path_fact(ui, self.locale, translations::text(self.locale, file_label), receipt_path(kind, receipt), translations::text(self.locale, "Copy ZIP path"));
+            ui.small(format!("{}: {}", if kind == ArchiveKind::Import { translations::text(self.locale, "Uploaded") } else { translations::text(self.locale, "Written") }, archive_size_locale(receipt_bytes(kind, receipt), self.locale)));
             if kind == ArchiveKind::Import {
-                path_fact(ui, "Reported destination project", receipt_text(&receipt["root"]), "Copy destination path");
+                path_fact(ui, self.locale, translations::text(self.locale, "Reported destination project"), receipt_text(&receipt["root"]), translations::text(self.locale, "Copy destination path"));
                 if receipt["root"].is_null() || destination_mismatch(receipt) {
-                    path_fact(ui, "Reviewed project", receipt_text(&receipt["desktop_transfer"]["root"]), "Copy reviewed path");
+                    path_fact(ui, self.locale, translations::text(self.locale, "Reviewed project"), receipt_text(&receipt["desktop_transfer"]["root"]), translations::text(self.locale, "Copy reviewed path"));
                 }
                 ui.add_space(6.0);
-                import_counts(ui, receipt);
+                import_counts(ui, receipt, self.locale);
             } else if kind == ArchiveKind::Export {
-                path_fact(ui, "Exported project", receipt_text(&receipt["desktop_transfer"]["root"]), "Copy project path");
+                path_fact(ui, self.locale, translations::text(self.locale, "Exported project"), receipt_text(&receipt["desktop_transfer"]["root"]), translations::text(self.locale, "Copy project path"));
             }
             if kind == ArchiveKind::Diagnostics {
                 ui.separator();
-                ui.small("Keep the password separately from the archive. It is available only while this receipt is retained.");
+                ui.small(translations::text(self.locale, "Keep the password separately from the archive. It is available only while this receipt is retained."));
                 if let Some(password) = receipt_text(&receipt["archive_password"]) {
-                    ui.checkbox(&mut self.reveal_trace, "Reveal archive password");
+                    ui.checkbox(&mut self.reveal_trace, translations::text(self.locale, "Reveal archive password"));
                     if self.reveal_trace {
                         ui.add(egui::Label::new(egui::RichText::new(password).monospace()).wrap());
-                        if ui.button("Copy archive password").clicked() {
+                        if ui.button(translations::text(self.locale, "Copy archive password")).clicked() {
                             ctx.copy_text(password.to_owned());
                         }
                     }
                 } else if outcome == ArchiveOutcome::Complete {
-                    ui.colored_label(ui.visuals().warn_fg_color, "Archive password not supplied; do not assume the archive is recoverable.");
+                    ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale, "Archive password not supplied; do not assume the archive is recoverable."));
                 }
             }
-            ui.collapsing("Receipt details", |ui| {
+            ui.collapsing(translations::text(self.locale, "Receipt details"), |ui| {
                 for (title, value) in [
                     ("Import ID", &receipt["import_id"]),
                     ("Workspace", &receipt["workspace"]),
@@ -334,11 +380,11 @@ impl Desktop {
                     ("Error code", &receipt["error_code"]),
                 ] {
                     if let Some(value) = receipt_text(value) {
-                        ui.add(egui::Label::new(format!("{title}: {}", safe_message(value, 4000))).wrap());
+                        ui.add(egui::Label::new(format!("{}: {}", translations::text(self.locale, title), safe_message(value, 4000, self.locale))).wrap());
                     }
                 }
                 if let Some(status) = receipt["desktop_transfer"]["http_status"].as_u64() {
-                    ui.label(format!("HTTP status: {status}"));
+                    ui.label(format!("{}: {status}", translations::text(self.locale, "HTTP status")));
                 }
             });
         });

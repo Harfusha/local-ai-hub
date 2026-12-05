@@ -1,7 +1,10 @@
 //! An aggregate Home from the already loaded, global light status snapshot.
 use super::*;
 
-const PROJECT_PAGE_SIZE: usize = 3;
+#[path = "i18n/home_global.rs"]
+mod translations;
+
+const PROJECT_PAGE_SIZE: usize = 8;
 const REQUEST_PREVIEW: usize = 3;
 
 fn component<'a>(snapshot: Option<&'a Value>, field: &str, dependency: &str) -> Option<&'a Value> {
@@ -29,33 +32,91 @@ fn count(component: Option<&Value>, field: &str) -> String {
 
 struct ProjectInventory<'a> {
     total: Option<usize>,
+    project_groups: Option<usize>,
+    worktrees: Option<usize>,
+    groups: Vec<ProjectGroup<'a>>,
+}
+
+struct ProjectGroup<'a> {
     projects: Vec<&'a Value>,
+}
+
+fn canonical_project_identity(project: &Value) -> Option<String> {
+    ["git_common_dir", "canonical_root"]
+        .iter()
+        .filter_map(|key| project[*key].as_str())
+        .find(|value| !value.trim().is_empty())
+        .map(|value| value.replace('\\', "/").trim_end_matches('/').to_owned())
+        .filter(|value| !value.is_empty())
 }
 
 fn project_inventory(preprocessing: Option<&Value>) -> ProjectInventory<'_> {
     let Some(rows) = preprocessing.and_then(|value| value["projects"].as_array()) else {
         return ProjectInventory {
             total: None,
-            projects: vec![],
+            project_groups: None,
+            worktrees: None,
+            groups: vec![],
         };
     };
     let mut roots = std::collections::HashSet::new();
+    let mut group_indices = std::collections::HashMap::<String, usize>::new();
     let mut complete = true;
-    let mut projects = Vec::new();
+    let mut identities_complete = true;
+    let mut worktree_metadata_complete = true;
+    let mut worktrees = 0;
+    let mut groups = Vec::<ProjectGroup<'_>>::new();
     for row in rows {
         let Some(root) = row["root"].as_str().filter(|root| !root.trim().is_empty()) else {
             complete = false;
+            identities_complete = false;
+            worktree_metadata_complete = false;
             continue;
         };
         if !roots.insert(root) {
             complete = false;
+            identities_complete = false;
+            worktree_metadata_complete = false;
             continue;
         }
-        projects.push(row);
+        match row["is_worktree"].as_bool() {
+            Some(true) => worktrees += 1,
+            Some(false) => (),
+            None => worktree_metadata_complete = false,
+        }
+        if let Some(identity) = canonical_project_identity(row) {
+            if let Some(index) = group_indices.get(&identity).copied() {
+                groups[index].projects.push(row);
+            } else {
+                group_indices.insert(identity, groups.len());
+                groups.push(ProjectGroup {
+                    projects: vec![row],
+                });
+            }
+        } else {
+            identities_complete = false;
+            groups.push(ProjectGroup {
+                projects: vec![row],
+            });
+        }
     }
+    for group in &mut groups {
+        group
+            .projects
+            .sort_by_key(|project| project_priority(project));
+    }
+    groups.sort_by_key(|group| {
+        group
+            .projects
+            .first()
+            .map(|project| project_priority(project))
+            .unwrap_or((true, 2))
+    });
     ProjectInventory {
-        total: complete.then_some(projects.len()),
-        projects,
+        total: complete.then_some(roots.len()),
+        project_groups: (complete && identities_complete).then_some(groups.len()),
+        worktrees: (complete && worktree_metadata_complete).then_some(worktrees),
+        groups,
     }
 }
 
@@ -67,6 +128,21 @@ fn project_path_preview(root: &str) -> String {
         }
         _ => root.to_owned(),
     }
+}
+
+fn project_inventory_loading(snapshot: Option<&Value>, connection_checking: bool) -> bool {
+    (snapshot.is_none() && connection_checking)
+        || snapshot.is_some_and(|value| value["snapshot_warming"] == true)
+}
+
+fn project_priority(project: &Value) -> (bool, u8) {
+    let active = matches!(project["status"].as_str(), Some("running" | "indexing"));
+    let worktree = match project["is_worktree"].as_bool() {
+        Some(false) => 0,
+        Some(true) => 1,
+        None => 2,
+    };
+    (!active, worktree)
 }
 
 fn project_status(project: &Value) -> (&'static str, &'static str) {
@@ -91,35 +167,133 @@ fn project_status(project: &Value) -> (&'static str, &'static str) {
     }
 }
 
+fn localized_request_outcome(locale: settings::Locale, outcome: &str) -> String {
+    ["Failed", "Succeeded", "Outcome unknown"]
+        .into_iter()
+        .find_map(|prefix| {
+            outcome
+                .strip_prefix(prefix)
+                .map(|detail| format!("{}{}", translations::text(locale, prefix), detail))
+        })
+        .unwrap_or_else(|| outcome.to_owned())
+}
+
 enum Action {
     View(&'static str),
     Project(String),
     Trace(String),
 }
 
+fn project_row(
+    ui: &mut egui::Ui,
+    locale: settings::Locale,
+    project: &Value,
+    can_navigate: bool,
+) -> Option<Action> {
+    let root = project["root"].as_str().expect("validated project root");
+    let name = project["project"]
+        .as_str()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| shell::repository_name(root));
+    let mut action = None;
+    ui.push_id(("global_project", root), |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.add(egui::Label::new(theme::title(name, 14.0)).truncate())
+                .on_hover_text(name);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(project_path_preview(root))
+                        .size(11.0)
+                        .color(theme::muted(ui)),
+                )
+                .truncate(),
+            )
+            .on_hover_text(root);
+            let (label, state) = project_status(project);
+            theme::badge(
+                ui,
+                translations::text(locale, label),
+                theme::state_color(ui, state),
+            );
+            if project["is_worktree"] == true {
+                ui.small(translations::text(locale, "Worktree"));
+            }
+            let enabled = can_navigate && project["root_available"] != false;
+            let response = ui
+                .add_enabled(
+                    enabled,
+                    egui::Button::new(translations::text(locale, "Open project")),
+                )
+                .on_hover_text(root);
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::Role::Button,
+                    enabled,
+                    format!("{} · {root}", translations::text(locale, "Open project")),
+                )
+            });
+            if response.clicked() {
+                action = Some(Action::Project(root.to_owned()));
+            }
+        });
+        if let Some(detail) = project["last_error_short"]
+            .as_str()
+            .filter(|detail| !detail.is_empty())
+        {
+            ui.add(
+                egui::Label::new(egui::RichText::new(detail).color(ui.visuals().warn_fg_color))
+                    .truncate(),
+            )
+            .on_hover_text(detail);
+        }
+    });
+    action
+}
+
+fn project_inventory_skeleton(ui: &mut egui::Ui, locale: settings::Locale) {
+    ui.horizontal(|ui| {
+        ui.spinner();
+        ui.label(translations::text(
+            locale,
+            "Loading registered project roots…",
+        ));
+    });
+    ui.horizontal(|ui| {
+        let fill = ui.visuals().widgets.inactive.bg_fill;
+        for width in [104.0, 72.0, 136.0] {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 12.0), egui::Sense::hover());
+            ui.painter().rect_filled(rect, 3.0, fill);
+        }
+    });
+}
+
 fn project_cards(
     ui: &mut egui::Ui,
+    locale: settings::Locale,
     inventory: &ProjectInventory<'_>,
     page_id: egui::Id,
     indexing_disabled: bool,
+    loading: bool,
     can_navigate: bool,
 ) -> Option<Action> {
     let mut action = None;
     theme::section_heading(
         ui,
-        "Registered projects",
-        "Open an exact project to narrow the workspace.",
+        translations::text(locale, "Project groups"),
+        translations::text(locale, "Open an exact project to narrow the workspace."),
     );
     if indexing_disabled {
-        ui.small("Indexing disabled");
+        ui.small(translations::text(locale, "Indexing disabled"));
     }
-    if inventory.projects.is_empty() {
+    if loading {
+        project_inventory_skeleton(ui, locale);
+    } else if inventory.groups.is_empty() {
         match inventory.total {
-            Some(0) => theme::empty_state(ui, "No registered projects yet", "Browse projects to add a folder. Hub activity is available without selecting a project."),
-            _ => theme::empty_state(ui, "Project inventory not reported", "Refresh the overview or open Projects. An unavailable inventory is not an empty registration list."),
+            Some(0) => theme::empty_state(ui, translations::text(locale, "No registered projects yet"), translations::text(locale, "Browse projects to add a folder. Hub activity is available without selecting a project.")),
+            _ => theme::empty_state(ui, translations::text(locale, "Project inventory not reported"), translations::text(locale, "Refresh the overview or open Projects. An unavailable inventory is not an empty registration list.")),
         }
     }
-    let count = inventory.projects.len();
+    let count = inventory.groups.len();
     let last_page = count.saturating_sub(1) / PROJECT_PAGE_SIZE;
     let mut page = ui
         .ctx()
@@ -129,103 +303,109 @@ fn project_cards(
     if last_page > 0 {
         ui.horizontal_wrapped(|ui| {
             if ui
-                .add_enabled(page > 0, egui::Button::new("Previous projects"))
+                .add_enabled(
+                    page > 0,
+                    egui::Button::new(translations::text(locale, "Previous projects")),
+                )
                 .clicked()
             {
                 page -= 1;
             }
             if ui
-                .add_enabled(page < last_page, egui::Button::new("Next projects"))
+                .add_enabled(
+                    page < last_page,
+                    egui::Button::new(translations::text(locale, "Next projects")),
+                )
                 .clicked()
             {
                 page += 1;
             }
-            ui.small(format!("Page {} of {}", page + 1, last_page + 1));
+            let page_label = translations::text(locale, "Page {} of {}")
+                .replacen("{}", &(page + 1).to_string(), 1)
+                .replacen("{}", &(last_page + 1).to_string(), 1);
+            ui.small(page_label);
         });
         ui.add_space(6.0);
     }
     ui.data_mut(|data| data.insert_temp(page_id, page));
     let start = page * PROJECT_PAGE_SIZE;
-    let visible = &inventory.projects[start..count.min(start + PROJECT_PAGE_SIZE)];
-    for project in visible {
-        let root = project["root"].as_str().expect("validated project root");
-        let name = project["project"]
-            .as_str()
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or_else(|| shell::repository_name(root));
-        ui.push_id(("global_project", root), |ui| {
-            theme::card(ui).inner_margin(12).show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.add(egui::Label::new(theme::title(name, 16.0)).truncate())
-                    .on_hover_text(name);
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(project_path_preview(root))
-                            .size(11.0)
-                            .color(theme::muted(ui)),
-                    )
-                    .truncate(),
-                )
-                .on_hover_text(root);
-                let (label, state) = project_status(project);
+    let visible = &inventory.groups[start..count.min(start + PROJECT_PAGE_SIZE)];
+    for group in visible {
+        if group.projects.len() == 1 {
+            action = project_row(ui, locale, group.projects[0], can_navigate).or(action);
+        } else {
+            let first = group.projects[0];
+            let root = first["root"].as_str().expect("validated project root");
+            let name = first["project"]
+                .as_str()
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| shell::repository_name(root));
+            let title = translations::text(locale, "Registered roots: {}").replacen(
+                "{}",
+                &group.projects.len().to_string(),
+                1,
+            );
+            let label = format!("{name} · {title}");
+            let mut status_counts = std::collections::BTreeMap::<(&str, &str), usize>::new();
+            for project in &group.projects {
+                let status = project_status(project);
+                *status_counts.entry(status).or_default() += 1;
+            }
+            ui.push_id(("global_project_group", root), |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    theme::badge(ui, label, theme::state_color(ui, state));
-                    if project["is_worktree"] == true {
-                        ui.small("Worktree");
-                    }
-                    let enabled = can_navigate && project["root_available"] != false;
-                    let response = ui
-                        .add_enabled(enabled, egui::Button::new("Open project"))
-                        .on_hover_text(root);
-                    response.widget_info(|| {
-                        egui::WidgetInfo::labeled(
-                            egui::Role::Button,
-                            enabled,
-                            format!("Open project · {root}"),
-                        )
+                    ui.collapsing(label, |ui| {
+                        for project in &group.projects {
+                            if let Some(project_action) =
+                                project_row(ui, locale, project, can_navigate)
+                            {
+                                action = Some(project_action);
+                            }
+                            ui.separator();
+                        }
                     });
-                    if response.clicked() {
-                        action = Some(Action::Project(root.to_owned()));
+                    for ((status, state), count) in &status_counts {
+                        theme::badge(
+                            ui,
+                            &format!("{count} {}", translations::text(locale, status)),
+                            theme::state_color(ui, state),
+                        );
                     }
                 });
-                if let Some(detail) = project["last_error_short"]
-                    .as_str()
-                    .filter(|detail| !detail.is_empty())
-                {
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(detail).color(ui.visuals().warn_fg_color),
-                        )
-                        .truncate(),
-                    )
-                    .on_hover_text(detail);
-                }
             });
-        });
-        ui.add_space(7.0);
+        }
+        ui.separator();
     }
-    if inventory.total.is_none() && !inventory.projects.is_empty() {
-        ui.small("Partial inventory · Some records had no unique project identity; the total is unavailable.");
+    if (inventory.total.is_none()
+        || inventory.project_groups.is_none()
+        || inventory.worktrees.is_none())
+        && !inventory.groups.is_empty()
+    {
+        ui.small(translations::text(locale, "Partial inventory · Some records are incomplete or duplicated; affected totals are shown as —."));
     }
     if visible
         .iter()
+        .flat_map(|group| group.projects.iter())
         .any(|project| project["root_available"].as_bool().is_none())
     {
-        ui.small("Indexing status does not confirm that a folder is available. Check folder availability in Projects.");
+        ui.small(translations::text(locale, "Indexing status does not confirm that a folder is available. Check folder availability in Projects."));
     }
     action
 }
 
 fn recent_requests(
     ui: &mut egui::Ui,
+    locale: settings::Locale,
     observability: Option<&Value>,
     can_navigate: bool,
 ) -> Option<Action> {
     let mut action = None;
     theme::section_heading(
         ui,
-        "Recent requests",
-        "Latest retained HTTP records across projects and Hub sessions.",
+        translations::text(locale, "Recent requests"),
+        translations::text(
+            locale,
+            "Latest retained HTTP records across projects and Hub sessions.",
+        ),
     );
     let records = observability
         .filter(|value| value["enabled"] != false && value["mode"] != "minimal")
@@ -244,14 +424,21 @@ fn recent_requests(
                 "Refresh the overview or open request history to inspect its availability.",
             )
         };
-        theme::empty_state(ui, title, detail);
+        theme::empty_state(
+            ui,
+            translations::text(locale, title),
+            translations::text(locale, detail),
+        );
         return None;
     };
     if records.is_empty() {
         theme::empty_state(
             ui,
-            "No recent records in this snapshot",
-            "This does not establish that no tasks or model executions occurred.",
+            translations::text(locale, "No recent records in this snapshot"),
+            translations::text(
+                locale,
+                "This does not establish that no tasks or model executions occurred.",
+            ),
         );
     }
     if observability
@@ -259,7 +446,7 @@ fn recent_requests(
     {
         ui.colored_label(
             ui.visuals().warn_fg_color,
-            "Last reported · Request history is stale.",
+            translations::text(locale, "Last reported · Request history is stale."),
         );
     }
     let now = std::time::SystemTime::now()
@@ -273,53 +460,59 @@ fn recent_requests(
         .enumerate()
     {
         let safe = inspector::sanitized_record(record);
+        let root = safe["root"]
+            .as_str()
+            .filter(|root| !root.is_empty())
+            .unwrap_or(translations::text(locale, "Project not recorded"));
         ui.push_id(("global_request", index), |ui| {
-            theme::card(ui).inner_margin(12).show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                let name = safe["action"]
-                    .as_str()
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or("Request action unreported");
-                ui.add(egui::Label::new(theme::title(name, 15.0)).truncate())
-                    .on_hover_text(name);
-                let outcome = records::request_outcome(record);
-                let state = if outcome.starts_with("Failed") {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(translations::text(locale, "Hub request"));
+                let raw_outcome = records::request_outcome(record);
+                let state = if raw_outcome.starts_with("Failed") {
                     "error"
-                } else if outcome.starts_with("Succeeded") {
+                } else if raw_outcome.starts_with("Succeeded") {
                     "success"
-                } else if outcome.starts_with("Outcome unknown") {
+                } else if raw_outcome.starts_with("Outcome unknown") {
                     "warning"
                 } else {
                     "unknown"
                 };
+                let outcome = localized_request_outcome(locale, &raw_outcome);
                 ui.horizontal_wrapped(|ui| {
                     theme::badge(ui, &outcome, theme::state_color(ui, state));
                     ui.small(
                         records::relative_time("created_at", &record["created_at"], now)
-                            .unwrap_or_else(|| "Time not reported".into()),
+                            .unwrap_or_else(|| {
+                                translations::text(locale, "Time not reported").into()
+                            }),
                     );
                 });
-                let root = safe["root"]
-                    .as_str()
-                    .filter(|root| !root.is_empty())
-                    .unwrap_or("Project not recorded");
                 ui.add(
-                    egui::Label::new(egui::RichText::new(root).size(11.0).color(theme::muted(ui)))
-                        .truncate(),
-                )
-                .on_hover_text(root);
+                    egui::Label::new(
+                        egui::RichText::new(project_request_label(root))
+                            .size(11.0)
+                            .color(theme::muted(ui)),
+                    )
+                    .truncate(),
+                );
                 if let Some(id) = record["request_id"]
                     .as_str()
                     .filter(|id| !id.trim().is_empty())
                 {
                     let response = ui
-                        .add_enabled(can_navigate, egui::Button::new("Find request trace"))
+                        .add_enabled(
+                            can_navigate,
+                            egui::Button::new(translations::text(locale, "Find request trace")),
+                        )
                         .on_hover_text(id);
                     response.widget_info(|| {
                         egui::WidgetInfo::labeled(
                             egui::Role::Button,
                             can_navigate,
-                            format!("Find request trace · {id}"),
+                            format!(
+                                "{} · {id}",
+                                translations::text(locale, "Find request trace")
+                            ),
                         )
                     });
                     if response.clicked() {
@@ -327,11 +520,35 @@ fn recent_requests(
                     }
                 }
             });
+            ui.collapsing(translations::text(locale, "Technical details"), |ui| {
+                ui.label(format!(
+                    "{}: {root}",
+                    translations::text(locale, "Project root")
+                ));
+                let action = safe["action"].as_str().filter(|name| !name.is_empty());
+                ui.label(format!(
+                    "{}: {}",
+                    translations::text(locale, "Action"),
+                    action.unwrap_or(translations::text(locale, "Request action unreported"))
+                ));
+            });
         });
-        ui.add_space(7.0);
+        ui.separator();
     }
-    ui.small(format!("Showing up to {REQUEST_PREVIEW} of {} received records · not task or model execution totals.", records.len()));
+    let records_label = translations::text(
+        locale,
+        "Showing up to {} of {} received records · not task or model execution totals.",
+    )
+    .replacen("{}", &REQUEST_PREVIEW.to_string(), 1)
+    .replacen("{}", &records.len().to_string(), 1);
+    ui.small(records_label);
     action
+}
+
+fn project_request_label(root: &str) -> &str {
+    root.rsplit(['/', '\\'])
+        .find(|part| !part.is_empty())
+        .unwrap_or(root)
 }
 
 impl Desktop {
@@ -360,6 +577,7 @@ impl Desktop {
         let observability = component(snapshot, "observability", "telemetry.summary");
         let scheduler = component(snapshot, "scheduler", "scheduler");
         let projects = project_inventory(preprocessing);
+        let inventory_loading = project_inventory_loading(snapshot, connection.checking);
         let project_page_id = egui::Id::unique(("home_project_page", self.scope_id));
         let indexing_disabled = preprocessing.is_some_and(|value| value["enabled"] == false);
         let mut action = None;
@@ -367,19 +585,23 @@ impl Desktop {
         ui.horizontal_wrapped(|ui| {
             theme::badge(
                 ui,
-                connection.status.label(),
+                translations::text(self.locale, connection.status.label()),
                 theme::status_color(ui, connection.online),
             );
             if connection.checking {
                 ui.spinner();
             }
-            if theme::quiet_button(ui, "Browse projects").clicked() {
+            if theme::quiet_button(ui, translations::text(self.locale, "Browse projects")).clicked()
+            {
                 action = Some(Action::View("Projects"));
             }
-            if theme::quiet_button(ui, "Performance & health").clicked() {
+            if theme::quiet_button(ui, translations::text(self.locale, "Performance & health"))
+                .clicked()
+            {
                 ctx.data_mut(|data| data.insert_temp(insight_id, true));
             }
-            if theme::quiet_button(ui, "Explore models").clicked() {
+            if theme::quiet_button(ui, translations::text(self.locale, "Explore models")).clicked()
+            {
                 action = Some(Action::View("Models & search"));
             }
         });
@@ -391,33 +613,34 @@ impl Desktop {
             Some(value) if value["degraded"] == true || value["success"] == false => "Partial snapshot · Unavailable sources are shown as —.",
             Some(_) => "Latest loaded observations · All registered roots; worktrees are counted separately.",
         };
+        let note = translations::text(self.locale, note);
         ui.add(egui::Label::new(egui::RichText::new(note).color(theme::muted(ui))).wrap());
         let values = [
             (
-                "Registered projects",
+                translations::text(self.locale, "Project groups"),
                 projects
-                    .total
+                    .project_groups
                     .map(|total| total.to_string())
                     .unwrap_or_else(|| "—".into()),
-                "All registered projects",
+                translations::text(self.locale, "All registered roots"),
                 "Projects",
             ),
             (
-                "Active requests",
+                translations::text(self.locale, "Active requests"),
                 count(observability, "active_request_count"),
-                "Active request sample",
+                translations::text(self.locale, "Active request sample"),
                 "Active requests",
             ),
             (
-                "Running jobs",
+                translations::text(self.locale, "Running jobs"),
                 count(scheduler, "inflight"),
-                "Running Hub jobs",
+                translations::text(self.locale, "Running Hub jobs"),
                 "Scheduler running",
             ),
             (
-                "Queued jobs",
+                translations::text(self.locale, "Queued jobs"),
                 count(scheduler, "pending_jobs_total"),
-                "Queued Hub jobs",
+                translations::text(self.locale, "Queued Hub jobs"),
                 "Scheduler queue",
             ),
         ];
@@ -426,36 +649,49 @@ impl Desktop {
             let columns = if ui.available_width() >= 480.0 { 4 } else { 2 };
             ui.columns(columns, |uis| {
                 for (index, (label, value, link, view)) in values.iter().enumerate() {
-                    if home_metric_link(&mut uis[index % columns], label, value, link) { action = Some(Action::View(view)); }
+                    if home_metric_link(&mut uis[index % columns], self.locale, label, value, translations::text(self.locale, link)) { action = Some(Action::View(view)); }
                 }
             });
-            ui.small("Active requests: current-process sample, up to 24. Running and queued jobs: scheduler totals. — means not reported.");
+            let root_count = projects.total.map_or_else(|| "—".into(), |count| count.to_string());
+            let worktree_count = projects.worktrees.map_or_else(|| "—".into(), |count| count.to_string());
+            let roots_summary = format!(
+                "{} · {}",
+                translations::text(self.locale, "Registered roots: {}")
+                    .replace("{}", &root_count),
+                translations::text(self.locale, "Worktrees: {}").replace("{}", &worktree_count),
+            );
+            ui.small(roots_summary);
+            ui.small(translations::text(self.locale, "Active requests: current-process sample, up to 24. Running and queued jobs: scheduler totals. — means not reported."));
         });
         ui.add_space(14.0);
         if ui.available_width() >= 800.0 {
             ui.columns(2, |uis| {
                 action = project_cards(
                     &mut uis[0],
+                    self.locale,
                     &projects,
                     project_page_id,
                     indexing_disabled,
+                    inventory_loading,
                     can_navigate,
                 )
                 .or(action.take());
-                action =
-                    recent_requests(&mut uis[1], observability, can_navigate).or(action.take());
+                action = recent_requests(&mut uis[1], self.locale, observability, can_navigate)
+                    .or(action.take());
             });
         } else {
             action = project_cards(
                 ui,
+                self.locale,
                 &projects,
                 project_page_id,
                 indexing_disabled,
+                inventory_loading,
                 can_navigate,
             )
             .or(action);
             ui.add_space(10.0);
-            action = recent_requests(ui, observability, can_navigate).or(action);
+            action = recent_requests(ui, self.locale, observability, can_navigate).or(action);
         }
         ui.add_space(12.0);
         if let Some(view) = self.home_monitoring_shortcuts(ui) {

@@ -6,6 +6,7 @@ mod drafts;
 mod execution;
 mod feedback;
 mod history;
+mod i18n;
 mod inspector;
 mod inventory_prefetch;
 mod knowledge_workflow;
@@ -22,6 +23,8 @@ mod summary;
 mod theme;
 mod trace;
 mod trace_workspace;
+#[path = "i18n/main.rs"]
+mod translations;
 mod transport;
 mod views;
 mod window;
@@ -398,11 +401,23 @@ fn request_operation_key(payload: &Value) -> (String, bool) {
     };
     (key, mutating)
 }
-fn operation_result_label(operation: Option<&str>, label: String) -> String {
+fn operation_result_label(
+    locale: settings::Locale,
+    operation: Option<&str>,
+    label: String,
+) -> String {
+    let operation = operation.or(match label.as_str() {
+        "Trace content" => Some("trace_content"),
+        "Vision captures" => Some("vision_artifact_list"),
+        "Vision review" => Some("vision_review"),
+        _ => None,
+    });
     match operation {
-        Some("trace_content") => "Trace content".into(),
-        Some("vision_artifact_list") => "Vision captures".into(),
-        Some("vision_review" | "vision_bundle_review") => "Vision review".into(),
+        Some("trace_content") => translations::text(locale, "Trace content").into(),
+        Some("vision_artifact_list") => translations::text(locale, "Vision captures").into(),
+        Some("vision_review" | "vision_bundle_review") => {
+            translations::text(locale, "Vision review").into()
+        }
         _ => label,
     }
 }
@@ -413,15 +428,39 @@ fn workspace_page_request(mut request: Value, offset: usize) -> Value {
     request
 }
 
-fn identity_mismatch_status(label: &str) -> String {
-    format!("{label} response could not be matched; outcome unknown.")
+fn identity_mismatch_status(locale: settings::Locale, label: &str) -> String {
+    let label = operation_result_label(locale, None, label.to_owned());
+    format!(
+        "{label} {}",
+        translations::text(locale, "response could not be matched; outcome unknown.")
+    )
 }
 
-fn retained_result_status(label: &str, outcome: &str, previous_scope: bool) -> String {
+fn retained_result_status(
+    locale: settings::Locale,
+    label: &str,
+    outcome: &str,
+    previous_scope: bool,
+) -> String {
+    let label = operation_result_label(locale, None, label.to_owned());
+    let outcome = match outcome {
+        "has unknown outcome" => translations::text(locale, "has unknown outcome"),
+        "completed successfully" => translations::text(locale, "completed successfully"),
+        "returned a failure" => translations::text(locale, "returned a failure"),
+        "returned a response" => translations::text(locale, "returned a response"),
+        "failed" => translations::text(locale, "failed"),
+        dynamic => dynamic,
+    };
     if previous_scope {
-        format!("{label} {outcome} for a previous repository scope; result retained.")
+        format!(
+            "{label} {outcome} {}",
+            translations::text(locale, "for a previous repository scope; result retained.")
+        )
     } else {
-        format!("{label} {outcome} for a previous view; result retained.")
+        format!(
+            "{label} {outcome} {}",
+            translations::text(locale, "for a previous view; result retained.")
+        )
     }
 }
 
@@ -473,6 +512,7 @@ struct Desktop {
     evaluation_duration_ms: i64,
     mode: String,
     appearance: settings::Appearance,
+    locale: settings::Locale,
     shell: shell::State,
     history: history::History,
     drafts: drafts::State,
@@ -668,6 +708,8 @@ struct Desktop {
     last_probe: Instant,
     auto_probe: bool,
     installation_open: bool,
+    installation_prompted: bool,
+    installation_error: Option<String>,
     root_input: String,
     python_input: String,
     config_input: String,
@@ -675,6 +717,8 @@ struct Desktop {
 impl Desktop {
     fn new() -> Self {
         let install = Install::from_env();
+        let installation_error = install.root_error();
+        let installation_open = installation_error.is_some();
         Self {
             root_input: install.root.to_string_lossy().into_owned(),
             python_input: install.python.to_string_lossy().into_owned(),
@@ -723,6 +767,7 @@ impl Desktop {
             evaluation_duration_ms: 0,
             mode: "active".into(),
             appearance: settings::Appearance::System,
+            locale: settings::Locale::English,
             shell: shell::State::default(),
             history: history::History::default(),
             drafts: drafts::State::default(),
@@ -912,12 +957,26 @@ impl Desktop {
             evicted_views: VecDeque::new(),
             operation_views: BTreeMap::new(),
             latest_view_read: None,
-            status: "Desktop ready. Check the Hub installation and service.".into(),
+            status: if installation_open {
+                translations::text(
+                    settings::Locale::English,
+                    "Hub installation not found. Choose a trusted Hub folder and retry.",
+                )
+                .into()
+            } else {
+                translations::text(
+                    settings::Locale::English,
+                    "Desktop ready. Check the Hub installation and service.",
+                )
+                .into()
+            },
             transfer_progress: Arc::new(Mutex::new(BTreeMap::new())),
             service: None,
             last_probe: Instant::now() - Duration::from_secs(30),
             auto_probe: true,
-            installation_open: false,
+            installation_open,
+            installation_prompted: installation_open,
+            installation_error,
         }
     }
 
@@ -932,6 +991,7 @@ impl Desktop {
         desktop.appearance = settings::Appearance::from_preference(
             cc.egui_ctx.options(|options| options.theme_preference),
         );
+        desktop.locale = settings::Locale::load(cc.storage);
         cc.egui_ctx.set_theme(desktop.appearance.preference());
         desktop.read_after_navigation(&cc.egui_ctx);
         desktop
@@ -964,7 +1024,18 @@ impl Desktop {
         self.busy = match self.operations.as_slice() {
             [] => None,
             [operation] => Some(operation.label.clone()),
-            operations => Some(format!("{} operations", operations.len())),
+            operations => Some(format!(
+                "{} {}",
+                operations.len(),
+                translations::text(
+                    self.locale,
+                    if operations.len() == 1 {
+                        "operation"
+                    } else {
+                        "operations"
+                    }
+                )
+            )),
         };
     }
     fn cache_current_view(&mut self) -> bool {
@@ -1039,7 +1110,7 @@ impl Desktop {
         {
             self.view_cache
                 .retain(|(scope, view, _)| *scope != key.0 || view != &key.1);
-            self.status = "Save or discard a draft before leaving this view; retained drafts have reached the session memory limit.".into();
+            self.status = translations::text(self.locale, "Save or discard a draft before leaving this view; retained drafts have reached the session memory limit.").into();
             return false;
         }
         true
@@ -1117,9 +1188,11 @@ impl Desktop {
                 .iter()
                 .any(|(scope_id, name)| *scope_id == self.scope_id && name == target)
             {
-                self.status = format!(
-                    "The saved response for {target} was evicted to stay within the local cache limit. Refresh to load it again."
-                );
+                self.status = translations::text(
+                    self.locale,
+                    "The saved response for {target} was evicted to stay within the local cache limit. Refresh to load it again.",
+                )
+                .replace("{target}", target);
             }
             return;
         };
@@ -1205,7 +1278,7 @@ impl Desktop {
     fn submit(&mut self, ctx: &egui::Context, label: String, payload: Value) {
         // The reviewed technical form and direct workspace reader share the
         // same bounded content receipt; captured text never becomes generic rows.
-        let label = operation_result_label(payload["op"].as_str(), label);
+        let label = operation_result_label(self.locale, payload["op"].as_str(), label);
         if self.pending.is_some() || self.installation_open {
             self.deferred_read_refresh = None;
             return;
@@ -1217,10 +1290,16 @@ impl Desktop {
             .to_owned();
         if self.operation_conflicts_in_scope(&key, mutating, &conflict_scope) {
             if self.queue_read_refresh(&key, &label, &payload) {
-                self.status = "Refresh queued after the current read.".into();
+                self.status =
+                    translations::text(self.locale, "Refresh queued after the current read.")
+                        .into();
             } else {
                 self.deferred_read_refresh = None;
-                self.status = format!("{label} already running in this view.");
+                let label = operation_result_label(self.locale, None, label.clone());
+                self.status = format!(
+                    "{label} {}",
+                    translations::text(self.locale, "already running in this view.")
+                );
             }
             return;
         }
@@ -1242,7 +1321,7 @@ impl Desktop {
         self.remember_draft_submission(request_id, &payload);
         let scope_id = self.scope_id;
         let view_id = self.view_id;
-        let trace_content_read = label == "Trace content" && payload["op"] == "trace_content";
+        let trace_content_read = payload["op"] == "trace_content";
         if trace_content_read {
             self.trace_workspace
                 .prepare_content_request(scope_id, &payload);
@@ -1313,8 +1392,14 @@ impl Desktop {
             .unwrap_or(&self.repo)
             .to_owned();
         if self.operation_conflicts_in_scope(&key, mutating, &conflict_scope) {
-            self.status =
-                format!("{label} conflicts with an operation already running in this view.");
+            let label = operation_result_label(self.locale, None, label.to_owned());
+            self.status = format!(
+                "{label} {}",
+                translations::text(
+                    self.locale,
+                    "conflicts with an operation already running in this view."
+                )
+            );
             return;
         }
         self.pending = Some(Pending {
@@ -1329,11 +1414,18 @@ impl Desktop {
             .iter()
             .find(|operation| operation["name"] == name)
         else {
-            self.status = format!("Operator operation unavailable: {name}");
+            self.status = format!(
+                "{} {name}",
+                translations::text(self.locale, "Operator operation unavailable:")
+            );
             return;
         };
         if operation["requires_root"] == true && self.repo.trim().is_empty() {
-            self.status = "Select a repository root before running this operation.".into();
+            self.status = translations::text(
+                self.locale,
+                "Select a repository root before running this operation.",
+            )
+            .into();
             return;
         }
         let confirmed = operation["requires_confirmation"] == true;
@@ -1426,7 +1518,7 @@ impl Desktop {
                 live: false,
             };
             self.retain_background_result(unknown);
-            self.status = identity_mismatch_status(&label);
+            self.status = identity_mismatch_status(self.locale, &label);
             return;
         }
         if done.scope_id != self.scope_id {
@@ -1437,7 +1529,7 @@ impl Desktop {
                 Ok(_) => "returned a response",
                 Err(_) => "failed",
             };
-            self.status = retained_result_status(&done.label, outcome, true);
+            self.status = retained_result_status(self.locale, &done.label, outcome, true);
             self.retain_background_result(done);
             return;
         }
@@ -1465,7 +1557,7 @@ impl Desktop {
                 Ok(_) => "returned a response",
                 Err(_) => "failed",
             };
-            self.status = retained_result_status(&done.label, outcome, false);
+            self.status = retained_result_status(self.locale, &done.label, outcome, false);
             self.retain_background_result(done);
             return;
         }
@@ -1483,15 +1575,18 @@ impl Desktop {
             );
             match receipt {
                 trace_workspace::ContentReceipt::Loaded => {
-                    self.status =
-                        "Retained trace content loaded. Live trace selection is unchanged.".into();
+                    self.status = translations::text(
+                        self.locale,
+                        "Retained trace content loaded. Live trace selection is unchanged.",
+                    )
+                    .into();
                 }
                 trace_workspace::ContentReceipt::Failed => {
-                    self.status = "Retained content could not be loaded. The selected trace and last readable page are kept.".into();
+                    self.status = translations::text(self.locale, "Retained content could not be loaded. The selected trace and last readable page are kept.").into();
                 }
                 trace_workspace::ContentReceipt::Rejected => {
                     self.retain_background_result(done);
-                    self.status = "Retained content response kept in history because its trace or page changed.".into();
+                    self.status = translations::text(self.locale, "Retained content response kept in history because its trace or page changed.").into();
                 }
             }
             return;
@@ -1512,20 +1607,26 @@ impl Desktop {
         if let Some(read) = &log_read {
             match self.logs.observe(read, self.scope_id, &done.result) {
                 log_workspace::Receipt::Sources => {
-                    self.status = "Log sources loaded.".into();
+                    self.status = translations::text(self.locale, "Log sources loaded.").into();
                     return;
                 }
                 log_workspace::Receipt::Rejected => {
                     self.retain_background_result(done);
-                    self.status =
-                        "Log response retained because its source or page changed.".into();
+                    self.status = translations::text(
+                        self.locale,
+                        "Log response retained because its source or page changed.",
+                    )
+                    .into();
                     return;
                 }
                 log_workspace::Receipt::Failed => {
                     self.auto_log = false;
                     if done.result.is_ok() {
-                        self.status =
-                            "Log response could not be verified. Reload the latest page.".into();
+                        self.status = translations::text(
+                            self.locale,
+                            "Log response could not be verified. Reload the latest page.",
+                        )
+                        .into();
                         return;
                     }
                 }
@@ -1544,15 +1645,15 @@ impl Desktop {
                 if trace_read.as_ref().is_some_and(|read| {
                     read.trace_id == self.entity && read.scope_id == self.scope_id
                 }) {
-                    self.trace_workspace.record_error("The response did not identify the selected trace. Refresh it to load matching data.");
+                    self.trace_workspace.record_error(translations::text(self.locale, "The response did not identify the selected trace. Refresh it to load matching data."));
                 }
                 self.retain_background_result(done);
-                self.status = "Trace response retained because the selected trace changed or its identity could not be matched.".into();
+                self.status = translations::text(self.locale, "Trace response retained because the selected trace changed or its identity could not be matched.").into();
                 return;
             }
             if let Err(error) = &done.result {
                 self.trace_workspace.record_error(error);
-                self.status = "Trace refresh failed. Live updates are paused; the last recorded content is still available.".into();
+                self.status = translations::text(self.locale, "Trace refresh failed. Live updates are paused; the last recorded content is still available.").into();
                 return;
             }
         }
@@ -1560,11 +1661,20 @@ impl Desktop {
             Ok(value) if done.probe => {
                 self.service = value["online"].as_bool();
                 self.configure_inventory_watch(&value);
+                self.installation_error = None;
+                self.status = translations::text(self.locale, "Hub connection checked.").into();
                 self.last_probe = Instant::now();
             }
             Err(error) if done.probe => {
-                self.service = None;
-                self.status = format!("Status check: {error}");
+                if error.starts_with("Hub installation not found.") {
+                    self.report_missing_install(&error);
+                } else {
+                    self.service = None;
+                    self.status = format!(
+                        "{}{error}",
+                        translations::text(self.locale, "Status check: ")
+                    );
+                }
                 self.last_probe = Instant::now();
             }
             Ok(mut value) => {
@@ -1601,9 +1711,11 @@ impl Desktop {
                         }
                     }
                     self.record_detail = Some(record);
-                    self.status =
-                        "Plan details loaded. Select Edit details to change the reviewed fields."
-                            .into();
+                    self.status = translations::text(
+                        self.locale,
+                        "Plan details loaded. Select Edit details to change the reviewed fields.",
+                    )
+                    .into();
                     return;
                 }
 
@@ -1674,9 +1786,17 @@ impl Desktop {
                     self.rows.clear();
                     self.visible.clear();
                     self.status = if done.label == "Plan execution" {
-                        "Plan changed while paging. Refresh to restart at the first page.".into()
+                        translations::text(
+                            self.locale,
+                            "Plan changed while paging. Refresh to restart at the first page.",
+                        )
+                        .into()
                     } else {
-                        "Work changed while paging. Refresh to restart at the first page.".into()
+                        translations::text(
+                            self.locale,
+                            "Work changed while paging. Refresh to restart at the first page.",
+                        )
+                        .into()
                     };
                     return;
                 }
@@ -1799,25 +1919,28 @@ impl Desktop {
                 self.refilter();
                 self.status = format!(
                     "{}: {}{}",
-                    done.label,
+                    operation_result_label(self.locale, None, done.label.clone()),
                     if matches!(done.label.as_str(), "Overview" | "Runtime health")
                         && self
                             .snapshot
                             .as_ref()
                             .is_some_and(|v| v["hub_online"] == true && v["degraded"] == true)
                     {
-                        "degraded Hub state received — review the reported dependencies"
+                        translations::text(
+                            self.locale,
+                            "degraded Hub state received — review the reported dependencies",
+                        )
                     } else if self
                         .snapshot
                         .as_ref()
                         .is_some_and(|v| v["success"] == false)
                     {
-                        "operation failed — inspect details"
+                        translations::text(self.locale, "operation failed — inspect details")
                     } else {
-                        "response received"
+                        translations::text(self.locale, "response received")
                     },
                     if self.rows.len() >= MAX_ROWS {
-                        " (display capped)"
+                        translations::text(self.locale, " (display capped)")
                     } else {
                         ""
                     }
@@ -1836,15 +1959,20 @@ impl Desktop {
                     let loaded = task.is_some_and(|task| self.load_task_contract(&task));
                     if loaded {
                         self.status = format!(
-                            "Task contract loaded at revision {}",
+                            "{} {}",
+                            translations::text(self.locale, "Task contract loaded at revision"),
                             self.task_contract_revision,
                         );
                     } else if self.task_form_dirty() {
-                        self.status = "Task details received. Your unsaved draft was kept; save or discard it before loading another revision.".into();
+                        self.status = translations::text(self.locale, "Task details received. Your unsaved draft was kept; save or discard it before loading another revision.").into();
                     }
                 }
             }
             Err(error) => {
+                if error.starts_with("Hub installation not found.") {
+                    self.report_missing_install(&error);
+                    return;
+                }
                 self.knowledge_workflow.observe_error(
                     self.scope_id,
                     &self.repo,
@@ -1864,7 +1992,11 @@ impl Desktop {
                     })
                 {
                     self.inventory_loaded_at = None;
-                    self.status = "Refresh failed. Showing previously loaded data.".into();
+                    self.status = translations::text(
+                        self.locale,
+                        "Refresh failed. Showing previously loaded data.",
+                    )
+                    .into();
                     self.response_error = Some(feedback::Failure::new(&done.label, &error));
                     return;
                 }
@@ -1886,7 +2018,7 @@ impl Desktop {
                     self.last_live = Instant::now();
                 }
                 let failure = feedback::Failure::new(&done.label, &error);
-                self.status = failure.status();
+                self.status = failure.status_for(self.locale);
                 self.response_error = Some(failure);
             }
         }
@@ -1896,7 +2028,13 @@ impl Desktop {
         if action == "start" {
             self.submit(ctx, "Start Hub".into(), data);
         } else {
-            self.confirm(&format!("{action} Hub (may interrupt active work)"), data);
+            self.confirm(
+                &format!(
+                    "{action} Hub ({})",
+                    translations::text(self.locale, "may interrupt active work")
+                ),
+                data,
+            );
         }
     }
     fn clear_response(&mut self) {
@@ -2082,7 +2220,7 @@ impl Desktop {
                 let retained: usize = self.parked_plan_drafts.iter().map(bytes).sum();
                 if self.parked_plan_drafts.len() >= 32 || retained + bytes(draft) > 4 * 1024 * 1024
                 {
-                    self.status = "Save or restore a plan draft before opening another; the draft memory limit has been reached.".into();
+                    self.status = translations::text(self.locale, "Save or restore a plan draft before opening another; the draft memory limit has been reached.").into();
                     return false;
                 }
                 self.parked_plan_drafts.retain(|saved| {
@@ -2310,6 +2448,21 @@ impl Desktop {
     fn can_edit_context(&self) -> bool {
         self.pending.is_none() && !self.installation_open && self.drafts.pending.is_none()
     }
+    fn report_missing_install(&mut self, details: &str) {
+        self.installation_error = Some(details.to_owned());
+        self.status = translations::text(
+            self.locale,
+            "Hub installation not found. Choose a trusted Hub folder and retry.",
+        )
+        .into();
+        self.service = None;
+        self.clear_response();
+        self.response_error = None;
+        if !self.installation_prompted && self.can_edit_context() {
+            self.installation_open = true;
+            self.installation_prompted = true;
+        }
+    }
     fn operation_conflicts(&self, key: &str) -> bool {
         key == "mutation" && self.operations.iter().any(|operation| operation.mutating)
     }
@@ -2397,7 +2550,8 @@ impl Desktop {
     fn refresh(&mut self, ctx: &egui::Context) {
         let view = self.current();
         if view == "Agent event stream" && self.stream_id.trim().is_empty() {
-            self.status = "Enter a task stream to load its events.".into();
+            self.status =
+                translations::text(self.locale, "Enter a task stream to load its events.").into();
             return;
         }
         if matches!(
@@ -2405,30 +2559,54 @@ impl Desktop {
             "Repair priorities" | "Agent swarms" | "Task blackboard" | "Managed processes"
         ) {
             if needs_repository(view) && self.repo.trim().is_empty() {
-                self.status = "Select a repository to inspect its diagnostic data.".into();
+                self.status = translations::text(
+                    self.locale,
+                    "Select a repository to inspect its diagnostic data.",
+                )
+                .into();
                 return;
             }
             if let Some(payload) = self.insight_request() {
                 self.submit(ctx, view.into(), payload);
             } else {
-                self.status = "Select a registered task to inspect its data.".into();
+                self.status = translations::text(
+                    self.locale,
+                    "Select a registered task to inspect its data.",
+                )
+                .into();
             }
             return;
         }
         if view == "Async jobs" && self.repo.trim().is_empty() {
-            self.status = "Select a repository root to list its async jobs.".into();
+            self.status = translations::text(
+                self.locale,
+                "Select a repository root to list its async jobs.",
+            )
+            .into();
             return;
         }
         if view == "Work orders" && self.repo.trim().is_empty() {
-            self.status = "Select a repository root to list its work orders.".into();
+            self.status = translations::text(
+                self.locale,
+                "Select a repository root to list its work orders.",
+            )
+            .into();
             return;
         }
         if view == "Work Center" && self.entity.trim().is_empty() {
-            self.status = "Select an Agent OS task ID before loading the Work Center.".into();
+            self.status = translations::text(
+                self.locale,
+                "Select an Agent OS task ID before loading the Work Center.",
+            )
+            .into();
             return;
         }
         if view == "Plan execution" && self.plan_execution_id.trim().is_empty() {
-            self.status = "Select a repository plan ID before loading execution.".into();
+            self.status = translations::text(
+                self.locale,
+                "Select a repository plan ID before loading execution.",
+            )
+            .into();
             return;
         }
         let data = match view {
@@ -2473,7 +2651,7 @@ impl Desktop {
                 .request(view, &self.repo, &self.plan_execution_id),
             "Project and diagnostics archives" => {
                 if self.repo.trim().is_empty() {
-                    self.status = "Choose a project to inspect its export contents, or export diagnostics below.".into();
+                    self.status = translations::text(self.locale, "Choose a project to inspect its export contents, or export diagnostics below.").into();
                     return;
                 }
                 request("read", json!({"view": view, "root": self.repo}))
@@ -2510,7 +2688,8 @@ impl Desktop {
             }
             "Instruction compression" => {
                 if self.entity.trim().is_empty() {
-                    self.status = "Select a staged manifest first.".into();
+                    self.status =
+                        translations::text(self.locale, "Select a staged manifest first.").into();
                     return;
                 }
                 self.revision.clear();
@@ -2784,9 +2963,15 @@ mod async_status_tests {
 
     #[test]
     fn user_status_uses_operation_labels_without_request_ids() {
-        let mismatch = identity_mismatch_status("Plan board");
-        let previous_view = retained_result_status("Plan board", "completed successfully", false);
-        let previous_scope = retained_result_status("Plan board", "failed", true);
+        let mismatch = identity_mismatch_status(settings::Locale::English, "Plan board");
+        let previous_view = retained_result_status(
+            settings::Locale::English,
+            "Plan board",
+            "completed successfully",
+            false,
+        );
+        let previous_scope =
+            retained_result_status(settings::Locale::English, "Plan board", "failed", true);
 
         assert!(mismatch.contains("Plan board") && mismatch.contains("outcome unknown"));
         assert!(previous_view.contains("previous view; result retained"));
@@ -2794,5 +2979,12 @@ mod async_status_tests {
         for message in [mismatch, previous_view, previous_scope] {
             assert!(!message.contains("request "));
         }
+
+        assert!(identity_mismatch_status(settings::Locale::Czech, "Plán")
+            .contains("výsledek není znám"));
+        assert!(
+            retained_result_status(settings::Locale::Czech, "Plán", "failed", false)
+                .contains("předchozím zobrazení")
+        );
     }
 }

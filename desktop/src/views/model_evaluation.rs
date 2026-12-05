@@ -1,10 +1,18 @@
 //! Readable evaluation evidence and the independent Laya collection pipeline.
 use super::super::*;
 
+#[path = "i18n/model_evaluation.rs"]
+mod translations;
+
 fn count(value: &Value) -> String {
-    value
-        .as_u64()
-        .map_or_else(|| "Not reported".into(), |value| value.to_string())
+    count_for(crate::settings::Locale::English, value)
+}
+
+fn count_for(locale: crate::settings::Locale, value: &Value) -> String {
+    value.as_u64().map_or_else(
+        || translations::text(locale, "Not reported").into(),
+        |value| value.to_string(),
+    )
 }
 
 fn nonnegative(value: &Value) -> Option<f64> {
@@ -17,7 +25,12 @@ fn short_text(value: &str) -> String {
     value.chars().take(2048).collect()
 }
 
+#[cfg(test)]
 fn window_label(snapshot: &Value) -> String {
+    window_label_for(crate::settings::Locale::English, snapshot)
+}
+
+fn window_label_for(locale: crate::settings::Locale, snapshot: &Value) -> String {
     let window = &snapshot["window"];
     let scope = window["scope"]
         .as_str()
@@ -26,18 +39,31 @@ fn window_label(snapshot: &Value) -> String {
         .as_u64()
         .or_else(|| snapshot["window_days"].as_u64());
     match (scope, days.filter(|days| *days > 0)) {
-        (Some("window"), Some(days)) => format!("Server window: last {days} days"),
-        (Some("process"), _) => "Server window: current Hub process".into(),
-        (Some("window"), None) => "Server window length not reported".into(),
-        _ => "Server window not reported".into(),
+        (Some("window"), Some(days)) => format!(
+            "{} {days} {}",
+            translations::text(locale, "Server window: last"),
+            translations::text(locale, "days")
+        ),
+        (Some("process"), _) => {
+            translations::text(locale, "Server window: current Hub process").into()
+        }
+        (Some("window"), None) => {
+            translations::text(locale, "Server window length not reported").into()
+        }
+        _ => translations::text(locale, "Server window not reported").into(),
     }
 }
 
+#[cfg(test)]
 fn mean_duration(cohort: &Value) -> String {
+    mean_duration_for(crate::settings::Locale::English, cohort)
+}
+
+fn mean_duration_for(locale: crate::settings::Locale, cohort: &Value) -> String {
     match cohort["records"].as_u64() {
-        Some(0) => "No matched tasks".into(),
+        Some(0) => translations::text(locale, "No matched tasks").into(),
         Some(_) => nonnegative(&cohort["avg_duration_ms"]).map_or_else(
-            || "Not reported".into(),
+            || translations::text(locale, "Not reported").into(),
             |value| {
                 if value < 1000.0 {
                     format!("{value:.1} ms")
@@ -46,7 +72,7 @@ fn mean_duration(cohort: &Value) -> String {
                 }
             },
         ),
-        None => "Not reported".into(),
+        None => translations::text(locale, "Not reported").into(),
     }
 }
 
@@ -56,13 +82,36 @@ struct MeasuredRate {
     value: Option<f32>,
 }
 
+#[cfg(test)]
 fn measured_rate(cohort: &Value, rate_key: &str, sample_key: &str) -> MeasuredRate {
+    measured_rate_for(
+        crate::settings::Locale::English,
+        cohort,
+        rate_key,
+        sample_key,
+    )
+}
+
+fn measured_rate_for(
+    locale: crate::settings::Locale,
+    cohort: &Value,
+    rate_key: &str,
+    sample_key: &str,
+) -> MeasuredRate {
     let samples = cohort[sample_key].as_u64();
     let total = cohort["records"].as_u64();
     let detail = match (samples, total) {
-        (Some(samples), Some(total)) => format!("{samples} of {total} matched tasks evaluated"),
-        (Some(samples), None) => format!("{samples} measured tasks · cohort total not reported"),
-        (None, _) => "Measured sample count not reported".into(),
+        (Some(samples), Some(total)) => format!(
+            "{samples} {} {total} {}",
+            translations::text(locale, "of"),
+            translations::text(locale, "matched tasks evaluated")
+        ),
+        (Some(samples), None) => format!(
+            "{samples} {} · {}",
+            translations::text(locale, "measured tasks"),
+            translations::text(locale, "cohort total not reported")
+        ),
+        (None, _) => translations::text(locale, "Measured sample count not reported").into(),
     };
     let invalid_count = matches!((samples, total), (Some(samples), Some(total)) if samples > total);
     let value = samples
@@ -71,12 +120,12 @@ fn measured_rate(cohort: &Value, rate_key: &str, sample_key: &str) -> MeasuredRa
         .filter(|rate| *rate <= 1.0)
         .map(|rate| rate as f32);
     let label = if invalid_count {
-        "Invalid sample count".into()
+        translations::text(locale, "Invalid sample count").into()
     } else if samples == Some(0) {
-        "Not evaluated".into()
+        translations::text(locale, "Not evaluated").into()
     } else {
         value.map_or_else(
-            || "Not reported".into(),
+            || translations::text(locale, "Not reported").into(),
             |rate| format!("{:.1}%", rate * 100.0),
         )
     };
@@ -87,20 +136,30 @@ fn measured_rate(cohort: &Value, rate_key: &str, sample_key: &str) -> MeasuredRa
     }
 }
 
-fn gate_reason(reason: &str) -> String {
+fn gate_reason_for(locale: crate::settings::Locale, reason: &str) -> String {
     match reason {
-        "insufficient_matched_tasks" => "More tasks need results in both cohorts.".into(),
-        "missing_quality_or_test_evidence" => {
-            "Some matched tasks still need quality or test results.".into()
+        "insufficient_matched_tasks" => {
+            translations::text(locale, "More tasks need results in both cohorts.").into()
         }
-        "quality_or_test_regression" => "Quality or test outcomes regressed with Hub on.".into(),
-        "quality_test_safe_and_faster" => {
-            "Matched tasks were faster with no measured quality or test regression.".into()
+        "missing_quality_or_test_evidence" => translations::text(
+            locale,
+            "Some matched tasks still need quality or test results.",
+        )
+        .into(),
+        "quality_or_test_regression" => {
+            translations::text(locale, "Quality or test outcomes regressed with Hub on.").into()
         }
-        "no_duration_improvement" => {
-            "The matched tasks did not show a duration improvement.".into()
-        }
-        "" => "Gate reason not reported.".into(),
+        "quality_test_safe_and_faster" => translations::text(
+            locale,
+            "Matched tasks were faster with no measured quality or test regression.",
+        )
+        .into(),
+        "no_duration_improvement" => translations::text(
+            locale,
+            "The matched tasks did not show a duration improvement.",
+        )
+        .into(),
+        "" => translations::text(locale, "Gate reason not reported.").into(),
         _ => crate::records::column_label(&short_text(reason)),
     }
 }
@@ -114,14 +173,32 @@ fn report_available(snapshot: &Value) -> bool {
             .is_some_and(|value| !value.is_empty())
 }
 
-fn evaluation_card(ui: &mut egui::Ui, title: &str, cohort: &Value, chart_current: bool) {
+fn evaluation_card(
+    ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
+    title: &'static str,
+    cohort: &Value,
+    chart_current: bool,
+) {
     theme::card(ui).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
-        theme::section_heading(ui, title, "Matched task outcomes");
+        theme::section_heading(
+            ui,
+            translations::text(locale, title),
+            translations::text(locale, "Matched task outcomes"),
+        );
         ui.horizontal_wrapped(|ui| {
-            ui.label(format!("Records: {}", count(&cohort["records"])));
+            ui.label(format!(
+                "{}: {}",
+                translations::text(locale, "Records"),
+                count_for(locale, &cohort["records"])
+            ));
             ui.separator();
-            ui.label(format!("Mean duration: {}", mean_duration(cohort)));
+            ui.label(format!(
+                "{}: {}",
+                translations::text(locale, "Mean duration"),
+                mean_duration_for(locale, cohort)
+            ));
         });
         ui.add_space(10.0);
         for (title, rate_key, sample_key) in [
@@ -132,9 +209,9 @@ fn evaluation_card(ui: &mut egui::Ui, title: &str, cohort: &Value, chart_current
             ),
             ("Test pass rate", "test_pass_rate", "tests_evaluated"),
         ] {
-            let rate = measured_rate(cohort, rate_key, sample_key);
+            let rate = measured_rate_for(locale, cohort, rate_key, sample_key);
             ui.horizontal_wrapped(|ui| {
-                ui.strong(title);
+                ui.strong(translations::text(locale, title));
                 ui.label(theme::title(&rate.label, 20.0));
             });
             ui.small(&rate.detail);
@@ -168,22 +245,42 @@ impl Desktop {
         };
         theme::section_heading(
             ui,
-            "Matched Hub on/off evaluation",
-            "The latest recorded outcome for each task present in both cohorts",
+            translations::text(self.locale, "Matched Hub on/off evaluation"),
+            translations::text(
+                self.locale,
+                "The latest recorded outcome for each task present in both cohorts",
+            ),
         );
-        ui.small(window_label(snapshot));
+        ui.small(window_label_for(self.locale, snapshot));
         if let Some(generated) = snapshot["generated_at"].as_str() {
-            ui.small(format!("Report generated: {}", short_text(generated)));
+            ui.small(format!(
+                "{}: {}",
+                translations::text(self.locale, "Report generated"),
+                short_text(generated)
+            ));
         }
         if !report_available(snapshot) {
             let reason = if snapshot["enabled"] == false {
-                "Telemetry is disabled. Matched evaluation evidence is unavailable."
+                translations::text(
+                    self.locale,
+                    "Telemetry is disabled. Matched evaluation evidence is unavailable.",
+                )
             } else if snapshot["reason"] == "telemetry_mode_minimal" {
-                "Minimal telemetry does not include matched evaluation evidence."
+                translations::text(
+                    self.locale,
+                    "Minimal telemetry does not include matched evaluation evidence.",
+                )
             } else {
-                "The Hub did not return matched evaluation evidence."
+                translations::text(
+                    self.locale,
+                    "The Hub did not return matched evaluation evidence.",
+                )
             };
-            theme::empty_state(ui, "Evaluation unavailable", reason);
+            theme::empty_state(
+                ui,
+                translations::text(self.locale, "Evaluation unavailable"),
+                reason,
+            );
             return true;
         }
         let evaluation = &snapshot["evaluation"];
@@ -194,14 +291,17 @@ impl Desktop {
         if stale || offline {
             ui.colored_label(
                 ui.visuals().warn_fg_color,
-                if offline { "Hub offline · showing the last loaded report." }
-                else { "The report includes a retained summary. Refresh before assessing the current gate." },
+                if offline { translations::text(self.locale, "Hub offline · showing the last loaded report.") }
+                else { translations::text(self.locale, "The report includes a retained summary. Refresh before assessing the current gate.") },
             );
         }
         if incomplete {
             ui.colored_label(
                 ui.visuals().warn_fg_color,
-                "The server marked this report's coverage incomplete.",
+                translations::text(
+                    self.locale,
+                    "The server marked this report's coverage incomplete.",
+                ),
             );
             if let Some(omitted) = snapshot["detail"]["omitted_sections"].as_array() {
                 for reason in omitted.iter().filter_map(Value::as_str).take(16) {
@@ -215,7 +315,11 @@ impl Desktop {
             ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 ui.label(theme::title(
-                    format!("{} matched task pairs", count(&evaluation["matched_tasks"])),
+                    format!(
+                        "{} {}",
+                        count_for(self.locale, &evaluation["matched_tasks"]),
+                        translations::text(self.locale, "matched task pairs")
+                    ),
                     22.0,
                 ));
                 let verdict = gate["verdict"].as_str().unwrap_or("not reported");
@@ -224,17 +328,38 @@ impl Desktop {
                 } else {
                     theme::muted(ui)
                 };
-                theme::badge(ui, &format!("Server gate: {}", short_text(verdict)), color);
+                theme::badge(
+                    ui,
+                    &format!(
+                        "{}: {}",
+                        translations::text(self.locale, "Server gate"),
+                        short_text(verdict)
+                    ),
+                    color,
+                );
             });
-            ui.add(egui::Label::new(gate_reason(gate["reason"].as_str().unwrap_or(""))).wrap());
+            ui.add(
+                egui::Label::new(gate_reason_for(
+                    self.locale,
+                    gate["reason"].as_str().unwrap_or(""),
+                ))
+                .wrap(),
+            );
             ui.small(format!(
-                "Minimum matched tasks required by the server gate: {}",
-                count(&gate["minimum_matched_tasks"])
+                "{}: {}",
+                translations::text(
+                    self.locale,
+                    "Minimum matched tasks required by the server gate"
+                ),
+                count_for(self.locale, &gate["minimum_matched_tasks"])
             ));
         });
         if evaluation["matched_tasks"].as_u64() == Some(0) {
             ui.add_space(8.0);
-            ui.label("No task has a result in both cohorts within this window.");
+            ui.label(translations::text(
+                self.locale,
+                "No task has a result in both cohorts within this window.",
+            ));
         }
         ui.add_space(10.0);
         let columns = if ui.available_width() >= 700.0 { 2 } else { 1 };
@@ -247,6 +372,7 @@ impl Desktop {
                 let ui = &mut columns[index % count];
                 evaluation_card(
                     ui,
+                    self.locale,
                     title,
                     &evaluation["cohorts"][key],
                     !stale && !offline && !incomplete,
@@ -254,7 +380,7 @@ impl Desktop {
                 ui.add_space(12.0);
             }
         });
-        ui.small("Pass rates use only tasks with a recorded quality or test outcome. Unevaluated tasks are excluded from that rate, and the measured counts are shown for each cohort.");
+        ui.small(translations::text(self.locale, "Pass rates use only tasks with a recorded quality or test outcome. Unevaluated tasks are excluded from that rate, and the measured counts are shown for each cohort."));
         true
     }
 
@@ -268,8 +394,11 @@ impl Desktop {
         };
         theme::section_heading(
             ui,
-            "Laya training capture",
-            "Collector totals for this Hub process, independent of the telemetry period below",
+            translations::text(self.locale, "Laya training capture"),
+            translations::text(
+                self.locale,
+                "Collector totals for this Hub process, independent of the telemetry period below",
+            ),
         );
         let Some(stats) = snapshot
             .get("training_capture")
@@ -277,17 +406,20 @@ impl Desktop {
         else {
             theme::empty_state(
                 ui,
-                "Collector status unavailable",
-                "The Hub has not reported its training collector state.",
+                translations::text(self.locale, "Collector status unavailable"),
+                translations::text(
+                    self.locale,
+                    "The Hub has not reported its training collector state.",
+                ),
             );
             return true;
         };
         let retained = collector_stale(snapshot) || self.service == Some(false);
         ui.horizontal_wrapped(|ui| {
             let label = match stats["enabled"].as_bool() {
-                Some(true) => "Collector enabled",
-                Some(false) => "Collector disabled",
-                None => "Collector status unknown",
+                Some(true) => translations::text(self.locale, "Collector enabled"),
+                Some(false) => translations::text(self.locale, "Collector disabled"),
+                None => translations::text(self.locale, "Collector status unknown"),
             };
             let color = if stats["enabled"] == true && !retained {
                 theme::status_color(ui, Some(true))
@@ -296,13 +428,18 @@ impl Desktop {
             };
             theme::badge(ui, label, color);
             if retained {
-                theme::badge(ui, "Retained observation", ui.visuals().warn_fg_color);
+                theme::badge(
+                    ui,
+                    translations::text(self.locale, "Retained observation"),
+                    ui.visuals().warn_fg_color,
+                );
             }
         });
         if retained {
-            ui.small(
+            ui.small(translations::text(
+                self.locale,
                 "Refresh when the Hub is available to check current collection and queue state.",
-            );
+            ));
         }
         ui.add_space(10.0);
         let columns = if ui.available_width() >= 950.0 {
@@ -339,9 +476,9 @@ impl Desktop {
                 let ui = &mut columns[index % count];
                 theme::metric(
                     ui,
-                    label,
+                    translations::text(self.locale, label),
                     &self::count(&stats[key]),
-                    detail,
+                    translations::text(self.locale, detail),
                     theme::accent(ui),
                 );
                 ui.add_space(10.0);
@@ -351,21 +488,24 @@ impl Desktop {
             .iter()
             .any(|key| stats[*key].as_str().is_some_and(|path| !path.is_empty()))
         {
-            ui.collapsing("Capture destinations", |ui| {
-                for (title, key) in [
-                    ("Laya samples", "laya_inbox_path"),
-                    ("Preference pairs", "dpo_inbox_path"),
-                    ("Retrieval triplets", "triplet_inbox_path"),
-                ] {
-                    if let Some(path) = stats[key].as_str().filter(|path| !path.is_empty()) {
-                        ui.small(title);
-                        ui.add(
-                            egui::Label::new(egui::RichText::new(short_text(path)).monospace())
-                                .wrap(),
-                        );
+            ui.collapsing(
+                translations::text(self.locale, "Capture destinations"),
+                |ui| {
+                    for (title, key) in [
+                        ("Laya samples", "laya_inbox_path"),
+                        ("Preference pairs", "dpo_inbox_path"),
+                        ("Retrieval triplets", "triplet_inbox_path"),
+                    ] {
+                        if let Some(path) = stats[key].as_str().filter(|path| !path.is_empty()) {
+                            ui.small(translations::text(self.locale, title));
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(short_text(path)).monospace())
+                                    .wrap(),
+                            );
+                        }
                     }
-                }
-            });
+                },
+            );
         }
         ui.add_space(14.0);
         true

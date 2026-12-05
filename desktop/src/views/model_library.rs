@@ -1,6 +1,9 @@
 //! Dedicated model inventories and exact, reviewed Ollama management.
 use super::*;
 
+#[path = "i18n/model_library.rs"]
+mod translations;
+
 const MODEL_PAGE_SIZE: usize = 50;
 
 fn model_identifier_valid(name: &str, limit: usize) -> bool {
@@ -15,17 +18,30 @@ fn model_identifier_valid(name: &str, limit: usize) -> bool {
         && !name.ends_with(['/', ':'])
 }
 
-fn model_delete_blocker(snapshot: Option<&Value>, name: &str) -> Option<&'static str> {
+fn model_delete_blocker(
+    locale: crate::settings::Locale,
+    snapshot: Option<&Value>,
+    name: &str,
+) -> Option<&'static str> {
     if name.is_empty() {
-        return Some("Select an installed model to remove it.");
+        return Some(translations::text(
+            locale,
+            "Select an installed model to remove it.",
+        ));
     }
     if !model_identifier_valid(name, 256) {
-        return Some("Use a model identifier such as namespace/model:tag.");
+        return Some(translations::text(
+            locale,
+            "Use a model identifier such as namespace/model:tag.",
+        ));
     }
     let Some(snapshot) =
         snapshot.filter(|data| data["success"] == true && data["snapshot_stale"] != true)
     else {
-        return Some("Refresh the Ollama inventory before removing a model.");
+        return Some(translations::text(
+            locale,
+            "Refresh the Ollama inventory before removing a model.",
+        ));
     };
     let matches: Vec<_> = snapshot["models"]
         .as_array()
@@ -34,13 +50,22 @@ fn model_delete_blocker(snapshot: Option<&Value>, name: &str) -> Option<&'static
         .filter(|row| row["name"].as_str() == Some(name))
         .collect();
     if matches.len() != 1 {
-        return Some("Choose an exact model name from the installed inventory.");
+        return Some(translations::text(
+            locale,
+            "Choose an exact model name from the installed inventory.",
+        ));
     }
     if snapshot["running_status_available"] != true || !matches[0]["running"].is_boolean() {
-        return Some("Memory status is unavailable. Refresh before removing this model.");
+        return Some(translations::text(
+            locale,
+            "Memory status is unavailable. Refresh before removing this model.",
+        ));
     }
     if matches[0]["running"] == true {
-        return Some("This model is in memory. Wait until it is unloaded, then refresh.");
+        return Some(translations::text(
+            locale,
+            "This model is in memory. Wait until it is unloaded, then refresh.",
+        ));
     }
     None
 }
@@ -63,7 +88,7 @@ fn model_residency_state(snapshot: &Value) -> &'static str {
     state
 }
 
-fn model_size_label(bytes: &Value) -> String {
+fn model_size_label(locale: crate::settings::Locale, bytes: &Value) -> String {
     match bytes
         .as_f64()
         .filter(|number| number.is_finite() && *number >= 0.0)
@@ -72,16 +97,16 @@ fn model_size_label(bytes: &Value) -> String {
             format!("{:.2} GiB", bytes / (1024.0 * 1024.0 * 1024.0))
         }
         Some(bytes) => format!("{:.0} MiB", bytes / (1024.0 * 1024.0)),
-        None => "Not reported".into(),
+        None => translations::text(locale, "Not reported").into(),
     }
 }
 
-fn model_number_label(value: &Value, unit: &str) -> String {
+fn model_number_label(locale: crate::settings::Locale, value: &Value, unit: &str) -> String {
     value
         .as_f64()
         .filter(|number| number.is_finite() && *number >= 0.0)
         .map_or_else(
-            || "Not reported".into(),
+            || translations::text(locale, "Not reported").into(),
             |number| format!("{number:.1} {unit}"),
         )
 }
@@ -93,15 +118,21 @@ fn model_memory_share(item: &Value) -> Option<f32> {
         .map(|number| number as f32)
 }
 
-fn model_fact(ui: &mut egui::Ui, label: &str, value: impl Into<String>) {
+fn model_fact(
+    ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
+    label: &'static str,
+    value: impl Into<String>,
+) {
     ui.vertical(|ui| {
-        ui.small(label);
+        ui.small(translations::text(locale, label));
         ui.add(egui::Label::new(egui::RichText::new(value.into()).strong()).wrap());
     });
 }
 
 fn model_list_page<'a>(
     ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
     scope_id: u64,
     view: &str,
     filter: &mut String,
@@ -115,11 +146,11 @@ fn model_list_page<'a>(
         .unwrap_or(0);
     if !rows.is_empty() {
         ui.horizontal_wrapped(|ui| {
-            let label = ui.label("Find model");
+            let label = ui.label(translations::text(locale, "Find model"));
             let response = ui
                 .add(
                     egui::TextEdit::singleline(filter)
-                        .hint_text("Search model names…")
+                        .hint_text(translations::text(locale, "Search model names…"))
                         .desired_width(ui.available_width().clamp(100.0, 320.0)),
                 )
                 .labelled_by(label.id);
@@ -132,7 +163,11 @@ fn model_list_page<'a>(
             if response.changed() {
                 page = 0;
             }
-            if !filter.is_empty() && ui.small_button("Clear search").clicked() {
+            if !filter.is_empty()
+                && ui
+                    .small_button(translations::text(locale, "Clear search"))
+                    .clicked()
+            {
                 filter.clear();
                 page = 0;
             }
@@ -158,26 +193,38 @@ fn model_list_page<'a>(
     page = page.min(count.saturating_sub(1) / MODEL_PAGE_SIZE);
     ui.horizontal_wrapped(|ui| {
         ui.small(if count == rows.len() {
-            format!("{count} models in this observation")
+            format!(
+                "{count} {}",
+                translations::text(locale, "models in this observation")
+            )
         } else {
-            format!("{count} matching models · {} reported", rows.len())
+            format!(
+                "{count} {} · {} {}",
+                translations::text(locale, "matching models"),
+                rows.len(),
+                translations::text(locale, "reported")
+            )
         });
         if count > MODEL_PAGE_SIZE {
             if ui
-                .add_enabled(page > 0, egui::Button::new("Previous models"))
+                .add_enabled(
+                    page > 0,
+                    egui::Button::new(translations::text(locale, "Previous models")),
+                )
                 .clicked()
             {
                 page = page.saturating_sub(1);
             }
             ui.small(format!(
-                "Page {} of {}",
+                "{} {} / {}",
+                translations::text(locale, "Page"),
                 page + 1,
                 count.div_ceil(MODEL_PAGE_SIZE)
             ));
             if ui
                 .add_enabled(
                     (page + 1) * MODEL_PAGE_SIZE < count,
-                    egui::Button::new("Next models"),
+                    egui::Button::new(translations::text(locale, "Next models")),
                 )
                 .clicked()
             {
@@ -188,8 +235,8 @@ fn model_list_page<'a>(
     if !rows.is_empty() && count == 0 {
         theme::empty_state(
             ui,
-            "No matching models",
-            "Clear the search or try another model name.",
+            translations::text(locale, "No matching models"),
+            translations::text(locale, "Clear the search or try another model name."),
         );
     }
     ui.ctx().data_mut(|data| data.insert_temp(page_id, page));
@@ -231,15 +278,20 @@ impl Desktop {
         let view = self.current();
         let mut destination = None;
         ui.horizontal_wrapped(|ui| {
-            if theme::primary_button(ui, "Download or remove models").clicked() {
+            if theme::primary_button(
+                ui,
+                translations::text(self.locale, "Download or remove models"),
+            )
+            .clicked()
+            {
                 destination = Some(("Ollama management", None));
             }
             for (label, target) in [
                 (
                     if resident {
-                        "Installed models"
+                        translations::text(self.locale, "Installed models")
                     } else {
-                        "Loaded models"
+                        translations::text(self.locale, "Loaded models")
                     },
                     if resident {
                         "Model inventory"
@@ -247,7 +299,10 @@ impl Desktop {
                         "Resident inventory"
                     },
                 ),
-                ("Routing & configuration", "Model configuration"),
+                (
+                    translations::text(self.locale, "Routing & configuration"),
+                    "Model configuration",
+                ),
             ] {
                 if theme::quiet_button(ui, label).clicked() {
                     destination = Some((target, None));
@@ -256,9 +311,9 @@ impl Desktop {
         });
         ui.add_space(4.0);
         ui.add(egui::Label::new(egui::RichText::new(if resident {
-            "Inspect model memory use and context size from the last runtime observation."
+            translations::text(self.locale, "Inspect model memory use and context size from the last runtime observation.")
         } else {
-            "Models reported by the Hub. Loading, routing and task quality are shown separately."
+            translations::text(self.locale, "Models reported by the Hub. Loading, routing and task quality are shown separately.")
         }).color(theme::muted(ui))).wrap());
         let snapshot = self
             .snapshot
@@ -280,11 +335,11 @@ impl Desktop {
                 theme::empty_state(
                     ui,
                     if state == "Stale" {
-                        "Model inventory needs a refresh"
+                        translations::text(self.locale, "Model inventory needs a refresh")
                     } else {
-                        "Model inventory unavailable"
+                        translations::text(self.locale, "Model inventory unavailable")
                     },
-                    "Refresh to check the selected runtime and retrieve a current model inventory.",
+                    translations::text(self.locale, "Refresh to check the selected runtime and retrieve a current model inventory."),
                 );
             } else {
                 // Some backends report names before detailed memory measurements.
@@ -313,20 +368,27 @@ impl Desktop {
                     theme::empty_state(
                         ui,
                         if resident {
-                            "No models in memory"
+                            translations::text(self.locale, "No models in memory")
                         } else {
-                            "No models reported"
+                            translations::text(self.locale, "No models reported")
                         },
                         if resident {
-                            "A model will appear when the runtime loads it. Installed models remain available in your library."
+                            translations::text(self.locale, "A model will appear when the runtime loads it. Installed models remain available in your library.")
                         } else {
-                            "Open model management to download a model, or check the configured runtime."
+                            translations::text(self.locale, "Open model management to download a model, or check the configured runtime.")
                         },
                     );
                 } else {
                     let name_key = if resident { "name" } else { "id" };
-                    let page =
-                        model_list_page(ui, self.scope_id, view, &mut self.filter, &rows, name_key);
+                    let page = model_list_page(
+                        ui,
+                        self.locale,
+                        self.scope_id,
+                        view,
+                        &mut self.filter,
+                        &rows,
+                        name_key,
+                    );
                     for (index, item) in page.iter().enumerate() {
                         let name = item[name_key].as_str().unwrap_or_default();
                         ui.push_id((view, index, name), |ui| {
@@ -334,7 +396,7 @@ impl Desktop {
                                 ui.set_min_width(ui.available_width());
                                 ui.add(egui::Label::new(theme::title(name, 16.0)).wrap());
                                 ui.horizontal_wrapped(|ui| {
-                                    theme::badge(ui, if resident { "In memory" } else { "Reported in library" }, theme::accent(ui));
+                                    theme::badge(ui, if resident { translations::text(self.locale, "In memory") } else { translations::text(self.locale, "Reported in library") }, theme::accent(ui));
                                     for key in ["parameter_size", "quantization"] {
                                         if let Some(value) = item[key].as_str().filter(|value| !value.is_empty()) {
                                             ui.small(value);
@@ -343,26 +405,26 @@ impl Desktop {
                                 });
                                 if resident {
                                     ui.horizontal_wrapped(|ui| {
-                                        model_fact(ui, "Memory", model_size_label(&item["size_bytes"]));
-                                        model_fact(ui, "GPU memory", model_size_label(&item["vram_bytes"]));
-                                        model_fact(ui, "Context", item["context_length"].as_u64().map_or_else(|| "Not reported".into(), |tokens| format!("{tokens} tokens")));
+                                        model_fact(ui, self.locale, "Memory", model_size_label(self.locale, &item["size_bytes"]));
+                                        model_fact(ui, self.locale, "GPU memory", model_size_label(self.locale, &item["vram_bytes"]));
+                                        model_fact(ui, self.locale, "Context", item["context_length"].as_u64().map_or_else(|| translations::text(self.locale, "Not reported").into(), |tokens| format!("{tokens} {}", translations::text(self.locale, "tokens"))));
                                     });
                                     if let Some(share) = model_memory_share(item) {
-                                        ui.add(egui::ProgressBar::new(share).desired_width(ui.available_width()).text(format!("{:.0}% of model memory on GPU", share * 100.0)))
-                                            .on_hover_text("Reported model memory placement, not GPU utilization.");
+                                        ui.add(egui::ProgressBar::new(share).desired_width(ui.available_width()).text(format!("{:.0} {}", share * 100.0, translations::text(self.locale, "% of model memory on GPU"))))
+                                            .on_hover_text(translations::text(self.locale, "Reported model memory placement, not GPU utilization."));
                                     }
                                 }
                                 ui.horizontal_wrapped(|ui| {
-                                    if ui.button("Copy name").clicked() {
+                                    if ui.button(translations::text(self.locale, "Copy name")).clicked() {
                                         ctx.copy_text(name.into());
                                     }
-                                    if ui.add_enabled(model_identifier_valid(name, 160), egui::Button::new("Benchmark…"))
-                                        .on_hover_text("Open a benchmark with this model selected. Inference starts only after review.")
-                                        .on_disabled_hover_text("This reported name cannot be used as a benchmark model identifier.")
+                                    if ui.add_enabled(model_identifier_valid(name, 160), egui::Button::new(translations::text(self.locale, "Benchmark…")))
+                                        .on_hover_text(translations::text(self.locale, "Open a benchmark with this model selected. Inference starts only after review."))
+                                        .on_disabled_hover_text(translations::text(self.locale, "This reported name cannot be used as a benchmark model identifier."))
                                         .clicked() {
                                         destination = Some(("Benchmark", Some(name.to_owned())));
                                     }
-                                    if ui.button("Details").clicked() {
+                                    if ui.button(translations::text(self.locale, "Details")).clicked() {
                                         self.record_detail = Some((**item).clone());
                                     }
                                 });
@@ -375,13 +437,16 @@ impl Desktop {
         } else if self.current_read_is_pending() {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label("Loading models…");
+                ui.label(translations::text(self.locale, "Loading models…"));
             });
         } else {
             theme::empty_state(
                 ui,
-                "Load your model library",
-                "Use Refresh to read the models reported by the selected runtime.",
+                translations::text(self.locale, "Load your model library"),
+                translations::text(
+                    self.locale,
+                    "Use Refresh to read the models reported by the selected runtime.",
+                ),
             );
         }
         if let Some((target, model)) = destination {
@@ -398,9 +463,18 @@ impl Desktop {
         let mut destination = None;
         ui.horizontal_wrapped(|ui| {
             for (label, target) in [
-                ("All models", "Model inventory"),
-                ("Loaded models", "Resident inventory"),
-                ("Routing & configuration", "Model configuration"),
+                (
+                    translations::text(self.locale, "All models"),
+                    "Model inventory",
+                ),
+                (
+                    translations::text(self.locale, "Loaded models"),
+                    "Resident inventory",
+                ),
+                (
+                    translations::text(self.locale, "Routing & configuration"),
+                    "Model configuration",
+                ),
             ] {
                 if theme::quiet_button(ui, label).clicked() {
                     destination = Some(target);
@@ -409,32 +483,32 @@ impl Desktop {
         });
         ui.add(
             egui::Label::new(
-                egui::RichText::new(ollama_inventory_status(inventory.as_ref()))
+                egui::RichText::new(ollama_inventory_status_for(self.locale, inventory.as_ref()))
                     .color(theme::muted(ui)),
             )
             .wrap(),
         );
         let name_input = theme::card(ui).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            theme::section_heading(ui, "Download or update a model", "Enter a model name, or select one from the installed models below.");
-            let label = ui.label("Model name");
-            let input = ui.add(egui::TextEdit::singleline(&mut self.entity).hint_text("namespace/model:tag").desired_width(f32::INFINITY)).labelled_by(label.id);
+            theme::section_heading(ui, translations::text(self.locale, "Download or update a model"), translations::text(self.locale, "Enter a model name, or select one from the installed models below."));
+            let label = ui.label(translations::text(self.locale, "Model name"));
+            let input = ui.add(egui::TextEdit::singleline(&mut self.entity).hint_text(translations::text(self.locale, "namespace/model:tag")).desired_width(f32::INFINITY)).labelled_by(label.id);
             let name = self.entity.trim().to_owned();
             let valid = model_identifier_valid(&name, 256);
-            let blocker = model_delete_blocker(inventory.as_ref(), &name);
+            let blocker = model_delete_blocker(self.locale, inventory.as_ref(), &name);
             ui.horizontal_wrapped(|ui| {
-                if ui.add_enabled(valid, egui::Button::new("Review download"))
-                    .on_hover_text("Download this exact model through the configured Ollama service. Downloads can take several minutes.")
+                if ui.add_enabled(valid, egui::Button::new(translations::text(self.locale, "Review download")))
+                    .on_hover_text(translations::text(self.locale, "Download this exact model through the configured Ollama service. Downloads can take several minutes."))
                     .clicked() {
-                    self.confirm("Download Ollama model", request("model_manage", json!({"action":"pull", "model":name, "confirmed":true})));
+                    self.confirm(translations::text(self.locale, "Download Ollama model"), request("model_manage", json!({"action":"pull", "model":name, "confirmed":true})));
                 }
-                if ui.add_enabled(blocker.is_none(), egui::Button::new("Remove model…"))
+                if ui.add_enabled(blocker.is_none(), egui::Button::new(translations::text(self.locale, "Remove model…")))
                     .on_disabled_hover_text(blocker.unwrap_or_default()).clicked() {
-                    self.confirm("Delete Ollama model", request("model_manage", json!({"action":"delete", "model":name, "confirmed":true})));
+                    self.confirm(translations::text(self.locale, "Delete Ollama model"), request("model_manage", json!({"action":"delete", "model":name, "confirmed":true})));
                 }
             });
             if !name.is_empty() && !valid {
-                ui.colored_label(ui.visuals().warn_fg_color, "Use a model identifier such as namespace/model:tag.");
+                ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale, "Use a model identifier such as namespace/model:tag."));
             } else if let Some(reason) = blocker {
                 ui.add(egui::Label::new(egui::RichText::new(reason).small().color(theme::muted(ui))).wrap());
             }
@@ -443,9 +517,10 @@ impl Desktop {
         if let Some(data) = inventory.as_ref().filter(|data| data["success"] == true) {
             if let Some(rows) = data["models"].as_array() {
                 ui.add_space(8.0);
-                theme::section_heading(ui, "Installed in Ollama", "Select a model to manage its download. Removal is available only after memory status is verified.");
+                theme::section_heading(ui, translations::text(self.locale, "Installed in Ollama"), translations::text(self.locale, "Select a model to manage its download. Removal is available only after memory status is verified."));
                 let page = model_list_page(
                     ui,
+                    self.locale,
                     self.scope_id,
                     "Ollama management",
                     &mut self.filter,
@@ -471,13 +546,14 @@ impl Desktop {
                                 ui.set_min_width(ui.available_width());
                                 ui.add(egui::Label::new(theme::title(name, 15.0)).wrap());
                                 ui.horizontal_wrapped(|ui| {
+                    let state = match running {
+                        Some(true) => translations::text(self.locale, "In memory"),
+                        Some(false) => translations::text(self.locale, "Not loaded"),
+                        None => translations::text(self.locale, "Memory status unknown"),
+                    };
                                     theme::badge(
                                         ui,
-                                        match running {
-                                            Some(true) => "In memory",
-                                            Some(false) => "Not loaded",
-                                            None => "Memory status unknown",
-                                        },
+                        state,
                                         if running == Some(true) {
                                             theme::accent(ui)
                                         } else {
@@ -485,13 +561,15 @@ impl Desktop {
                                         },
                                     );
                                     ui.small(format!(
-                                        "Download size: {}",
-                                        model_number_label(&item["size_gb"], "GiB")
+                                        "{}: {}",
+                                        translations::text(self.locale, "Download size"),
+                                            model_number_label(self.locale, &item["size_gb"], "GiB")
                                     ));
                                     if running == Some(true) {
                                         ui.small(format!(
-                                            "GPU memory: {}",
-                                            model_number_label(&item["vram_mb"], "MiB")
+                                            "{}: {}",
+                                            translations::text(self.locale, "GPU memory"),
+                                            model_number_label(self.locale, &item["vram_mb"], "MiB")
                                         ));
                                     }
                                 });
@@ -499,16 +577,16 @@ impl Desktop {
                                     if ui
                                         .selectable_label(
                                             selected,
-                                            if selected { "Selected" } else { "Select model" },
+                                            if selected { translations::text(self.locale, "Selected") } else { translations::text(self.locale, "Select model") },
                                         )
-                                        .on_hover_text("Fill the model name and return to its download and removal controls.")
+                                        .on_hover_text(translations::text(self.locale, "Fill the model name and return to its download and removal controls."))
                                         .clicked()
                                     {
                                         self.entity = name.into();
                                         name_input.request_focus();
                                         name_input.scroll_to_me(Some(egui::Align::Min));
                                     }
-                                    if ui.button("Copy name").clicked() {
+                                    if ui.button(translations::text(self.locale, "Copy name")).clicked() {
                                         ctx.copy_text(name.into());
                                     }
                                 });

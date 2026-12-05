@@ -183,3 +183,8 @@ The companion Ponytail skills and a third-party Ponytail plugin/hooks installati
 Publishing is a distinct maintainer action. The repository's **Prepare stable release** workflow calculates the selected version bump, updates release metadata and dispatches checks on the resulting tag. Package smoke checks and native platform/signing gates must pass for the target revision. A documentation update, local build or version-file edit alone is not permission or evidence to publish a stable release.
 
 For release mechanics, inspect [prepare-release.yml](../.github/workflows/prepare-release.yml), [ci.yml](../.github/workflows/ci.yml) and [desktop.yml](../.github/workflows/desktop.yml) on the revision being released.
+
+
+### Opting out of setup backups
+
+By default, setup keeps its existing configuration and state-migration backups. To persistently disable those setup backups, pass `--no-backup-existing-state` to `install.sh` or `tools/setup.py`, or `-NoBackupExistingState` to `install.ps1`. This writes `setup.backup_existing_configs = false` into the installed configuration, so later updates also skip these backups. This option does not change model caches or unrelated provider data. Setup moves the old virtual environment into its transaction recovery directory (without duplicating it) until the new runtime is accepted, then removes it. State-migration and external configuration backups are disabled, so a failed migration may leave existing state data unrecoverable; use only when that risk is acceptable. The option does not bypass migration validation or transactional recovery checks.

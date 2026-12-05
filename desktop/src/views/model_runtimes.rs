@@ -2,6 +2,9 @@
 //! Presentation never starts a model or infers readiness from configuration.
 use super::super::*;
 
+#[path = "i18n/model_runtimes.rs"]
+mod translations;
+
 const MAX_MODEL_ROWS: usize = 100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,20 +24,19 @@ enum Signal {
 }
 
 impl Signal {
-    fn label(self) -> &'static str {
+    fn label(self, locale: crate::settings::Locale) -> &'static str {
         match self {
-            Self::NotLoaded => "Not loaded",
-            Self::Unknown => "Not reported",
-            Self::Disabled => "Disabled",
-            Self::Warming => "Warming up",
-            Self::Stale => "Last reported",
-            Self::Unavailable => "Unavailable",
-            Self::Failed => "Load failed",
-            Self::Loaded => "Reported loaded",
-            Self::Idle => "Not loaded",
-            Self::Enabled => "Enabled",
-            Self::Healthy => "Healthy",
-            Self::Observed => "Observed",
+            Self::NotLoaded | Self::Idle => translations::text(locale, "Not loaded"),
+            Self::Unknown => translations::text(locale, "Not reported"),
+            Self::Disabled => translations::text(locale, "Disabled"),
+            Self::Warming => translations::text(locale, "Warming up"),
+            Self::Stale => translations::text(locale, "Last reported"),
+            Self::Unavailable => translations::text(locale, "Unavailable"),
+            Self::Failed => translations::text(locale, "Load failed"),
+            Self::Loaded => translations::text(locale, "Reported loaded"),
+            Self::Enabled => translations::text(locale, "Enabled"),
+            Self::Healthy => translations::text(locale, "Healthy"),
+            Self::Observed => translations::text(locale, "Observed"),
         }
     }
 
@@ -93,7 +95,7 @@ fn source_signal(snapshot: Option<&Value>, key: &str) -> Signal {
     Signal::Observed
 }
 
-fn scalar(value: &Value) -> String {
+fn scalar(locale: crate::settings::Locale, value: &Value) -> String {
     match value {
         Value::String(value) if !value.trim().is_empty() => {
             let mut result: String = value.chars().take(2048).collect();
@@ -102,10 +104,10 @@ fn scalar(value: &Value) -> String {
             }
             result
         }
-        Value::Bool(true) => "Yes".into(),
-        Value::Bool(false) => "No".into(),
+        Value::Bool(true) => translations::text(locale, "Yes").into(),
+        Value::Bool(false) => translations::text(locale, "No").into(),
         Value::Number(value) => value.to_string(),
-        _ => "Not reported".into(),
+        _ => translations::text(locale, "Not reported").into(),
     }
 }
 
@@ -115,7 +117,7 @@ fn measured(value: &Value) -> Option<f64> {
         .filter(|value| value.is_finite() && *value >= 0.0)
 }
 
-fn number(value: &Value, unit: &str) -> String {
+fn number(locale: crate::settings::Locale, value: &Value, unit: &str) -> String {
     if let Some(value) = value.as_u64() {
         return if unit.is_empty() {
             value.to_string()
@@ -124,7 +126,7 @@ fn number(value: &Value, unit: &str) -> String {
         };
     }
     measured(value).map_or_else(
-        || "Not reported".into(),
+        || translations::text(locale, "Not reported").into(),
         |value| {
             let value = if value.fract() == 0.0 {
                 format!("{value:.0}")
@@ -142,17 +144,22 @@ fn number(value: &Value, unit: &str) -> String {
 
 // Both stores return placeholder zeros on a read failure. Do not present those
 // fallback values as measured empty stores.
-fn store_count(snapshot: &Value, key: &str, field: &str) -> String {
+fn store_count(
+    locale: crate::settings::Locale,
+    snapshot: &Value,
+    key: &str,
+    field: &str,
+) -> String {
     if snapshot[key]["healthy"] != true || snapshot["dependency_status"][key]["degraded"] == true {
-        return "Unavailable".into();
+        return translations::text(locale, "Unavailable").into();
     }
-    number(&snapshot[key][field], "")
+    number(locale, &snapshot[key][field], "")
 }
 
-fn field(ui: &mut egui::Ui, label: &str, value: String) {
+fn field(ui: &mut egui::Ui, locale: crate::settings::Locale, label: &'static str, value: String) {
     ui.horizontal_wrapped(|ui| {
         ui.label(
-            egui::RichText::new(label)
+            egui::RichText::new(translations::text(locale, label))
                 .size(12.0)
                 .color(theme::muted(ui)),
         );
@@ -160,11 +167,11 @@ fn field(ui: &mut egui::Ui, label: &str, value: String) {
     });
 }
 
-fn metric(ui: &mut egui::Ui, label: &str, value: String) {
+fn metric(ui: &mut egui::Ui, locale: crate::settings::Locale, label: &'static str, value: String) {
     ui.vertical(|ui| {
         ui.add(
             egui::Label::new(
-                egui::RichText::new(label)
+                egui::RichText::new(translations::text(locale, label))
                     .size(11.0)
                     .color(theme::muted(ui)),
             )
@@ -176,10 +183,11 @@ fn metric(ui: &mut egui::Ui, label: &str, value: String) {
 
 fn card(
     ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
     snapshot: &Value,
     key: &str,
-    title: &str,
-    description: &str,
+    title: &'static str,
+    description: &'static str,
     content: impl FnOnce(&mut egui::Ui),
 ) {
     theme::card(ui).show(ui, |ui| {
@@ -187,12 +195,12 @@ fn card(
         ui.spacing_mut().item_spacing.y = 8.0;
         let signal = source_signal(Some(snapshot), key);
         ui.horizontal_wrapped(|ui| {
-            ui.add(egui::Label::new(theme::title(title, 17.0)).wrap());
-            theme::badge(ui, signal.label(), signal.color(ui));
+            ui.add(egui::Label::new(theme::title(translations::text(locale, title), 17.0)).wrap());
+            theme::badge(ui, signal.label(locale), signal.color(ui));
         });
         ui.add(
             egui::Label::new(
-                egui::RichText::new(description)
+                egui::RichText::new(translations::text(locale, description))
                     .size(12.0)
                     .color(theme::muted(ui)),
             )
@@ -204,7 +212,7 @@ fn card(
         {
             ui.add(
                 egui::Label::new(
-                    egui::RichText::new(scalar(&Value::String(reason.into())))
+                    egui::RichText::new(scalar(locale, &Value::String(reason.into())))
                         .color(ui.visuals().warn_fg_color),
                 )
                 .wrap(),
@@ -243,9 +251,15 @@ fn managed_profile_label(profile: &Value, current: bool) -> &'static str {
     }
 }
 
-fn managed_profile_card(ui: &mut egui::Ui, snapshot: &Value, online: bool) {
+fn managed_profile_card(
+    ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
+    snapshot: &Value,
+    online: bool,
+) {
     card(
         ui,
+        locale,
         snapshot,
         "ollama_profile",
         "Managed Ollama profiles",
@@ -253,7 +267,10 @@ fn managed_profile_card(ui: &mut egui::Ui, snapshot: &Value, online: bool) {
         |ui| {
             let data = &snapshot["ollama_profile"];
             if data.as_object().is_none_or(|value| value.is_empty()) {
-                ui.small("No managed profile observation was returned.");
+                ui.small(translations::text(
+                    locale,
+                    "No managed profile observation was returned.",
+                ));
                 return;
             }
             let current = online
@@ -271,22 +288,23 @@ fn managed_profile_card(ui: &mut egui::Ui, snapshot: &Value, online: bool) {
             for (index, (title, profile)) in profiles.iter().enumerate() {
                 let ui = &mut columns[index % count];
                 ui.push_id(title, |ui| {
-                    ui.label(theme::title(*title, 16.0));
-                    let label = managed_profile_label(profile, current);
-                    let color = if label == "Profile verified" { theme::status_color(ui, Some(true)) }
-                        else if label == "Profile mismatch or unverified" { ui.visuals().warn_fg_color }
+                    ui.label(theme::title(translations::text(locale, title), 16.0));
+                    let label_key = managed_profile_label(profile, current);
+                    let label = translations::text(locale, label_key);
+                    let color = if label_key == "Profile verified" { theme::status_color(ui, Some(true)) }
+                        else if label_key == "Profile mismatch or unverified" { ui.visuals().warn_fg_color }
                         else { theme::muted(ui) };
                     theme::badge(ui, label, color);
                     for (title, key) in [("Process name", "managed_name"), ("Process ID", "pid"), ("Endpoint", "url")] {
                         if !profile[key].is_null() {
-                            field(ui, title, scalar(&profile[key]));
+                            field(ui, locale,  title, scalar(locale, &profile[key]));
                         }
                     }
                     if profile["managed"] == false && profile["enabled"] != false {
-                        ui.small("An external Ollama process or another backend may still be available.");
+                        ui.small(translations::text(locale, "An external Ollama process or another backend may still be available."));
                     }
                     if profile["expected"].is_object() {
-                        ui.collapsing("Expected process settings", |ui| {
+                        ui.collapsing(translations::text(locale, "Expected process settings"), |ui| {
                             for (label, key) in [
                                 ("Parallel requests", "num_parallel"),
                                 ("Loaded model limit", "max_loaded_models"),
@@ -296,7 +314,7 @@ fn managed_profile_card(ui: &mut egui::Ui, snapshot: &Value, online: bool) {
                                 ("KV cache type", "kv_cache_type"),
                                 ("GPU overhead (bytes)", "gpu_overhead_bytes"),
                             ] {
-                                field(ui, label, scalar(&profile["expected"][key]));
+                                field(ui, locale,  label, scalar(locale, &profile["expected"][key]));
                             }
                         });
                     }
@@ -309,14 +327,21 @@ fn managed_profile_card(ui: &mut egui::Ui, snapshot: &Value, online: bool) {
                 ui.horizontal_wrapped(|ui| {
                     field(
                         ui,
+                        locale,
                         "Active endpoint",
-                        scalar(&data["handoff"]["active_endpoint"]),
+                        scalar(locale, &data["handoff"]["active_endpoint"]),
                     );
-                    field(ui, "Handoffs", number(&data["handoff"]["count"], ""));
                     field(
                         ui,
+                        locale,
+                        "Handoffs",
+                        number(locale, &data["handoff"]["count"], ""),
+                    );
+                    field(
+                        ui,
+                        locale,
                         "Unload failures",
-                        number(&data["handoff"]["unload_failures"], ""),
+                        number(locale, &data["handoff"]["unload_failures"], ""),
                     );
                 });
                 if data["handoff"]["last_error"]
@@ -325,8 +350,9 @@ fn managed_profile_card(ui: &mut egui::Ui, snapshot: &Value, online: bool) {
                 {
                     field(
                         ui,
+                        locale,
                         "Last handoff error",
-                        scalar(&data["handoff"]["last_error"]),
+                        scalar(locale, &data["handoff"]["last_error"]),
                     );
                 }
             }
@@ -334,23 +360,42 @@ fn managed_profile_card(ui: &mut egui::Ui, snapshot: &Value, online: bool) {
     );
 }
 
-fn runtime_card(ui: &mut egui::Ui, snapshot: &Value, key: &str, title: &str, description: &str) {
-    card(ui, snapshot, key, title, description, |ui| {
+fn runtime_card(
+    ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
+    snapshot: &Value,
+    key: &str,
+    title: &'static str,
+    description: &'static str,
+) {
+    card(ui, locale, snapshot, key, title, description, |ui| {
         let data = &snapshot[key];
-        ui.add(egui::Label::new(theme::title(scalar(&data["model"]), 15.0)).wrap());
+        ui.add(egui::Label::new(theme::title(scalar(locale, &data["model"]), 15.0)).wrap());
         ui.columns(2, |columns| {
             field(
                 &mut columns[0],
+                locale,
                 "Active backend",
-                scalar(&data["active_backend"]),
+                scalar(locale, &data["active_backend"]),
             );
-            field(&mut columns[0], "Configured", scalar(&data["backend"]));
+            field(
+                &mut columns[0],
+                locale,
+                "Configured",
+                scalar(locale, &data["backend"]),
+            );
             field(
                 &mut columns[1],
+                locale,
                 "Active device",
-                scalar(&data["active_device"]),
+                scalar(locale, &data["active_device"]),
             );
-            field(&mut columns[1], "Configured", scalar(&data["device"]));
+            field(
+                &mut columns[1],
+                locale,
+                "Configured",
+                scalar(locale, &data["device"]),
+            );
         });
         for (label, key) in [
             ("Load error", "load_error"),
@@ -362,8 +407,12 @@ fn runtime_card(ui: &mut egui::Ui, snapshot: &Value, key: &str, title: &str, des
             {
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new(format!("{label}: {}", scalar(&data[key])))
-                            .color(ui.visuals().warn_fg_color),
+                        egui::RichText::new(format!(
+                            "{}: {}",
+                            translations::text(locale, label),
+                            scalar(locale, &data[key])
+                        ))
+                        .color(ui.visuals().warn_fg_color),
                     )
                     .wrap(),
                 );
@@ -373,20 +422,28 @@ fn runtime_card(ui: &mut egui::Ui, snapshot: &Value, key: &str, title: &str, des
         ui.columns(2, |columns| {
             metric(
                 &mut columns[0],
+                locale,
                 "Reused this run",
-                number(&data["cache_hits_runtime"], ""),
+                number(locale, &data["cache_hits_runtime"], ""),
             );
             metric(
                 &mut columns[1],
+                locale,
                 "Computed this run",
-                number(&data["computed_runtime"], ""),
+                number(locale, &data["computed_runtime"], ""),
             );
         });
         ui.horizontal_wrapped(|ui| {
-            ui.small(format!("Batch {}", number(&data["batch_size"], "")));
             ui.small(format!(
-                "Input limit {}",
+                "{} {}",
+                translations::text(locale, "Batch"),
+                number(locale, &data["batch_size"], "")
+            ));
+            ui.small(format!(
+                "{} {}",
+                translations::text(locale, "Input limit"),
                 number(
+                    locale,
                     &data[if key == "embeddings" {
                         "max_seq_length"
                     } else {
@@ -399,32 +456,36 @@ fn runtime_card(ui: &mut egui::Ui, snapshot: &Value, key: &str, title: &str, des
         if data["cache_enabled"].is_boolean() {
             field(
                 ui,
+                locale,
                 "Persistent cache",
                 if data["cache_enabled"] == true {
-                    "Enabled".into()
+                    translations::text(locale, "Enabled").into()
                 } else {
-                    "Disabled".into()
+                    translations::text(locale, "Disabled").into()
                 },
             );
         }
         if key == "embeddings" && data.get("batch_deduplicated_runtime").is_some() {
             field(
                 ui,
+                locale,
                 "Batch duplicates reused",
-                number(&data["batch_deduplicated_runtime"], ""),
+                number(locale, &data["batch_deduplicated_runtime"], ""),
             );
         }
         if data["priority_gate"].is_object() {
             ui.horizontal_wrapped(|ui| {
                 field(
                     ui,
+                    locale,
                     "CPU batch active",
-                    scalar(&data["priority_gate"]["active"]),
+                    scalar(locale, &data["priority_gate"]["active"]),
                 );
                 field(
                     ui,
+                    locale,
                     "Interactive requests waiting",
-                    number(&data["priority_gate"]["foreground_waiters"], ""),
+                    number(locale, &data["priority_gate"]["foreground_waiters"], ""),
                 );
             });
         }
@@ -446,9 +507,10 @@ fn measured_vram_percent(snapshot: &Value) -> Option<f32> {
         .map(|value| value as f32)
 }
 
-fn vram_card(ui: &mut egui::Ui, snapshot: &Value, online: bool) {
+fn vram_card(ui: &mut egui::Ui, locale: crate::settings::Locale, snapshot: &Value, online: bool) {
     card(
         ui,
+        locale,
         snapshot,
         "vram_balancer",
         "Memory & background work",
@@ -456,24 +518,45 @@ fn vram_card(ui: &mut egui::Ui, snapshot: &Value, online: bool) {
         |ui| {
             let data = &snapshot["vram_balancer"];
             ui.horizontal_wrapped(|ui| {
-                ui.add(egui::Label::new(theme::title(scalar(&data["gpu_name"]), 15.0)).wrap());
-                field(ui, "Pressure", scalar(&data["pressure_level"]));
-            });
-            if let Some(percent) = measured_vram_percent(snapshot).filter(|_| online) {
                 ui.add(
-                    egui::ProgressBar::new(percent / 100.0)
-                        .text(format!("{percent:.1}% measured GPU memory use")),
+                    egui::Label::new(theme::title(scalar(locale, &data["gpu_name"]), 15.0)).wrap(),
                 );
-            } else {
-                ui.small("A current GPU memory measurement is unavailable.");
-            }
-            ui.horizontal_wrapped(|ui| {
-                field(ui, "Reported used", number(&data["vram_used_mb"], "MB"));
-                field(ui, "Reported total", number(&data["vram_total_mb"], "MB"));
                 field(
                     ui,
+                    locale,
+                    "Pressure",
+                    scalar(locale, &data["pressure_level"]),
+                );
+            });
+            if let Some(percent) = measured_vram_percent(snapshot).filter(|_| online) {
+                ui.add(egui::ProgressBar::new(percent / 100.0).text(format!(
+                    "{percent:.1}% {}",
+                    translations::text(locale, "measured GPU memory use")
+                )));
+            } else {
+                ui.small(translations::text(
+                    locale,
+                    "A current GPU memory measurement is unavailable.",
+                ));
+            }
+            ui.horizontal_wrapped(|ui| {
+                field(
+                    ui,
+                    locale,
+                    "Reported used",
+                    number(locale, &data["vram_used_mb"], "MB"),
+                );
+                field(
+                    ui,
+                    locale,
+                    "Reported total",
+                    number(locale, &data["vram_total_mb"], "MB"),
+                );
+                field(
+                    ui,
+                    locale,
                     "Reported available",
-                    number(&data["vram_available_mb"], "MB"),
+                    number(locale, &data["vram_available_mb"], "MB"),
                 );
             });
             ui.separator();
@@ -482,62 +565,87 @@ fn vram_card(ui: &mut egui::Ui, snapshot: &Value, online: bool) {
                 let count = columns.len();
                 metric(
                     &mut columns[0],
+                    locale,
                     "Policy headroom",
-                    number(&data["policy_headroom_mb"], "MB"),
+                    number(locale, &data["policy_headroom_mb"], "MB"),
                 );
                 metric(
                     &mut columns[1 % count],
+                    locale,
                     "Context budget",
-                    number(&data["dynamic_context_tokens"], "tokens"),
+                    number(locale, &data["dynamic_context_tokens"], "tokens"),
                 );
                 metric(
                     &mut columns[2 % count],
+                    locale,
                     "Background throttled",
-                    scalar(&data["throttle_background"]),
+                    scalar(locale, &data["throttle_background"]),
                 );
             });
             field(
                 ui,
+                locale,
                 "Policy measurement basis",
                 match data["policy_measurement_basis"].as_str() {
-                    Some("dedicated_observed") => "Measured dedicated GPU memory".into(),
-                    Some("shared_unified_observed") => "Measured shared or unified memory".into(),
-                    Some("inventory_only") => "Device inventory; usage is not measured".into(),
-                    Some("unmeasured") => "No live measurement".into(),
-                    _ => scalar(&data["policy_measurement_basis"]),
+                    Some("dedicated_observed") => {
+                        translations::text(locale, "Measured dedicated GPU memory").into()
+                    }
+                    Some("shared_unified_observed") => {
+                        translations::text(locale, "Measured shared or unified memory").into()
+                    }
+                    Some("inventory_only") => {
+                        translations::text(locale, "Device inventory; usage is not measured").into()
+                    }
+                    Some("unmeasured") => translations::text(locale, "No live measurement").into(),
+                    _ => scalar(locale, &data["policy_measurement_basis"]),
                 },
             );
             if data["policy_pressure_is_derived"] == true {
-                ui.small("Policy pressure is derived; it can differ from measured memory use.");
+                ui.small(translations::text(
+                    locale,
+                    "Policy pressure is derived; it can differ from measured memory use.",
+                ));
             }
             if data["speculative_inference"].is_object() {
                 let speculative = &data["speculative_inference"];
                 ui.horizontal_wrapped(|ui| {
                     field(
                         ui,
+                        locale,
                         "Speculative inference recommended",
-                        scalar(&speculative["recommended"]),
+                        scalar(locale, &speculative["recommended"]),
                     );
                     field(
                         ui,
+                        locale,
                         "Actually active",
-                        scalar(&speculative["runtime_active"]),
+                        scalar(locale, &speculative["runtime_active"]),
                     );
                 });
             }
             if data["pinned_model"].is_object() {
-                field(ui, "Pinned model", scalar(&data["pinned_model"]["model"]));
                 field(
                     ui,
+                    locale,
+                    "Pinned model",
+                    scalar(locale, &data["pinned_model"]["model"]),
+                );
+                field(
+                    ui,
+                    locale,
                     "Pin expires in",
-                    number(&data["pinned_model"]["ttl_remaining_seconds"], "seconds"),
+                    number(
+                        locale,
+                        &data["pinned_model"]["ttl_remaining_seconds"],
+                        "seconds",
+                    ),
                 );
             }
         },
     );
 }
 
-fn optimization_cards(ui: &mut egui::Ui, snapshot: &Value) {
+fn optimization_cards(ui: &mut egui::Ui, locale: crate::settings::Locale, snapshot: &Value) {
     let count = if ui.available_width() >= 700.0 { 2 } else { 1 };
     ui.columns(count, |columns| {
         for (index, (key, title, description)) in [
@@ -566,59 +674,81 @@ fn optimization_cards(ui: &mut egui::Ui, snapshot: &Value) {
         .enumerate()
         {
             let ui = &mut columns[index % count];
-            card(ui, snapshot, key, title, description, |ui| {
+            card(ui, locale, snapshot, key, title, description, |ui| {
                 let data = &snapshot[key];
                 match key {
                     "autotune" => {
                         metric(
                             ui,
+                            locale,
                             "Observed models",
                             data["models"].as_object().map_or_else(
-                                || "Not reported".into(),
+                                || translations::text(locale, "Not reported").into(),
                                 |models| models.len().to_string(),
                             ),
                         );
                         field(
                             ui,
+                            locale,
                             "Samples before tuning",
-                            number(&data["min_samples"], ""),
+                            number(locale, &data["min_samples"], ""),
                         );
                         field(
                             ui,
+                            locale,
                             "Saved between runs",
-                            scalar(&data["persistence_enabled"]),
+                            scalar(locale, &data["persistence_enabled"]),
                         );
                     }
                     "learning" => ui.columns(2, |columns| {
                         metric(
                             &mut columns[0],
+                            locale,
                             "Intents",
-                            store_count(snapshot, key, "intents"),
+                            store_count(locale, snapshot, key, "intents"),
                         );
                         metric(
                             &mut columns[1],
+                            locale,
                             "Projects",
-                            store_count(snapshot, key, "projects"),
+                            store_count(locale, snapshot, key, "projects"),
                         );
                     }),
                     "evidence_store" => ui.columns(2, |columns| {
                         metric(
                             &mut columns[0],
+                            locale,
                             "Evidence entries",
-                            store_count(snapshot, key, "entries"),
+                            store_count(locale, snapshot, key, "entries"),
                         );
                         metric(
                             &mut columns[1],
+                            locale,
                             "Reuse hits",
-                            store_count(snapshot, key, "hits"),
+                            store_count(locale, snapshot, key, "hits"),
                         );
                     }),
                     "lossless_router" => {
                         ui.columns(2, |columns| {
-                            metric(&mut columns[0], "Cache hits", number(&data["hits"], ""));
-                            metric(&mut columns[1], "Cache misses", number(&data["misses"], ""));
+                            metric(
+                                &mut columns[0],
+                                locale,
+                                "Cache hits",
+                                number(locale, &data["hits"], ""),
+                            );
+                            metric(
+                                &mut columns[1],
+                                locale,
+                                "Cache misses",
+                                number(locale, &data["misses"], ""),
+                            );
                         });
-                        field(ui, "Fallbacks", number(&data["fallbacks"], ""));
+                        field(
+                            ui,
+                            locale,
+                            "Fallbacks",
+                            number(locale, &data["fallbacks"], ""),
+                        );
                     }
                     _ => unreachable!(),
                 }
@@ -628,18 +758,23 @@ fn optimization_cards(ui: &mut egui::Ui, snapshot: &Value) {
     });
 }
 
-fn tuning_models(ui: &mut egui::Ui, snapshot: &Value, query: &mut String) {
+fn tuning_models(
+    ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
+    snapshot: &Value,
+    query: &mut String,
+) {
     theme::section_heading(
         ui,
-        "Model observations",
-        "Smoothed timings from completed inference requests",
+        translations::text(locale, "Model observations"),
+        translations::text(locale, "Smoothed timings from completed inference requests"),
     );
-    ui.small("These observations describe speed. They do not establish task quality or model capability.");
-    let label = ui.label("Find an observed model");
+    ui.small(translations::text(locale, "These observations describe speed. They do not establish task quality or model capability."));
+    let label = ui.label(translations::text(locale, "Find an observed model"));
     let response = ui
         .add(
             egui::TextEdit::singleline(query)
-                .hint_text("Model name…")
+                .hint_text(translations::text(locale, "Model name…"))
                 .desired_width(f32::INFINITY),
         )
         .labelled_by(label.id);
@@ -650,11 +785,17 @@ fn tuning_models(ui: &mut egui::Ui, snapshot: &Value, query: &mut String) {
         response.request_focus();
     }
     let Some(models) = snapshot["autotune"]["models"].as_object() else {
-        ui.small("No model observations were reported.");
+        ui.small(translations::text(
+            locale,
+            "No model observations were reported.",
+        ));
         return;
     };
     if models.is_empty() {
-        ui.small("No completed inference observations yet.");
+        ui.small(translations::text(
+            locale,
+            "No completed inference observations yet.",
+        ));
         return;
     }
     let query = query.trim().to_lowercase();
@@ -662,11 +803,12 @@ fn tuning_models(ui: &mut egui::Ui, snapshot: &Value, query: &mut String) {
         .iter()
         .filter(|(name, _)| name.to_lowercase().contains(&query))
         .collect();
-    ui.small(format!(
-        "{} matching models · {} reported",
-        matches.len(),
-        models.len()
-    ));
+    let matching_count = matches.len().to_string();
+    let reported_count = models.len().to_string();
+    let summary = translations::text(locale, "{0} matching models · {1} reported")
+        .replace("{0}", &matching_count)
+        .replace("{1}", &reported_count);
+    ui.small(summary);
     let minimum = measured(&snapshot["autotune"]["min_samples"]).filter(|value| *value >= 1.0);
     for (name, model) in matches.iter().take(MAX_MODEL_ROWS) {
         egui::Frame::new()
@@ -681,9 +823,9 @@ fn tuning_models(ui: &mut egui::Ui, snapshot: &Value, query: &mut String) {
                         .zip(minimum)
                         .map(|(samples, minimum)| samples >= minimum);
                     let label = match ready {
-                        Some(true) => "Sample threshold reached",
-                        Some(false) => "Collecting samples",
-                        None => "Sample threshold unknown",
+                        Some(true) => translations::text(locale, "Sample threshold reached"),
+                        Some(false) => translations::text(locale, "Collecting samples"),
+                        None => translations::text(locale, "Sample threshold unknown"),
                     };
                     theme::badge(ui, label, theme::muted(ui));
                 });
@@ -694,17 +836,23 @@ fn tuning_models(ui: &mut egui::Ui, snapshot: &Value, query: &mut String) {
                         ("Model load", "load_ms", "ms"),
                         ("Generation", "tps", "tokens/s"),
                     ] {
-                        field(ui, label, number(&model[key], unit));
+                        field(ui, locale, label, number(locale, &model[key], unit));
                     }
                 });
             });
         ui.add_space(6.0);
     }
     if matches.is_empty() {
-        ui.small("No observed model matches this search.");
+        ui.small(translations::text(
+            locale,
+            "No observed model matches this search.",
+        ));
     } else if matches.len() > MAX_MODEL_ROWS {
         ui.small(format!(
-            "Showing the first {MAX_MODEL_ROWS} matching models. Narrow the search to see others."
+            "{} {MAX_MODEL_ROWS} {}. {}",
+            translations::text(locale, "Showing the first"),
+            translations::text(locale, "matching models"),
+            translations::text(locale, "Narrow the search to see others.")
         ));
     }
 }
@@ -720,13 +868,16 @@ impl Desktop {
             if self.current_read_is_pending() {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("Loading runtime observations…");
+                    ui.label(translations::text(
+                        self.locale,
+                        "Loading runtime observations…",
+                    ));
                 });
             } else {
                 theme::empty_state(
                     ui,
-                    "Runtime observations not loaded",
-                    "Refresh to read the Hub’s current status.",
+                    translations::text(self.locale, "Runtime observations not loaded"),
+                    translations::text(self.locale, "Refresh to read the Hub’s current status."),
                 );
             }
             return;
@@ -734,10 +885,16 @@ impl Desktop {
         if snapshot["snapshot_stale"] == true || self.service == Some(false) {
             ui.colored_label(
                 ui.visuals().warn_fg_color,
-                "Last reported values · refresh when the Hub is available.",
+                translations::text(
+                    self.locale,
+                    "Last reported values · refresh when the Hub is available.",
+                ),
             );
         } else if snapshot["snapshot_warming"] == true {
-            ui.small("The Hub is preparing its first status snapshot.");
+            ui.small(translations::text(
+                self.locale,
+                "The Hub is preparing its first status snapshot.",
+            ));
         }
         let mut destination = None;
         ui.horizontal_wrapped(|ui| {
@@ -755,7 +912,10 @@ impl Desktop {
                 ]
             } {
                 if ui
-                    .add_enabled(self.can_navigate(), egui::Button::new(title))
+                    .add_enabled(
+                        self.can_navigate(),
+                        egui::Button::new(translations::text(self.locale, title)),
+                    )
                     .clicked()
                 {
                     destination = view_destination(target);
@@ -768,6 +928,7 @@ impl Desktop {
             ui.columns(count, |columns| {
                 runtime_card(
                     &mut columns[0],
+                    self.locale,
                     snapshot,
                     "embeddings",
                     "Embeddings",
@@ -778,6 +939,7 @@ impl Desktop {
                 }
                 runtime_card(
                     &mut columns[1 % count],
+                    self.locale,
                     snapshot,
                     "reranker",
                     "Reranker",
@@ -785,15 +947,15 @@ impl Desktop {
                 );
             });
             ui.add_space(12.0);
-            vram_card(ui, snapshot, self.service != Some(false));
+            vram_card(ui, self.locale, snapshot, self.service != Some(false));
             ui.add_space(12.0);
-            managed_profile_card(ui, snapshot, self.service != Some(false));
+            managed_profile_card(ui, self.locale, snapshot, self.service != Some(false));
         } else {
-            optimization_cards(ui, snapshot);
+            optimization_cards(ui, self.locale, snapshot);
             let query_id = egui::Id::unique(("optimization_model_search", self.scope_id));
             let mut query =
                 ctx.data_mut(|data| data.get_temp::<String>(query_id).unwrap_or_default());
-            tuning_models(ui, snapshot, &mut query);
+            tuning_models(ui, self.locale, snapshot, &mut query);
             ctx.data_mut(|data| data.insert_temp(query_id, query));
         }
         if let Some((page, view)) = destination {

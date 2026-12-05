@@ -190,30 +190,47 @@ fn model_removal_requires_exact_fresh_successful_nonresident_inventory() {
         {"name":"qwen:7b", "running":false},
         {"name":"qwen:7b-large", "running":true}
     ]});
-    assert!(model_delete_blocker(Some(&ready), "qwen:7b").is_none());
-    assert!(model_delete_blocker(Some(&ready), "qwen")
-        .unwrap()
-        .contains("exact"));
-    assert!(model_delete_blocker(Some(&ready), "qwen:7b-large")
-        .unwrap()
-        .contains("in memory"));
+    assert!(
+        model_delete_blocker(crate::settings::Locale::English, Some(&ready), "qwen:7b").is_none()
+    );
+    assert!(
+        model_delete_blocker(crate::settings::Locale::English, Some(&ready), "qwen")
+            .unwrap()
+            .contains("exact")
+    );
+    assert!(model_delete_blocker(
+        crate::settings::Locale::English,
+        Some(&ready),
+        "qwen:7b-large"
+    )
+    .unwrap()
+    .contains("in memory"));
     for field in ["success", "running_status_available"] {
         let mut invalid = ready.clone();
         invalid[field] = json!(false);
-        assert!(model_delete_blocker(Some(&invalid), "qwen:7b").is_some());
+        assert!(
+            model_delete_blocker(crate::settings::Locale::English, Some(&invalid), "qwen:7b")
+                .is_some()
+        );
     }
     let mut invalid = ready.clone();
     invalid["snapshot_stale"] = json!(true);
-    assert!(model_delete_blocker(Some(&invalid), "qwen:7b").is_some());
+    assert!(
+        model_delete_blocker(crate::settings::Locale::English, Some(&invalid), "qwen:7b").is_some()
+    );
     invalid = ready.clone();
     invalid["models"][0]["running"] = Value::Null;
-    assert!(model_delete_blocker(Some(&invalid), "qwen:7b").is_some());
+    assert!(
+        model_delete_blocker(crate::settings::Locale::English, Some(&invalid), "qwen:7b").is_some()
+    );
     invalid = ready.clone();
     invalid["models"]
         .as_array_mut()
         .unwrap()
         .push(ready["models"][0].clone());
-    assert!(model_delete_blocker(Some(&invalid), "qwen:7b").is_some());
+    assert!(
+        model_delete_blocker(crate::settings::Locale::English, Some(&invalid), "qwen:7b").is_some()
+    );
 }
 
 #[test]
@@ -236,10 +253,22 @@ fn model_identifier_and_display_values_do_not_invent_valid_inputs_or_measurement
         assert!(model_identifier_valid(name, 256));
     }
     assert!(!model_identifier_valid(&"a".repeat(161), 160));
-    assert_eq!(model_size_label(&json!(0)), "0 MiB");
-    assert_eq!(model_size_label(&json!(1073741824_u64)), "1.00 GiB");
-    assert_eq!(model_size_label(&json!(-1)), "Not reported");
-    assert_eq!(model_size_label(&Value::Null), "Not reported");
+    assert_eq!(
+        model_size_label(crate::settings::Locale::English, &json!(0)),
+        "0 MiB"
+    );
+    assert_eq!(
+        model_size_label(crate::settings::Locale::English, &json!(1073741824_u64)),
+        "1.00 GiB"
+    );
+    assert_eq!(
+        model_size_label(crate::settings::Locale::English, &json!(-1)),
+        "Not reported"
+    );
+    assert_eq!(
+        model_size_label(crate::settings::Locale::English, &Value::Null),
+        "Not reported"
+    );
     assert_eq!(model_memory_share(&json!({"gpu_fraction":0})), Some(0.0));
     assert_eq!(model_memory_share(&json!({"gpu_fraction":1.5})), None);
     assert_eq!(model_memory_share(&json!({})), None);

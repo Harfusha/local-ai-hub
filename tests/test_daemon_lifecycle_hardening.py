@@ -174,7 +174,7 @@ def test_windows_recovery_requires_live_named_job_for_exited_leader(
     _write_registry_row(broker, _registry_row(broker), version=4)
     patch_split_command_module(monkeypatch, "process_identity", lambda _pid: None)
     monkeypatch.setattr(command_daemon_registry, "_open_named_daemon_job", lambda _name: 1234)
-    monkeypatch.setattr(command_daemon_registry, "_windows_job_has_processes", lambda _handle: job_has_processes)
+    patch_split_command_module(monkeypatch, "windows_job_has_processes", lambda _handle: job_has_processes)
     patch_split_command_module(monkeypatch, "close_job_object", lambda _handle: None)
 
     try:
