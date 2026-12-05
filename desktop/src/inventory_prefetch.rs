@@ -629,6 +629,82 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "manual synthetic desktop frame benchmark"]
+    fn measure_synthetic_run_history_in_desktop_frames() {
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        theme::install(&context);
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.repo = "synthetic://run-history".into();
+        let rows: Vec<_> = (0..100)
+            .map(|index| {
+                json!({
+                    "task_id": format!("synthetic-task-{index:03}"),
+                    "goal": format!("Synthetic run history row {index:03}"),
+                    "status": if index % 4 == 0 { "completed" } else { "active" },
+                    "owner": "Synthetic benchmark",
+                    "checkpoint": {"next_action": "Render a local fabricated row"}
+                })
+            })
+            .collect();
+        let inventory = json!({"success":true,"tasks":rows,"total":100,"has_more":false});
+        let count = inventory["tasks"].as_array().unwrap().len();
+        let (page, view) = view_destination("Run history").unwrap();
+        let request = app.inventory_request("Run history", true);
+        app.inventory_prefetch
+            .cache(request, inventory.clone(), Instant::now());
+        let frame = |app: &mut Desktop| {
+            crate::run_ui_frame(
+                &context,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 1800.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            )
+        };
+        app.open_destination(&context, page, view);
+        let first = Instant::now();
+        let first_output = frame(&mut app);
+        let first_us = first.elapsed().as_micros();
+        let displayed = app.snapshot.as_ref().unwrap()["tasks"].as_array().unwrap();
+        assert_eq!(displayed.len(), count);
+        assert_eq!(displayed[0]["task_id"], "synthetic-task-000");
+        assert_eq!(displayed[99]["task_id"], "synthetic-task-099");
+        assert!(first_output.platform_output.accesskit_update.is_some());
+        let labels: Vec<_> = first_output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        assert!(labels.contains(&"Synthetic run history row 000"));
+
+        assert!(app.navigate(0, 0));
+        app.open_destination(&context, page, view);
+        let warm = Instant::now();
+        let warm_output = frame(&mut app);
+        let warm_us = warm.elapsed().as_micros();
+        println!(
+            "synthetic desktop run history: {count} rows, first frame {first_us} us, warm frame {warm_us} us"
+        );
+        assert!(
+            app.operations.is_empty(),
+            "a warm visit must not start a second request"
+        );
+        assert!(!app.current_read_is_pending());
+        assert!(warm_output.platform_output.accesskit_update.is_some());
+        assert_eq!(app.snapshot.as_ref(), Some(&inventory));
+    }
+
+    #[test]
     #[ignore = "requires a configured live Hub and a repository with run history"]
     fn measure_live_run_history_in_desktop_frames() {
         let context = egui::Context::default();
