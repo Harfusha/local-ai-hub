@@ -123,7 +123,10 @@ def test_short_request_timeout_keeps_live_supervisor_as_start_owner(tmp_path, mo
                 contender_attempted_lock.set()
         return acquire_start_lock(path, stale_seconds)
 
-    monkeypatch.setattr(client_module, "popen_managed", start_supervisor)
+    if client_module.sys.platform == "win32":
+        monkeypatch.setattr(client_module, "popen_managed", start_supervisor)
+    else:
+        monkeypatch.setattr(client_module.subprocess, "Popen", start_supervisor)
     monkeypatch.setattr(client_module, "retain_process_job_in_child", lambda _process: True)
     monkeypatch.setattr(client_module, "_retain_detached_child", lambda _process: None)
     monkeypatch.setattr(client_module, "terminate_tree", lambda *_args, **_kwargs: terminations.append(True))
