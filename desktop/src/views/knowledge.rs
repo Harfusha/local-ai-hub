@@ -662,15 +662,21 @@ impl Desktop {
                     "Statement",
                     &preview.record["payload"]["statement"],
                 );
-                ui.small(if preview.revision.is_empty() {
-                    "Creates a new declaration in this repository."
-                } else {
-                    "Updates only the exact revision selected from the catalog."
-                });
+                ui.small(translations::text(
+                    self.locale,
+                    if preview.revision.is_empty() {
+                        "Creates a new declaration in this repository."
+                    } else {
+                        "Updates only the exact revision selected from the catalog."
+                    },
+                ));
                 if !preview.writable {
                     ui.colored_label(
                         ui.visuals().warn_fg_color,
-                        "Repository knowledge is read only. This preview cannot be saved.",
+                        translations::text(
+                            self.locale,
+                            "Repository knowledge is read only. This preview cannot be saved.",
+                        ),
                     );
                 }
                 handoff_preview_details(
