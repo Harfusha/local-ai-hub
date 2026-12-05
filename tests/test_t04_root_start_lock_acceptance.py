@@ -24,10 +24,11 @@ def test_start_lock_marker_records_creation_identity(monkeypatch) -> None:
         },
     )
 
-    client_module._write_start_lock_owner(handle)
+    client_module._write_start_lock_owner(handle, owner_pid=42)
 
     fields = handle.getvalue().decode("ascii").split()
     assert len(fields) == 4
+    assert fields[0] == "42"
     assert fields[2:] == ["test_start_id", "7"]
     assert float(fields[1]) <= time.time()
 
