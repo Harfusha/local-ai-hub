@@ -1275,7 +1275,7 @@ class LlamaCppRoutingTests(unittest.TestCase):
             "low": "qwen3.5:9b",
             "balanced": "qwen3.5:9b",
             "high": "qwen3.5:9b-q4_K_M",
-            "max": "qwen2.5-coder:14b-instruct-q4_K_M",
+            "max": "qwen3.5:9b-q4_K_M",
         }
         expected_heavy = {
             "cpu": "qwen2.5-coder:7b",

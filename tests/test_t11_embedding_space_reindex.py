@@ -66,6 +66,22 @@ def _document_languages(root: Path) -> dict[str, str]:
     return {path.relative_to(root).as_posix(): "en" for path in root.rglob("*.py")}
 
 
+class _ScandirEntries:
+    def __init__(self, scanner, wrap=lambda entry: entry):
+        self._scanner = scanner
+        self._wrap = wrap
+
+    def __enter__(self):
+        self._scanner.__enter__()
+        return self
+
+    def __exit__(self, *exc_info):
+        return self._scanner.__exit__(*exc_info)
+
+    def __iter__(self):
+        return (self._wrap(entry) for entry in self._scanner)
+
+
 def test_hub_release_does_not_invalidate_rag_index_fingerprint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -420,8 +436,9 @@ def test_embedding_space_rebuild_stat_error_preserves_previous_index(
         return original_stat(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "stat", fail_indexed_file_stat)
-    result = second.index(root=str(root), workspace=workspace, document_languages=_document_languages(root))
+    result = second.index(root=str(root), workspace=workspace)
 
+    assert stat_failed is True
     assert result["success"] is False
     assert result["retryable"] is True
     with closing(second._connect()) as con:
@@ -472,6 +489,7 @@ def test_embedding_space_rebuild_direntry_stat_error_preserves_previous_index(
         ).fetchall()
 
     second = RAGStore(config, services=SpaceEmbedder("space-b"))
+    languages = _document_languages(root)
     original_scandir = rag_module.os.scandir
     stat_failed = False
 
@@ -492,13 +510,12 @@ def test_embedding_space_rebuild_direntry_stat_error_preserves_previous_index(
             return self._entry.stat(*args, **kwargs)
 
     def failing_scandir(path):
-        entries = list(original_scandir(path))
         if Path(path) == root:
-            return [FailingEntry(entry) for entry in entries]
-        return entries
+            return _ScandirEntries(original_scandir(path), FailingEntry)
+        return _ScandirEntries(original_scandir(path))
 
     monkeypatch.setattr(rag_module.os, "scandir", failing_scandir)
-    result = second.index(root=str(root), workspace=workspace, document_languages=_document_languages(root))
+    result = second.index(root=str(root), workspace=workspace, document_languages=languages)
 
     assert stat_failed is True
     assert result["success"] is False
@@ -552,6 +569,7 @@ def test_embedding_space_rebuild_scandir_error_preserves_previous_index(
         ).fetchall()
 
     second = RAGStore(config, services=SpaceEmbedder("space-b"))
+    languages = _document_languages(root)
     original_scandir = rag_module.os.scandir
     scan_failed = False
 
@@ -560,10 +578,10 @@ def test_embedding_space_rebuild_scandir_error_preserves_previous_index(
         if Path(path) == nested and not scan_failed:
             scan_failed = True
             raise PermissionError("simulated scandir error during reindex")
-        return original_scandir(path)
+        return _ScandirEntries(original_scandir(path))
 
     monkeypatch.setattr(rag_module.os, "scandir", failing_scandir)
-    result = second.index(root=str(root), workspace=workspace, document_languages=_document_languages(root))
+    result = second.index(root=str(root), workspace=workspace, document_languages=languages)
 
     assert scan_failed is True
     assert result["success"] is False
@@ -617,6 +635,7 @@ def test_embedding_space_rebuild_direntry_probe_error_preserves_previous_index(
         ).fetchall()
 
     second = RAGStore(config, services=SpaceEmbedder("space-b"))
+    languages = _document_languages(root)
     original_scandir = rag_module.os.scandir
     probe_failed = False
 
@@ -644,13 +663,12 @@ def test_embedding_space_rebuild_direntry_probe_error_preserves_previous_index(
             return self._entry.is_symlink()
 
     def wrapped_scandir(path):
-        entries = list(original_scandir(path))
         if Path(path) == root:
-            return [FailingEntry(entry) for entry in entries]
-        return entries
+            return _ScandirEntries(original_scandir(path), FailingEntry)
+        return _ScandirEntries(original_scandir(path))
 
     monkeypatch.setattr(rag_module.os, "scandir", wrapped_scandir)
-    result = second.index(root=str(root), workspace=workspace, document_languages=_document_languages(root))
+    result = second.index(root=str(root), workspace=workspace, document_languages=languages)
 
     assert probe_failed is True
     assert result["success"] is False

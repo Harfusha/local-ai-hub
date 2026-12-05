@@ -26,6 +26,15 @@ fn plan_status_label(value: &str) -> &'static str {
     }
 }
 
+fn plan_task_context(draft: &PlanDraft, locale: crate::settings::Locale) -> String {
+    let title = draft.display_title(locale);
+    if draft.plan_title.is_empty() {
+        title.to_owned()
+    } else {
+        format!("{} {title}", translations::text(locale, "In"))
+    }
+}
+
 fn new_plan_identity(prefix: &str) -> String {
     static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let timestamp = std::time::SystemTime::now()
@@ -497,15 +506,7 @@ impl Desktop {
                     .unwrap_or(translations::text(self.locale, "Selected item")),
             );
             if !draft.task_id.is_empty() {
-                if draft.plan_title.trim().is_empty() {
-                    ui.small(translations::text(self.locale, "Selected plan"));
-                } else {
-                    ui.small(format!(
-                        "{} {}",
-                        translations::text(self.locale, "In"),
-                        draft.plan_title
-                    ));
-                }
+                ui.small(plan_task_context(draft, self.locale));
             }
         } else {
             ui.small(if self.entity.is_empty() {
@@ -877,6 +878,26 @@ mod plan_navigation_tests {
     use super::super::super::{egui, view_destination, Desktop, PlanDraft};
     use super::{add_plan_task_request, create_plan_request, new_plan_identity, NewPlanItem};
     use serde_json::json;
+
+    #[test]
+    fn missing_plan_title_context_uses_clean_english_and_czech_fallbacks() {
+        let draft = PlanDraft::from_response(
+            &json!({"success":true,"file_revision":"rev1","plan":{"id":"plan_release",
+                "tasks":{"task_ui":{"title":"Polish the UI","description":"Keep work discoverable"}}}}),
+            "plan_release",
+            "task_ui",
+        )
+        .unwrap();
+
+        assert_eq!(
+            super::plan_task_context(&draft, crate::settings::Locale::English),
+            "Selected plan"
+        );
+        assert_eq!(
+            super::plan_task_context(&draft, crate::settings::Locale::Czech),
+            "Vybraný plán"
+        );
+    }
 
     fn click_plan_link(app: &mut Desktop, ctx: &egui::Context, label: &str, workspace: bool) {
         let frame = |app: &mut Desktop, events| {

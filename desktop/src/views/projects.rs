@@ -1689,7 +1689,7 @@ mod project_context_tests {
     #[test]
     fn long_unicode_windows_project_path_is_compact_but_keeps_exact_identity() {
         let mut app = fixture();
-        let root = r"C:\Users\Adam\资料\非常長いプロジェクト名\nested-checkout-location-name\Répô\東京\repo";
+        let root = r"C:\Users\FixtureUser\资料\非常長いプロジェクト名\nested-checkout-location-name\Répô\東京\repo";
         app.snapshot.as_mut().unwrap()["projects"][0]["root"] = json!(root);
         let preview = project_path_preview(root);
         assert!(preview.starts_with("…\\"));

@@ -1197,7 +1197,7 @@ impl Desktop {
                 if draft.task_id.is_empty() {
                     "Plan details".into()
                 } else {
-                    format!("Task in {}", draft.plan_title)
+                    format!("Task in {}", draft.display_title(self.locale))
                 },
             )
         };

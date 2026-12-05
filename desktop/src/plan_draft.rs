@@ -16,6 +16,14 @@ pub(super) struct PlanDraft {
     preserved_criteria: Vec<String>,
 }
 impl PlanDraft {
+    pub(super) fn display_title(&self, locale: crate::settings::Locale) -> &str {
+        if self.plan_title.is_empty() {
+            translations::text(locale, "Selected plan")
+        } else {
+            &self.plan_title
+        }
+    }
+
     pub(super) fn from_response(response: &Value, plan_id: &str, task_id: &str) -> Option<Self> {
         if response["success"] != true || response["plan"]["id"].as_str()? != plan_id {
             return None;
@@ -737,13 +745,19 @@ mod tests {
     }
 
     #[test]
-    fn missing_plan_title_stays_empty_for_localized_view_fallback() {
-        let response = json!({"success":true,"file_revision":"rev1",
-            "plan":{"id":"plan","tasks":{"task":{"title":"Task","description":""}}}});
-
-        let draft = PlanDraft::from_response(&response, "plan", "task").unwrap();
-
+    fn missing_plan_title_is_kept_empty() {
+        let mut response = observed("rev1");
+        response["plan"].as_object_mut().unwrap().remove("title");
+        let draft = PlanDraft::from_response(&response, "plan_release", "task_ui").unwrap();
         assert!(draft.plan_title.is_empty());
+        assert_eq!(
+            draft.display_title(crate::settings::Locale::English),
+            "Selected plan"
+        );
+        assert_eq!(
+            draft.display_title(crate::settings::Locale::Czech),
+            "Vybraný plán"
+        );
     }
 
     #[test]

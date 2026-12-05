@@ -1077,6 +1077,16 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
         if isinstance(candidate, dict):
             previous_meta = candidate.get("response_budget")
             previous_meta = previous_meta if isinstance(previous_meta, dict) else {}
+            if name == "local_ai_status" and (
+                previous_meta.get("rejected") is True
+                or (
+                    isinstance(value, dict)
+                    and value.get("success") is True
+                    and candidate.get("success") is False
+                    and candidate.get("error") == "max_response_tokens too small"
+                )
+            ):
+                continue
             detail_checker = getattr(services_module, "detailed_diagnostics_enabled", None)
             include_original_tokens = bool(detail_checker and detail_checker(services_module.CFG))
             candidate["response_budget"] = {
@@ -1121,6 +1131,71 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
                 and budget_meta.get("reused") is False
             ):
                 budget_meta.pop("reused", None)
+
+    if name == "local_ai_status" and isinstance(value, dict) and value.get("success") is True:
+        # Status identity and capability gates are schema-required. At tight
+        # budgets, return an explicitly partial capability map instead of a
+        # generic budget error that drops those required fields.
+        status_fields = (
+            "success", "version", "ollama_online", "active_model", "degraded", "hardware_profile",
+        )
+        if all(field in value for field in status_fields) and isinstance(value.get("capabilities"), dict):
+            candidate = {field: value[field] for field in status_fields}
+            candidate["capabilities"] = {}
+            for field in ("hub_online", "gpu_admission_state", "vram_pressure"):
+                if field in value:
+                    candidate[field] = value[field]
+            candidate.update(
+                truncated=True,
+                capabilities_truncated=True,
+                next_action="request_larger_response_budget",
+            )
+            if detail_enabled:
+                candidate["response_budget"] = {
+                    "requested_tokens": requested, "returned_tokens": 0,
+                    "truncated": True, "unit": "estimated_tokens",
+                }
+
+            def status_fits() -> bool:
+                for _ in range(16):
+                    returned = services_module.json_tokens(
+                        services_module._mcp_wire_view(candidate, structured=True)
+                    )
+                    if detail_enabled:
+                        candidate["response_budget"]["returned_tokens"] = returned
+                    finalized = services_module.json_tokens(
+                        services_module._mcp_wire_view(candidate, structured=True)
+                    )
+                    if finalized == returned:
+                        return finalized <= requested
+                return False
+
+            source_capabilities = value["capabilities"]
+            for name_key, capability in source_capabilities.items():
+                if not isinstance(name_key, str) or not isinstance(capability, dict):
+                    continue
+                compact_capability = {
+                    field: capability[field]
+                    for field in ("available", "state", "operational_state")
+                    if field in capability
+                }
+                if len(compact_capability) != 3:
+                    continue
+                candidate["capabilities"][name_key] = compact_capability
+                if not status_fits():
+                    candidate["capabilities"].pop(name_key)
+
+            if not status_fits():
+                candidate["capabilities"].clear()
+            candidate["capabilities_truncated"] = len(candidate["capabilities"]) != len(source_capabilities)
+
+            if status_fits() and services_module.validate_operation_output(
+                "local_ai_status", "brief", candidate,
+            ) is None:
+                content = [services_module.mcp_types.TextContent(
+                    type="text", text=services_module.json_dumps(candidate),
+                )]
+                return content, candidate
 
     # The normal compactor has a 64-token floor. At the smallest transport
     # budgets, build a tighter protected rejection so MCP's required

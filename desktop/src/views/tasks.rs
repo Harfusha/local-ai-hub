@@ -1003,7 +1003,7 @@ impl Desktop {
                 }
                 if let Some(draft) = self.plan_draft.as_ref().filter(|draft| self.current() == "Tasks" && !draft.task_id.is_empty()).cloned() {
                     let title = task_text(&draft.original["title"], 240).unwrap_or_else(|| translations::text(self.locale, "Selected plan task").into());
-                    let plan_title = task_text(&json!(draft.plan_title), 160).unwrap_or_else(|| translations::text(self.locale, "Selected plan").into());
+                    let plan_title = task_text(&json!(draft.display_title(self.locale)), 160).unwrap_or_else(|| translations::text(self.locale, "Selected plan").into());
                     if ui.add_enabled_ui(self.can_edit_context() && self.plan_binding_is_ready(&draft),
                         |ui| theme::quiet_button(ui, translations::text(self.locale, "Link to plan task"))).inner
                         .on_hover_text(format!("{plan_title} / {title}"))

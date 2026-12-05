@@ -158,6 +158,18 @@ class WorkExecutorMixin:
             self._schedule_recovery_retry()
             return
         except Exception as exc:
+            if (
+                isinstance(exc, InterruptedError)
+                and payload.get("mode") == "bounded"
+                and deadline_at is not None
+            ):
+                try:
+                    deadline_elapsed = time.monotonic() >= deadline_at
+                    explicitly_cancelled = self._cancelled(work_id)
+                except Exception:
+                    deadline_elapsed = explicitly_cancelled = False
+                if deadline_elapsed and not explicitly_cancelled:
+                    exc = TimeoutError("work time budget exhausted")
             try:
                 recorded = self._fail_if_not_cancelled(
                     work_id,
