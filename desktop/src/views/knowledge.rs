@@ -1911,6 +1911,38 @@ mod tests {
     }
 
     #[test]
+    fn knowledge_record_preview_status_copy_uses_czech_locale() {
+        let mut app = browse_fixture();
+        app.locale = crate::settings::Locale::Czech;
+        app.knowledge_workflow.section = Section::Records;
+        app.knowledge_workflow.editor.preview = Some(editor::Preview {
+            digest: "a".repeat(64),
+            record: json!({"payload":{"title":"Ukázkový záznam","statement":"Ukázkové tvrzení"}}),
+            revision: String::new(),
+            writable: false,
+        });
+        let context = egui::Context::default();
+        let output = crate::run_ui_frame(
+            &context,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100.0, 900.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.knowledge(ui, &context),
+        );
+        let text = rendered_text(&output);
+
+        assert!(text.contains("V tomto repozitáři vytvoří novou deklaraci."));
+        assert!(text
+            .contains("Znalostní báze repozitáře je pouze pro čtení. Tento náhled nelze uložit."));
+        assert!(!text.contains("Creates a new declaration in this repository."));
+        assert!(!text.contains("Repository knowledge is read only."));
+    }
+
+    #[test]
     fn browse_keeps_search_and_first_statement_visible_in_the_compact_window() {
         for size in [egui::vec2(800.0, 500.0), egui::vec2(1200.0, 760.0)] {
             let mut app = browse_fixture();
