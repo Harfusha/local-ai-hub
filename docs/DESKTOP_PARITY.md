@@ -609,3 +609,22 @@ render regression failed on the old `Classify` label, then passed after the
 change. The full desktop Rust suite passed **662 tests, 1 ignored**; Clippy
 (`-D warnings`), formatting and `git diff --check` passed. Native GUI,
 screen-reader and live manifest behavior were not exercised.
+
+### Local master desktop checkpoint (2026-12-05)
+
+Exact local candidate: `master` at `4c11104cc5f8eb7e967ba4af60eb18546996dc69`.
+The working tree was clean. `master` was 87 commits ahead and 6 behind
+`origin/master`; this checkpoint did not sync or integrate remote changes.
+
+- `cargo test --manifest-path desktop/Cargo.toml --locked --offline -- --test-threads=2` — **666 passed, 1 ignored**.
+- `cargo fmt --manifest-path desktop/Cargo.toml -- --check` — passed.
+- `python tools/check_desktop_cutover.py` — passed.
+- `cargo clippy --manifest-path desktop/Cargo.toml --locked --offline --all-targets -- -D warnings` — passed.
+- `cargo build --manifest-path desktop/Cargo.toml --locked --offline` — passed.
+- Local debug binary: `desktop/target/debug/local-ai-hub-desktop.exe`, 43,583,488 bytes, SHA-256 `D62D41CF879E2350DD83D18E4479063478B84CBBF1AA9F908F55082EBCACA9E0`.
+
+The open-PR rows above are prior recorded CI observations, not a refreshed
+upstream inventory for this candidate. No live Hub, user data, GPU/model/Laya,
+installed-binary, native GUI or screen-reader journey was verified here. The
+local desktop binary was built but not launched; isolated GUI launch awaits
+action-time user confirmation.
