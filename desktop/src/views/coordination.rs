@@ -500,7 +500,7 @@ impl Desktop {
                 ui.small(format!(
                     "{} {}",
                     translations::text(self.locale, "In"),
-                    draft.plan_title
+                    draft.display_title(self.locale)
                 ));
             }
         } else {

@@ -16,6 +16,14 @@ pub(super) struct PlanDraft {
     preserved_criteria: Vec<String>,
 }
 impl PlanDraft {
+    pub(super) fn display_title(&self, locale: crate::settings::Locale) -> &str {
+        if self.plan_title.is_empty() {
+            translations::text(locale, "Selected plan")
+        } else {
+            &self.plan_title
+        }
+    }
+
     pub(super) fn from_response(response: &Value, plan_id: &str, task_id: &str) -> Option<Self> {
         if response["success"] != true || response["plan"]["id"].as_str()? != plan_id {
             return None;
@@ -113,7 +121,7 @@ impl PlanDraft {
             revision,
             edited: original.clone(),
             original,
-            plan_title: plan["title"].as_str().unwrap_or("Selected plan").to_owned(),
+            plan_title: plan["title"].as_str().unwrap_or_default().to_owned(),
             task_choices: plan["tasks"]
                 .as_object()
                 .into_iter()
@@ -730,6 +738,22 @@ mod tests {
             "tasks":{"task_ui":{"title":"Polish the UI","description":"Make work discoverable","acceptance_criteria":["All routes render"],
                 "depends_on":[{"plan_id":"plan_external","task_id":"task_check"}], "spec_refs":[]},
                 "task_backend":{"title":"Complete the backend","description":"Keep server gates"}}}})
+    }
+
+    #[test]
+    fn missing_plan_title_is_kept_empty() {
+        let mut response = observed("rev1");
+        response["plan"].as_object_mut().unwrap().remove("title");
+        let draft = PlanDraft::from_response(&response, "plan_release", "task_ui").unwrap();
+        assert!(draft.plan_title.is_empty());
+        assert_eq!(
+            draft.display_title(crate::settings::Locale::English),
+            "Selected plan"
+        );
+        assert_eq!(
+            draft.display_title(crate::settings::Locale::Czech),
+            "Vybraný plán"
+        );
     }
 
     #[test]
