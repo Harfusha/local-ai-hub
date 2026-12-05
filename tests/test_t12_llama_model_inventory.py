@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
+
 import json
 import time
 import pytest
@@ -81,7 +83,9 @@ def test_strict_model_inventory_raises_when_deadline_expires_before_http(monkeyp
         {"llama_cpp": {"mode": "auto", "models": {"model": {"url": url}}}}
     )
     clock_values = iter((50.0, 51.0))
-    monkeypatch.setattr(llama_cpp_module.time, "monotonic", lambda: next(clock_values))
+    clock = SimpleNamespace(monotonic=lambda: next(clock_values))
+    monkeypatch.setattr(llama_cpp_module, "time", clock)
+    assert time.monotonic is not clock.monotonic
     monkeypatch.setattr(
         llama_cpp_module,
         "_open_interruptible_response",
