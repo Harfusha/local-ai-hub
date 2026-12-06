@@ -788,3 +788,36 @@ label/path; the check itself was not run.
 Shared Hub/runtime, installed desktop, GPU/model/Laya, and platform acceptance
 remain unverified. No tests, builds, formatter, or hosted CI ran for this
 checkpoint, as requested.
+
+## Master integration audit (2026-12-06)
+
+Exact reviewed source: `f73cce872f1df8fd76a7248d22f09066590a82f7`. Local
+`master`, `origin/master`, and remote `master` matched; worktree was clean.
+GitHub had no open PRs. PRs #16–26 and #28 are merged, including PR #20
+(`Restore dashboard coverage and polish native desktop workflows`). PR #27 is
+closed without a merge; its three test-only files are byte-identical to
+master, so it has no outstanding content to cherry-pick.
+
+Remote `codex/*` branches have no unique content except
+`codex/response-budget-profile-tests`, whose three-commit ancestry is ahead but
+whose changed test files are byte-identical to master. The local repository
+has 44 `codex/*` refs; 39 have no commits ahead. The five ancestry-ahead refs
+were reviewed. Four contain only content already represented in master:
+history benchmark code and measurements, response-budget coverage, and recovery
+fixtures. The remaining `codex/master-bounded-deadline-coldstart` is a stale
+tree 180 commits behind master; its only distinct relevant hunk unconditionally mocks
+`popen_managed`, which is incorrect on POSIX. Master retains the platform-aware
+mock; its Windows timeout test passed locally.
+
+Local checks after the preceding source commits: the setup-route regression
+passed **1 test** at `581519eb`; the new HTTP-disabled route regression from
+`b431ec7` was not run. The release-source privacy guard passed **1 test** and
+the Windows timeout ownership regression passed **1 test** on the current
+source, as reported by the integration owner. Desktop `cargo fmt --check` and
+`cargo check --tests --locked` passed at `581519eb`; test binaries were not
+linked because `link.exe` is unavailable. Exact-head Documentation workflow
+`47708527233` passed. CI workflow `47708527390` was cancelled with no jobs.
+
+This checkpoint does not verify interactive native GUI journeys, live Hub/MCP,
+the 8.7-second history workload, GPU/model/Laya behavior, or installed-product
+acceptance; the shared runtime remains frozen.
