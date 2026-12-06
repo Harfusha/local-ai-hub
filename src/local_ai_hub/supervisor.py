@@ -170,7 +170,7 @@ class Supervisor:
         except OSError as exc:
             self.log(
                 f"HTTP MCP listener unavailable on port {settings.get('port', 11436)} "
-                f"({type(exc).__name__}); stdio MCP remains available"
+                f"({type(exc).__name__}); stdio-configured MCP clients remain unaffected"
             )
             return
         self._mcp_http = service

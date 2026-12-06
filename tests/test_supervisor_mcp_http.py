@@ -48,6 +48,29 @@ def test_supervisor_owns_enabled_mcp_transport(monkeypatch):
     assert events == [("create", 11436), "start", "stop"]
 
 
+def test_supervisor_keeps_running_when_http_listener_cannot_bind(monkeypatch):
+    from local_ai_hub import mcp_http
+
+    class Transport:
+        def __init__(self, *, port):
+            assert port == 11436
+        def start(self):
+            raise OSError("address already in use")
+
+    messages = []
+    monkeypatch.setattr(mcp_http, "HTTPMCPService", Transport)
+    supervisor = Supervisor.__new__(Supervisor)
+    supervisor.config = {"mcp_http": {"enabled": True, "port": 11436}}
+    supervisor._mcp_http = None
+    supervisor.log = messages.append
+
+    supervisor._start_mcp_http()
+
+    assert supervisor._mcp_http is None
+    assert len(messages) == 1
+    assert "stdio-configured MCP clients remain unaffected" in messages[0]
+
+
 def test_supervisor_does_not_start_disabled_transport():
     supervisor = Supervisor.__new__(Supervisor)
     supervisor.config = {}
