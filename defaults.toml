@@ -17,6 +17,12 @@ max_concurrent_requests = 64
 overload_wait_seconds = 0.05
 max_request_body_bytes = 16777216 # 16 MiB for JSON/API requests; bundle upload has its own limit
 
+[mcp_http]
+# Share one loopback MCP listener across Codex sessions instead of spawning one
+# stdio adapter per session. Set false to keep Codex on stdio.
+enabled = true
+port = 11436
+
 [security]
 # HTTP access is loopback-only and requires no API credential.
 # Business observations publish only to exact operator-approved checkout roots.
