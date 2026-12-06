@@ -1,5 +1,5 @@
 use std::{
-    sync::mpsc::{self, Receiver, Sender},
+    sync::mpsc::{self, Receiver},
     thread,
     time::Duration,
 };
@@ -7,7 +7,7 @@ use std::{
 use super::{view_destination, Desktop};
 use eframe::egui;
 #[cfg(target_os = "linux")]
-use std::sync::mpsc::TryRecvError;
+use std::sync::mpsc::{Sender, TryRecvError};
 #[cfg(not(target_os = "linux"))]
 use tray_icon::TrayIcon;
 use tray_icon::{
