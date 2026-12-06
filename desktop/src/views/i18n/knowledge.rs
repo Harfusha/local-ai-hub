@@ -7,7 +7,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Acceptance criteria", "Kritéria přijetí"),
     ("Constraints", "Omezení"),
     ("Out of scope", "Mimo rozsah"),
-    ("Showing 64 of {count} entries", "Zobrazeno {count} záznamů z 64."),
+    ("Showing 64 of {count} entries", "Zobrazeno 64 záznamů z {count}."),
     ("Sources and relationships", "Zdroje a vztahy"),
     ("Source path unavailable", "Cesta ke zdroji není k dispozici"),
     ("Static source assertion", "Statické tvrzení o zdroji"),
@@ -327,6 +327,18 @@ pub(super) fn text(locale: crate::settings::Locale, english: &'static str) -> &'
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn showing_entry_count_keeps_displayed_limit_before_total() {
+        assert_eq!(
+            text(
+                crate::settings::Locale::Czech,
+                "Showing 64 of {count} entries"
+            )
+            .replace("{count}", "120"),
+            "Zobrazeno 64 záznamů z 120."
+        );
+    }
 
     #[test]
     fn translated_progress_labels_preserve_placeholders() {

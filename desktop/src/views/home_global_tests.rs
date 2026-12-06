@@ -1,5 +1,11 @@
 use super::*;
 
+#[test]
+fn project_path_preview_preserves_the_path_separator() {
+    assert_eq!(project_path_preview(r"C:\Users\Adam\repo"), "…\\Adam\\repo");
+    assert_eq!(project_path_preview("/home/adam/repo"), "…/adam/repo");
+}
+
 fn observed() -> Value {
     json!({
         "success":true, "hub_online":true, "snapshot_cached":false, "degraded":false,
