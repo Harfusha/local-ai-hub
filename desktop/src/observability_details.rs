@@ -213,7 +213,76 @@ fn duration(value: &Value, locale: crate::settings::Locale) -> String {
     }
 }
 
-fn title(key: &str) -> String {
+const DETAIL_TITLES: &[(&str, &str, &str)] = &[
+    ("summary", "Summary", "Shrnutí"),
+    ("goal", "Goal", "Cíl"),
+    ("next_step", "Next step", "Další krok"),
+    ("status", "Status", "Stav"),
+    ("receipt_id", "Receipt ID", "ID potvrzení"),
+    ("model_digest", "Model digest", "Kontrolní součet modelu"),
+    ("author", "Author", "Autor"),
+    ("updated_at", "Updated", "Aktualizováno"),
+    ("version", "Version", "Verze"),
+    ("test_command", "Test command", "Testovací příkaz"),
+    ("daemon_id", "Daemon ID", "ID démona"),
+    ("owner_id", "Owner ID", "ID vlastníka"),
+    ("uptime_seconds", "Uptime", "Doba běhu"),
+    ("ttl_remaining_seconds", "Remaining TTL", "Zbývající doba platnosti"),
+    ("exit_code", "Exit code", "Návratový kód"),
+    (
+        "tree_control_capability",
+        "Process tree control capability",
+        "Schopnost řízení stromu procesů",
+    ),
+    (
+        "process_tree_stopped",
+        "Process tree stopped",
+        "Strom procesů zastaven",
+    ),
+    ("generated_at", "Generated", "Vytvořeno"),
+    ("endpoint_error_rate", "Endpoint error rate", "Míra chyb endpointu"),
+    ("error_groups_total", "Total error groups", "Celkový počet skupin chyb"),
+    ("max_audio_seconds", "Maximum audio duration", "Maximální délka zvuku"),
+    (
+        "max_context_tokens",
+        "Maximum context tokens",
+        "Maximální počet tokenů kontextu",
+    ),
+    (
+        "max_input_tokens",
+        "Maximum input tokens",
+        "Maximální počet vstupních tokenů",
+    ),
+    ("max_items", "Maximum items", "Maximální počet položek"),
+    (
+        "max_output_tokens",
+        "Maximum output tokens",
+        "Maximální počet výstupních tokenů",
+    ),
+    (
+        "max_payload_bytes",
+        "Maximum payload bytes",
+        "Maximální velikost obsahu v bajtech",
+    ),
+    ("p95_total_ms", "P95 total time", "Celkový čas P95"),
+    (
+        "unobserved_route_count",
+        "Unobserved routes",
+        "Počet nepozorovaných tras",
+    ),
+];
+
+fn title(locale: crate::settings::Locale, key: &str) -> String {
+    if let Some((_, english, czech)) = DETAIL_TITLES
+        .iter()
+        .find(|(field, _, _)| key.eq_ignore_ascii_case(field))
+    {
+        return match locale {
+            crate::settings::Locale::English => (*english).into(),
+            crate::settings::Locale::Czech => (*czech).into(),
+        };
+    }
+
     let words = key.replace('_', " ");
     let mut chars = words.chars();
     chars.next().map_or_else(String::new, |c| {
@@ -229,7 +298,7 @@ fn swarm_state_label(locale: crate::settings::Locale, state: &str) -> String {
         "REVIEWING" => "Reviewing",
         "COMPLETED" => "Completed",
         "FAILED" => "Failed",
-        _ => return title(state),
+        _ => return title(locale, state),
     };
     translations::text(locale, label).into()
 }
@@ -304,14 +373,14 @@ fn evidence(ui: &mut egui::Ui, locale: crate::settings::Locale, value: &Value) {
         });
         for (key, value) in fields {
             if value.is_object() || value.is_array() {
-                egui::CollapsingHeader::new(title(key))
+                egui::CollapsingHeader::new(title(locale, key))
                     .id_salt(key)
                     .show(ui, |ui| {
                         inspector::render_record(ui, locale, key, value);
                     });
             } else {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(egui::RichText::new(title(key)).color(theme::muted(ui)));
+                    ui.label(egui::RichText::new(title(locale, key)).color(theme::muted(ui)));
                     ui.add(
                         egui::Label::new(display_text(locale, value))
                             .wrap()
@@ -1138,7 +1207,7 @@ impl Desktop {
                                         .id_salt(("capability-evidence", *kind, index))
                                         .show(ui, |ui| {
                                             for field in ["receipt_id", "model_digest"] {
-                                                ui.add(egui::Label::new(format!("{}: {}", title(field), display_text(self.locale, &route[field]))).wrap().selectable(true));
+                                                ui.add(egui::Label::new(format!("{}: {}", title(self.locale, field), display_text(self.locale, &route[field]))).wrap().selectable(true));
                                             }
                                             if let Some(p95) = route["p95_total_ms"].as_f64().filter(|value| value.is_finite() && *value > 0.0) {
                                                 ui.small(format!("{} {p95:.0} ms; {}", translations::text(self.locale, "Host p95 estimate:"), translations::text(self.locale, "current queue and reservations are checked at admission.")));
@@ -1181,7 +1250,7 @@ impl Desktop {
                     for (ui, (key, value)) in columns.iter_mut().zip(row) {
                         theme::card(ui).show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
-                            ui.strong(title(key));
+                            ui.strong(title(self.locale, key));
                             let label = match value.as_bool() {
                                 Some(true) => translations::text(self.locale, "Configured on"),
                                 Some(false) => translations::text(self.locale, "Configured off"),
@@ -1217,7 +1286,7 @@ impl Desktop {
                     ui.add(
                         egui::Label::new(format!(
                             "{} · {}",
-                            title(name),
+                            title(self.locale, name),
                             if value.as_str() == Some("") {
                                 "Not configured".into()
                             } else {
@@ -1684,7 +1753,7 @@ impl Desktop {
                 ] {
                     ui.label(format!(
                         "{} · {}",
-                        title(key),
+                        title(self.locale, key),
                         if key == "updated_at" {
                             timestamp(key, &data[key], self.locale)
                         } else {
@@ -1900,7 +1969,7 @@ impl Desktop {
                 ] {
                     ui.label(format!(
                         "{} · {}",
-                        title(key),
+                        title(self.locale, key),
                         if key.ends_with("_seconds") {
                             duration(&data[key], self.locale)
                         } else {
@@ -2689,6 +2758,26 @@ mod tests {
                 )));
             }
         }
+    }
+
+    #[test]
+    fn dynamic_field_titles_localize_known_keys_and_humanize_unknown_ones() {
+        assert_eq!(
+            title(crate::settings::Locale::Czech, "NEXT_STEP"),
+            "Další krok"
+        );
+        assert_eq!(
+            title(crate::settings::Locale::Czech, "max_input_tokens"),
+            "Maximální počet vstupních tokenů"
+        );
+        assert_eq!(
+            title(crate::settings::Locale::English, "max_input_tokens"),
+            "Maximum input tokens"
+        );
+        assert_eq!(
+            title(crate::settings::Locale::Czech, "future_metric_name"),
+            "Future metric name"
+        );
     }
 
     #[test]
