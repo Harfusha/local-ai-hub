@@ -775,7 +775,7 @@ impl Desktop {
                                             .color(theme::muted(ui)),
                                         ),
                                     )
-                                    .on_hover_text(column);
+                                    .on_hover_text(*column);
                                 }
                             });
                             ui.separator();
