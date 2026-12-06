@@ -4,6 +4,10 @@ use crate::tray::{
 };
 use std::time::Duration;
 
+fn snapshot(value: &serde_json::Value) -> TraySnapshot {
+    snapshot_from_value(value, crate::settings::Locale::English)
+}
+
 #[test]
 fn tray_metrics_label_missing_and_time_stamped_stale_values() {
     assert_eq!(format_metric(Metric::Unavailable), "N/A");
@@ -44,6 +48,7 @@ fn tray_menu_ids_map_only_to_supported_commands() {
 #[test]
 fn tray_status_and_resources_keep_truthful_details_when_tooltip_is_shortened() {
     let snapshot = TraySnapshot {
+        locale: crate::settings::Locale::English,
         status: "degraded".into(),
         mode: "preprocessing".into(),
         cpu: Metric::Current("12.0%".into()),
@@ -55,6 +60,10 @@ fn tray_status_and_resources_keep_truthful_details_when_tooltip_is_shortened() {
         vram: Metric::Unavailable,
         active_tasks: Some(3),
         preprocessing: Some("12 of 20 files".into()),
+        idle: false,
+        hub_online: true,
+        hub_available: false,
+        preprocessing_paused: None,
     };
 
     assert!(snapshot.tooltip().chars().count() <= 120);
@@ -68,6 +77,7 @@ fn tray_status_and_resources_keep_truthful_details_when_tooltip_is_shortened() {
 #[test]
 fn tray_marks_last_resource_reading_stale_after_a_poll_failure() {
     let snapshot = TraySnapshot {
+        locale: crate::settings::Locale::English,
         status: "Connected".into(),
         mode: "active".into(),
         cpu: Metric::Current("5.0%".into()),
@@ -76,10 +86,14 @@ fn tray_marks_last_resource_reading_stale_after_a_poll_failure() {
         vram: Metric::Unavailable,
         active_tasks: None,
         preprocessing: Some("N/A".into()),
+        idle: false,
+        hub_online: true,
+        hub_available: true,
+        preprocessing_paused: Some(false),
     };
 
     let stale = stale_snapshot(&snapshot, Duration::from_secs(31));
-    assert_eq!(stale.status, "Unavailable · stale");
+    assert_eq!(stale.status, "Offline · stale");
     assert_eq!(
         stale.cpu,
         Metric::Stale {
@@ -92,7 +106,7 @@ fn tray_marks_last_resource_reading_stale_after_a_poll_failure() {
 
 #[test]
 fn tray_reads_canonical_task_preprocessing_and_hub_resource_fields() {
-    let snapshot = snapshot_from_value(&serde_json::json!({
+    let snapshot = snapshot(&serde_json::json!({
         "status": {
             "success": true,
             "degraded": false,
@@ -100,17 +114,248 @@ fn tray_reads_canonical_task_preprocessing_and_hub_resource_fields() {
             "active_tasks_count": 2,
             "preprocessing": {"paused": true, "projects": [{"status":"running"}]}
         },
-        "resources": {"cpu_percent": 12.5, "memory_bytes": 1048576}
+        "resources": {"cpu_percent": 12.5, "memory_bytes": 1048576, "memory_basis": "proportional"},
+        "gpu": {
+            "available": true,
+            "gpu_utilization_pct": 31.5,
+            "vram_used_mb": 512.0,
+            "vram_total_mb": 4096.0,
+            "integrated": false
+        }
     }));
 
     assert_eq!(snapshot.status, "Connected");
     assert_eq!(snapshot.mode, "gaming");
     assert_eq!(snapshot.active_tasks, Some(2));
-    assert_eq!(
-        snapshot.preprocessing.as_deref(),
-        Some("1 registered · paused")
-    );
+    let preprocessing = snapshot.preprocessing.as_deref().unwrap();
+    assert!(preprocessing.contains("pausing"));
+    assert!(preprocessing.contains("1 active"));
     assert_eq!(snapshot.cpu, Metric::Current("12.5%".into()));
-    assert_eq!(snapshot.ram, Metric::Current("1 MiB".into()));
-    assert_eq!(snapshot.gpu, Metric::Unavailable);
+    assert_eq!(snapshot.ram, Metric::Current("1 MiB (PSS)".into()));
+    assert_eq!(snapshot.gpu, Metric::Current("31.5% system-wide".into()));
+    assert_eq!(
+        snapshot.vram,
+        Metric::Current("512/4096 MiB system-wide".into())
+    );
+    assert!(snapshot
+        .menu_lines()
+        .last()
+        .unwrap()
+        .contains("shared or external backends"));
+}
+
+#[test]
+fn tray_does_not_label_integrated_memory_as_vram() {
+    let snapshot = snapshot(&serde_json::json!({
+        "status": {"success": true, "degraded": false, "mode": "active"},
+        "resources": {},
+        "gpu": {
+            "available": true,
+            "gpu_utilization_pct": 12.0,
+            "vram_used_mb": 512.0,
+            "vram_total_mb": 4096.0,
+            "integrated": true,
+            "shared_memory": true
+        }
+    }));
+
+    assert_eq!(snapshot.gpu, Metric::Current("12.0% system-wide".into()));
+    assert_eq!(snapshot.vram, Metric::Unavailable);
+}
+
+#[test]
+fn tray_uses_idle_polling_only_without_tasks_or_preprocessing_work() {
+    let idle = snapshot(&serde_json::json!({
+        "status": {
+            "success": true,
+            "degraded": false,
+            "active_tasks_count": 0,
+            "preprocessing": {"paused": false, "projects": []}
+        },
+        "resources": {}
+    }));
+    let active = snapshot(&serde_json::json!({
+        "status": {
+            "success": true,
+            "degraded": false,
+            "active_tasks_count": 0,
+            "preprocessing": {"paused": false, "projects": [{"status": "running"}]}
+        },
+        "resources": {}
+    }));
+
+    assert!(idle.idle);
+    assert!(!active.idle);
+}
+
+#[test]
+fn tray_preprocessing_summary_uses_live_project_states_and_progress() {
+    let complete = snapshot(&serde_json::json!({
+        "status": {
+            "success": true,
+            "degraded": false,
+            "active_tasks_count": 0,
+            "preprocessing": {"paused": false, "projects": [{"status": "complete"}]}
+        },
+        "resources": {}
+    }));
+    let active = snapshot(&serde_json::json!({
+        "status": {
+            "success": true,
+            "degraded": false,
+            "active_tasks_count": 0,
+            "preprocessing": {"paused": false, "projects": [{
+                "project": "local-ai-hub",
+                "status": "running",
+                "phase": "files",
+                "overall_progress_pct": 35.0,
+                "active_detail": "4 of 10 file cards"
+            }]}
+        },
+        "resources": {}
+    }));
+    let waiting = snapshot(&serde_json::json!({
+        "status": {
+            "success": true,
+            "degraded": false,
+            "active_tasks_count": 0,
+            "preprocessing": {"paused": false, "projects": [{
+                "status": "queued",
+                "waiting": true,
+                "waiting_reason": "Waiting for preprocessing slot"
+            }]}
+        },
+        "resources": {}
+    }));
+    let pausing = snapshot(&serde_json::json!({
+        "status": {
+            "success": true,
+            "degraded": false,
+            "active_tasks_count": 0,
+            "preprocessing": {"paused": true, "projects": [{"status": "running"}]}
+        },
+        "resources": {}
+    }));
+
+    assert!(complete.idle);
+    assert!(complete
+        .preprocessing
+        .as_deref()
+        .unwrap()
+        .contains("1 complete"));
+    assert!(!active.idle);
+    let active_summary = active.preprocessing.as_deref().unwrap();
+    assert!(active_summary.contains("1 active"));
+    assert!(active_summary.contains("local-ai-hub · files · 35% · 4 of 10 file cards"));
+    assert!(!waiting.idle);
+    let waiting_summary = waiting.preprocessing.as_deref().unwrap();
+    assert!(waiting_summary.contains("1 waiting"));
+    assert!(waiting_summary.contains("Waiting for preprocessing slot"));
+    assert!(!pausing.idle);
+    assert!(pausing
+        .preprocessing
+        .as_deref()
+        .unwrap()
+        .contains("pausing"));
+}
+
+#[test]
+fn tray_menu_disables_backend_actions_when_unavailable() {
+    let active = snapshot(&serde_json::json!({
+        "status": {
+            "success": true,
+            "degraded": false,
+            "mode": "active",
+            "preprocessing": {"paused": false, "projects": []}
+        },
+        "resources": {}
+    }));
+    let paused = snapshot(&serde_json::json!({
+        "status": {
+            "success": true,
+            "degraded": false,
+            "mode": "active",
+            "preprocessing": {"paused": true, "projects": []}
+        },
+        "resources": {}
+    }));
+    let offline = snapshot(&serde_json::json!({
+        "status": {"success": false, "degraded": true},
+        "resources": {}
+    }));
+
+    assert_eq!(
+        active.action_enablement(),
+        [true, true, true, true, true, false, true]
+    );
+    assert_eq!(
+        paused.action_enablement(),
+        [true, true, true, true, false, true, true]
+    );
+    assert_eq!(offline.action_enablement(), [false; 7]);
+}
+
+#[test]
+fn tray_distinguishes_offline_from_degraded_in_czech() {
+    let connected = snapshot_from_value(
+        &serde_json::json!({"status": {"success": true, "degraded": false}}),
+        crate::settings::Locale::Czech,
+    );
+    let degraded = snapshot_from_value(
+        &serde_json::json!({
+            "status": {
+                "success": true,
+                "degraded": true,
+                "mode": "gaming",
+                "active_tasks_count": 2,
+                "preprocessing": {"paused": false, "projects": [{"status": "running"}]}
+            },
+            "resources": {"cpu_percent": 12.0}
+        }),
+        crate::settings::Locale::Czech,
+    );
+    let offline = snapshot_from_value(
+        &serde_json::json!({"status": {"success": false, "degraded": true}}),
+        crate::settings::Locale::Czech,
+    );
+
+    assert_eq!(connected.status, "Připojeno");
+    assert!(connected.hub_online);
+    assert!(connected
+        .menu_lines()
+        .iter()
+        .any(|line| line.starts_with("Stav: Připojeno")));
+    assert!(connected
+        .menu_lines()
+        .iter()
+        .any(|line| line.contains("CPU (strom procesů Hubu)")));
+    assert!(connected
+        .tooltip()
+        .starts_with("Stav: Připojeno · Režim: unknown"));
+    assert_eq!(degraded.status, "Degradovaný");
+    assert_eq!(degraded.mode, "gaming");
+    assert_eq!(degraded.active_tasks, Some(2));
+    assert_eq!(degraded.cpu, Metric::Current("12.0%".into()));
+    assert!(degraded.hub_online);
+    assert!(degraded
+        .menu_lines()
+        .last()
+        .unwrap()
+        .contains("Projekty: 1 · aktivní"));
+    assert_eq!(offline.status, "Offline");
+    assert_eq!(degraded.action_enablement(), [false; 7]);
+}
+
+#[test]
+fn tray_marks_a_confirmed_restart_in_progress_and_disables_backend_actions() {
+    let mut snapshot = snapshot_from_value(
+        &serde_json::json!({"status": {"success": true, "degraded": false}}),
+        crate::settings::Locale::Czech,
+    );
+
+    snapshot.mark_restarting();
+
+    assert_eq!(snapshot.status, "Restartuje se");
+    assert_eq!(snapshot.action_enablement(), [false; 7]);
+    assert!(!snapshot.idle);
 }

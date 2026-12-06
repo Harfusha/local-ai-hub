@@ -21,9 +21,16 @@ def dispatch(bridge: Any, control: Any, request: dict[str, Any], progress=None) 
         raise ValueError("args must be an object")
 
     if op == "tray_snapshot":
+        status = control.read("Overview")
+        resources = control.read("Tray resources")
+        try:
+            gpu = control.read("GPU")
+        except Exception:
+            gpu = {"available": False}
         return {
-            "status": control.read("Overview"),
-            "resources": control.read("Tray resources"),
+            "status": status,
+            "resources": resources,
+            "gpu": gpu,
         }
 
     if op in {"model_manage", "compare", "benchmark_run", "eval_suite", "eval_drift",

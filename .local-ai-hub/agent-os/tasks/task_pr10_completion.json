@@ -1,0 +1,64 @@
+{
+  "evidence": [],
+  "id": "task_pr10_completion",
+  "kind": "task",
+  "payload": {
+    "checkpoint": {
+      "affected_paths": [],
+      "blockers": [],
+      "next_action": "",
+      "phase": ""
+    },
+    "contract": {
+      "acceptance_criteria": [
+        "Native tray lifecycle and status/resource behavior pass targeted tests and platform GUI acceptance.",
+        "Startup registration updates and uninstalls only owned entries across supported platforms.",
+        "Full verification passes and exact-head CI is terminal and green before un-drafting or merging PR #28."
+      ],
+      "constraints": [],
+      "description": "",
+      "goal": "Complete the existing PR #10 native desktop cutover task, preserving the live Hub and unrelated WIP.",
+      "non_goals": [],
+      "risk_profile": "normal",
+      "slo_profile": {
+        "verified_execution": {
+          "profile": "change_review",
+          "required_dimensions": [
+            "desktop_behavior",
+            "startup",
+            "release"
+          ],
+          "units": {
+            "Full verification passes and exact-head CI is terminal and green before un-drafting or merging PR #28.": {
+              "depends_on": [],
+              "dimension": "release",
+              "evidence_type": "test",
+              "priority": 100
+            },
+            "Native tray lifecycle and status/resource behavior pass targeted tests and platform GUI acceptance.": {
+              "depends_on": [],
+              "dimension": "desktop_behavior",
+              "evidence_type": "test",
+              "priority": 90
+            },
+            "Startup registration updates and uninstalls only owned entries across supported platforms.": {
+              "depends_on": [],
+              "dimension": "startup",
+              "evidence_type": "test",
+              "priority": 80
+            }
+          },
+          "version": 1
+        }
+      }
+    },
+    "status": "planned",
+    "task_id": "task_pr10_completion"
+  },
+  "project_id": "19dc1999-ce4c-40ba-aa9e-a7fd207faeba",
+  "provenance": {
+    "origin_kind": "model"
+  },
+  "relations": [],
+  "schema_version": 1
+}

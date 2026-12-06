@@ -13,20 +13,39 @@ import pytest
 from tools import desktop
 
 
-def test_tray_snapshot_uses_only_hub_owned_status_and_resource_views():
+def test_tray_snapshot_uses_hub_status_resources_and_system_gpu_view():
     from tools.desktop_dispatch import dispatch
 
     control = MagicMock()
     control.read.side_effect = [
         {"success": True, "mode": "active"},
         {"success": True, "cpu_percent": 2.5, "memory_bytes": 1024},
+        {"available": True, "gpu_utilization_pct": 12.0},
     ]
 
     assert dispatch(desktop, control, {"op": "tray_snapshot", "args": {}}) == {
         "status": {"success": True, "mode": "active"},
         "resources": {"success": True, "cpu_percent": 2.5, "memory_bytes": 1024},
+        "gpu": {"available": True, "gpu_utilization_pct": 12.0},
     }
-    assert control.read.call_args_list == [call("Overview"), call("Tray resources")]
+    assert control.read.call_args_list == [call("Overview"), call("Tray resources"), call("GPU")]
+
+
+def test_tray_snapshot_keeps_hub_metrics_when_gpu_telemetry_fails():
+    from tools.desktop_dispatch import dispatch
+
+    control = MagicMock()
+    control.read.side_effect = [
+        {"success": True, "mode": "active"},
+        {"success": True, "cpu_percent": 2.5, "memory_bytes": 1024},
+        RuntimeError("GPU telemetry unavailable"),
+    ]
+
+    result = dispatch(desktop, control, {"op": "tray_snapshot", "args": {}})
+
+    assert result["status"]["success"] is True
+    assert result["resources"]["cpu_percent"] == 2.5
+    assert result["gpu"] == {"available": False}
 
 
 def test_native_settings_form_matches_the_server_override_allowlist():

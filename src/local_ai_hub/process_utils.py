@@ -88,7 +88,7 @@ def safe_unlink(path: Path, max_attempts: int = 5, delay: float = 0.05) -> None:
             path.unlink()
             return
         except PermissionError as error:
-            if getattr(error, "winerror", None) != 5 or attempt + 1 == max_attempts:
+            if getattr(error, "winerror", None) not in {5, 32} or attempt + 1 == max_attempts:
                 raise
             last_error = error
             current = path.stat(follow_symlinks=False)

@@ -346,6 +346,7 @@ struct RunningOperation {
     conflict_scope: String,
     label: String,
     mutating: bool,
+    lifecycle_restart: bool,
     receiver: mpsc::Receiver<Completed>,
 }
 fn request_operation_key(payload: &Value) -> (String, bool) {
@@ -1386,6 +1387,8 @@ impl Desktop {
             conflict_scope,
             label: label.clone(),
             mutating,
+            lifecycle_restart: payload["op"] == "lifecycle"
+                && payload["args"]["action"] == "restart",
             receiver: rx,
         });
         self.sync_busy();

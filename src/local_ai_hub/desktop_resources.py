@@ -15,7 +15,8 @@ class ProcessReading:
     pid: int
     created_at: float
     cpu_seconds: float
-    memory_bytes: int
+    memory_bytes: int | None
+    memory_basis: str
 
 
 class ResourceSampler:
@@ -38,6 +39,15 @@ class ResourceSampler:
             (reading.pid, reading.created_at): (reading.cpu_seconds, sampled_at)
             for reading in unique.values()
         }
+        memory_bases = {
+            reading.memory_basis for reading in unique.values() if reading.memory_bytes is not None
+        }
+        memory_available = (
+            bool(unique)
+            and all(reading.memory_bytes is not None for reading in unique.values())
+            and len(memory_bases) == 1
+        )
+        memory_basis = next(iter(memory_bases)) if memory_available else "unavailable"
         with self._lock:
             cpu_delta = 0.0
             cpu_complete = bool(current)
@@ -58,7 +68,11 @@ class ResourceSampler:
         return {
             "available": bool(unique),
             "process_count": len(unique),
-            "memory_bytes": sum(max(0, reading.memory_bytes) for reading in unique.values()),
+            "memory_bytes": (
+                sum(max(0, reading.memory_bytes or 0) for reading in unique.values())
+                if memory_available else None
+            ),
+            "memory_basis": memory_basis,
             "cpu_percent": round(cpu_delta * 100.0, 1) if cpu_complete else None,
             "cpu_state": "current" if cpu_complete else "warming" if current else "unavailable",
         }
@@ -70,14 +84,32 @@ def collect_process_tree(root_pid: int) -> list[ProcessReading]:
     readings: dict[int, ProcessReading] = {}
     for process in processes:
         try:
-            reading = ProcessReading(
-                pid=process.pid,
-                created_at=process.create_time(),
-                cpu_seconds=sum(process.cpu_times()[:2]),
-                memory_bytes=process.memory_info().rss,
-            )
+            created_at = process.create_time()
+            cpu_seconds = sum(process.cpu_times()[:2])
         except psutil.NoSuchProcess:
             continue
+        try:
+            memory = process.memory_full_info()
+        except psutil.NoSuchProcess:
+            continue
+        except (psutil.Error, NotImplementedError):
+            memory_bytes, memory_basis = None, "unavailable"
+        else:
+            # RSS would count shared pages once per process.
+            memory_bytes = getattr(memory, "pss", None)
+            memory_basis = "proportional"
+            if memory_bytes is None:
+                memory_bytes = getattr(memory, "uss", None)
+                memory_basis = "unique"
+            if not isinstance(memory_bytes, int) or memory_bytes < 0:
+                memory_bytes, memory_basis = None, "unavailable"
+        reading = ProcessReading(
+            pid=process.pid,
+            created_at=created_at,
+            cpu_seconds=cpu_seconds,
+            memory_bytes=memory_bytes,
+            memory_basis=memory_basis,
+        )
         readings.setdefault(reading.pid, reading)
     return list(readings.values())
 
@@ -97,6 +129,7 @@ def resource_snapshot() -> dict[str, object]:
             "process_count": None,
             "cpu_percent": None,
             "memory_bytes": None,
+            "memory_basis": "unavailable",
             "gpu_percent": None,
             "vram_bytes": None,
             "shared_backend_included": False,

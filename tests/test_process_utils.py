@@ -32,6 +32,28 @@ def _install_windows_startupinfo_double(monkeypatch):
     monkeypatch.setattr(process_utils.subprocess, "STARTF_USESHOWWINDOW", 1, raising=False)
 
 
+def test_safe_unlink_retries_windows_sharing_violation(monkeypatch, tmp_path):
+    target = tmp_path / "desktop-stderr.log"
+    target.write_text("smoke log", encoding="utf-8")
+    real_unlink = process_utils.Path.unlink
+    calls = 0
+
+    def unlink(path, *args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            error = PermissionError(32, "sharing violation")
+            error.winerror = 32
+            raise error
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(process_utils.Path, "unlink", unlink)
+    process_utils.safe_unlink(target, max_attempts=2, delay=0)
+
+    assert calls == 2
+    assert not target.exists()
+
+
 @pytest.mark.parametrize(
     ("netstat_stdout", "expected"),
     [

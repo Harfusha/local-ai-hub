@@ -23,7 +23,7 @@ import threading
 import time
 from urllib.request import urlopen
 
-from local_ai_hub.process_utils import popen_managed, terminate_tree
+from local_ai_hub.process_utils import popen_managed, safe_unlink, terminate_tree
 
 
 PROJECTS_REFRESH_PATH = "/api/preprocess/projects"
@@ -505,6 +505,14 @@ def measure(binary: Path, temp: Path, env: dict[str, str], sample_seconds: float
                     cleanup_error = error
                 else:
                     cleanup_error.add_note(f"Waiting for the desktop leader also failed: {error}")
+            try:
+                errors.close()
+                safe_unlink(Path(errors.name))
+            except Exception as error:
+                if cleanup_error is None:
+                    cleanup_error = error
+                else:
+                    cleanup_error.add_note(f"Removing the desktop stderr log also failed: {error}")
             if cleanup_error is not None:
                 if primary_error is None:
                     raise cleanup_error
