@@ -214,6 +214,11 @@ class HTTPPostRoutesMixin:
         try:
             payload = self._read_json()
             self._validate_payload(path, payload)
+            self._agent_response_profile = (
+                payload.get("response_profile", "")
+                if isinstance(payload, dict) and isinstance(payload.get("response_profile", ""), str)
+                else ""
+            )
             if isinstance(payload, dict) and "root" in payload and payload["root"]:
                 self._request_root = str(payload["root"])
         except services_module.RequestBodyError as exc:

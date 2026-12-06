@@ -534,7 +534,9 @@ class HttpPostHelpersMixin:
                 or services_module.agent_diagnostics_enabled(config, {})
             )
         )
-        budget_enabled = services_module.agent_response_budget_enabled(data, detail_enabled)
+        budget_enabled = services_module.agent_response_budget_enabled(
+            {"response_profile": getattr(self, "_agent_response_profile", "")}, detail_enabled,
+        )
         wire_data = (
             services_module.project_status_response(data, enabled=detail_enabled, include_response_budget=budget_enabled)
             if response_path in {"/api/status", "/api/live/status"}
