@@ -430,9 +430,11 @@ the card displays, instead of recursively sanitizing the complete task record
 on every frame. The task-page endpoint also obtains its two global count values
 with one aggregate query. Desktop task-page requests now skip repository and
 global count queries because the UI does not display those values; other API
-callers keep counts by default. This change has no post-change frame or live
-history measurement, so these optimizations do not establish that the user's
-8.7-second delay is resolved.
+callers keep counts by default. Background inventory now schedules Run history
+before Projects when a repository is selected; it falls through to Projects
+when no repository is selected. This only changes warm-up order and has no
+post-change frame or live history measurement, so these optimizations do not
+establish that the user's 8.7-second delay is resolved.
 
 #### Live run history benchmark
 

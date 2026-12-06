@@ -5,7 +5,7 @@ use super::*;
 const FRESH_FOR: Duration = Duration::from_secs(30);
 const CHECK_CHANGES_EVERY: Duration = Duration::from_secs(2);
 const MAX_PREFETCH_BYTES: usize = 2 * 1024 * 1024;
-const PREFETCH_VIEWS: &[&str] = &["Projects", "Run history", "Search workspaces", "Tasks"];
+const PREFETCH_VIEWS: &[&str] = &["Run history", "Projects", "Search workspaces", "Tasks"];
 const INVENTORY_FILES: [&str; 3] = ["preprocess.sqlite3", "rag.sqlite3", "agent_state.sqlite"];
 
 type FileStamp = Option<(std::time::SystemTime, u64, Option<(u64, u64)>)>;
@@ -557,15 +557,9 @@ mod tests {
     use std::time::SystemTime;
 
     #[test]
-    fn run_history_is_the_first_background_inventory_after_projects() {
-        assert_eq!(PREFETCH_VIEWS[0], "Projects");
-        assert_eq!(
-            PREFETCH_VIEWS
-                .iter()
-                .copied()
-                .find(|view| *view != "Projects"),
-            Some("Run history")
-        );
+    fn run_history_is_the_first_background_inventory() {
+        assert_eq!(PREFETCH_VIEWS[0], "Run history");
+        assert_eq!(PREFETCH_VIEWS[1], "Projects");
     }
 
     struct LiveFailureDiagnostics<'a> {
