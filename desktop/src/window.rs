@@ -763,7 +763,19 @@ impl Desktop {
                         egui::ScrollArea::horizontal().id_salt("records").show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 for column in table.columns {
-                                    ui.add_sized([records::column_width(column), 32.0], egui::Label::new(egui::RichText::new(records::column_label(column)).size(11.0).strong().color(theme::muted(ui))));
+                                    ui.add_sized(
+                                        [records::column_width(column), 32.0],
+                                        egui::Label::new(
+                                            egui::RichText::new(records::localized_column_label(
+                                                self.locale,
+                                                column,
+                                            ))
+                                            .size(11.0)
+                                            .strong()
+                                            .color(theme::muted(ui)),
+                                        ),
+                                    )
+                                    .on_hover_text(column);
                                 }
                             });
                             ui.separator();

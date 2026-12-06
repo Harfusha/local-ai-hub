@@ -160,7 +160,7 @@ fn gate_reason_for(locale: crate::settings::Locale, reason: &str) -> String {
         )
         .into(),
         "" => translations::text(locale, "Gate reason not reported.").into(),
-        _ => crate::records::column_label(&short_text(reason)),
+        _ => crate::records::localized_column_label(locale, &short_text(reason)),
     }
 }
 
@@ -305,7 +305,10 @@ impl Desktop {
             );
             if let Some(omitted) = snapshot["detail"]["omitted_sections"].as_array() {
                 for reason in omitted.iter().filter_map(Value::as_str).take(16) {
-                    ui.small(crate::records::column_label(&short_text(reason)));
+                    ui.small(crate::records::localized_column_label(
+                        self.locale,
+                        &short_text(reason),
+                    ));
                 }
             }
         }

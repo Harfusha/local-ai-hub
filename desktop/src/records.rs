@@ -69,6 +69,162 @@ pub fn column_label(field: &str) -> String {
     })
 }
 
+fn czech_column_label(field: &str) -> Option<&'static str> {
+    Some(match field {
+        "action" => "Akce",
+        "active_count" => "Aktivní sloty",
+        "active_detail" => "Podrobnosti aktivního úkolu",
+        "age_ms" => "Stáří (ms)",
+        "agent" => "Agent",
+        "attempts" => "Pokusy",
+        "avg_load_ms" => "Průměrná doba načtení (ms)",
+        "avg_ms" => "Průměr (ms)",
+        "branch" => "Větev",
+        "cache_hit_rate" => "Míra zásahů do mezipaměti",
+        "calls" => "Volání",
+        "canonical_root" => "Kanonická kořenová složka",
+        "capacity" => "Kapacita",
+        "chunks" => "Úseky",
+        "class" => "Třída",
+        "code_index_files" => "Soubory indexu kódu",
+        "command" => "Příkaz",
+        "complexity" => "Složitost",
+        "component" => "Komponenta",
+        "confidence" => "Míra jistoty",
+        "context_length" => "Délka kontextu",
+        "context_tokens_avoided_est" => "Odhad ušetřených tokenů kontextu",
+        "count" => "Počet",
+        "cpu_offload_fraction" => "Podíl přesunutý na CPU",
+        "created_at" => "Vytvořeno",
+        "cwd" => "Pracovní adresář",
+        "detail" => "Podrobnosti",
+        "documents" => "Dokumenty",
+        "duration_ms" => "Doba trvání (ms)",
+        "duration_seconds" => "Doba trvání (s)",
+        "embedding_model" => "Model pro embeddingy",
+        "error" => "Chyba",
+        "error_class" => "Třída chyby",
+        "error_type" => "Typ chyby",
+        "eta_str" => "Zbývající čas",
+        "event_type" => "Typ události",
+        "events" => "Události",
+        "expires_at" => "Vyprší",
+        "failures" => "Selhání",
+        "file_cards" => "Karty souborů",
+        "file_revision" => "Revize souboru",
+        "files" => "Soubory",
+        "fingerprint" => "Otisk",
+        "git_common_dir" => "Sdílený adresář Git",
+        "goal" => "Cíl",
+        "gpu_fraction" => "Podíl využití GPU",
+        "hashed_files" => "Soubory s kontrolním součtem",
+        "head" => "HEAD",
+        "id" => "ID",
+        "incident_id" => "ID incidentu",
+        "is_worktree" => "Jde o worktree",
+        "job_id" => "ID úlohy",
+        "key" => "Klíč",
+        "kind" => "Druh",
+        "last_error_short" => "Poslední chyba",
+        "last_seen" => "Naposledy zaznamenáno",
+        "last_verified_at" => "Naposledy ověřeno",
+        "layer" => "Vrstva",
+        "lease_id" => "ID rezervace",
+        "lifecycle" => "Životní cyklus",
+        "local_inference_calls" => "Volání lokální inference",
+        "max_ctx" => "Maximální kontext",
+        "model" => "Model",
+        "modified_at" => "Upraveno",
+        "name" => "Název",
+        "num_ctx" => "Délka kontextu",
+        "object" => "Objekt",
+        "operation" => "Operace",
+        "operation_class" => "Třída operace",
+        "outcome" => "Výsledek",
+        "overall_progress_pct" => "Celkový postup (%)",
+        "owned_by" | "owner" => "Vlastník",
+        "p50_ms" => "Medián (ms)",
+        "p95_ms" => "95. percentil (ms)",
+        "p99_ms" => "99. percentil (ms)",
+        "parallel_limit" => "Limit souběžných úloh",
+        "parameter_size" => "Velikost parametrů",
+        "path" => "Cesta",
+        "paused" => "Pozastaveno",
+        "pending_file_card_enrichment" => "Čeká na doplnění karet souborů",
+        "phase" => "Fáze",
+        "phase_progress_measured" => "Naměřený postup fáze",
+        "phase_progress_pct" => "Postup fáze (%)",
+        "pid" => "PID",
+        "progress_age_seconds" => "Stáří průběhu (s)",
+        "project" => "Projekt",
+        "prompt_budget_tokens" => "Rozpočet promptu (tokeny)",
+        "provenance" => "Původ údajů",
+        "purpose" => "Účel",
+        "quantization" => "Kvantizace",
+        "queue_length" => "Ve frontě",
+        "rag_chunked_files" => "Soubory rozdělené pro RAG",
+        "rag_chunks" => "Úseky RAG",
+        "rag_files" => "Soubory RAG",
+        "rag_indexed_files" => "Indexované soubory RAG",
+        "reason" => "Důvod",
+        "record_id" => "ID záznamu",
+        "recovered_count" => "Počet obnovených",
+        "redacted_message" | "safe_message" => "Zpráva",
+        "registration_status" => "Stav registrace",
+        "repository_root" => "Kořenová složka repozitáře",
+        "request_id" => "ID požadavku",
+        "requests" => "Požadavky",
+        "resolved" => "Vyřešeno",
+        "retryable_count" => "Počet opakovatelných pokusů",
+        "root" => "Kořenová složka",
+        "root_availability" | "root_available" => "Dostupnost kořenové složky",
+        "route" => "Trasa",
+        "running" => "Běží",
+        "scope" => "Rozsah",
+        "seq" => "Pořadí",
+        "session_id" => "ID relace",
+        "service_ms" => "Doba služby (ms)",
+        "size_bytes" => "Velikost (bajty)",
+        "size_gb" => "Velikost (GB)",
+        "source" => "Zdroj",
+        "speed_str" => "Rychlost zpracování",
+        "stage" => "Krok",
+        "started_at" => "Zahájeno",
+        "state" | "status" => "Stav",
+        "status_code" => "HTTP stav",
+        "success" => "Úspěch",
+        "success_rate" => "Míra úspěšnosti",
+        "task_id" => "ID úlohy",
+        "task_type" => "Typ úlohy",
+        "think" => "Uvažování",
+        "tier" => "Úroveň",
+        "timeout_seconds" => "Časový limit (s)",
+        "timestamp" => "Časové razítko",
+        "title" => "Název",
+        "tokens_used" => "Použité tokeny",
+        "trace_id" => "ID trasování",
+        "type" => "Typ",
+        "updated_at" => "Aktualizováno",
+        "version" => "Verze",
+        "vram_bytes" => "VRAM (bajty)",
+        "vram_mb" => "VRAM (MB)",
+        "wait_ms" => "Čekání (ms)",
+        "wait_reason" | "waiting_reason" => "Důvod čekání",
+        "waiting" => "Čeká",
+        "work_id" => "ID práce",
+        "workspace" => "Pracovní prostor",
+        _ => return None,
+    })
+}
+
+pub fn localized_column_label(locale: crate::settings::Locale, field: &str) -> String {
+    if locale == crate::settings::Locale::Czech {
+        czech_column_label(field).map_or_else(|| column_label(field), str::to_owned)
+    } else {
+        column_label(field)
+    }
+}
+
 pub fn column_width(field: &str) -> f32 {
     match field {
         "goal" | "title" | "description" | "safe_message" | "redacted_message" | "wait_reason"
@@ -1150,6 +1306,54 @@ pub fn merge_events(buffer: &mut Vec<Value>, incoming: &[Value], limit: usize) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn column_labels_follow_locale_and_keep_unknown_field_fallback() {
+        assert_eq!(
+            localized_column_label(crate::settings::Locale::Czech, "duration_ms"),
+            "Doba trvání (ms)"
+        );
+        assert_eq!(
+            localized_column_label(crate::settings::Locale::English, "duration_ms"),
+            "Duration (ms)"
+        );
+        assert_eq!(
+            localized_column_label(crate::settings::Locale::Czech, "future_metric_id"),
+            "Future metric ID"
+        );
+
+        const STATIC_TABLE_FIELDS: &str = concat!(
+            "action active_count active_detail age_ms agent attempts avg_load_ms avg_ms branch ",
+            "cache_hit_rate calls canonical_root capacity chunks class code_index_files command ",
+            "complexity component confidence context_length context_tokens_avoided_est count ",
+            "cpu_offload_fraction created_at cwd detail documents duration_ms duration_seconds ",
+            "embedding_model error error_class error_type eta_str event_type events expires_at ",
+            "failures file_cards file_revision files fingerprint git_common_dir goal gpu_fraction ",
+            "hashed_files head id incident_id is_worktree job_id key kind last_error_short ",
+            "last_seen last_verified_at layer lease_id lifecycle local_inference_calls max_ctx ",
+            "model modified_at name num_ctx object operation operation_class outcome ",
+            "overall_progress_pct owned_by owner p50_ms p95_ms p99_ms parallel_limit ",
+            "parameter_size path paused pending_file_card_enrichment phase ",
+            "phase_progress_measured phase_progress_pct pid progress_age_seconds project ",
+            "prompt_budget_tokens provenance purpose quantization queue_length rag_chunked_files ",
+            "rag_chunks rag_files rag_indexed_files reason record_id recovered_count ",
+            "redacted_message registration_status repository_root request_id requests resolved ",
+            "retryable_count root root_availability root_available route running safe_message scope ",
+            "seq service_ms session_id size_bytes size_gb source speed_str stage started_at state ",
+            "status status_code success success_rate task_id task_type think tier timeout_seconds ",
+            "timestamp title tokens_used trace_id type updated_at version vram_bytes vram_mb ",
+            "wait_ms wait_reason waiting waiting_reason work_id workspace"
+        );
+        let fields = STATIC_TABLE_FIELDS.split_whitespace().collect::<Vec<_>>();
+        assert_eq!(fields.len(), 147);
+        for field in fields {
+            assert!(
+                czech_column_label(field).is_some(),
+                "missing Czech label: {field}"
+            );
+        }
+    }
+
     #[test]
     fn selection_uses_view_specific_identity() {
         let item = json!({"trace_id":"trace_a","request_id":"request_a","task_id":"task_a","job_id":"job_a","lease_id":"lease_a"});

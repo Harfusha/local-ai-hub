@@ -615,7 +615,7 @@ impl Desktop {
                                 ui.set_width(ui.available_width());
                                 theme::section_heading(
                                     ui,
-                                    &crate::records::column_label(category),
+                                    &crate::records::localized_column_label(self.locale, category),
                                     translations::text(self.locale, "Configured values"),
                                 );
                                 for (index, (key, value)) in entries.iter().enumerate() {
@@ -624,10 +624,13 @@ impl Desktop {
                                     }
                                     ui.add(
                                         egui::Label::new(
-                                            egui::RichText::new(crate::records::column_label(
-                                                key.split_once('.')
-                                                    .map_or(key.as_str(), |(_, field)| field),
-                                            ))
+                                            egui::RichText::new(
+                                                crate::records::localized_column_label(
+                                                    self.locale,
+                                                    key.split_once('.')
+                                                        .map_or(key.as_str(), |(_, field)| field),
+                                                ),
+                                            )
                                             .small(),
                                         )
                                         .wrap(),

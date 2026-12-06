@@ -436,7 +436,10 @@ fn hardware_result(ui: &mut egui::Ui, result: &Value, locale: crate::settings::L
             format!(
                 "{}: {}",
                 translations::text(locale, "Measurement limitation"),
-                crate::records::column_label(&scalar(&result["measurement_warning"]))
+                crate::records::localized_column_label(
+                    locale,
+                    &scalar(&result["measurement_warning"]),
+                )
             ),
         );
     }

@@ -563,7 +563,7 @@ fn issues(snapshot: Option<&Value>, locale: crate::settings::Locale) -> Vec<Issu
             }
             let title = format!(
                 "{} {}",
-                super::records::column_label(name),
+                super::records::localized_column_label(locale, name),
                 translations::text(locale, "needs attention")
             );
             let detail = state["reason"]
