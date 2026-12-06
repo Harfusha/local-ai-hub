@@ -717,12 +717,18 @@ diagnostics enabled can expose it. Retry fields remain available for actual
 truncation or rejection, and nested user data is left intact. Its regression
 behavior remains unverified because tests were skipped as requested.
 The Codex MCP process-count fix is source-backed in commits `032830a5`,
-`aad2d80a`, and `05d97f4a`: Codex defaults to one loopback Streamable HTTP
-route after handshake, with stdio fallback on listener bind failure. The repo
-and packaged config defaults are now synchronized. `aad2d80a` adds regression
-test source. `git diff --check` passed; tests were not run per the operator
-instruction. No live Hub, install, or Codex session was touched, so
-process-count reduction remains **NOT VERIFIED**.
+`aad2d80a`, and `05d97f4a`: setup selects the shared loopback Streamable HTTP
+route only after a successful handshake; failed setup probes retain stdio.
+If the listener later fails to bind, the supervisor logs the failure and keeps
+running; it does not rewrite an already configured HTTP client to stdio.
+Existing stdio-configured clients remain unaffected. The repo and packaged
+config defaults are synchronized. Focused local tests passed: 69
+supervisor/Windows setup tests
+and 3 HTTP lifecycle/config tests; `05d97f4a` only mirrors the default config
+file. The local release check still reports forbidden `.serena/` and `state/`
+directories in this checkout, while those default files compare byte-for-byte.
+No live Hub, install, or Codex session was touched, so process-count reduction
+remains **NOT VERIFIED**.
 
 The 14-worktree inventory found four protected dirty worktrees outside the
 clean master: `C:\Users\Adam\.local-ai-hub` (plan JSON, `preprocess_cards.py`,
