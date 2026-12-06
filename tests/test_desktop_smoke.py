@@ -66,7 +66,8 @@ def test_wait_for_window_does_not_reap_exited_posix_child(monkeypatch):
     waitid = Mock(return_value=SimpleNamespace(si_pid=123, si_code=1, si_status=7))
     monkeypatch.setattr(desktop_smoke.os, "waitid", waitid, raising=False)
     process = SimpleNamespace(
-        pid=123, returncode=None, poll=Mock(side_effect=AssertionError("reaped child")),
+        pid=123, returncode=None, _waitpid_lock=threading.Lock(),
+        poll=Mock(side_effect=AssertionError("reaped child")),
     )
     errors = SimpleNamespace(seek=Mock(), read=Mock(return_value=b"startup failure"))
 
@@ -75,6 +76,13 @@ def test_wait_for_window_does_not_reap_exited_posix_child(monkeypatch):
 
     waitid.assert_called_once_with(1, 123, 14)
     process.poll.assert_not_called()
+
+
+def test_peek_returncode_uses_poll_for_unowned_process_fixture():
+    process = SimpleNamespace(pid=123, poll=Mock(return_value=4))
+
+    assert desktop_smoke._peek_returncode(process) == 4
+    process.poll.assert_called_once_with()
 
 
 def test_linux_window_id_matches_xwininfo_tree_entry():

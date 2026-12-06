@@ -30,7 +30,7 @@ PROJECTS_REFRESH_PATH = "/api/preprocess/projects"
 
 
 def _peek_returncode(process):
-    if os.name == "nt":
+    if os.name == "nt" or getattr(process, "_waitpid_lock", None) is None:
         return process.poll()
     status = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
     if status is None or status.si_pid == 0:
