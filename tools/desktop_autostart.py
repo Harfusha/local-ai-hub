@@ -241,6 +241,7 @@ def refresh_autostart_for_install(
             or not isinstance(arguments, list)
             or not arguments
             or not isinstance(arguments[0], str)
+            or arguments[1:] not in ([], ["--tray"])
         ):
             return False
         previous = Path(arguments[0]).resolve(strict=False)
