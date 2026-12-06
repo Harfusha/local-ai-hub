@@ -143,11 +143,12 @@ arbitrary synchronous work or establish an aggregate token/call budget.
 
 `[agents]` enables per-host setup for Codex, Claude, Gemini/Antigravity, Cursor, Windsurf Cascade, Devin Local, VS Code/Copilot, and OpenCode. Devin uses the setup-managed global MCP route by default. Set `agents.devin_plugin_route=true` to select the bundled Devin Agent Plugin MCP/skills route instead; setup skips adding Devin's global MCP and reports any existing duplicate route for review. Install the plugin manually with Devin's CLI and review host trust. `extra_mcp_json_paths` and `extra_vscode_mcp_paths` can target additional MCP hosts without hardcoding vendor directories. Setup preserves unrelated configuration and writes portable manifests under `generated/`. `[agent_output.*]` controls compact host-specific projections after canonical local work, so expensive caches remain shared rather than fragmented by client.
 
-### Optional Codex HTTP MCP transport
+### Shared Codex HTTP MCP transport
 
-Generated MCP clients use stdio by default. The optional `[mcp_http]` section
-enables the [supervisor](../src/local_ai_hub/supervisor.py)'s separate loopback
-Streamable HTTP listener implemented in [mcp_http.py](../src/local_ai_hub/mcp_http.py):
+Codex uses the [supervisor](../src/local_ai_hub/supervisor.py)'s loopback
+Streamable HTTP listener by default. This shares one MCP server across Codex
+sessions instead of starting one stdio adapter per session. Set `enabled = false`
+to keep Codex on stdio. The listener is implemented in [mcp_http.py](../src/local_ai_hub/mcp_http.py):
 
 ```toml
 [mcp_http]
@@ -155,19 +156,19 @@ enabled = true
 port = 11436
 ```
 
-When explicitly enabled, setup's `build_codex_mcp_entries` can select
+Setup's `build_codex_mcp_entries` selects
 `http://127.0.0.1:11436/mcp` for the setup-managed Codex entry. This is separate
 from the REST API at port `11435`; pointing an MCP client at that REST service
 does not provide an MCP handshake. Setup requires a successful bounded MCP
-initialization handshake before switching a managed Codex configuration and
-refuses the switch if the listener is unavailable. A native Codex plugin route
-has its own manifest and is not rewritten into this setup-managed entry.
+initialization handshake before switching a managed Codex configuration. For
+an enabled native plugin, setup writes the verified route into its installation
+manifest; direct plugin installs keep their bundled stdio route.
 
 The supervisor logs listener startup failures while continuing its service
 lifecycle. A flag, port setting or generated URL therefore does not establish a
 running MCP listener. Verify the selected transport on the actual installation;
 the checked-out runtime blockers in the [documentation baseline](history/2026-12-01-documentation-baseline.md)
-also prevent treating this optional path as accepted on every revision.
+also prevent treating this setup-generated route as accepted on every revision.
 
 ## Headless supervisor
 

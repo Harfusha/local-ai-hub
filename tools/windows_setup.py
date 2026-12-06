@@ -63,8 +63,8 @@ INSTALLER_SETTINGS = {
     "laya": ("laya", "enabled", True, "Enable Laya assistance", "Run eligible local advisories on a qualified accelerator or CPU."),
     "laya_downloads": ("models", "allow_laya_downloads", False, "Allow the Laya checkpoint download", "Download the pinned Laya model independently of search models."),
     "diagnostics": ("telemetry", "mode", ("off", "minimal", "full"), "Local diagnostics detail", "Full diagnostics can keep more request details on this PC."),
-    "codex_http": ("mcp_http", "enabled", False, "Enable local HTTP for standalone Codex", "Standalone Codex can connect to a loopback MCP endpoint."),
-    "codex_http_port": ("mcp_http", "port", 11436, "Standalone Codex HTTP port", "Choose a separate port for the loopback MCP endpoint."),
+    "codex_http": ("mcp_http", "enabled", True, "Share Codex MCP over local HTTP", "Use one loopback MCP listener across Codex sessions; disable to use stdio."),
+    "codex_http_port": ("mcp_http", "port", 11436, "Codex HTTP MCP port", "Choose a separate port for the loopback MCP endpoint."),
 }
 MODEL_ROLES = {
     "background_code": "Background work", "fast_code": "Fast code", "heavy_code": "Heavy code",

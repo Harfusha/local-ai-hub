@@ -17,10 +17,10 @@ Use [the Python SDK](PYTHON_SDK.md) for client helpers or
 [the MCP guide](MCP_AND_AGENTS.md) for the compact agent interface. Presence of a
 route does not establish a usable model backend or release acceptance.
 
-These are the REST service's routes. Optional Streamable HTTP MCP has a separate
-listener, normally `http://127.0.0.1:11436/mcp`, enabled by `[mcp_http]`. Its MCP
+These are the REST service's routes. Streamable HTTP MCP has a separate
+loopback listener, normally `http://127.0.0.1:11436/mcp`, enabled by default through `[mcp_http]`. Set `mcp_http.enabled = false` to disable it. Its MCP
 initialization handshake and session protocol are distinct from REST health
-checks. See [transport configuration](CONFIGURATION.md#optional-codex-http-mcp-transport).
+checks. See [transport configuration](CONFIGURATION.md#shared-codex-http-mcp-transport).
 
 ```sh
 curl --fail http://127.0.0.1:11435/health

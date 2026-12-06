@@ -9,7 +9,8 @@ prove a live connection or a successful model request.
 
 ## Connection and repository scope
 
-Hub setup defaults to stdio MCP manifests and provider instructions. Generated
+Hub setup defaults to stdio MCP manifests and provider instructions, except
+setup-managed Codex, which uses the shared loopback HTTP route by default. Generated
 project-local stdio manifests use `target_root` as `cwd`; global stdio manifests
 use `install_dir`.
 **Global MCP `cwd` is the installation directory, not the user's repository.**
@@ -30,10 +31,10 @@ standalone entry. Do not enable duplicate Hub server entries. Where a host lazil
 loads tools, use its advertised wrapper and server alias; do not assume another
 provider's alias or API is available.
 
-### Optional Codex HTTP transport
+### Shared Codex HTTP transport
 
-For the setup-managed standalone Codex route, `[mcp_http].enabled = true` selects
-`http://127.0.0.1:<mcp_http.port>/mcp` instead of a subprocess entry; the optional
+For setup-managed Codex, `[mcp_http].enabled = true` (the default) selects
+`http://127.0.0.1:<mcp_http.port>/mcp` instead of a subprocess entry; the
 port defaults to `11436`. The supervisor owns that loopback listener through
 [`mcp_http.py`](../src/local_ai_hub/mcp_http.py). It serves MCP Streamable HTTP,
 separately from the Hub REST API on the configured `server.port` (default `11435`).
@@ -44,9 +45,11 @@ selecting HTTP. For an enabled native Codex plugin, setup generates the route in
 its installation-local plugin manifest; for a profile without the plugin, it
 updates the standalone Codex entry. If the probe fails, the plugin keeps its
 stdio route and standalone configuration stays unchanged. Direct plugin installs
-also retain stdio. An HTTP entry has no subprocess `cwd`, and repository calls
-still need their explicit absolute `root`. The shipped defaults do not enable
-this optional transport. See [`build_codex_mcp_entries`](../tools/setup.py) and
+retain their bundled stdio route. An HTTP entry has no subprocess `cwd`,
+and repository calls still need their explicit absolute `root`. Set
+`mcp_http.enabled = false` to retain stdio. If the listener cannot bind, the
+supervisor keeps running and Codex can use stdio. See
+[`build_codex_mcp_entries`](../tools/setup.py) and
 [the Codex bundle](../plugins/codex/local-ai-hub/README.md).
 
 ## The public tool families

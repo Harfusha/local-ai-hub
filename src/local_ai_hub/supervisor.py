@@ -165,7 +165,14 @@ class Supervisor:
             raise RuntimeError("HTTP MCP transport configuration differs from supervisor configuration")
 
         service = HTTPMCPService(port=settings.get("port", 11436))
-        service.start()
+        try:
+            service.start()
+        except OSError as exc:
+            self.log(
+                f"HTTP MCP listener unavailable on port {settings.get('port', 11436)} "
+                f"({type(exc).__name__}); stdio MCP remains available"
+            )
+            return
         self._mcp_http = service
 
     def _stop_mcp_http(self) -> None:

@@ -26,8 +26,8 @@ an absent host or prove a connection.
 Use [installation](INSTALLATION.md) for setup selection and
 [MCP and agents](MCP_AND_AGENTS.md) for explicit roots and tool contracts. Global
 stdio MCP `cwd` is the installation directory; repository requests still require
-the real project root. The optional standalone Codex HTTP entry has a URL instead
-of `cwd`; its separate MCP port is described in [MCP and agents](MCP_AND_AGENTS.md#optional-codex-http-transport).
+the real project root. The setup-managed Codex HTTP entry has a URL instead
+of `cwd`; its separate MCP port is described in [MCP and agents](MCP_AND_AGENTS.md#shared-codex-http-transport).
 `LOCAL_AI_AGENT`, `LOCAL_AI_AGENT_PROFILE` and
 `X-LocalAI-Agent` are routing/attribution metadata, not credentials or permission
 principals. Hub access remains loopback-only and single-owner.
