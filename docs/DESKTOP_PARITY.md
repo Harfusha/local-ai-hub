@@ -692,7 +692,8 @@ checkpoint `436d8068` is in master. Commit `0b41211d` preserves native path
 separators in Home previews and corrects the Czech entry-count label. Commit
 `24c2163d` makes Linux autostart cleanup fail closed when `XDG_CONFIG_HOME` is
 relative; `0ff5edf4` skips malformed macOS login items with non-string command
-paths instead of raising during update or uninstall.
+paths instead of raising during update or uninstall. `71b90a85` adds an
+unrun regression for preserving such malformed plist entries.
 
 Current remote refs `codex/adaptive-local-ai-hub`,
 `codex/desktop-native-navigation-guidance`,
@@ -739,9 +740,10 @@ master: `C:\Users\Adam\.local-ai-hub` (plan JSON, `preprocess_cards.py`, and
 task record), `completion-ci-fix` (`.pytest-tmp/`), `pr21-budget-lineage` (task
 record), and `runtime-pr18-integration` (`.tmp-test-profile/`, `.tmp-test/`).
 That inventory left them untouched; their present state has not been refreshed.
-No tests, builds, formatters or hosted CI were run for commits `0b41211d` and
-`0ff5edf4` at the user's request. The Linux uninstall and malformed macOS
-plist paths have not been exercised. Live Hub and runtime acceptance, the
+No tests, builds, formatters or hosted CI were run for commits `0b41211d`,
+`0ff5edf4` or `71b90a85` at the user's request. The Linux uninstall and
+malformed macOS plist paths have not been exercised. Live Hub and runtime
+acceptance, the
 reported 8.7-second history workload, installed desktop, GPU/model/Laya,
 packaging, signing, cross-platform tests, and exact-candidate CI remain
 unverified.
