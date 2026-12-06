@@ -20,13 +20,19 @@ def dispatch(bridge: Any, control: Any, request: dict[str, Any], progress=None) 
     if not isinstance(args, dict):
         raise ValueError("args must be an object")
 
+    if op == "tray_snapshot":
+        return {
+            "status": control.read("Overview"),
+            "resources": control.read("Tray resources"),
+        }
+
     if op in {"model_manage", "compare", "benchmark_run", "eval_suite", "eval_drift",
               "prompt_eval", "evaluation_report", "evaluation_record"}:
         from tools.desktop_dispatch_models import dispatch_models
 
         return dispatch_models(bridge, control, op, args)
 
-    if op in {"project", "memory_find", "memory_get", "memory_quarantine", "task_gate",
+    if op in {"desktop_autostart", "project", "memory_find", "memory_get", "memory_quarantine", "task_gate",
               "endpoint_reset", "task", "task_create", "memory_record", "memory_delete",
               "plan_create", "global_preprocess", "feature", "incident_record_preview",
               "incident_record_save", "incident_list", "incident_find", "telemetry",

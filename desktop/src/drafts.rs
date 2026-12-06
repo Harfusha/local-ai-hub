@@ -1473,15 +1473,26 @@ impl Desktop {
     }
 
     pub(super) fn protect_window_close(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.viewport().close_requested())
-            && !self.drafts.allow_close
-            && !self.draft_inventory().is_empty()
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            if self.pending.is_some() {
-                self.pending = None;
+        if !ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        match crate::tray::close_behavior(
+            self.tray.is_some(),
+            !self.draft_inventory().is_empty(),
+            self.drafts.allow_close,
+        ) {
+            crate::tray::CloseBehavior::HideToTray => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             }
-            self.request_workspace_transition(ctx, Transition::Close);
+            crate::tray::CloseBehavior::ConfirmDiscard => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                if self.pending.is_some() {
+                    self.pending = None;
+                }
+                self.request_workspace_transition(ctx, Transition::Close);
+            }
+            crate::tray::CloseBehavior::ExitDesktop => {}
         }
     }
 

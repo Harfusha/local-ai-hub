@@ -17,6 +17,7 @@ impl Desktop {
         let ctx = &ctx_handle;
         self.receive();
         self.receive_inventory_prefetch();
+        self.handle_tray_commands(ctx);
         self.protect_window_close(ctx);
         self.shell_shortcuts(ctx);
         // Keyboard navigation never confirms a mutation implicitly.
@@ -1046,6 +1047,7 @@ impl eframe::App for Desktop {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         save_pricing_profile(storage, &self.selected_pricing_profile);
+        save_startup_preference(storage, self.start_at_login);
         self.locale.save(storage);
         self.shell.save(storage);
     }

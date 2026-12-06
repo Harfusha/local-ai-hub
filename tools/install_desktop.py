@@ -408,6 +408,9 @@ def _install_platform_launcher(root: Path, target: Path) -> Path | None:
 
 def remove_platform_launcher(root: Path) -> None:
     root = root.resolve(strict=False)
+    from tools.desktop_autostart import remove_autostart_for_root
+
+    remove_autostart_for_root(root)
     system = platform.system()
     if system == "Windows":
         app_data = os.environ.get("APPDATA")

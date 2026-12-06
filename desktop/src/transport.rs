@@ -29,7 +29,7 @@ pub(crate) fn adapter_timeout(request: &Value) -> Duration {
         "read" | "log_tail" | "timeline_page" | "trace_page" | "task_page" | "event_page"
         | "log_sources" | "repair_priorities" | "swarm_page" | "swarm_detail"
         | "task_blackboard" | "daemon_status" | "event_stream" | "operator_catalog"
-        | "vision_inspect" => 60,
+        | "vision_inspect" | "tray_snapshot" => 60,
         "vision_review" => 450,
         "lifecycle" | "operator_run" | "compare" | "bundle_import" | "bundle_export"
         | "diagnostics_export" | "model_manage" => 900,

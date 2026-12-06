@@ -37,6 +37,22 @@ Missing catalog entries fall back to English.
 | [Task contracts](../tools/desktop_contracts.py) and [plan drafts](../desktop/src/plan_draft.rs) | Typed acceptance criteria produce the Agent OS verified execution contract. Plan binding carries the saved graph, exact task/session identity and observed revision. |
 | [Launcher](../tools/hubctl.py), [installer](../tools/install_desktop.py) and [release verifier](../tools/verify_desktop_release.py) | Select a verified, versioned native installation. Hub and Python installation remain explicit. A missing binary produces an error instead of choosing an unversioned executable. |
 
+## Tray and login startup
+
+The eframe process owns one native tray icon. Closing the window hides it while
+the explicit tray Exit action follows the normal draft-preservation prompt. A
+per-user instance lock prevents a second desktop process. Settings can register
+the current executable for login on Windows, macOS or Linux; uninstall removes
+only a startup record that points into the owned installation.
+
+The tray polls Hub status and `/api/desktop/resources` every 30 seconds. CPU and
+RAM describe the Hub process and its descendants. GPU and VRAM remain `N/A`
+because this endpoint does not attribute shared backend use to the Hub. Failed
+polls mark the last CPU/RAM reading stale with its age. Linux does not support
+the selected tray crate's native tooltip, so the complete status stays in the
+menu. These source-level behaviors have focused tests; physical tray interaction
+and per-platform login acceptance are still required before release.
+
 The normal entry point is `python tools/hubctl.py desktop`. Development and
 installation selection use `LOCAL_AI_HUB_ROOT`, `LOCAL_AI_DESKTOP_PYTHON` and
 `LOCAL_AI_CONFIG`, or the installation chooser. The adapter runs trusted code

@@ -5,11 +5,14 @@ on:
     paths:
       - 'desktop/**'
       - 'tools/desktop.py'
+      - 'tools/desktop_autostart.py'
       - 'tools/desktop_contracts.py'
       - 'tools/desktop_dispatch*.py'
       - 'tools/desktop_operator.py'
       - 'tools/desktop_smoke.py'
       - 'tests/test_desktop_control.py'
+      - 'tests/test_desktop_autostart.py'
+      - 'tests/test_desktop_resources.py'
       - 'tests/test_desktop_runtime_views.py'
       - 'tests/test_desktop_active_request_identity.py'
       - 'tests/test_desktop_model_comparison.py'
@@ -38,6 +41,7 @@ on:
       - 'tests/test_web_route_removal.py'
       - 'tests/test_managed_updates.py'
       - 'src/local_ai_hub/http_*.py'
+      - 'src/local_ai_hub/desktop_resources.py'
       - 'src/local_ai_hub/config.py'
       - 'src/local_ai_hub/operator_settings_contracts.py'
       - 'src/local_ai_hub/desktop_updates.py'
@@ -127,7 +131,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Linux system libraries
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-0 libxkbcommon-x11-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev xvfb x11-utils xauth xdotool libgl1-mesa-dri libegl-mesa0 libvulkan1 mesa-vulkan-drivers
+        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-0 libxkbcommon-x11-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgtk-3-dev libappindicator3-dev xvfb x11-utils xauth xdotool libgl1-mesa-dri libegl-mesa0 libvulkan1 mesa-vulkan-drivers
       - name: Check Rust formatting
         run: cargo fmt --check
       - name: Lint Rust targets
@@ -364,7 +368,7 @@ jobs:
           python-version: '3.12'
       - run: python tools/check_desktop_cutover.py
       - run: python -m pip install -e ".[dev]"
-      - run: python -m compileall -q tools/desktop.py tests/test_desktop_control.py
+      - run: python -m compileall -q tools/desktop.py tools/desktop_autostart.py src/local_ai_hub/desktop_resources.py tests/test_desktop_control.py tests/test_desktop_resources.py tests/test_desktop_autostart.py
       - name: Native workspace and live trace regressions
         run: >-
           python -m pytest --no-cache -q
@@ -376,7 +380,7 @@ jobs:
           tests/test_desktop_evaluation_report.py
           tests/test_desktop_export_readiness.py
           tests/test_debug_trace_stream_previews.py
-      - run: python -m pytest tests/test_desktop_control.py tests/test_desktop_observability.py tests/test_operational_logs.py tests/test_http_task_daemons.py tests/test_swarm_orchestrator.py tests/test_swarm_pagination.py tests/test_desktop_cli_contract.py tests/test_desktop_operator_catalog.py tests/test_desktop_smoke.py tests/test_desktop_http_acceptance.py tests/test_packaging_assets.py tests/test_desktop_source_distribution.py tests/test_desktop_updates.py tests/test_operator_settings_contract.py tests/test_desktop_install.py tests/test_config_migrations.py tests/test_endpoint_stats_integration.py tests/test_auto_update.py tests/test_update_install.py tests/acceptance/test_uninstall_ownership_roundtrip.py tests/unit/test_uninstall_safety.py -q
+      - run: python -m pytest tests/test_desktop_control.py tests/test_desktop_autostart.py tests/test_desktop_resources.py tests/test_desktop_observability.py tests/test_operational_logs.py tests/test_http_task_daemons.py tests/test_swarm_orchestrator.py tests/test_swarm_pagination.py tests/test_desktop_cli_contract.py tests/test_desktop_operator_catalog.py tests/test_desktop_smoke.py tests/test_desktop_http_acceptance.py tests/test_packaging_assets.py tests/test_desktop_source_distribution.py tests/test_desktop_updates.py tests/test_operator_settings_contract.py tests/test_desktop_install.py tests/test_config_migrations.py tests/test_endpoint_stats_integration.py tests/test_auto_update.py tests/test_update_install.py tests/acceptance/test_uninstall_ownership_roundtrip.py tests/unit/test_uninstall_safety.py -q
       - name: Real isolated supervisor lifecycle (Linux)
         if: runner.os == 'Linux'
         timeout-minutes: 10

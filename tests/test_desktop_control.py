@@ -13,6 +13,22 @@ import pytest
 from tools import desktop
 
 
+def test_tray_snapshot_uses_only_hub_owned_status_and_resource_views():
+    from tools.desktop_dispatch import dispatch
+
+    control = MagicMock()
+    control.read.side_effect = [
+        {"success": True, "mode": "active"},
+        {"success": True, "cpu_percent": 2.5, "memory_bytes": 1024},
+    ]
+
+    assert dispatch(desktop, control, {"op": "tray_snapshot", "args": {}}) == {
+        "status": {"success": True, "mode": "active"},
+        "resources": {"success": True, "cpu_percent": 2.5, "memory_bytes": 1024},
+    }
+    assert control.read.call_args_list == [call("Overview"), call("Tray resources")]
+
+
 def test_native_settings_form_matches_the_server_override_allowlist():
     from local_ai_hub.operator_settings_contracts import _BOOLEAN_SETTINGS, _PROFILES
 

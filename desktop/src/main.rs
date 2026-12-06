@@ -19,6 +19,7 @@ mod records;
 mod refresh;
 mod settings;
 mod shell;
+mod single_instance;
 mod summary;
 mod theme;
 mod trace;
@@ -26,6 +27,7 @@ mod trace_workspace;
 #[path = "i18n/main.rs"]
 mod translations;
 mod transport;
+mod tray;
 mod views;
 mod window;
 mod work_board;
@@ -46,6 +48,7 @@ use std::{
 use transport::{Install, TransferProgress};
 
 const PRICING_PROFILE_STORAGE_KEY: &str = "telemetry_pricing_profile";
+const STARTUP_STORAGE_KEY: &str = "local-ai-hub.desktop.start-at-login";
 const MAX_VIEW_CACHE_BYTES: usize = 8 * 1024 * 1024;
 
 fn load_pricing_profile(storage: Option<&dyn eframe::Storage>) -> String {
@@ -56,6 +59,17 @@ fn load_pricing_profile(storage: Option<&dyn eframe::Storage>) -> String {
 
 fn save_pricing_profile(storage: &mut dyn eframe::Storage, profile: &str) {
     storage.set_string(PRICING_PROFILE_STORAGE_KEY, profile.to_owned());
+}
+
+fn load_startup_preference(storage: Option<&dyn eframe::Storage>) -> bool {
+    storage
+        .and_then(|storage| storage.get_string(STARTUP_STORAGE_KEY))
+        .as_deref()
+        == Some("true")
+}
+
+fn save_startup_preference(storage: &mut dyn eframe::Storage, enabled: bool) {
+    storage.set_string(STARTUP_STORAGE_KEY, enabled.to_string());
 }
 
 const MAINTENANCE: &[&str] = &[
@@ -511,6 +525,8 @@ struct Desktop {
     evaluation_test_pass: Option<bool>,
     evaluation_duration_ms: i64,
     mode: String,
+    start_at_login: bool,
+    pending_start_at_login: Option<bool>,
     appearance: settings::Appearance,
     locale: settings::Locale,
     shell: shell::State,
@@ -713,6 +729,7 @@ struct Desktop {
     root_input: String,
     python_input: String,
     config_input: String,
+    tray: Option<tray::Runtime>,
 }
 impl Desktop {
     fn new() -> Self {
@@ -766,6 +783,8 @@ impl Desktop {
             evaluation_test_pass: None,
             evaluation_duration_ms: 0,
             mode: "active".into(),
+            start_at_login: false,
+            pending_start_at_login: None,
             appearance: settings::Appearance::System,
             locale: settings::Locale::English,
             shell: shell::State::default(),
@@ -977,6 +996,7 @@ impl Desktop {
             installation_open,
             installation_prompted: installation_open,
             installation_error,
+            tray: None,
         }
     }
 
@@ -988,11 +1008,18 @@ impl Desktop {
         install_native_window_shortcuts(&cc.egui_ctx);
         desktop.shell = shell::State::load(cc.storage);
         desktop.selected_pricing_profile = load_pricing_profile(cc.storage);
+        desktop.start_at_login = load_startup_preference(cc.storage);
         desktop.appearance = settings::Appearance::from_preference(
             cc.egui_ctx.options(|options| options.theme_preference),
         );
         desktop.locale = settings::Locale::load(cc.storage);
         cc.egui_ctx.set_theme(desktop.appearance.preference());
+        match tray::Runtime::new(&cc.egui_ctx, desktop.locale, desktop.install.clone()) {
+            Ok(runtime) => desktop.tray = Some(runtime),
+            Err(error) => {
+                desktop.status = format!("{} · tray unavailable: {error}", desktop.status);
+            }
+        }
         desktop.read_after_navigation(&cc.egui_ctx);
         desktop
     }
@@ -1519,6 +1546,26 @@ impl Desktop {
             };
             self.retain_background_result(unknown);
             self.status = identity_mismatch_status(self.locale, &label);
+            return;
+        }
+        if done.label == "Startup preference" {
+            self.pending_start_at_login = None;
+            match done.result {
+                Ok(value) if value["success"] == true && value["enabled"].is_boolean() => {
+                    self.start_at_login = value["enabled"].as_bool().unwrap_or(false);
+                    self.status =
+                        translations::text(self.locale, "Startup preference updated.").into();
+                }
+                Ok(value) => {
+                    self.status = value["error"]
+                        .as_str()
+                        .unwrap_or("Startup preference was not confirmed.")
+                        .to_owned();
+                }
+                Err(error) => {
+                    self.status = format!("Startup preference outcome is unknown: {error}")
+                }
+            }
             return;
         }
         if done.scope_id != self.scope_id {
@@ -2804,6 +2851,11 @@ fn native_options() -> eframe::NativeOptions {
 }
 
 fn main() -> eframe::Result<()> {
+    let Some(_instance) = single_instance::SingleInstance::acquire("local-ai-hub-desktop")
+        .expect("desktop instance lock must be available")
+    else {
+        return Ok(());
+    };
     let options = native_options();
     eframe::run_native(
         "Local AI Hub",
@@ -2818,6 +2870,8 @@ mod read_order_tests;
 mod request_history_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tray_tests;
 #[cfg(test)]
 mod bounded_adapter_tests {
     use super::*;

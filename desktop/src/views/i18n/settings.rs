@@ -1,5 +1,13 @@
 const CATALOG: &[(&str, &str)] = &[
     (
+        "Start Local AI Hub at login",
+        "Spouštět Local AI Hub při přihlášení",
+    ),
+    (
+        "Register or remove this desktop app from the current user's startup items.",
+        "Přidá nebo odebere desktopovou aplikaci ze spouštění při přihlášení aktuálního uživatele.",
+    ),
+    (
         "Generate current agent integration files. Deployment is an explicit, confirmed choice.",
         "Vygeneruje aktuální soubory integrace agentů. Nasazení vyžaduje výslovné potvrzení.",
     ),

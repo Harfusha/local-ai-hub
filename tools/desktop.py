@@ -62,6 +62,7 @@ VIEWS = {
     "Search workspaces": "/api/rag/workspaces",
     "File leases": "/api/leases",
     "Hardware": "/api/hardware/system",
+    "Tray resources": "/api/desktop/resources",
     "Model inventory": "/api/models",
     "Model configuration": "/api/config",
     "Ollama management": "/api/models/manage",

@@ -552,6 +552,40 @@ impl Desktop {
                         ui.selectable_value(&mut self.locale, locale, label);
                     }
                 });
+                ui.add_space(12.0);
+                let mut start_at_login = self.pending_start_at_login.unwrap_or(self.start_at_login);
+                let response = ui.add_enabled(
+                    self.pending_start_at_login.is_none() && self.pending.is_none(),
+                    egui::Checkbox::new(
+                        &mut start_at_login,
+                        translations::text(self.locale, "Start Local AI Hub at login"),
+                    ),
+                );
+                response.on_hover_text(translations::text(
+                    self.locale,
+                    "Register or remove this desktop app from the current user's startup items.",
+                ));
+                if start_at_login != self.start_at_login && self.pending_start_at_login.is_none() {
+                    match std::env::current_exe() {
+                        Ok(executable) => {
+                            self.pending_start_at_login = Some(start_at_login);
+                            self.submit(
+                                ctx,
+                                "Startup preference".into(),
+                                request(
+                                    "desktop_autostart",
+                                    json!({
+                                        "enabled":start_at_login,
+                                        "executable":executable.to_string_lossy()
+                                    }),
+                                ),
+                            );
+                        }
+                        Err(error) => {
+                            self.status = format!("Could not locate desktop executable: {error}")
+                        }
+                    }
+                }
             });
             theme::card(ui).show(ui, |ui| {
                 ui.set_width(ui.available_width());

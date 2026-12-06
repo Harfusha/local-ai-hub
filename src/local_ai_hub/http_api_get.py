@@ -586,6 +586,10 @@ class HttpGetMixin:
                 if store is None:
                     self._send(200, {"success": True, "available": False}); return
                 self._send(200, {"success": True, "available": True, "adoption": store.report(days=7)}); return
+            if path == "/api/desktop/resources":
+                from .desktop_resources import resource_snapshot
+
+                self._send(200, resource_snapshot()); return
             if path == "/api/metrics":
                 try:
                     days = int((query.get("days") or [30])[0])
