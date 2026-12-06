@@ -686,7 +686,8 @@ action-time user confirmation.
 ## Current upstream and branch checkpoint (2026-12-06)
 
 The checkout and GitHub both report `master` at
-`5da637eeb9814a8853998adb5ddac3190c635639`. GitHub reports no open pull
+`3c4a75e415a2e2d56a29bdb908aecbf8121f257d` (after API provenance refresh
+`28232ea6`). GitHub reports no open pull
 requests. PR #28 is merged at `372fd76f8ae69d32776f692ea483e7f5aa8f377e`;
 PR #27 is closed without merge. The old PR/CI rows above are dated evidence,
 not the current disposition.
