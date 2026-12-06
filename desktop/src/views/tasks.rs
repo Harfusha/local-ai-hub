@@ -368,13 +368,27 @@ fn task_inventory_text(ui: &mut egui::Ui, text: &str, heading: bool, rows: usize
         .on_hover_text(text);
 }
 
+fn task_inventory_card_fields(task: &Value) -> Value {
+    inspector::sanitized_record(&json!({
+        "goal": task.get("goal"),
+        "status": task.get("status"),
+        "owner": task.get("owner"),
+        "updated_at": task.get("updated_at"),
+        "next_action": task.get("next_action"),
+        "checkpoint": {
+            "next_action": task.pointer("/checkpoint/next_action"),
+            "blockers": task.pointer("/checkpoint/blockers"),
+        },
+    }))
+}
+
 fn task_inventory_card(
     ui: &mut egui::Ui,
     locale: crate::settings::Locale,
     task: &Value,
     can_select: bool,
 ) -> egui::Response {
-    let displayed = inspector::sanitized_record(task);
+    let displayed = task_inventory_card_fields(task);
     let title = records::field(&displayed, "goal")
         .as_str()
         .filter(|text| !text.trim().is_empty())
@@ -3316,6 +3330,33 @@ mod tests {
     use eframe::egui;
     use serde_json::json;
     use std::sync::mpsc;
+
+    #[test]
+    fn task_inventory_cards_sanitize_only_the_fields_they_render() {
+        let task = json!({
+            "goal": "Review parser",
+            "status": "active",
+            "owner": "runtime",
+            "updated_at": "2026-12-06T12:00:00Z",
+            "checkpoint": {"next_action": "Review changes", "blockers": []},
+            "large_result": {"access_key": "must stay outside the display record"}
+        });
+
+        let displayed = super::task_inventory_card_fields(&task);
+        assert_eq!(displayed["goal"], "Review parser");
+        assert_eq!(displayed["checkpoint"]["next_action"], "Review changes");
+        assert!(displayed.get("large_result").is_none());
+
+        let flat_next_action = json!({"next_action": "Continue task"});
+        assert_eq!(
+            super::task_inventory_card_fields(&flat_next_action)["next_action"],
+            "Continue task"
+        );
+
+        let credential = json!({"goal": "Review parser", "owner": {"access_key": "secret"}});
+        let displayed = super::task_inventory_card_fields(&credential);
+        assert_eq!(displayed["owner"]["access_key"], "[redacted]");
+    }
 
     #[test]
     fn task_status_labels_localize_known_values_and_keep_unknown_details() {
