@@ -40,12 +40,13 @@ separately from the Hub REST API on the configured `server.port` (default `11435
 REST `/health` or `/ready` success does not establish an MCP handshake.
 
 Setup validates MCP initialization, server identity and a session header before
-switching the standalone Codex entry. If the probe fails, it leaves that Codex
-configuration unchanged and reports the failure. The native Codex plugin bundle
-still launches stdio; an enabled plugin route takes precedence over standalone
-configuration. An HTTP entry has no subprocess `cwd`, and repository calls still
-need their explicit absolute `root`. The shipped defaults do not enable this
-optional transport. See [`build_codex_mcp_entries`](../tools/setup.py) and
+selecting HTTP. For an enabled native Codex plugin, setup generates the route in
+its installation-local plugin manifest; for a profile without the plugin, it
+updates the standalone Codex entry. If the probe fails, the plugin keeps its
+stdio route and standalone configuration stays unchanged. Direct plugin installs
+also retain stdio. An HTTP entry has no subprocess `cwd`, and repository calls
+still need their explicit absolute `root`. The shipped defaults do not enable
+this optional transport. See [`build_codex_mcp_entries`](../tools/setup.py) and
 [the Codex bundle](../plugins/codex/local-ai-hub/README.md).
 
 ## The public tool families
