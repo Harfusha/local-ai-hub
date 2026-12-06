@@ -51,6 +51,11 @@ def _response_facts(nodes: list[ast.AST], methods: dict | None = None, seen: fro
                 for item in ast.walk(result):
                     if isinstance(item, ast.Dict):
                         fields.update(key.value for key in item.keys if isinstance(key, ast.Constant) and isinstance(key.value, str))
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "update" and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id in {"response", "result", "data", "report", "page"}
+                    and node.args and isinstance(node.args[0], ast.Dict)):
+                fields.update(key.value for key in node.args[0].keys if isinstance(key, ast.Constant) and isinstance(key.value, str))
             # Include fields assembled into response variables before _send.
             if isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, ast.Dict):
                 targets = node.targets if isinstance(node, ast.Assign) else [node.target]

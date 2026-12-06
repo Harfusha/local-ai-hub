@@ -307,8 +307,8 @@
     "GET /api/agent-state/tasks": {
       "decision": "retain",
       "role": "agent",
-      "reason": "Task listing applies repository scope before pagination whenever a root is selected. Global and repository task pages use one response contract.",
-      "response_policy": "Preserve task results, errors, identities, evidence, and pagination. Root-scoped requests filter before pagination and report repository counts plus incomplete scans; global requests report global counts. Single-task readback includes separate opaque binding_revision and checkpoint_revision; private contract content stays projected.",
+      "reason": "Task listing applies repository scope before pagination whenever a root is selected. Counts default on; the desktop can opt out of count scans while retaining paged task results.",
+      "response_policy": "Preserve task results, errors, identities, evidence, and pagination. Root-scoped requests filter before pagination and report incomplete scans. Counts are returned by default; include_counts=false omits count fields and skips aggregate queries. Single-task readback includes separate opaque binding_revision and checkpoint_revision; private contract content stays projected.",
       "source_contract": {
         "source": "src/local_ai_hub/http_server.py",
         "handler": "do_GET",

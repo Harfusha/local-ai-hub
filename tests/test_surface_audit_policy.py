@@ -412,9 +412,12 @@ def test_get_timeline_remains_a_gated_real_reader(monkeypatch, enabled):
 
 
 def test_current_surface_has_no_missing_or_stale_audit_disposition():
-    from tools.audit_agent_surface import check_audit
+    from tools.audit_agent_surface import check_audit, collect_surface
 
-    assert check_audit(Path(__file__).resolve().parents[1]) == []
+    root = Path(__file__).resolve().parents[1]
+    fields = collect_surface(root)["GET /api/agent-state/tasks"]["literal_response_fields"]
+    assert {"total_count", "global_total_count", "count_scope"} <= set(fields)
+    assert check_audit(root) == []
 
 
 def test_aggregate_reports_keep_counts_without_a_raw_detail_bypass():
