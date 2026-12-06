@@ -89,7 +89,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Load the plan details first to add a task to its current revision.", "Nejprve načtěte podrobnosti plánu, abyste mohli přidat úkol k jeho aktuální revizi."),
     ("Add plan task", "Přidat úkol plánu"),
     ("Discard new task draft", "Zahodit koncept nového úkolu"),
-    ("Save or discard one of your retained task drafts before starting another.", "Než začnete další úkol, uložte nebo zahodťe některý ze zachovaných konceptů."),
+    ("Save or discard one of your retained task drafts before starting another.", "Než začnete další úkol, uložte nebo zahoďte některý ze zachovaných konceptů."),
     ("Work status", "Stav práce"),
     ("Update where this task is in the plan.", "Aktualizujte stav tohoto úkolu v plánu."),
     ("Completion is verified through the linked execution task and its recorded evidence.", "Dokončení se ověřuje přes propojený realizační úkol a jeho zaznamenané důkazy."),

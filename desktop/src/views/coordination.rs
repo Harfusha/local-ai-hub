@@ -1122,6 +1122,13 @@ mod plan_navigation_tests {
             super::translations::text(crate::settings::Locale::Czech, "Selected plan"),
             "Vybraný plán"
         );
+        assert_eq!(
+            super::translations::text(
+                crate::settings::Locale::Czech,
+                "Save or discard one of your retained task drafts before starting another."
+            ),
+            "Než začnete další úkol, uložte nebo zahoďte některý ze zachovaných konceptů."
+        );
     }
 
     #[test]
