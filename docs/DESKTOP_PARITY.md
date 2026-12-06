@@ -744,10 +744,10 @@ No live Hub, install, or Codex session was touched, so process-count reduction
 remains **NOT VERIFIED**.
 
 An earlier 14-worktree inventory found four protected dirty worktrees outside
-master: `C:\Users\Adam\.local-ai-hub` (plan JSON, `preprocess_cards.py`, and
-task record), `completion-ci-fix` (`.pytest-tmp/`), `pr21-budget-lineage` (task
+master: the adaptive checkout (plan JSON, `preprocess_cards.py`, and task
+record), `completion-ci-fix` (`.pytest-tmp/`), `pr21-budget-lineage` (task
 record), and `runtime-pr18-integration` (`.tmp-test-profile/`, `.tmp-test/`).
-That inventory left them untouched; their present state has not been refreshed.
+That inventory left them untouched; the latest status is recorded below.
 No tests, builds, formatters or hosted CI were run for commits `0b41211d`,
 `0ff5edf4` or `71b90a85` at the user's request. The Linux uninstall and
 malformed macOS plist paths have not been exercised. Live Hub and runtime
@@ -782,6 +782,9 @@ record; `completion-ci-fix` has `.pytest-tmp/`; `pr21-budget-lineage` has an
 untracked task record; `runtime-pr18-integration` has `.tmp-test-profile/`
 and `.tmp-test/`. The synthetic history benchmark and its documented timing
 remain in master, but neither establishes the live 8.7-second workload.
+The release-source privacy scan's previous failure had personal path literals
+in this report and the Home path-preview fixture. Both now use a non-personal
+label/path; the check itself was not run.
 Shared Hub/runtime, installed desktop, GPU/model/Laya, and platform acceptance
 remain unverified. No tests, builds, formatter, or hosted CI ran for this
 checkpoint, as requested.
