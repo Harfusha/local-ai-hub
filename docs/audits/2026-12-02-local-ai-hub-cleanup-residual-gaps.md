@@ -71,6 +71,10 @@ The broader original audit inventory also left these areas without fresh proof i
 
 These are verification gaps, not findings that each listed surface definitely contains legacy behavior. Recheck them against the exact tree before asserting either presence or absence.
 
+### Bounded migration-entrypoint follow-up (2026-12-06)
+
+Source review at `86eeb627` found no `__main__`, `argparse`, or `main()` entry point in `tools/agent_state_migration.py` or `tools/state_migrations.py`. The production project-state migration callers found were the update paths in `tools/setup.py` and `tools/update_install.py`; `tools/state_migrations.py` also invokes the runtime task-scope migration from its schema migration chain. This supports retaining these as update-only paths, not a standalone offline converter. It does not prove full migration ordering, source-version coverage, backup/rollback behavior, or resolve the other retired-format diagnostics. No migration or test was run.
+
 ### 6. Historical references
 
 `docs/audits/2026-11-24-local-ai-hub-canonical-cleanup.md` and `docs/superpowers/specs/2026-11-21-complete-modular-decomposition-design.md` include references that may describe removed code or old proposals. They are archival evidence, not current operational instructions. Keep them clearly dated and linked as history; do not rewrite their recorded findings to look current. Search maintained guides and generated templates for operational references separately, and remove stale instructions there. This report should be updated with a new dated snapshot if later evidence changes the disposition.
