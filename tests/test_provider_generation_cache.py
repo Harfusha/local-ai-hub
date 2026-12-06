@@ -45,7 +45,8 @@ def test_same_version_marker_and_actual_bytes_must_match(tmp_path):
     assert verify.verified_plugin_generation(cache)[0] is None
 
 
-def test_codex_setup_without_http_probe_preserves_setup_owned_http_route(tmp_path, monkeypatch):
+@pytest.mark.parametrize("preserve_existing_http", [True, False], ids=["probe-unavailable", "http-disabled"])
+def test_codex_setup_without_http_url_handles_setup_owned_http_route(tmp_path, monkeypatch, preserve_existing_http):
     source_root = tmp_path / "source"
     source_plugin = plugin(source_root / "plugins" / "codex" / "local-ai-hub")
     canonical = {"mcpServers": {"local-ai": {"command": "python", "args": ["run_hub.py"]}}}
@@ -65,12 +66,18 @@ def test_codex_setup_without_http_probe_preserves_setup_owned_http_route(tmp_pat
     original_marker = (target_plugin / "capability-generation.json").read_bytes()
     monkeypatch.setattr(setup, "SOURCE_ROOT", source_root)
 
-    success, detail = setup._configure_codex_plugin_mcp_transport(install, None, False)
+    success, detail = setup._configure_codex_plugin_mcp_transport(
+        install, None, False, preserve_existing_http=preserve_existing_http,
+    )
 
     assert success is True
-    assert "preserving" in detail.lower()
-    assert route_path.read_bytes() == original_route
-    assert (target_plugin / "capability-generation.json").read_bytes() == original_marker
+    if preserve_existing_http:
+        assert "preserving" in detail.lower()
+        assert route_path.read_bytes() == original_route
+        assert (target_plugin / "capability-generation.json").read_bytes() == original_marker
+    else:
+        assert route_path.read_bytes() == (source_plugin / "mcp.json").read_bytes()
+        assert route_path.read_bytes() != original_route
 
 
 def test_marker_cannot_reference_foreign_files_or_forge_content_identity(tmp_path):

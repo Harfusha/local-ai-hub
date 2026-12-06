@@ -4021,7 +4021,8 @@ def codex_hub_plugin_enabled(path: Path) -> bool:
 
 
 def _configure_codex_plugin_mcp_transport(
-    install_dir: Path, http_url: str | None, backup_enabled: bool,
+    install_dir: Path, http_url: str | None, backup_enabled: bool, *,
+    preserve_existing_http: bool = False,
 ) -> tuple[bool, str]:
     """Generate the setup-owned plugin route while preserving the bundled stdio source."""
     from tools.verify_agent_handshake import verified_plugin_generation
@@ -4064,7 +4065,8 @@ def _configure_codex_plugin_mcp_transport(
         marker_files = dict(target_marker["files"])
         if "mcp.json" not in marker_files and current_bytes != canonical_bytes:
             return False, "Codex plugin MCP manifest is locally edited and unowned; manifest was preserved"
-        if http_url is None and "mcp.json" in marker_files and current_bytes != canonical_bytes:
+        if (http_url is None and preserve_existing_http and "mcp.json" in marker_files
+                and current_bytes != canonical_bytes):
             previous_config = json.loads(current_bytes)
             servers = previous_config.get("mcpServers") if isinstance(previous_config, dict) else None
             previous_route = servers.get("local-ai") if isinstance(servers, dict) else None
@@ -4140,6 +4142,7 @@ def _configure_codex_plugin_mcp_transport(
 def refresh_codex_hub_plugin_cache(
     codex_config: Path, install_dir: Path, *, mcp_http_url: str | None = None,
     configure_transport: bool = False, backup_enabled: bool = True,
+    preserve_existing_http: bool = False,
 ) -> tuple[bool, str]:
     """Refresh selected plugin content and verify the actual generated cache bytes."""
     from tools.verify_agent_handshake import check_codex_plugin_cache, verified_plugin_generation
@@ -4183,6 +4186,7 @@ def refresh_codex_hub_plugin_cache(
     if configure_transport:
         transport_ok, transport_detail = _configure_codex_plugin_mcp_transport(
             install_dir, mcp_http_url, backup_enabled,
+            preserve_existing_http=preserve_existing_http,
         )
         if not transport_ok:
             return False, transport_detail
@@ -5267,6 +5271,7 @@ def _configure_agents_impl(
                         codex_config, install_dir,
                         mcp_http_url=(codex_entry.get("url") if http_probe_ready else None),
                         configure_transport=True, backup_enabled=backup_enabled,
+                        preserve_existing_http=http_probe_ready is False,
                     )
                     if cache_ok:
                         log(cache_detail)
