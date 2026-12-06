@@ -44,6 +44,7 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_audits`
 | HTTP GET | /api/db/query | confirmed | src/local_ai_hub/http_api_get.py | op-411b0d6c8d7d |
 | HTTP GET | /api/debug-traces | confirmed | src/local_ai_hub/http_api_get.py | op-ed55074131ef |
 | HTTP GET | /api/debug-traces/ | confirmed | src/local_ai_hub/http_api_get.py | op-f0df3c16f9f5 |
+| HTTP GET | /api/desktop/resources | confirmed | src/local_ai_hub/http_api_get.py | op-4475dff32fc2 |
 | HTTP GET | /api/doctor | confirmed | src/local_ai_hub/http_admin.py | op-2020bc8dc3d7 |
 | HTTP GET | /api/git/diff | confirmed | src/local_ai_hub/http_api_get.py | op-17c7e91d83eb |
 | HTTP GET | /api/git/history_search | confirmed | src/local_ai_hub/http_api_get.py | op-7a1ad536c026 |
