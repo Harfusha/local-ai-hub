@@ -808,6 +808,12 @@ def _ensure_projection_schema(con: sqlite3.Connection) -> None:
             ON agent_tasks_projection (updated_at DESC);
         CREATE INDEX IF NOT EXISTS idx_agent_tasks_status_updated
             ON agent_tasks_projection (status, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_agent_tasks_project_updated
+            ON agent_tasks_projection (
+                json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END,
+                             '$.state_data._agent_task_scope.project_id'),
+                updated_at DESC, task_id DESC
+            );
         CREATE INDEX IF NOT EXISTS idx_agent_memory_scope_key
             ON agent_memory_records (scope, key, status);
         CREATE INDEX IF NOT EXISTS idx_agent_memory_scope_identity

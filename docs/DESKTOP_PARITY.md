@@ -436,6 +436,11 @@ when no repository is selected. This only changes warm-up order and has no
 post-change frame or live history measurement, so these optimizations do not
 establish that the user's 8.7-second delay is resolved.
 
+Repository-scoped task pages now have an expression index on the checkpoint's
+project identity, ordered by update time and task ID. Existing state databases
+build it during schema initialization. Its first-build cost, storage/write
+overhead, and effect on the reported history latency remain unmeasured.
+
 #### Live run history benchmark
 
 From the repository root, point `LOCAL_AI_HUB_ROOT` to a trusted install or
