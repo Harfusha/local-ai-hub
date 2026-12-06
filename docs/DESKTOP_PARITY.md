@@ -285,6 +285,16 @@ release artifacts are clean; use the explicit closure evidence above.
   not a current master timing. Re-measure before attributing improvement or
   claiming cache invalidation/freshness is correct.
 
+#### Synthetic desktop-frame measurement
+
+On candidate `b55efcad`, the ignored `measure_synthetic_run_history_in_desktop_frames`
+benchmark rendered 100 fabricated task rows. Five recorded samples had a
+first-frame median of 109,054 µs (107,437; 108,013; 109,054; 113,127; 124,216)
+and a warm-frame median of 4,228 µs (3,276; 3,896; 4,228; 4,242; 4,666).
+This isolates desktop rendering and its in-memory cache; it does not measure
+Hub/API latency, persisted history, an installed build, or the user's 8.7-second
+workload. It is not evidence that the reported delay is resolved.
+
 ### Recommended order
 
 1. Reconcile stale plan bullets against current code; finish the five-state
