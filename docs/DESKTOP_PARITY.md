@@ -53,11 +53,12 @@ VRAM are system-wide readings and may include shared or external backends;
 integrated GPU VRAM and unavailable or stale telemetry stay `N/A`. Failed polls
 mark the last metrics stale with their age. Mode, stop and preprocessing actions
 are disabled when Hub status is unavailable or degraded. Restart is disabled
-immediately while a confirmed restart runs. Linux does not support
-the selected tray crate's native tooltip, so the complete localized status stays
-in the menu. Focused test sources cover these behaviors, but were not run for the
-current checkpoint. Physical tray interaction and per-platform login acceptance
-are still required before release.
+immediately while a confirmed restart runs. CPU stays warming when the sampled
+process-tree membership changes; a stable follow-up sample restores the aggregate.
+Linux does not support the selected tray crate's native tooltip, so the complete
+localized status stays in the menu. Focused test sources cover these behaviors,
+but were not run for the current checkpoint. Physical tray interaction and
+per-platform login acceptance are still required before release.
 
 After a successful install or update, an existing per-user login entry is
 refreshed only when it can be verified as belonging to that installation. An
