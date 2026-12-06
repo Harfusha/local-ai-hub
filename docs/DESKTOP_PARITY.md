@@ -416,6 +416,14 @@ release artifacts are clean; use the explicit closure evidence above.
 
 #### Live run history benchmark
 
+Separate offline UI/cache benchmark on candidate `b55efcad` used 100 synthetic
+task rows and a 1200×760 viewport. The ignored
+`measure_synthetic_run_history_in_desktop_frames` test passed when explicitly
+run; five samples measured first-frame times of 107,437–124,216 µs (median
+109,054 µs) and warm-frame times of 3,276–4,666 µs (median 4,228 µs). This
+measures synthetic rendering and cache navigation only; it does not call the
+Hub or API and does not validate the reported 8.7-second real workload.
+
 From the repository root, point `LOCAL_AI_HUB_ROOT` to a trusted install or
 source checkout with `tools/desktop.py` and its configured Python environment.
 Point `LOCAL_AI_DESKTOP_MEASURE_ROOT` to the checkout whose history you want to
