@@ -685,16 +685,17 @@ action-time user confirmation.
 
 ## Current upstream and branch checkpoint (2026-12-06)
 
-Verified remote and local `master` are clean and match at
-`05d97f4ac6679fa170e391b23d9e9a3ae94ed7a0`. No PRs are open; #28 is merged,
-#27 closed unmerged. The current master contains the response-budget, native
-Desktop, history, and runtime work recorded above.
+The source checkpoint inspected for this update is `24c2163dad46b151854e7d4c2d6b57ff15f8d9de`;
+local and remote `master` were clean and matched there. GitHub had no open PRs.
+The desktop tray/install checkpoint `436d8068` is in master. Commit `24c2163d`
+also makes Linux autostart cleanup fail closed when `XDG_CONFIG_HOME` is
+relative, so it cannot resolve into the working directory.
 
-Remote branch heads `codex/adaptive-local-ai-hub`,
+Current remote refs `codex/adaptive-local-ai-hub`,
 `codex/desktop-native-navigation-guidance`,
 `codex/local-master-polish-integration`, `codex/pr9-v4-snapshot`, and
-`codex/response-budget-output` have no commits ahead of master. Remote
-`codex/response-budget-profile-tests` is two commits ahead by ancestry, but its
+`codex/response-budget-output` have no commits ahead of master.
+`codex/response-budget-profile-tests` is three commits ahead by ancestry, but its
 three changed test files are byte-identical to master:
 `tests/test_daemon_lifecycle_hardening.py`,
 `tests/test_mcp_response_budget.py`, and
@@ -730,11 +731,14 @@ directories in this checkout, while those default files compare byte-for-byte.
 No live Hub, install, or Codex session was touched, so process-count reduction
 remains **NOT VERIFIED**.
 
-The 14-worktree inventory found four protected dirty worktrees outside the
-clean master: `C:\Users\Adam\.local-ai-hub` (plan JSON, `preprocess_cards.py`,
-and task record), `completion-ci-fix` (`.pytest-tmp/`), `pr21-budget-lineage`
-(task record), and `runtime-pr18-integration` (`.tmp-test-profile/`,
-`.tmp-test/`). They were left untouched. Live Hub and runtime acceptance, the
+An earlier 14-worktree inventory found four protected dirty worktrees outside
+master: `C:\Users\Adam\.local-ai-hub` (plan JSON, `preprocess_cards.py`, and
+task record), `completion-ci-fix` (`.pytest-tmp/`), `pr21-budget-lineage` (task
+record), and `runtime-pr18-integration` (`.tmp-test-profile/`, `.tmp-test/`).
+That inventory left them untouched; their present state has not been refreshed.
+No tests, builds, formatters or hosted CI were run for commit `24c2163d` at the
+user's request. The Linux uninstall path has not been exercised. Live Hub and
+runtime acceptance, the
 reported 8.7-second history workload, installed desktop, GPU/model/Laya,
 packaging, signing, cross-platform tests, and exact-candidate CI remain
 unverified.
