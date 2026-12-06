@@ -254,7 +254,7 @@ class AgentStateStore:
         ("index", "idx_agent_tasks_status", "agent_tasks_projection"): "0ac7b279372bdaed3b7c47acd6c70e4cd7b1e0df1e1890edfc66eac4bdc03330",
         ("index", "idx_agent_tasks_status_updated", "agent_tasks_projection"): "1d0fdd9dab8677f811492c31f26bab3af568f441de5e64b4b94b6c710598a211",
         ("index", "idx_agent_tasks_updated", "agent_tasks_projection"): "1c25fa23c988e8b730986555513e083454c134172930baf51dad9eb18f11ff67",
-        ("index", "idx_agent_tasks_project_updated", "agent_tasks_projection"): "7eb18a06f4939751c72baf15dae6e7e86caef4b5c21fa035eb523e96c6a4c9f3",
+        ("index", "idx_agent_tasks_project_updated", "agent_tasks_projection"): "bfc8aa56d4c00064e837a6d038bf2e2f07cb5de6881d5072205fd5adfa5eee03",
         ("index", "idx_agent_verif_task", "agent_verification_receipts"): "2b5073bea40ea5e312fc9aa761494ec53718927f90eae8dbe2987ec4765f2760",
         ("index", "idx_agent_verif_task_observed", "agent_verification_receipts"): "462c305e52d335c8368e5c0c4540c4936c83a8c3932746402403c5d8e91e8dc1",
         ("index", "idx_blackboard_board", "agent_blackboard"): "8766cf9835a46d47cdca628a456ab1b0a807c11d588fa671b64ba19fb699b5e4",
