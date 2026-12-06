@@ -219,8 +219,9 @@ impl Desktop {
             "Updates" => request("update_status", json!({})),
             "Tasks" | "Run history" if !initial => self.task_inventory_request(),
             "Tasks" | "Run history" => {
+                let limit = if view == "Run history" { 25 } else { 100 };
                 let mut args = json!({
-                    "root":self.repo, "offset":0, "limit":100,
+                    "root":self.repo, "offset":0, "limit":limit,
                     "status":"", "query":"", "include_counts":false
                 });
                 if view == "Run history" {
