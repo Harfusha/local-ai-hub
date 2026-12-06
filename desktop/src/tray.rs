@@ -1,14 +1,18 @@
 use std::{
-    sync::mpsc::{self, Receiver},
+    sync::mpsc::{self, Receiver, Sender},
     thread,
     time::Duration,
 };
 
 use super::{view_destination, Desktop};
 use eframe::egui;
+#[cfg(target_os = "linux")]
+use std::sync::mpsc::TryRecvError;
+#[cfg(not(target_os = "linux"))]
+use tray_icon::TrayIcon;
 use tray_icon::{
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
-    Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
+    Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -142,10 +146,14 @@ impl TrayCommand {
 }
 
 pub(super) struct Runtime {
+    #[cfg(not(target_os = "linux"))]
     _icon: TrayIcon,
     commands: Receiver<TrayCommand>,
     snapshots: Receiver<TraySnapshot>,
+    #[cfg(not(target_os = "linux"))]
     status_items: Vec<MenuItem>,
+    #[cfg(target_os = "linux")]
+    status_updates: Sender<TraySnapshot>,
 }
 
 impl Runtime {
@@ -154,108 +162,72 @@ impl Runtime {
         locale: crate::settings::Locale,
         install: crate::transport::Install,
     ) -> Result<Self, String> {
-        let menu = Menu::new();
-        let initial = TraySnapshot {
-            status: localized(locale, "Checking Hub", "Ověřuji Hub").into(),
-            mode: localized(locale, "unknown", "neznámý").into(),
-            cpu: Metric::Unavailable,
-            ram: Metric::Unavailable,
-            gpu: Metric::Unavailable,
-            vram: Metric::Unavailable,
-            active_tasks: None,
-            preprocessing: Some("N/A".into()),
-        };
-        let status_items: Vec<_> = initial
-            .menu_lines()
-            .iter()
-            .enumerate()
-            .map(|(index, line)| MenuItem::with_id(format!("status-{index}"), line, false, None))
-            .collect();
-        for item in &status_items {
-            menu.append(item).map_err(|error| error.to_string())?;
-        }
-        menu.append(&PredefinedMenuItem::separator())
-            .map_err(|error| error.to_string())?;
-
-        let open = menu_item(
-            "open",
-            localized(locale, "Open Local AI Hub", "Otevřít Local AI Hub"),
-        );
-        let resources = menu_item(
-            "resources",
-            localized(locale, "Open resources", "Otevřít zdroje"),
-        );
-        let tasks = menu_item("tasks", localized(locale, "Open tasks", "Otevřít úlohy"));
-        let logs = menu_item("logs", localized(locale, "Open logs", "Otevřít logy"));
-        menu.append(&PredefinedMenuItem::separator())
-            .map_err(|error| error.to_string())?;
-        for (id, label) in [
-            (
-                "mode-active",
-                localized(locale, "Mode: Active", "Režim: Aktivní"),
-            ),
-            (
-                "mode-gaming",
-                localized(locale, "Mode: Gaming", "Režim: Hraní"),
-            ),
-            (
-                "mode-maintenance",
-                localized(locale, "Mode: Maintenance", "Režim: Údržba"),
-            ),
-            (
-                "mode-preprocessing",
-                localized(locale, "Mode: Preprocessing", "Režim: Indexování"),
-            ),
-        ] {
-            let item = menu_item(id, label);
-            menu.append(&item).map_err(|error| error.to_string())?;
-        }
-        let pause = menu_item(
-            "preprocessing-pause",
-            localized(locale, "Pause all preprocessing", "Pozastavit indexování"),
-        );
-        let resume = menu_item(
-            "preprocessing-resume",
-            localized(
-                locale,
-                "Resume all preprocessing",
-                "Pokračovat v indexování",
-            ),
-        );
-        menu.append(&pause).map_err(|error| error.to_string())?;
-        menu.append(&resume).map_err(|error| error.to_string())?;
-        menu.append(&PredefinedMenuItem::separator())
-            .map_err(|error| error.to_string())?;
-        let restart = menu_item(
-            "hub-restart",
-            localized(locale, "Restart Hub…", "Restartovat Hub…"),
-        );
-        let stop = menu_item("hub-stop", localized(locale, "Stop Hub…", "Zastavit Hub…"));
-        menu.append(&restart).map_err(|error| error.to_string())?;
-        menu.append(&stop).map_err(|error| error.to_string())?;
-        menu.append(&PredefinedMenuItem::separator())
-            .map_err(|error| error.to_string())?;
-        let exit = menu_item(
-            "desktop-exit",
-            localized(locale, "Exit desktop", "Ukončit desktop"),
-        );
-        for item in [&open, &resources, &tasks, &logs] {
-            menu.append(item).map_err(|error| error.to_string())?;
-        }
-        menu.append(&PredefinedMenuItem::separator())
-            .map_err(|error| error.to_string())?;
-        menu.append(&exit).map_err(|error| error.to_string())?;
-
-        let icon = app_icon()?;
-        let builder = TrayIconBuilder::new()
-            .with_menu(Box::new(menu))
-            .with_icon(icon);
-        #[cfg(not(target_os = "linux"))]
-        let builder = builder.with_tooltip(initial.tooltip());
-        let icon = builder.build().map_err(|error| error.to_string())?;
-
         let (sender, commands) = mpsc::channel();
         let (snapshot_sender, snapshots) = mpsc::channel();
+
+        #[cfg(not(target_os = "linux"))]
+        let (icon, status_items) = {
+            let initial = initial_snapshot(locale);
+            let (menu, status_items) = build_menu(locale, &initial)?;
+            let icon = TrayIconBuilder::new()
+                .with_menu(Box::new(menu))
+                .with_icon(app_icon()?)
+                .with_tooltip(initial.tooltip())
+                .build()
+                .map_err(|error| error.to_string())?;
+            install_event_handlers(ctx.clone(), sender.clone());
+            (icon, status_items)
+        };
+
+        #[cfg(target_os = "linux")]
+        let status_updates = {
+            let (status_updates, status_receiver) = mpsc::channel();
+            let (startup_sender, startup_receiver) = mpsc::sync_channel(1);
+            let tray_ctx = ctx.clone();
+            thread::Builder::new()
+                .name("local-ai-hub-tray".into())
+                .spawn(move || {
+                    let startup: Result<(), String> = (|| {
+                        gtk::init().map_err(|error| error.to_string())?;
+                        let initial = initial_snapshot(locale);
+                        let (menu, status_items) = build_menu(locale, &initial)?;
+                        let icon = TrayIconBuilder::new()
+                            .with_menu(Box::new(menu))
+                            .with_icon(app_icon()?)
+                            .build()
+                            .map_err(|error| error.to_string())?;
+                        install_event_handlers(tray_ctx, sender);
+                        gtk::glib::timeout_add_local(Duration::from_millis(100), move || {
+                            loop {
+                                match status_receiver.try_recv() {
+                                    Ok(snapshot) => update_status_items(&status_items, &snapshot),
+                                    Err(TryRecvError::Empty) => break,
+                                    Err(TryRecvError::Disconnected) => {
+                                        gtk::main_quit();
+                                        return gtk::glib::ControlFlow::Break;
+                                    }
+                                }
+                            }
+                            gtk::glib::ControlFlow::Continue
+                        });
+                        startup_sender
+                            .send(Ok(()))
+                            .map_err(|error| error.to_string())?;
+                        gtk::main();
+                        drop(icon);
+                        Ok(())
+                    })();
+                    if let Err(error) = startup {
+                        let _ = startup_sender.send(Err(error));
+                    }
+                })
+                .map_err(|error| error.to_string())?;
+            startup_receiver
+                .recv()
+                .map_err(|error| format!("Tray startup thread stopped: {error}"))??;
+            status_updates
+        };
+
         let snapshot_ctx = ctx.clone();
         let mut previous: Option<(TraySnapshot, std::time::Instant)> = None;
         thread::spawn(move || loop {
@@ -292,39 +264,18 @@ impl Runtime {
             snapshot_ctx.request_repaint();
             thread::sleep(Duration::from_secs(30));
         });
-        let menu_sender = sender.clone();
-        let menu_ctx = ctx.clone();
-        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
-            if let Some(command) = TrayCommand::from_id(event.id.as_ref()) {
-                let _ = menu_sender.send(command);
-                menu_ctx.request_repaint();
-            }
-        }));
-        let tray_ctx = ctx.clone();
-        TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
-            let open = matches!(
-                event,
-                TrayIconEvent::DoubleClick { .. }
-                    | TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    }
-            );
-            if open {
-                let _ = sender.send(TrayCommand::Open);
-                tray_ctx.request_repaint();
-            }
-        }));
 
         Ok(Self {
+            #[cfg(not(target_os = "linux"))]
             _icon: icon,
             commands,
             snapshots,
+            #[cfg(not(target_os = "linux"))]
             status_items,
+            #[cfg(target_os = "linux")]
+            status_updates,
         })
     }
-
     pub(super) fn drain_commands(&self) -> impl Iterator<Item = TrayCommand> + '_ {
         self.commands.try_iter()
     }
@@ -334,12 +285,145 @@ impl Runtime {
     }
 
     pub(super) fn update(&self, snapshot: &TraySnapshot) {
-        for (item, line) in self.status_items.iter().zip(snapshot.menu_lines()) {
-            item.set_text(line);
-        }
+        #[cfg(target_os = "linux")]
+        let _ = self.status_updates.send(snapshot.clone());
+        #[cfg(not(target_os = "linux"))]
+        update_status_items(&self.status_items, snapshot);
         #[cfg(not(target_os = "linux"))]
         let _ = self._icon.set_tooltip(Some(snapshot.tooltip()));
     }
+}
+
+fn initial_snapshot(locale: crate::settings::Locale) -> TraySnapshot {
+    TraySnapshot {
+        status: localized(locale, "Checking Hub", "Ověřuji Hub").into(),
+        mode: localized(locale, "unknown", "neznámý").into(),
+        cpu: Metric::Unavailable,
+        ram: Metric::Unavailable,
+        gpu: Metric::Unavailable,
+        vram: Metric::Unavailable,
+        active_tasks: None,
+        preprocessing: Some("N/A".into()),
+    }
+}
+
+fn build_menu(
+    locale: crate::settings::Locale,
+    initial: &TraySnapshot,
+) -> Result<(Menu, Vec<MenuItem>), String> {
+    let menu = Menu::new();
+    let status_items: Vec<_> = initial
+        .menu_lines()
+        .iter()
+        .enumerate()
+        .map(|(index, line)| MenuItem::with_id(format!("status-{index}"), line, false, None))
+        .collect();
+    for item in &status_items {
+        menu.append(item).map_err(|error| error.to_string())?;
+    }
+    menu.append(&PredefinedMenuItem::separator())
+        .map_err(|error| error.to_string())?;
+    let open = menu_item(
+        "open",
+        localized(locale, "Open Local AI Hub", "Otevřít Local AI Hub"),
+    );
+    let resources = menu_item(
+        "resources",
+        localized(locale, "Open resources", "Otevřít zdroje"),
+    );
+    let tasks = menu_item("tasks", localized(locale, "Open tasks", "Otevřít úlohy"));
+    let logs = menu_item("logs", localized(locale, "Open logs", "Otevřít logy"));
+    menu.append(&PredefinedMenuItem::separator())
+        .map_err(|error| error.to_string())?;
+    for (id, label) in [
+        (
+            "mode-active",
+            localized(locale, "Mode: Active", "Režim: Aktivní"),
+        ),
+        (
+            "mode-gaming",
+            localized(locale, "Mode: Gaming", "Režim: Hraní"),
+        ),
+        (
+            "mode-maintenance",
+            localized(locale, "Mode: Maintenance", "Režim: Údržba"),
+        ),
+        (
+            "mode-preprocessing",
+            localized(locale, "Mode: Preprocessing", "Režim: Indexování"),
+        ),
+    ] {
+        let item = menu_item(id, label);
+        menu.append(&item).map_err(|error| error.to_string())?;
+    }
+    let pause = menu_item(
+        "preprocessing-pause",
+        localized(locale, "Pause all preprocessing", "Pozastavit indexování"),
+    );
+    let resume = menu_item(
+        "preprocessing-resume",
+        localized(
+            locale,
+            "Resume all preprocessing",
+            "Pokračovat v indexování",
+        ),
+    );
+    menu.append(&pause).map_err(|error| error.to_string())?;
+    menu.append(&resume).map_err(|error| error.to_string())?;
+    menu.append(&PredefinedMenuItem::separator())
+        .map_err(|error| error.to_string())?;
+    let restart = menu_item(
+        "hub-restart",
+        localized(locale, "Restart Hub…", "Restartovat Hub…"),
+    );
+    let stop = menu_item("hub-stop", localized(locale, "Stop Hub…", "Zastavit Hub…"));
+    menu.append(&restart).map_err(|error| error.to_string())?;
+    menu.append(&stop).map_err(|error| error.to_string())?;
+    menu.append(&PredefinedMenuItem::separator())
+        .map_err(|error| error.to_string())?;
+    let exit = menu_item(
+        "desktop-exit",
+        localized(locale, "Exit desktop", "Ukončit desktop"),
+    );
+    for item in [&open, &resources, &tasks, &logs] {
+        menu.append(item).map_err(|error| error.to_string())?;
+    }
+    menu.append(&PredefinedMenuItem::separator())
+        .map_err(|error| error.to_string())?;
+    menu.append(&exit).map_err(|error| error.to_string())?;
+    Ok((menu, status_items))
+}
+
+fn update_status_items(status_items: &[MenuItem], snapshot: &TraySnapshot) {
+    for (item, line) in status_items.iter().zip(snapshot.menu_lines()) {
+        item.set_text(line);
+    }
+}
+
+fn install_event_handlers(ctx: egui::Context, sender: mpsc::Sender<TrayCommand>) {
+    let menu_sender = sender.clone();
+    let menu_ctx = ctx.clone();
+    MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+        if let Some(command) = TrayCommand::from_id(event.id.as_ref()) {
+            let _ = menu_sender.send(command);
+            menu_ctx.request_repaint();
+        }
+    }));
+    TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
+        let open = matches!(
+            event,
+            TrayIconEvent::DoubleClick { .. }
+                | TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                }
+        );
+        if open {
+            let _ = sender.send(TrayCommand::Open);
+            ctx.request_repaint();
+        }
+    }));
 }
 
 pub(super) fn snapshot_from_value(value: &serde_json::Value) -> TraySnapshot {

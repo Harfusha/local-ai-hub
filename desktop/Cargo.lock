@@ -2088,6 +2088,7 @@ name = "local-ai-hub-desktop"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "gtk",
  "libc",
  "mach2",
  "rfd",
