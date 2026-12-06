@@ -217,7 +217,8 @@ impl Workflow {
 
     pub fn task_page(&mut self, root: &str, offset: i64) -> Value {
         self.tasks_pending = Some(offset);
-        json!({"root": root, "offset": offset, "limit": 100, "status": "", "query": self.task_query})
+        json!({"root": root, "offset": offset, "limit": 100, "status": "", "query": self.task_query,
+            "include_counts": false})
     }
 
     pub fn begin_export_preview(&mut self) -> Option<Value> {

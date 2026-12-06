@@ -728,8 +728,10 @@ impl Desktop {
         }
         let payload = request(
             "task_page",
-            json!({"root": root, "offset":0,
-            "limit":100, "status":"", "query":""}),
+            json!({
+                "root": root, "offset":0, "limit":100,
+                "status":"", "query":"", "include_counts":false
+            }),
         );
         let (key, mutating) = request_operation_key(&payload);
         if self.operation_conflicts_in_scope(&key, mutating, root) {
@@ -1664,8 +1666,10 @@ impl Desktop {
     }
 
     pub(crate) fn task_inventory_request(&self) -> Value {
-        let mut args = json!({"root":self.repo, "offset":self.task_offset, "limit":self.task_limit,
-            "status":self.task_status, "query":self.task_query});
+        let mut args = json!({
+            "root":self.repo, "offset":self.task_offset, "limit":self.task_limit,
+            "status":self.task_status, "query":self.task_query, "include_counts":false
+        });
         if self.current() == "Run history" {
             args["history"] = Value::Bool(true);
         }
@@ -4452,8 +4456,11 @@ mod tests {
         );
         let payload = crate::request(
             "task_page",
-            json!({"root":app.repo, "query":app.task_query,
-            "status":app.task_status, "limit":app.task_limit, "offset":app.task_offset}),
+            json!({
+                "root":app.repo, "query":app.task_query,
+                "status":app.task_status, "limit":app.task_limit,
+                "offset":app.task_offset, "include_counts":false
+            }),
         );
         let (key, mutating) = crate::request_operation_key(&payload);
         let (sender, receiver) = mpsc::channel();

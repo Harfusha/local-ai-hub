@@ -219,8 +219,10 @@ impl Desktop {
             "Updates" => request("update_status", json!({})),
             "Tasks" | "Run history" if !initial => self.task_inventory_request(),
             "Tasks" | "Run history" => {
-                let mut args =
-                    json!({"root":self.repo, "offset":0, "limit":100, "status":"", "query":""});
+                let mut args = json!({
+                    "root":self.repo, "offset":0, "limit":100,
+                    "status":"", "query":"", "include_counts":false
+                });
                 if view == "Run history" {
                     args["history"] = Value::Bool(true);
                 }

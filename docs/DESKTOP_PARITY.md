@@ -428,9 +428,11 @@ workload. It does not show that the reported delay is resolved.
 A follow-up source change limits each task card's redaction pass to the fields
 the card displays, instead of recursively sanitizing the complete task record
 on every frame. The task-page endpoint also obtains its two global count values
-with one aggregate query. Neither change has a post-change frame or live history
-measurement, so these optimizations do not establish that the user's 8.7-second
-delay is resolved.
+with one aggregate query. Desktop task-page requests now skip repository and
+global count queries because the UI does not display those values; other API
+callers keep counts by default. This change has no post-change frame or live
+history measurement, so these optimizations do not establish that the user's
+8.7-second delay is resolved.
 
 #### Live run history benchmark
 

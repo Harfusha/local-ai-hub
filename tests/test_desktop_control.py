@@ -1650,7 +1650,7 @@ def test_task_page_uses_server_filters_and_exact_continuation(tmp_path):
     client.get.return_value = page
     result = desktop.dispatch(control, {"op": "task_page", "args": {
         "root": str(tmp_path), "status": "waiting", "query": "a & b",
-        "limit": 25, "offset": 50,
+        "limit": 25, "offset": 50, "include_counts": False,
     }})
     assert result == page
     query = parse_qs(urlsplit(client.get.call_args.args[0]).query)
@@ -1658,10 +1658,13 @@ def test_task_page_uses_server_filters_and_exact_continuation(tmp_path):
     assert query["query"] == ["a & b"]
     assert query["limit"] == ["25"] and query["offset"] == ["50"]
     assert query["root"] == [str(tmp_path.resolve())]
+    assert query["include_counts"] == ["false"]
     client.close.assert_called_once()
 
 
-@pytest.mark.parametrize("patch_fields", [{"status": "unknown"}, {"limit": True}, {"limit": 1000}])
+@pytest.mark.parametrize("patch_fields", [
+    {"status": "unknown"}, {"limit": True}, {"limit": 1000}, {"include_counts": 0},
+])
 def test_invalid_task_filters_rejected_before_transport(tmp_path, patch_fields):
     control = MagicMock()
     with pytest.raises(ValueError):
