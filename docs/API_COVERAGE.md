@@ -85,10 +85,8 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_audits`
 | HTTP GET | /api/telemetry/timeline | confirmed | src/local_ai_hub/http_api_get.py | op-d7ed59a7d1a4 |
 | HTTP GET | /api/test_matrix | confirmed | src/local_ai_hub/http_api_get.py | op-7e21dfa39869 |
 | HTTP GET | /api/updates | confirmed | src/local_ai_hub/http_api_get.py | op-8550411fe905 |
-| HTTP GET | /export | confirmed | src/local_ai_hub/http_api_get.py | op-ebf1a71b82f7 |
 | HTTP GET | /favicon.ico | confirmed | src/local_ai_hub/http_api_get.py | op-85e915b2262e |
 | HTTP GET | /health | confirmed | src/local_ai_hub/http_api_get.py | op-fdaca5a0d036 |
-| HTTP GET | /metrics | confirmed | src/local_ai_hub/http_api_get.py | op-ffc460034a09 |
 | HTTP GET | /ready | confirmed | src/local_ai_hub/http_api_get.py | op-a5f57d02a8dd |
 | HTTP OPTIONS | /api/browser/ | conditional | tools/surface_inventory.py | op-e354e9379c82 |
 | HTTP OPTIONS | /api/task/vision | conditional | tools/surface_inventory.py | op-6470cd237910 |
