@@ -183,7 +183,7 @@ class HttpGetMixin:
         if path.rstrip("/") in {"", "/favicon.ico"}:
             self._send(404, {"success": False, "error": "Route not found."})
             return
-        if not path.startswith("/api/") and path not in {"/export", "/metrics"}:
+        if not path.startswith("/api/"):
             self._send(404, {"success": False, "error": "Route not found."})
             return
         if services_module.APP is None:
