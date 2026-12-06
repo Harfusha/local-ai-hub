@@ -425,6 +425,12 @@ isolates desktop rendering and its in-memory cache; it does not measure Hub/API
 latency, persisted history, an installed build, or the user's 8.7-second
 workload. It does not show that the reported delay is resolved.
 
+A follow-up source change limits each task card's redaction pass to the fields
+the card displays, instead of recursively sanitizing the complete task record
+on every frame. No post-change frame timing or live history measurement has
+been run, so this optimization does not establish that the user's 8.7-second
+delay is resolved.
+
 #### Live run history benchmark
 
 From the repository root, point `LOCAL_AI_HUB_ROOT` to a trusted install or
