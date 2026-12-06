@@ -1425,6 +1425,7 @@ mod event_follow_tests {
             conflict_scope: app.repo.clone(),
             label: "Requests".into(),
             mutating: false,
+            lifecycle_restart: false,
             receiver,
         });
         app.latest_view_read = Some((app.scope_id, app.view_id.wrapping_sub(1), 1));
@@ -1749,6 +1750,7 @@ mod event_follow_tests {
             conflict_scope: app.repo.clone(),
             label: "Restart Hub".into(),
             mutating: true,
+            lifecycle_restart: true,
             receiver,
         });
         app.sync_busy();

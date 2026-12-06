@@ -394,6 +394,7 @@ mod tests {
                 conflict_scope: app.repo.clone(),
                 label: "Revise task contract".into(),
                 mutating: true,
+                lifecycle_restart: false,
                 receiver,
             });
             let (page, view) = view_destination("Overview").unwrap();

@@ -459,6 +459,7 @@ mod tests {
             conflict_scope: "workspace".into(),
             label: "Save settings".into(),
             mutating: true,
+            lifecycle_restart: false,
             receiver,
         }
     }

@@ -302,6 +302,7 @@ fn receiving_auxiliary_content_keeps_the_selected_live_trace_and_newer_primary_r
         conflict_scope: app.repo.clone(),
         label: "Trace content".into(),
         mutating,
+        lifecycle_restart: false,
         receiver,
     });
     sender

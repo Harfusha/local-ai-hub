@@ -2390,6 +2390,7 @@ mod tests {
                 conflict_scope: app.repo.clone(),
                 label: "Trace detail".into(),
                 mutating,
+                lifecycle_restart: false,
                 receiver,
             });
             app.entity = "trace_new".into();

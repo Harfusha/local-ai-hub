@@ -122,6 +122,7 @@ mod tests {
             conflict_scope: app.repo.clone(),
             label: app.current().into(),
             mutating,
+            lifecycle_restart: false,
             receiver,
         });
         app.operation_views.insert(app.next_request_id, app.view_id);

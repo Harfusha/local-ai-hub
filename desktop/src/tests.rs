@@ -19,6 +19,7 @@ fn queue_completion(app: &mut Desktop, label: &str, result: Result<Value, String
         conflict_scope: app.repo.clone(),
         label: label.into(),
         mutating,
+        lifecycle_restart: false,
         receiver,
     });
     app.sync_busy();
@@ -46,6 +47,7 @@ fn queue_running(app: &mut Desktop, label: &str, key: &str, mutating: bool) {
         conflict_scope: app.repo.clone(),
         label: label.into(),
         mutating,
+        lifecycle_restart: false,
         receiver,
     });
     app.sync_busy();
@@ -1503,6 +1505,7 @@ fn ui_async_escape_does_not_claim_running_worker_was_cancelled() {
         conflict_scope: app.repo.clone(),
         label: "Save settings".into(),
         mutating: true,
+        lifecycle_restart: false,
         receiver,
     });
     app.sync_busy();

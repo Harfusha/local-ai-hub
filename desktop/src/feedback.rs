@@ -153,6 +153,7 @@ mod tests {
             conflict_scope: app.repo.clone(),
             label: label.into(),
             mutating: label != "Overview",
+            lifecycle_restart: false,
             receiver,
         });
         app.sync_busy();
@@ -261,6 +262,7 @@ mod tests {
             conflict_scope: app.repo.clone(),
             label: "Overview".into(),
             mutating: false,
+            lifecycle_restart: false,
             receiver,
         });
         app.sync_busy();

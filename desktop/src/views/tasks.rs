@@ -3683,6 +3683,7 @@ mod tests {
             conflict_scope: "/repo".into(),
             label: "Inspect task contract".into(),
             mutating,
+            lifecycle_restart: false,
             receiver,
         });
         let scope = app.scope_id;
@@ -3795,6 +3796,7 @@ mod tests {
                 conflict_scope: app.repo.clone(),
                 label: label.into(),
                 mutating,
+                lifecycle_restart: false,
                 receiver,
             });
             app.operation_views.insert(id, epoch);
@@ -3903,6 +3905,7 @@ mod tests {
             conflict_scope: app.repo.clone(),
             label: "Completion gate".into(),
             mutating: false,
+            lifecycle_restart: false,
             receiver,
         });
         app.operation_views.insert(1, app.view_id);
@@ -4473,6 +4476,7 @@ mod tests {
             conflict_scope: app.repo.clone(),
             label: "Tasks".into(),
             mutating,
+            lifecycle_restart: false,
             receiver,
         });
         assert!(app.task_inventory_loading());
@@ -4888,6 +4892,7 @@ mod tests {
             conflict_scope: app.repo.clone(),
             label: "Memory".into(),
             mutating: false,
+            lifecycle_restart: false,
             receiver,
         });
         tx.send(Completed {
