@@ -1020,7 +1020,8 @@ impl Desktop {
             Err(error) => {
                 desktop.status = format!("{} · tray unavailable: {error}", desktop.status);
                 if start_in_tray {
-                    cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    cc.egui_ctx
+                        .send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
             }

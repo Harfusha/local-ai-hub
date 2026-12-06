@@ -556,7 +556,10 @@ fn client_mutation_confirmation_shows_exact_root_and_client() {
 
 #[test]
 fn native_renderer_is_glow() {
-    assert!(matches!(native_options().renderer, eframe::Renderer::Glow));
+    assert!(matches!(
+        native_options(true).renderer,
+        eframe::Renderer::Glow
+    ));
 }
 
 #[test]
