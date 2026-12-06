@@ -7,6 +7,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Model inventory unavailable", "Seznam modelů není dostupný"),
     ("No models in memory", "V paměti nejsou žádné modely"),
     ("No models reported", "Nebyly nahlášeny žádné modely"),
+    ("Not reported", "Není nahlášeno"),
     ("A model will appear when the runtime loads it. Installed models remain available in your library.", "Model se zobrazí po načtení do běhového prostředí. Nainstalované modely zůstávají v knihovně."),
     ("Open model management to download a model, or check the configured runtime.", "Otevřete správu modelů a stáhněte model nebo zkontrolujte nastavené běhové prostředí."),
     ("Loading models…", "Načítání modelů…"),
