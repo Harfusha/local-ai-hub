@@ -755,3 +755,32 @@ acceptance, the
 reported 8.7-second history workload, installed desktop, GPU/model/Laya,
 packaging, signing, cross-platform tests, and exact-candidate CI remain
 unverified.
+
+## Latest continuation checkpoint (2026-12-06)
+
+The current clean local `master` and `origin/master` are both
+`581519eb60609d72b0c0492af27f0a2c56092888`; `git ls-remote` confirmed the
+same remote SHA. GitHub PR search returned no open PRs. Current remote heads
+are `codex/adaptive-local-ai-hub` (`484bf545`),
+`codex/desktop-native-navigation-guidance` (`8c2d6a20`),
+`codex/local-master-polish-integration` (`26e02a07`),
+`codex/pr9-v4-snapshot` (`07c626fa`), `codex/response-budget-output`
+(`b2668fac`), `codex/response-budget-profile-tests` (`2fcf4568`), and
+`master`.
+
+Commit `581519eb` updates Codex plugin setup: when a fresh HTTP probe is
+unavailable, setup preserves the exact existing setup-owned loopback HTTP
+route only when its ownership marker and URL validate. Otherwise setup keeps
+an invalid or unowned manifest untouched and returns failure; it does not
+silently replace that manifest. Regression source was added; tests were not
+run for this checkpoint.
+
+Four non-master worktrees remain dirty and untouched: the adaptive checkout
+has a plan edit, `src/local_ai_hub/preprocess_cards.py`, and an untracked task
+record; `completion-ci-fix` has `.pytest-tmp/`; `pr21-budget-lineage` has an
+untracked task record; `runtime-pr18-integration` has `.tmp-test-profile/`
+and `.tmp-test/`. The synthetic history benchmark and its documented timing
+remain in master, but neither establishes the live 8.7-second workload.
+Shared Hub/runtime, installed desktop, GPU/model/Laya, and platform acceptance
+remain unverified. No tests, builds, formatter, or hosted CI ran for this
+checkpoint, as requested.
