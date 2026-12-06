@@ -785,7 +785,7 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
                 key: candidate[key]
                 for key in (
                     "success", "partial", "truncated", "complete", "plan_id",
-                    "file_revision", "rel_path", "next_action", "omitted_fields",
+                    "file_revision", "rel_path", "plan", "next_action", "omitted_fields",
                     "incomplete_fields",
                 ) if key in candidate
             }

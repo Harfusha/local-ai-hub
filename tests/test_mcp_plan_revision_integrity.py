@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 
 import pytest
 
@@ -53,6 +54,21 @@ def test_plan_revision_validation_retains_exact_source_and_reports_missing_field
     else:
         assert "incomplete_fields" not in result
     assert payload == original
+
+
+def test_plan_get_text_result_keeps_full_task_contract():
+    payload = {
+        "success": True, "plan_id": "plan_exact", "file_revision": "c" * 64,
+        "rel_path": ".local-ai-hub/plans/plan_exact.plan.json",
+        "plan": {"id": "plan_exact", "tasks": {
+            "task_exact": {"title": "Exact task", "acceptance_criteria": ["Keep the contract"]},
+        }},
+    }
+    contents, result = mcp_server._mcp_budget_payload("local_ai_coord", {
+        "action": "plan_get", "response_profile": "minimal", "max_response_tokens": 2048,
+    }, payload)
+
+    assert json.loads(contents[0].text)["plan"] == result["plan"]
 
 
 def test_plan_page_omits_optional_detail_without_shortening_identity():

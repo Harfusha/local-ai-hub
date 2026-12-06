@@ -130,6 +130,9 @@ can link requirements but are not a second task board. Use supported plan action
 with the current `expected_revision`, and bind Agent OS work using `plan_bind_task`.
 Do not edit plan storage by hand.
 
+`plan_get` returns the complete available plan in both the structured result and
+the JSON text content; budget-limited results keep their partial status explicit.
+
 For `plan_board_view`, when more than eight completed cards exist, the response
 keeps the last eight and marks `partial=true`, `truncated=true`,
 `complete=false`, and `omitted_fields=["columns.done"]`. Narrow the query by
