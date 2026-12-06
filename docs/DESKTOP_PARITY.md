@@ -682,3 +682,41 @@ upstream inventory for this candidate. No live Hub, user data, GPU/model/Laya,
 installed-binary, native GUI or screen-reader journey was verified here. The
 local desktop binary was built but not launched; isolated GUI launch awaits
 action-time user confirmation.
+
+## Current upstream and branch checkpoint (2026-12-06)
+
+The checkout and GitHub both report `master` at
+`5da637eeb9814a8853998adb5ddac3190c635639`. GitHub reports no open pull
+requests. PR #28 is merged at `372fd76f8ae69d32776f692ea483e7f5aa8f377e`;
+PR #27 is closed without merge. The old PR/CI rows above are dated evidence,
+not the current disposition.
+
+Every remote branch tip except `origin/codex/response-budget-profile-tests`
+is an ancestor of current master. That branch has three unique commits by
+ancestry, but its profile coverage, Windows job-membership fixture and isolated
+Llama inventory clock fixture are already present in current master. The same
+is true of the non-archived divergent local branches:
+`codex/desktop-history-fed5-bench`, `codex/fix-capability-fixture-receipts`,
+`codex/fix-pr27-dispatcher-thread`,
+`codex/master-bounded-deadline-coldstart`, and
+`codex/response-budget-profile-tests`. The current tree contains the synthetic
+history-frame benchmark and its bounded results above, the standard/delta MCP
+profile cases, both split-module test fixes, and the bounded-startup/deadline
+fixes. No additional source cherry-pick is needed. Three divergent archived
+snapshots remain preserved and are not merge candidates because their trees
+remove substantial current implementation.
+
+The response-budget projection fix is in commits `72ecef0c` and `5da637ee`:
+normal profiles, explicit token caps and `extra_fields` no longer expose the
+top-level accounting object; only an explicitly selected debug profile with
+diagnostics enabled can expose it. Retry fields remain available for actual
+truncation/rejection, and nested user data is left intact. `git diff --check`
+passed before each push. Per the operator's instruction, tests, builds and
+formatters were not run on these commits; their behavior is not yet verified by
+a regression run.
+
+The shared Hub/runtime remains frozen. Installed Windows journeys, the
+reported 8.7-second history workload, native GUI/accessibility, physical
+GPU/model/Laya behavior, package contents, signing and cross-platform
+acceptance remain unverified. Dirty worktrees and their active plan/task files
+were left untouched; no cleanup or runtime restart was performed.
