@@ -77,6 +77,8 @@ Source review at `86eeb627` found no `__main__`, `argparse`, or `main()` entry p
 
 At source baseline `3362bce8`, `rag_storage.py::_validate_existing_database` still told users that two unsupported RAG table shapes required an explicit offline conversion, although it opened the database read-only and no converter entry point was found. The messages now identify the incompatible table and state that the original database and sidecars were preserved; rejection behavior is unchanged. No database or test was run.
 
+Populated RAG workspaces with no repository binding also previously required an offline rebuild, even though `local_ai_rag(action="index")` accepts a caller-selected workspace. The error now preserves the fail-closed root-binding rule and tells the caller to index the repository under a new workspace; the regression assertion was updated without running it.
+
 ### 6. Historical references
 
 `docs/audits/2026-11-24-local-ai-hub-canonical-cleanup.md` and `docs/superpowers/specs/2026-11-21-complete-modular-decomposition-design.md` include references that may describe removed code or old proposals. They are archival evidence, not current operational instructions. Keep them clearly dated and linked as history; do not rewrite their recorded findings to look current. Search maintained guides and generated templates for operational references separately, and remove stale instructions there. This report should be updated with a new dated snapshot if later evidence changes the disposition.

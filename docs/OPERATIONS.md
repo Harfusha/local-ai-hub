@@ -79,6 +79,8 @@ Modes persist in machine-local `operational_mode.json`. Missing persisted state 
 
 `agent_state.sqlite` mixes derived projection tables with local operational state. Do not delete the whole database because a project projection is rebuildable. Use supported reconciliation/cleanup operations, preserve canonical project records, and do not publish active leases or credentials into Git. The [architecture decision](adr/0001-canonical-git-first-ownership.md) explains ownership; [Verified execution](VERIFIED_EXECUTION.md) describes task evidence.
 
+A populated RAG workspace without a recorded repository binding cannot be assigned to a root safely. Keep its rows untouched. To rebuild from current repository files, call `local_ai_rag(action="index", root="<absolute-repository-root>", workspace="<new-workspace-id>")` with a fresh workspace ID. This creates a separate derived index; it does not recover the old index contents.
+
 Repository state bundles move their supported project-derived records. They are not complete source, installation or disaster-recovery backups. Registered migrations run during setup/update, not as permissive runtime compatibility fallbacks. [Installer recovery](INSTALLER_RECOVERY.md) covers version handling and preserved migration evidence.
 
 ## Inference provider policy

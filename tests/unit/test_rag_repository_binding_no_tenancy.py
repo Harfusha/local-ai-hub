@@ -63,7 +63,7 @@ def test_bound_workspace_rejects_a_different_stored_repository_root(tmp_path):
 
 
 @pytest.mark.parametrize("populated_table", ["files", "chunks"])
-def test_populated_unbound_workspace_requires_offline_rebuild(tmp_path, populated_table):
+def test_populated_unbound_workspace_requires_new_workspace_rebuild(tmp_path, populated_table):
     root = tmp_path / "repo"
     root.mkdir()
     workspace = canonical_workspace_id(str(root))
@@ -74,7 +74,7 @@ def test_populated_unbound_workspace_requires_offline_rebuild(tmp_path, populate
         chunks=rows if populated_table == "chunks" else (),
     )
 
-    with pytest.raises(ValueError, match="explicit offline rebuild"):
+    with pytest.raises(ValueError, match="index the repository under a new workspace"):
         store.require_workspace_root(workspace=workspace, root=str(root))
 
     with closing(sqlite3.connect(db_path)) as con, con:

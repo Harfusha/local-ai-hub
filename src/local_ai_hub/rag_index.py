@@ -271,7 +271,8 @@ class RAGIndexMixin:
                 ).fetchone()
                 if populated is not None:
                     raise ValueError(
-                        "populated RAG workspace has no repository binding; explicit offline rebuild required"
+                        "populated RAG workspace has no repository binding; existing rows were preserved; "
+                        "index the repository under a new workspace"
                     )
 
         if bound is None:
@@ -401,7 +402,8 @@ class RAGIndexMixin:
                     ).fetchone()
                     if populated is not None:
                         raise ProjectPolicySyncError(
-                            "populated RAG workspace has no repository binding; explicit offline rebuild required",
+                            "populated RAG workspace has no repository binding; existing rows were preserved; "
+                            "index the repository under a new workspace",
                             retryable=False,
                         )
                     con.execute(
@@ -428,7 +430,8 @@ class RAGIndexMixin:
             ).fetchone()
             if bound_root is None and (rows or has_chunks is not None):
                 raise ProjectPolicySyncError(
-                    "populated RAG workspace has no repository binding; explicit offline rebuild required",
+                    "populated RAG workspace has no repository binding; existing rows were preserved; "
+                    "index the repository under a new workspace",
                     retryable=False,
                 )
 
