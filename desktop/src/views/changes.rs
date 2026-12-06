@@ -1022,6 +1022,21 @@ mod integration_tests {
     use crate::read_order_tests::{begin_read, finish_read};
 
     #[test]
+    fn czech_ref_comparison_keeps_git_head_identifier() {
+        assert_eq!(
+            translations::text(crate::settings::Locale::Czech, "Head"),
+            "HEAD"
+        );
+        assert_eq!(
+            translations::text(
+                crate::settings::Locale::Czech,
+                "Enter the base ref to compare with Head."
+            ),
+            "Zadejte základní referenci pro porovnání s HEAD."
+        );
+    }
+
+    #[test]
     fn editing_a_sequence_fences_an_already_running_preview() {
         let mut app = Desktop::new();
         app.auto_probe = false;
