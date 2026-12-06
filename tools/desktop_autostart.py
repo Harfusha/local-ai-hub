@@ -123,6 +123,8 @@ def remove_autostart_for_root(install_root: str | os.PathLike[str]) -> None:
         from tools.update_transaction import _has_link_component
 
         config_home = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")).expanduser()
+        if not config_home.is_absolute():
+            return
         path = config_home / "autostart" / f"{NAME}.desktop"
         if _has_link_component(path) or not path.is_file():
             return
