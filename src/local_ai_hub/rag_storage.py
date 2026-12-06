@@ -158,8 +158,8 @@ class RAGStorageMixin:
                     {"workspace", "path", "mtime_ns", "size", "content_hash", "source_hash", "language", "route_id", "chunk_count"},
                 ):
                     raise RuntimeError(
-                        "RAG database has an incompatible durable schema; "
-                        "explicit offline conversion required"
+                        "RAG database has an incompatible files schema; "
+                        "original database and sidecars were preserved"
                     )
                 if "rag_documents" in tables:
                     document_columns = {str(row[1]) for row in con.execute("PRAGMA table_info(rag_documents)")}
@@ -168,8 +168,8 @@ class RAGStorageMixin:
                         {"workspace", "path", "language", "route_id", "content_hash"},
                     ):
                         raise RuntimeError(
-                            "RAG database has an incompatible durable schema; "
-                            "explicit offline conversion required"
+                            "RAG database has an incompatible rag_documents schema; "
+                            "original database and sidecars were preserved"
                         )
                 if "chunk_fts" in tables:
                     fts_columns = {str(row[1]) for row in con.execute("PRAGMA table_info(chunk_fts)")}
