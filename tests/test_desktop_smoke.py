@@ -251,8 +251,10 @@ def test_isolated_hub_observes_projects_refresh(tmp_path):
 
 
 def test_online_smoke_requires_initial_projects_read_before_f5(tmp_path, monkeypatch):
-    process = SimpleNamespace(pid=123, poll=lambda: 0)
-    monkeypatch.setattr(desktop_smoke.subprocess, "Popen", lambda *_args, **_kwargs: process)
+    process = SimpleNamespace(pid=123, poll=lambda: 0, wait=Mock())
+    monkeypatch.setattr(desktop_smoke, "popen_managed", lambda *_args, **_kwargs: process)
+    cleanup = Mock(return_value=True)
+    monkeypatch.setattr(desktop_smoke, "terminate_tree", cleanup)
     monkeypatch.setattr(desktop_smoke, "wait_for_window", lambda *_args: 456)
     monkeypatch.setattr(desktop_smoke, "focus_window", lambda *_args: None)
     verify = Mock()
@@ -265,6 +267,8 @@ def test_online_smoke_requires_initial_projects_read_before_f5(tmp_path, monkeyp
     with pytest.raises(RuntimeError, match="Initial native Projects read did not return a successful inventory"):
         desktop_smoke.measure(tmp_path / "desktop", tmp_path, {}, 1, online=(None, ready, "", projects))
     verify.assert_not_called()
+    cleanup.assert_called_once_with(123, process_handle=process, grace_seconds=5)
+    process.wait.assert_called_once_with(timeout=5)
 
 
 def test_online_smoke_observes_reads_from_the_desktop_startup_view(tmp_path):

@@ -23,6 +23,8 @@ import threading
 import time
 from urllib.request import urlopen
 
+from local_ai_hub.process_utils import popen_managed, terminate_tree
+
 
 PROJECTS_REFRESH_PATH = "/api/preprocess/projects"
 
@@ -429,8 +431,8 @@ def measure(binary: Path, temp: Path, env: dict[str, str], sample_seconds: float
 
     started = time.monotonic()
     with (temp / "desktop-stderr.log").open("w+b") as errors:
-        process = subprocess.Popen([str(binary)], env=env, cwd=temp,
-                                   stdout=subprocess.DEVNULL, stderr=errors)
+        process = popen_managed([str(binary)], env=env, cwd=temp,
+                                stdout=subprocess.DEVNULL, stderr=errors)
         try:
             window_id = wait_for_window(process, errors, started)
             startup = time.monotonic() - started
@@ -476,13 +478,9 @@ def measure(binary: Path, temp: Path, env: dict[str, str], sample_seconds: float
                 **{f"minimized_{name}": value for name, value in minimized.items()},
             }
         finally:
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=5)
+            if not terminate_tree(process.pid, process_handle=process, grace_seconds=5):
+                raise RuntimeError("Unable to confirm native desktop process-tree cleanup")
+            process.wait(timeout=5)
         if online is not None:
             with urlopen(online[2], timeout=5) as response:
                 if response.status != 200:
