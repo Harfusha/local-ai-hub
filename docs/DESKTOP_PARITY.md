@@ -45,13 +45,22 @@ per-user instance lock prevents a second desktop process. Settings can register
 the current executable for login on Windows, macOS or Linux; uninstall removes
 only a startup record that points into the owned installation.
 
-The tray polls Hub status and `/api/desktop/resources` every 30 seconds. CPU and
-RAM describe the Hub process and its descendants. GPU and VRAM remain `N/A`
-because this endpoint does not attribute shared backend use to the Hub. Failed
-polls mark the last CPU/RAM reading stale with its age. Linux does not support
-the selected tray crate's native tooltip, so the complete status stays in the
-menu. These source-level behaviors have focused tests; physical tray interaction
-and per-platform login acceptance are still required before release.
+The tray polls Hub status and `/api/desktop/resources` every 30 seconds while
+work is active and every 60 seconds when the Hub and preprocessing are idle.
+CPU and RAM describe the Hub process tree; memory reports PSS, falls back to USS,
+and stays unavailable when neither is available. GPU utilization and dedicated
+VRAM are system-wide readings and may include shared or external backends;
+integrated GPU VRAM and unavailable or stale telemetry stay `N/A`. Failed polls
+mark the last metrics stale with their age. Mode, stop and preprocessing actions
+are disabled when Hub status is unavailable or degraded. Linux does not support
+the selected tray crate's native tooltip, so the complete localized status stays
+in the menu. Focused test sources cover these behaviors, but were not run for the
+current checkpoint. Physical tray interaction and per-platform login acceptance
+are still required before release.
+
+After a successful install or update, an existing per-user login entry is
+refreshed only when it can be verified as belonging to that installation. An
+unrecognized or unsafe entry is left untouched.
 
 The normal entry point is `python tools/hubctl.py desktop`. Development and
 installation selection use `LOCAL_AI_HUB_ROOT`, `LOCAL_AI_DESKTOP_PYTHON` and
