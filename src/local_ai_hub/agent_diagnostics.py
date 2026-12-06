@@ -186,14 +186,23 @@ def agent_diagnostics_enabled(config: dict[str, Any], arguments: dict[str, Any] 
     return False
 
 
+def agent_response_budget_enabled(arguments: dict[str, Any] | None, diagnostics_enabled: bool) -> bool:
+    return bool(
+        diagnostics_enabled
+        and isinstance(arguments, dict)
+        and str(arguments.get("response_profile") or "").strip().lower() == "debug"
+    )
+
+
 def project_agent_response(
     value: Any, *, enabled: bool, _aggregate: bool = False,
-    extra_fields: Any = None, _top_level: bool = True,
+    extra_fields: Any = None, _top_level: bool = True, include_response_budget: bool = False,
 ) -> Any:
     """Remove internal observations without changing outcomes or caller documents."""
     if isinstance(value, list):
         return [project_agent_response(item, enabled=enabled, _aggregate=_aggregate,
-                                       extra_fields=extra_fields, _top_level=False) for item in value]
+                                       extra_fields=extra_fields, _top_level=False,
+                                       include_response_budget=include_response_budget) for item in value]
     if not isinstance(value, dict):
         return value
     budget = value.get("response_budget")
@@ -208,11 +217,16 @@ def project_agent_response(
     requested_extra = set(extra_fields) if isinstance(extra_fields, (set, list, tuple)) else set()
     projected = {}
     for key, item in value.items():
-        if not enabled and _top_level and key == "response_budget":
-            required_tokens = item.get("required_tokens") if isinstance(item, dict) else None
-            if (value.get("error_code") == "response_budget_too_small"
-                    and type(required_tokens) is int and required_tokens >= 0):
-                projected.setdefault("required_tokens", required_tokens)
+        if _top_level and key == "response_budget" and not include_response_budget:
+            if isinstance(item, dict):
+                if item.get("truncated") is True:
+                    projected.setdefault("truncated", True)
+                required_tokens = item.get("required_tokens")
+                if type(required_tokens) is int and required_tokens >= 0 and (
+                    item.get("truncated") is True or item.get("rejected") is True
+                    or value.get("error_code") == "response_budget_too_small"
+                ):
+                    projected.setdefault("required_tokens", required_tokens)
             continue
         if key == "request_id" and (
             type(item) is not str or not item or len(item) > 256

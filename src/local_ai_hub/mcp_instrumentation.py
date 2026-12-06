@@ -370,6 +370,7 @@ def _agent_output(
         return envelope
     detail_checker = getattr(services_module, "agent_diagnostics_enabled", None)
     detail_enabled = detail_checker(services_module.CFG, arguments) if detail_checker else False
+    budget_enabled = services_module.agent_response_budget_enabled(arguments, detail_enabled)
     # Full telemetry capture stays internal. It must not turn every ordinary
     # agent response into a diagnostics response; agent_diagnostics_enabled
     # also requires the explicit debug profile or output-diagnostics setting.
@@ -396,7 +397,8 @@ def _agent_output(
     task_state = tool == "local_ai_coord" and str(arguments.get("action") or "").startswith("task_")
     result = (services_module._task_private_state_projection(value)
               if task_state and profile != "minimal"
-              else projector(value, enabled=detail_enabled, extra_fields=extra))
+              else projector(value, enabled=detail_enabled, extra_fields=extra,
+                             include_response_budget=budget_enabled))
     if isinstance(value, dict) and isinstance(result, dict):
         for field in ("request_id", "context_id", "evidence_id", "artifact_id"):
             item = value.get(field)
@@ -454,14 +456,15 @@ def _agent_output(
     result = services_module._reconcile_existing_budget(result) or result
     # Reconciliation updates accounting after the first projection. Project
     # once more so that private envelope fields stay off the wire by default.
-    projected = projector(result, enabled=detail_enabled, extra_fields=extra)
+    projected = projector(result, enabled=detail_enabled, extra_fields=extra,
+                          include_response_budget=budget_enabled)
     if (tool == "local_ai_task" and arguments.get("action") == "hardware_benchmark"
             and isinstance(result, dict) and isinstance(projected, dict)):
         projected.update({
             key: result[key] for key in services_module._HARDWARE_BENCHMARK_PROTECTED_KEYS
             if key in result
         })
-        if detail_enabled and "response_budget" in result:
+        if budget_enabled and "response_budget" in result:
             projected["response_budget"] = result["response_budget"]
     projected = services_module._reconcile_existing_budget(projected) or projected
     if source_slice and isinstance(value, dict) and isinstance(projected, dict):
@@ -470,7 +473,7 @@ def _agent_output(
     if (tool == "local_ai_task" and arguments.get("action") == "hardware_benchmark"
             and isinstance(result, dict) and isinstance(projected, dict)):
         projected.update({key: result[key] for key in services_module._HARDWARE_BENCHMARK_PROTECTED_KEYS if key in result})
-        if detail_enabled and "response_budget" in result:
+        if budget_enabled and "response_budget" in result:
             projected["response_budget"] = result["response_budget"]
     if isinstance(value, dict) and isinstance(projected, dict):
         if task_state and isinstance(value.get("attempt_fence"), dict):
@@ -504,7 +507,7 @@ def _agent_output(
     if truncated and isinstance(projected, dict):
         projected["truncated"] = True
     projected = services_module._reconcile_existing_budget(projected) or projected
-    if not detail_enabled and not retain_internal_metadata and isinstance(projected, dict):
+    if not budget_enabled and not retain_internal_metadata and isinstance(projected, dict):
         budget = projected.pop("response_budget", None)
         if isinstance(budget, dict):
             if budget.get("truncated") is True:

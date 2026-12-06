@@ -40,6 +40,7 @@ from local_ai_hub.repository_scope import (
 )
 from local_ai_hub.compact import compact_result  # noqa: F401
 from local_ai_hub.agent_diagnostics import (  # noqa: F401
+    agent_response_budget_enabled,
     agent_diagnostics_enabled,
     detailed_diagnostics_enabled,
     project_agent_response,
@@ -1388,6 +1389,7 @@ __all__ = [
     'describe_task',
     'describe_work',
     'agent_diagnostics_enabled',
+    'agent_response_budget_enabled',
     'detailed_diagnostics_enabled',
     'diagnostic_mcp_operation',
     'diagnostics_disabled_response',

@@ -129,14 +129,17 @@ def _mcp_wire_view(value: Any, *, structured: bool) -> dict[str, Any]:
         wire["isError"] = False
     return wire
 
-def _mcp_task_memory_wire(value: dict[str, Any], requested: int, *, include_diagnostics: bool = False) -> Any:
+def _mcp_task_memory_wire(
+    value: dict[str, Any], requested: int, *, include_diagnostics: bool = False,
+    include_response_budget: bool = False,
+) -> Any:
     """Fit complete adoption advice or explicitly reject its delivery."""
     services_module = _get_services_module()
     # A rejected preflight has no task memory to project. Preserve its recovery
     # instruction and explicit no-write outcome before trying task summaries.
     if value.get("success") is False and value.get("operation_not_started") is True:
         bounded = services_module._mcp_bounded_error(
-            value, requested, include_budget=include_diagnostics,
+            value, requested, include_budget=include_response_budget,
         )
         if bounded is not None:
             return bounded
@@ -156,7 +159,7 @@ def _mcp_task_memory_wire(value: dict[str, Any], requested: int, *, include_diag
         })
 
         def wire_payload() -> dict[str, Any]:
-            return (payload if include_diagnostics else
+            return (payload if include_response_budget else
                     {key: item for key, item in payload.items() if key != "response_budget"})
 
         def text_payload() -> dict[str, Any]:
@@ -598,6 +601,7 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
     action = str(arguments.get("action") or "").lower()
     detail_checker = getattr(services_module, "agent_diagnostics_enabled", None)
     detail_enabled = bool(detail_checker and detail_checker(services_module.CFG, arguments))
+    budget_enabled = services_module.agent_response_budget_enabled(arguments, detail_enabled)
     if not enabled:
         return ([services_module.mcp_types.TextContent(type="text", text=services_module.json_dumps(value))], value)
 
@@ -648,6 +652,7 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
     if name == "local_ai_coord" and str(arguments.get("action") or "").startswith("task_"):
         memory_wire = services_module._mcp_task_memory_wire(
             value, requested, include_diagnostics=detail_enabled,
+            include_response_budget=budget_enabled,
         )
         if memory_wire is not None:
             return memory_wire
@@ -673,7 +678,7 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
         )
     ):
         bounded_error = services_module._mcp_bounded_error(
-            value, requested, include_budget=detail_enabled,
+            value, requested, include_budget=budget_enabled,
         )
         if bounded_error is not None:
             return bounded_error
@@ -1118,8 +1123,7 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
             if finalized == returned_tokens and finalized <= requested:
                 text_candidate = (
                     {k: v for k, v in candidate.items() if k != "response_budget"}
-                    if (arguments.get("action") == "context" and not detail_enabled
-                        and "response_budget" not in (arguments.get("extra_fields") or ()))
+                    if (arguments.get("action") == "context" and not budget_enabled)
                     else candidate
                 )
                 content = [services_module.mcp_types.TextContent(type="text", text=services_module.json_dumps(text_candidate))]
@@ -1150,7 +1154,7 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
                 capabilities_truncated=True,
                 next_action="request_larger_response_budget",
             )
-            if detail_enabled:
+            if budget_enabled:
                 candidate["response_budget"] = {
                     "requested_tokens": requested, "returned_tokens": 0,
                     "truncated": True, "unit": "estimated_tokens",
@@ -1161,7 +1165,7 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
                     returned = services_module.json_tokens(
                         services_module._mcp_wire_view(candidate, structured=True)
                     )
-                    if detail_enabled:
+                    if budget_enabled:
                         candidate["response_budget"]["returned_tokens"] = returned
                     finalized = services_module.json_tokens(
                         services_module._mcp_wire_view(candidate, structured=True)
@@ -1286,15 +1290,18 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
     services_module = _get_services_module()
     detail_checker = getattr(services_module, "agent_diagnostics_enabled", None)
     detail_enabled = bool(detail_checker and detail_checker(services_module.CFG, arguments))
+    budget_enabled = services_module.agent_response_budget_enabled(arguments, detail_enabled)
 
     def hide_response_budget(payload: Any) -> Any:
-        if not detail_enabled and isinstance(payload, dict):
+        if not budget_enabled and isinstance(payload, dict):
             budget = payload.pop("response_budget", None)
             if isinstance(budget, dict):
                 if budget.get("truncated") is True:
                     payload.setdefault("truncated", True)
                 required = budget.get("required_tokens")
-                if type(required) is int and required >= 0:
+                if type(required) is int and required >= 0 and (
+                    budget.get("truncated") is True or budget.get("rejected") is True
+                ):
                     payload.setdefault("required_tokens", required)
         return payload
 
@@ -1344,7 +1351,8 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
         else:
             projector = services_module.project_agent_response
         if projector is not None:
-            safe = projector(structured, enabled=detail_enabled, extra_fields=arguments.get("extra_fields"))
+            safe = projector(structured, enabled=detail_enabled, extra_fields=arguments.get("extra_fields"),
+                             include_response_budget=budget_enabled)
         checkpoint_source = (
             services_module._task_private_state_projection(value)
             if name == "local_ai_coord" and str(arguments.get("action") or "").startswith("task_")
@@ -1352,7 +1360,7 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
         )
         services_module._restore_checkpoint_projection_fields(checkpoint_source, safe)
         if isinstance(safe, dict):
-            if detail_enabled and isinstance(structured.get("response_budget"), dict):
+            if budget_enabled and isinstance(structured.get("response_budget"), dict):
                 budget = services_module.copy.deepcopy(structured["response_budget"])
                 safe["response_budget"] = budget
             else:
@@ -1370,9 +1378,10 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
             except (AttributeError, TypeError, ValueError):
                 text_value = None
             if isinstance(text_value, dict):
-                safe_text = projector(text_value, enabled=detail_enabled, extra_fields=arguments.get("extra_fields"))
+                safe_text = projector(text_value, enabled=detail_enabled, extra_fields=arguments.get("extra_fields"),
+                                      include_response_budget=budget_enabled)
                 services_module._restore_checkpoint_projection_fields(value, safe_text)
-                if detail_enabled and isinstance(text_value.get("response_budget"), dict):
+                if budget_enabled and isinstance(text_value.get("response_budget"), dict):
                     safe_text["response_budget"] = services_module.copy.deepcopy(text_value["response_budget"])
                 else:
                     hide_response_budget(safe_text)
@@ -1495,6 +1504,7 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
         detail_enabled = detail_checker(services_module.CFG, arguments) if detail_checker else False
         source = services_module.project_pubsub_poll_response(
             value, enabled=detail_enabled, extra_fields=arguments.get("extra_fields"),
+            include_response_budget=services_module.agent_response_budget_enabled(arguments, detail_enabled),
         )
         if not isinstance(source, dict) or not isinstance(source.get("messages"), list):
             return None
@@ -1880,7 +1890,8 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
     safe = (
         services_module._task_private_state_projection(structured)
         if is_task_response
-        else projector(structured, enabled=detail_enabled, extra_fields=arguments.get("extra_fields"))
+        else projector(structured, enabled=detail_enabled, extra_fields=arguments.get("extra_fields"),
+                       include_response_budget=budget_enabled)
     )
     checkpoint_source = (
         services_module._task_private_state_projection(value) if is_task_response else value
@@ -1888,7 +1899,7 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
     services_module._restore_checkpoint_projection_fields(checkpoint_source, safe)
     if isinstance(safe, dict):
         hide_response_budget(safe)
-        if detail_enabled and isinstance(structured.get("response_budget"), dict):
+        if budget_enabled and isinstance(structured.get("response_budget"), dict):
             budget = services_module.copy.deepcopy(structured["response_budget"])
             safe["response_budget"] = budget
         for field in ("request_id", "context_id", "evidence_id", "artifact_id"):
@@ -1909,13 +1920,13 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
             safe["request_id"] = structured["request_id"][:160]
         if (type(arguments.get("max_response_tokens")) is int
                 and arguments["max_response_tokens"] >= 128 and not compact_response
-                and detail_enabled and isinstance(structured.get("response_budget"), dict)):
+                and budget_enabled and isinstance(structured.get("response_budget"), dict)):
             budget = services_module.copy.deepcopy(structured["response_budget"])
             safe["response_budget"] = budget
         if (name == "local_ai_coord" and arguments.get("action") == "context_compile"
                 and type(arguments.get("max_response_tokens")) is int
                 and arguments["max_response_tokens"] > 0
-                and detail_enabled and isinstance(structured.get("response_budget"), dict)):
+                and budget_enabled and isinstance(structured.get("response_budget"), dict)):
             budget = services_module.copy.deepcopy(structured["response_budget"])
             safe["response_budget"] = budget
             for key in ("next_action", "task_context_artifact_id"):
@@ -1939,7 +1950,8 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
             text_safe = (
                 services_module._task_private_state_projection(text_value)
                 if is_task_response
-                else projector(text_value, enabled=detail_enabled, extra_fields=arguments.get("extra_fields"))
+                else projector(text_value, enabled=detail_enabled, extra_fields=arguments.get("extra_fields"),
+                               include_response_budget=budget_enabled)
             )
             services_module._restore_checkpoint_projection_fields(checkpoint_source, text_safe)
             hide_response_budget(text_safe)
@@ -1962,8 +1974,9 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
         except (AttributeError, TypeError, ValueError):
             text_value = None
         if isinstance(text_value, dict):
-            safe_text = projector(text_value, enabled=detail_enabled, extra_fields=arguments.get("extra_fields"))
-            if detail_enabled and isinstance(text_value.get("response_budget"), dict):
+            safe_text = projector(text_value, enabled=detail_enabled, extra_fields=arguments.get("extra_fields"),
+                                  include_response_budget=budget_enabled)
+            if budget_enabled and isinstance(text_value.get("response_budget"), dict):
                 budget = services_module.copy.deepcopy(text_value["response_budget"])
                 safe_text["response_budget"] = budget
             else:
@@ -1979,8 +1992,7 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
         if mirror:
             text_payload = (
                 {k: v for k, v in safe.items() if k != "response_budget"}
-                if (arguments.get("action") == "context" and not detail_enabled
-                    and "response_budget" not in (arguments.get("extra_fields") or ()))
+                if (arguments.get("action") == "context" and not budget_enabled)
                 else safe
             )
             contents = [services_module.mcp_types.TextContent(type="text", text=services_module.json_dumps(text_payload))]
@@ -2001,8 +2013,7 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
         if mirror:
             text_payload = (
                 {k: v for k, v in safe.items() if k != "response_budget"}
-                if (arguments.get("action") == "context" and not detail_enabled
-                    and "response_budget" not in (arguments.get("extra_fields") or ()))
+                if (arguments.get("action") == "context" and not budget_enabled)
                 else safe
             )
             contents = [services_module.mcp_types.TextContent(type="text", text=services_module.json_dumps(text_payload))]

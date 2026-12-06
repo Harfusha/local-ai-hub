@@ -534,14 +534,16 @@ class HttpPostHelpersMixin:
                 or services_module.agent_diagnostics_enabled(config, {})
             )
         )
+        budget_enabled = services_module.agent_response_budget_enabled(data, detail_enabled)
         wire_data = (
-            services_module.project_status_response(data, enabled=detail_enabled)
+            services_module.project_status_response(data, enabled=detail_enabled, include_response_budget=budget_enabled)
             if response_path in {"/api/status", "/api/live/status"}
-            else services_module.project_pubsub_poll_response(data, enabled=detail_enabled) if response_path == "/api/coord/pubsub_poll"
-            else services_module.project_wait_event_response(data, enabled=detail_enabled) if response_path == "/api/coord/wait_for_event"
-            else services_module.project_aggregate_response(data, enabled=detail_enabled) if aggregate_report
+            else services_module.project_pubsub_poll_response(data, enabled=detail_enabled, include_response_budget=budget_enabled) if response_path == "/api/coord/pubsub_poll"
+            else services_module.project_wait_event_response(data, enabled=detail_enabled, include_response_budget=budget_enabled) if response_path == "/api/coord/wait_for_event"
+            else services_module.project_aggregate_response(data, enabled=detail_enabled, include_response_budget=budget_enabled) if aggregate_report
             else services_module.project_agent_response(
                 data, enabled=detail_enabled, extra_fields=projection_fields,
+                include_response_budget=budget_enabled,
             )
         )
         if isinstance(wire_data, dict) and "returned_tokens" in (wire_data.get("response_budget") or {}):
@@ -550,14 +552,21 @@ class HttpPostHelpersMixin:
             # Budget reconciliation reattaches internal accounting after the
             # first projection, so apply the same agent-facing policy again.
             if response_path == "/api/coord/pubsub_poll":
-                wire_data = services_module.project_pubsub_poll_response(wire_data, enabled=detail_enabled)
+                wire_data = services_module.project_pubsub_poll_response(
+                    wire_data, enabled=detail_enabled, include_response_budget=budget_enabled,
+                )
             elif response_path == "/api/coord/wait_for_event":
-                wire_data = services_module.project_wait_event_response(wire_data, enabled=detail_enabled)
+                wire_data = services_module.project_wait_event_response(
+                    wire_data, enabled=detail_enabled, include_response_budget=budget_enabled,
+                )
             elif response_path in {"/api/status", "/api/live/status"}:
-                wire_data = services_module.project_status_response(wire_data, enabled=detail_enabled)
+                wire_data = services_module.project_status_response(
+                    wire_data, enabled=detail_enabled, include_response_budget=budget_enabled,
+                )
             else:
                 wire_data = services_module.project_agent_response(
                     wire_data, enabled=detail_enabled, extra_fields=projection_fields,
+                    include_response_budget=budget_enabled,
                 )
         if isinstance(wire_data, dict) and isinstance(data, dict) and isinstance(data.get("request_id"), str):
             # Request identity remains protocol metadata; phase timings stay toggle-gated.
