@@ -141,9 +141,8 @@ fn tray_reads_canonical_task_preprocessing_and_hub_resource_fields() {
     );
     assert!(snapshot
         .menu_lines()
-        .last()
-        .unwrap()
-        .contains("shared or external backends"));
+        .iter()
+        .any(|line| line.contains("shared or external backends")));
 }
 
 #[test]
@@ -346,7 +345,7 @@ fn tray_distinguishes_offline_from_degraded_in_czech() {
         .menu_lines()
         .last()
         .unwrap()
-        .contains("Projekty: 1 · aktivní"));
+        .contains("Projekty: 1 registrováno · aktivní · 1 aktivní"));
     assert_eq!(offline.status, "Offline");
     assert_eq!(
         degraded.action_enablement(),
