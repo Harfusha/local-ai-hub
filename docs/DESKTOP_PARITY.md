@@ -66,10 +66,11 @@ unrecognized or unsafe entry is left untouched.
 
 Login entries now pass `--tray` on Windows, macOS and Linux, so automatic
 startup keeps the main window hidden while the native tray runtime remains
-available. Settings and install refresh accept only the exact prior Hub-owned
-command when upgrading an existing entry. Regression sources were added in
-`eba7b519`; they were not run for this checkpoint. Per-platform login and tray
-interaction remain unverified.
+available. If tray initialization fails, the app reveals and focuses its window
+so startup remains usable. Settings and install refresh accept only the exact
+prior Hub-owned command when upgrading an existing entry. Regression sources
+were added in `eba7b519`; they were not run for this checkpoint. Per-platform
+login and tray interaction remain unverified.
 
 The normal entry point is `python tools/hubctl.py desktop`. Development and
 installation selection use `LOCAL_AI_HUB_ROOT`, `LOCAL_AI_DESKTOP_PYTHON` and

@@ -1001,7 +1001,7 @@ impl Desktop {
         }
     }
 
-    fn from_creation_context(cc: &eframe::CreationContext<'_>) -> Self {
+    fn from_creation_context(cc: &eframe::CreationContext<'_>, start_in_tray: bool) -> Self {
         let mut desktop = Self::new();
         (desktop.page, desktop.view) = view_destination("Projects").expect("Projects view");
         desktop.inventory_prefetch.enable();
@@ -1019,6 +1019,10 @@ impl Desktop {
             Ok(runtime) => desktop.tray = Some(runtime),
             Err(error) => {
                 desktop.status = format!("{} · tray unavailable: {error}", desktop.status);
+                if start_in_tray {
+                    cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
             }
         }
         desktop.read_after_navigation(&cc.egui_ctx);
@@ -2860,12 +2864,12 @@ fn main() -> eframe::Result<()> {
     else {
         return Ok(());
     };
-    let window_visible = initial_window_visible(std::env::args_os().skip(1));
-    let options = native_options(window_visible);
+    let start_in_tray = !initial_window_visible(std::env::args_os().skip(1));
+    let options = native_options(!start_in_tray);
     eframe::run_native(
         "Local AI Hub",
         options,
-        Box::new(|cc| Ok(Box::new(Desktop::from_creation_context(cc)))),
+        Box::new(move |cc| Ok(Box::new(Desktop::from_creation_context(cc, start_in_tray)))),
     )
 }
 
