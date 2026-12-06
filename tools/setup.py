@@ -4064,6 +4064,22 @@ def _configure_codex_plugin_mcp_transport(
         marker_files = dict(target_marker["files"])
         if "mcp.json" not in marker_files and current_bytes != canonical_bytes:
             return False, "Codex plugin MCP manifest is locally edited and unowned; manifest was preserved"
+        if http_url is None and "mcp.json" in marker_files and current_bytes != canonical_bytes:
+            previous_config = json.loads(current_bytes)
+            servers = previous_config.get("mcpServers") if isinstance(previous_config, dict) else None
+            previous_route = servers.get("local-ai") if isinstance(servers, dict) else None
+            previous_url = previous_route.get("url") if isinstance(previous_route, dict) else None
+            previous_match = (
+                re.fullmatch(r"http://127\.0\.0\.1:(\d{1,5})/mcp", previous_url)
+                if isinstance(previous_url, str) else None
+            )
+            if (isinstance(previous_route, dict)
+                    and set(previous_route) == {"type", "url"}
+                    and previous_route.get("type") == "streamable-http"
+                    and previous_match is not None
+                    and 1 <= int(previous_match.group(1)) <= 65535):
+                return True, "HTTP probe unavailable; preserving the existing setup-owned Codex MCP route"
+            return False, "Existing setup-owned Codex MCP route is invalid; manifest was preserved"
         if http_url is None:
             desired_bytes = canonical_bytes
             marker_files.pop("mcp.json", None)
@@ -5209,7 +5225,7 @@ def _configure_agents_impl(
             if not http_probe_ready and standalone_selected:
                 raise RuntimeError("HTTP MCP transport is not ready; Codex configuration was not changed")
             if not http_probe_ready and plugin_selected:
-                log("HTTP MCP transport is not ready; enabled Codex plugin will retain its stdio route")
+                log("HTTP MCP transport is not ready; enabled Codex plugin will retain its existing route")
     backup_enabled = bool(cfg.get("setup", {}).get("backup_existing_configs", True))
     _write_current_generated(
         cfg, install_dir, hub_python, serena,

@@ -43,9 +43,11 @@ REST `/health` or `/ready` success does not establish an MCP handshake.
 Setup validates MCP initialization, server identity and a session header before
 selecting HTTP. For an enabled native Codex plugin, setup generates the route in
 its installation-local plugin manifest; for a profile without the plugin, it
-updates the standalone Codex entry. If the probe fails, the plugin keeps its
-stdio route and standalone configuration stays unchanged. Direct plugin installs
-retain their bundled stdio route. An HTTP entry has no subprocess `cwd`,
+updates the standalone Codex entry. If the probe fails, standalone configuration
+stays unchanged. An enabled plugin retains its existing route: stdio remains
+stdio, while a previously setup-managed HTTP route stays HTTP until the listener
+is ready again or setup successfully selects another route. Direct plugin
+installs retain their bundled stdio route. An HTTP entry has no subprocess `cwd`,
 and repository calls still need their explicit absolute `root`. Set
 `mcp_http.enabled = false` to retain stdio. If the listener cannot bind, the
 supervisor keeps the Hub running but does not rewrite an already selected HTTP
