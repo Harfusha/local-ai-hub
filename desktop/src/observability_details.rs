@@ -1286,7 +1286,7 @@ impl Desktop {
                     for (ui, (key, value)) in columns.iter_mut().zip(row) {
                         theme::card(ui).show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
-                            ui.strong(title(self.locale, key)).on_hover_text(key);
+                            ui.strong(title(self.locale, key)).on_hover_text(*key);
                             let label = match value.as_bool() {
                                 Some(true) => translations::text(self.locale, "Configured on"),
                                 Some(false) => translations::text(self.locale, "Configured off"),
