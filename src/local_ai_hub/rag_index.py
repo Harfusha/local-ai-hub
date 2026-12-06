@@ -232,8 +232,8 @@ class RAGIndexMixin:
         """Require an exact repository/workspace binding before workspace access.
 
         A legacy populated workspace without a recorded root is ambiguous. It is
-        deliberately rejected for explicit offline rebuild rather than adopted
-        based on whichever repository asks first.
+        rejected rather than adopted; callers can reindex current repository
+        files under a new workspace while leaving the old rows untouched.
         """
         if type(root) is not str or not root or root != root.strip() or "\x00" in root:
             raise ValueError("RAG root must be a canonical non-empty path string")
