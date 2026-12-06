@@ -48,7 +48,10 @@ stdio route and standalone configuration stays unchanged. Direct plugin installs
 retain their bundled stdio route. An HTTP entry has no subprocess `cwd`,
 and repository calls still need their explicit absolute `root`. Set
 `mcp_http.enabled = false` to retain stdio. If the listener cannot bind, the
-supervisor keeps running and Codex can use stdio. See
+supervisor keeps the Hub running but does not rewrite an already selected HTTP
+manifest; that Codex route is unavailable until the listener is restored or
+setup switches the manifest back. Clients still configured for stdio remain
+usable. See
 [`build_codex_mcp_entries`](../tools/setup.py) and
 [the Codex bundle](../plugins/codex/local-ai-hub/README.md).
 
