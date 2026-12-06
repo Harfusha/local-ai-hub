@@ -150,7 +150,12 @@ def remove_autostart_for_root(install_root: str | os.PathLike[str]) -> None:
         if not isinstance(value, dict):
             return
         arguments = value.get("ProgramArguments")
-        if value.get("Label") == NAME and isinstance(arguments, list) and arguments:
+        if (
+            value.get("Label") == NAME
+            and isinstance(arguments, list)
+            and arguments
+            and isinstance(arguments[0], str)
+        ):
             target = Path(arguments[0]).resolve(strict=False)
             if target == root or root in target.parents:
                 path.unlink(missing_ok=True)
@@ -211,7 +216,12 @@ def refresh_autostart_for_install(
         if not isinstance(value, dict):
             raise ValueError("Existing login item has an invalid structure")
         arguments = value.get("ProgramArguments")
-        if value.get("Label") != NAME or not isinstance(arguments, list) or not arguments:
+        if (
+            value.get("Label") != NAME
+            or not isinstance(arguments, list)
+            or not arguments
+            or not isinstance(arguments[0], str)
+        ):
             return False
         previous = Path(arguments[0]).resolve(strict=False)
         if previous != root and root not in previous.parents:
