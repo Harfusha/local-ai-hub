@@ -14,6 +14,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Show", "Zobrazit"),
     ("missing folder", "chybějící složku"),
     ("missing folders", "chybějících složek"),
+    ("missing folders 2-4", "chybějící složky"),
     ("Indexing disabled", "Indexování je vypnuté"),
     ("Indexing paused", "Indexování je pozastavené"),
     ("Indexing enabled", "Indexování je zapnuté"),

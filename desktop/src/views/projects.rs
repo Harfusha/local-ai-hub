@@ -5,6 +5,16 @@ mod translations;
 
 const PROJECT_PAGE_SIZE: usize = 100;
 
+fn missing_folder_count_label(locale: crate::settings::Locale, count: usize) -> &'static str {
+    if count == 1 {
+        translations::text(locale, "missing folder")
+    } else if locale == crate::settings::Locale::Czech && (2..=4).contains(&count) {
+        translations::text(locale, "missing folders 2-4")
+    } else {
+        translations::text(locale, "missing folders")
+    }
+}
+
 fn project_status_color(ui: &egui::Ui, state: &str) -> egui::Color32 {
     match state {
         "error" | "failed" | "missing" => ui.visuals().error_fg_color,
@@ -198,14 +208,7 @@ impl Desktop {
                         format!(
                             "{} {missing} {}",
                             translations::text(locale, "Show"),
-                            translations::text(
-                                locale,
-                                if missing == 1 {
-                                    "missing folder"
-                                } else {
-                                    "missing folders"
-                                },
-                            )
+                            missing_folder_count_label(locale, missing)
                         ),
                     )
                     .clicked()
@@ -1121,6 +1124,28 @@ fn project_filter_label(locale: crate::settings::Locale, value: &str) -> &'stati
 #[cfg(test)]
 mod project_context_tests {
     use super::*;
+
+    #[test]
+    fn missing_folder_summary_uses_czech_plural_forms() {
+        assert_eq!(
+            missing_folder_count_label(crate::settings::Locale::Czech, 1),
+            "chybějící složku"
+        );
+        for count in [2, 3, 4] {
+            assert_eq!(
+                missing_folder_count_label(crate::settings::Locale::Czech, count),
+                "chybějící složky"
+            );
+        }
+        assert_eq!(
+            missing_folder_count_label(crate::settings::Locale::Czech, 5),
+            "chybějících složek"
+        );
+        assert_eq!(
+            missing_folder_count_label(crate::settings::Locale::English, 2),
+            "missing folders"
+        );
+    }
 
     #[test]
     fn project_status_labels_localize_known_states_and_keep_unknown_values_in_details() {
