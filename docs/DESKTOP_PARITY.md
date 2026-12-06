@@ -414,15 +414,18 @@ release artifacts are clean; use the explicit closure evidence above.
   six seeded tasks. Reproduce the user's workload and exercise external task
   changes before comparing latency or declaring cache invalidation verified.
 
-#### Live run history benchmark
+#### Synthetic desktop-frame measurement
 
-Separate offline UI/cache benchmark on candidate `b55efcad` used 100 synthetic
-task rows and a 1200×760 viewport. The ignored
-`measure_synthetic_run_history_in_desktop_frames` test passed when explicitly
-run; five samples measured first-frame times of 107,437–124,216 µs (median
-109,054 µs) and warm-frame times of 3,276–4,666 µs (median 4,228 µs). This
-measures synthetic rendering and cache navigation only; it does not call the
-Hub or API and does not validate the reported 8.7-second real workload.
+On candidate `b55efcad`, the ignored
+`measure_synthetic_run_history_in_desktop_frames` benchmark rendered 100
+fabricated task rows at a 1200×760 viewport. Five samples had a first-frame
+median of 109,054 µs (107,437; 108,013; 109,054; 113,127; 124,216) and a
+warm-frame median of 4,228 µs (3,276; 3,896; 4,228; 4,242; 4,666). This
+isolates desktop rendering and its in-memory cache; it does not measure Hub/API
+latency, persisted history, an installed build, or the user's 8.7-second
+workload. It does not show that the reported delay is resolved.
+
+#### Live run history benchmark
 
 From the repository root, point `LOCAL_AI_HUB_ROOT` to a trusted install or
 source checkout with `tools/desktop.py` and its configured Python environment.
