@@ -685,11 +685,14 @@ action-time user confirmation.
 
 ## Current upstream and branch checkpoint (2026-12-06)
 
-The source checkpoint inspected for this update is `24c2163dad46b151854e7d4c2d6b57ff15f8d9de`;
-local and remote `master` were clean and matched there. GitHub had no open PRs.
-The desktop tray/install checkpoint `436d8068` is in master. Commit `24c2163d`
-also makes Linux autostart cleanup fail closed when `XDG_CONFIG_HOME` is
-relative, so it cannot resolve into the working directory.
+The source checkpoint inspected for this update is
+`0ff5edf4c1827a54f5bf45f76d3738d39eb0bcc6`; local and remote `master` were
+clean and matched there. GitHub had no open PRs. The desktop tray/install
+checkpoint `436d8068` is in master. Commit `0b41211d` preserves native path
+separators in Home previews and corrects the Czech entry-count label. Commit
+`24c2163d` makes Linux autostart cleanup fail closed when `XDG_CONFIG_HOME` is
+relative; `0ff5edf4` skips malformed macOS login items with non-string command
+paths instead of raising during update or uninstall.
 
 Current remote refs `codex/adaptive-local-ai-hub`,
 `codex/desktop-native-navigation-guidance`,
@@ -736,9 +739,9 @@ master: `C:\Users\Adam\.local-ai-hub` (plan JSON, `preprocess_cards.py`, and
 task record), `completion-ci-fix` (`.pytest-tmp/`), `pr21-budget-lineage` (task
 record), and `runtime-pr18-integration` (`.tmp-test-profile/`, `.tmp-test/`).
 That inventory left them untouched; their present state has not been refreshed.
-No tests, builds, formatters or hosted CI were run for commit `24c2163d` at the
-user's request. The Linux uninstall path has not been exercised. Live Hub and
-runtime acceptance, the
+No tests, builds, formatters or hosted CI were run for commits `0b41211d` and
+`0ff5edf4` at the user's request. The Linux uninstall and malformed macOS
+plist paths have not been exercised. Live Hub and runtime acceptance, the
 reported 8.7-second history workload, installed desktop, GPU/model/Laya,
 packaging, signing, cross-platform tests, and exact-candidate CI remain
 unverified.
