@@ -29,7 +29,7 @@ pub(crate) fn adapter_timeout(request: &Value) -> Duration {
         "read" | "log_tail" | "timeline_page" | "trace_page" | "task_page" | "event_page"
         | "log_sources" | "repair_priorities" | "swarm_page" | "swarm_detail"
         | "task_blackboard" | "daemon_status" | "event_stream" | "operator_catalog"
-        | "vision_inspect" => 60,
+        | "vision_inspect" | "tray_snapshot" => 60,
         "vision_review" => 450,
         "lifecycle" | "operator_run" | "compare" | "bundle_import" | "bundle_export"
         | "diagnostics_export" | "model_manage" => 900,
@@ -278,6 +278,28 @@ pub(crate) struct Install {
     pub(crate) config: Option<PathBuf>,
 }
 impl Install {
+    fn is_hub_root(root: &Path) -> bool {
+        root.is_dir()
+            && root.join("tools/desktop.py").is_file()
+            && root.join("tools/hubctl.py").is_file()
+    }
+
+    fn discover_root(configured: Option<PathBuf>, executable: Option<&Path>) -> PathBuf {
+        configured
+            .or_else(|| {
+                let executable = executable?;
+                Self::bundled_install_root(executable)
+                    .filter(|root| Self::is_hub_root(root))
+                    .or_else(|| {
+                        executable
+                            .ancestors()
+                            .find(|root| Self::is_hub_root(root))
+                            .map(Path::to_path_buf)
+                    })
+            })
+            .unwrap_or_default()
+    }
+
     fn bundled_install_root(executable: &Path) -> Option<PathBuf> {
         let bundle = executable.ancestors().find(|path| {
             path.file_name()
@@ -299,15 +321,10 @@ impl Install {
     }
 
     pub(crate) fn from_env() -> Self {
-        let root = std::env::var_os("LOCAL_AI_HUB_ROOT")
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::current_exe()
-                    .ok()
-                    .and_then(|executable| Self::bundled_install_root(&executable))
-            })
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_default();
+        let root = Self::discover_root(
+            std::env::var_os("LOCAL_AI_HUB_ROOT").map(PathBuf::from),
+            std::env::current_exe().ok().as_deref(),
+        );
         let venv = root.join(if cfg!(windows) {
             ".venv/Scripts/python.exe"
         } else {
@@ -333,18 +350,41 @@ impl Install {
         }
     }
 
+    pub(crate) fn root_error(&self) -> Option<String> {
+        if self.root.as_os_str().is_empty() {
+            return Some("No Hub installation root was discovered from LOCAL_AI_HUB_ROOT, app bundle metadata, or the desktop executable.".into());
+        }
+        if !Self::is_hub_root(&self.root) {
+            return Some(format!(
+                "{} does not contain tools/desktop.py and tools/hubctl.py.",
+                self.root.display()
+            ));
+        }
+        None
+    }
+
     pub(crate) fn call(
         &self,
         request: &Value,
         on_progress: impl FnMut(TransferProgress),
     ) -> Result<Value, String> {
-        let root = self
-            .root
-            .canonicalize()
-            .map_err(|e| format!("Hub installation: {e}"))?;
+        if let Some(details) = self.root_error() {
+            return Err(format!(
+                "Hub installation not found. Choose a trusted Hub checkout folder. Details: {details}"
+            ));
+        }
+        let root = self.root.canonicalize().map_err(|e| {
+            format!(
+                "Hub installation not found. Choose a trusted Hub checkout folder. Details: {} ({e})",
+                self.root.display()
+            )
+        })?;
         let adapter = root.join("tools/desktop.py");
-        if !adapter.is_file() || !root.join("tools/hubctl.py").is_file() {
-            return Err("Select a trusted Local AI Hub source checkout containing tools/desktop.py and tools/hubctl.py.".into());
+        if !Self::is_hub_root(&root) {
+            return Err(format!(
+                "Hub installation not found. Choose a trusted Hub checkout folder. Details: {} does not contain tools/desktop.py and tools/hubctl.py.",
+                root.display()
+            ));
         }
         let mut command = Command::new(&self.python);
         command
@@ -425,6 +465,7 @@ mod install_discovery_tests {
     use super::Install;
     use std::{
         fs,
+        path::Path,
         time::{SystemTime, UNIX_EPOCH},
     };
 
@@ -439,7 +480,9 @@ mod install_discovery_tests {
         let bundle = temp.join("Local AI Hub.app");
         let executable = bundle.join("Contents/MacOS/local-ai-hub-desktop");
         fs::create_dir_all(executable.parent().unwrap()).unwrap();
-        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(root.join("tools")).unwrap();
+        fs::write(root.join("tools/desktop.py"), "").unwrap();
+        fs::write(root.join("tools/hubctl.py"), "").unwrap();
         fs::write(
             bundle.with_file_name("Local AI Hub.app.local-ai-hub-owner.json"),
             serde_json::json!({"format": 1, "install_root": root}).to_string(),
@@ -472,6 +515,36 @@ mod install_discovery_tests {
 
         assert_eq!(Install::bundled_install_root(&executable), None);
 
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
+    fn executable_discovery_uses_the_nearest_verified_hub_root_and_never_cwd() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let temp = std::env::temp_dir().join(format!("local-ai-hub-discovery-{nonce}"));
+        let root = temp.join("checkout");
+        let executable = root.join("desktop/target/debug/local-ai-hub-desktop.exe");
+        fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        fs::create_dir_all(root.join("tools")).unwrap();
+        fs::write(root.join("tools/desktop.py"), "").unwrap();
+        fs::write(root.join("tools/hubctl.py"), "").unwrap();
+
+        assert_eq!(Install::discover_root(None, Some(&executable)), root);
+        assert!(
+            Install::discover_root(None, Some(Path::new("C:/unrelated/app.exe")))
+                .as_os_str()
+                .is_empty()
+        );
+
+        let configured = Path::new("C:/configured-invalid-root").to_path_buf();
+        assert_eq!(
+            Install::discover_root(Some(configured.clone()), Some(&executable)),
+            configured,
+            "an explicit root must not silently fall through to a different installation"
+        );
         fs::remove_dir_all(temp).unwrap();
     }
 }

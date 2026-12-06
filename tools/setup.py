@@ -552,10 +552,12 @@ def copy_install_tree(
 
 
 def migrate_release_state(
-    state_dir: Path, *, config: dict[str, Any], create_backup: bool = True,
+    state_dir: Path, *, config: dict[str, Any], create_backup: bool | None = None,
     migrate_project_state: bool = True,
 ) -> dict[str, Any]:
     """Run project and ordered state migrations, then apply the v8 vector reset."""
+    if create_backup is None:
+        create_backup = bool(config.get("setup", {}).get("backup_existing_configs", True))
     project_migration: dict[str, Any] | None = None
     project_manifest = SOURCE_ROOT / ".local-ai-hub" / "project.json"
     git_marker = SOURCE_ROOT / ".git"
@@ -586,6 +588,7 @@ def migrate_release_state(
         if version_parts(version) >= (8, 0, 0):
             reset = apply_embedding_reset(
                 state_dir, index_fingerprint=rag_index_fingerprint(config),
+                create_backup=create_backup,
             )
             result["embedding_reset"] = reset["status"]
             result["embedding_reset_backup"] = reset.get("backup")
@@ -4017,7 +4020,111 @@ def codex_hub_plugin_enabled(path: Path) -> bool:
     return isinstance(plugin, dict) and plugin.get("enabled") is True
 
 
-def refresh_codex_hub_plugin_cache(codex_config: Path, install_dir: Path) -> tuple[bool, str]:
+def _configure_codex_plugin_mcp_transport(
+    install_dir: Path, http_url: str | None, backup_enabled: bool,
+) -> tuple[bool, str]:
+    """Generate the setup-owned plugin route while preserving the bundled stdio source."""
+    from tools.verify_agent_handshake import verified_plugin_generation
+
+    install_root = install_dir.resolve()
+    if install_root == SOURCE_ROOT.resolve():
+        return False, "Source checkout plugin manifest preserved; setup-managed transport requires an installed copy"
+    source_plugin = SOURCE_ROOT / "plugins" / "codex" / "local-ai-hub"
+    target_plugin = install_root / "plugins" / "codex" / "local-ai-hub"
+    try:
+        if source_plugin.is_symlink() or target_plugin.is_symlink():
+            return False, "Codex plugin directory is a symbolic link; manifest was preserved"
+        target_plugin.relative_to(install_root)
+        current_root = target_plugin
+        while current_root != install_root:
+            if current_root.is_symlink():
+                return False, "Codex plugin install path contains a symbolic link; manifest was preserved"
+            current_root = current_root.parent
+        source_manifest = json.loads((source_plugin / "plugin.json").read_text(encoding="utf-8-sig"))
+        target_manifest = json.loads((target_plugin / "plugin.json").read_text(encoding="utf-8-sig"))
+        if (not isinstance(source_manifest, dict) or not isinstance(target_manifest, dict)
+                or source_manifest.get("name") != "local-ai-hub"
+                or target_manifest.get("name") != "local-ai-hub"
+                or source_manifest.get("version") != target_manifest.get("version")):
+            return False, "Codex plugin source and installed versions do not match; manifest was preserved"
+        canonical_path = source_plugin / "mcp.json"
+        target_path = target_plugin / "mcp.json"
+        marker_path = target_plugin / "capability-generation.json"
+        if any(path.is_symlink() for path in (
+                source_plugin / "plugin.json", target_plugin / "plugin.json",
+                canonical_path, target_path, marker_path,
+        )):
+            return False, "Codex plugin manifest or capability marker is a symbolic link; preserved"
+        canonical_bytes = canonical_path.read_bytes()
+        current_bytes = target_path.read_bytes()
+        source_marker, source_error = verified_plugin_generation(source_plugin)
+        target_marker, target_error = verified_plugin_generation(target_plugin)
+        if source_marker is None or target_marker is None:
+            return False, f"Codex plugin generation is unverifiable ({source_error}; {target_error}); manifest was preserved"
+        marker_files = dict(target_marker["files"])
+        if "mcp.json" not in marker_files and current_bytes != canonical_bytes:
+            return False, "Codex plugin MCP manifest is locally edited and unowned; manifest was preserved"
+        if http_url is None:
+            desired_bytes = canonical_bytes
+            marker_files.pop("mcp.json", None)
+        else:
+            match = re.fullmatch(r"http://127\.0\.0\.1:(\d{1,5})/mcp", http_url)
+            if match is None or not 1 <= int(match.group(1)) <= 65535:
+                return False, "Codex plugin HTTP URL is not a valid loopback MCP endpoint; manifest was preserved"
+            plugin_config = json.loads(canonical_bytes)
+            servers = plugin_config.get("mcpServers") if isinstance(plugin_config, dict) else None
+            if not isinstance(servers, dict) or "local-ai" not in servers:
+                return False, "Canonical Codex plugin MCP entry is unavailable; manifest was preserved"
+            plugin_config["mcpServers"]["local-ai"] = {"type": "streamable-http", "url": http_url}
+            desired_bytes = (json.dumps(plugin_config, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+            marker_files["mcp.json"] = hashlib.sha256(desired_bytes).hexdigest()
+
+        marker_basis = {key: value for key, value in target_marker.items() if key != "content_id"}
+        marker_basis["files"] = marker_files
+        marker_basis["content_id"] = hashlib.sha256(
+            json.dumps(marker_basis, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        desired_marker = (json.dumps(marker_basis, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+        current_marker = marker_path.read_bytes()
+        if desired_bytes == current_bytes and desired_marker == current_marker:
+            return True, "Codex plugin MCP manifest already matches the selected setup transport"
+
+        def atomic_write(path: Path, content: bytes) -> None:
+            descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+            try:
+                with os.fdopen(descriptor, "wb") as stream:
+                    stream.write(content)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(temporary, path)
+            finally:
+                if os.path.exists(temporary):
+                    os.unlink(temporary)
+
+        backup(target_path, backup_enabled)
+        backup(marker_path, backup_enabled)
+        try:
+            atomic_write(target_path, desired_bytes)
+            atomic_write(marker_path, desired_marker)
+        except OSError as exc:
+            atomic_write(target_path, current_bytes)
+            atomic_write(marker_path, current_marker)
+            return False, f"Codex plugin MCP manifest update failed and was rolled back: {type(exc).__name__}"
+        verified, verify_error = verified_plugin_generation(target_plugin)
+        if verified is None or verified["content_id"] != marker_basis["content_id"]:
+            atomic_write(target_path, current_bytes)
+            atomic_write(marker_path, current_marker)
+            return False, f"Generated Codex plugin manifest did not verify and was rolled back: {verify_error}"
+        route = "Streamable HTTP" if http_url else "stdio"
+        return True, f"Generated setup-owned Codex plugin MCP manifest for {route}"
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError, RecursionError) as exc:
+        return False, f"Codex plugin MCP manifest generation could not be verified: {type(exc).__name__}"
+
+
+def refresh_codex_hub_plugin_cache(
+    codex_config: Path, install_dir: Path, *, mcp_http_url: str | None = None,
+    configure_transport: bool = False, backup_enabled: bool = True,
+) -> tuple[bool, str]:
     """Refresh selected plugin content and verify the actual generated cache bytes."""
     from tools.verify_agent_handshake import check_codex_plugin_cache, verified_plugin_generation
     if not codex_hub_plugin_enabled(codex_config):
@@ -4056,6 +4163,14 @@ def refresh_codex_hub_plugin_cache(codex_config: Path, install_dir: Path) -> tup
     expected_root = os.path.normcase(os.path.normpath(str(install_dir.resolve())))
     if len(selected_roots) != 1 or os.path.normcase(os.path.normpath(str(Path(selected_roots[0]).resolve()))) != expected_root:
         return False, "Codex local-ai-hub marketplace does not uniquely point to this install; plugin cache was not changed"
+
+    if configure_transport:
+        transport_ok, transport_detail = _configure_codex_plugin_mcp_transport(
+            install_dir, mcp_http_url, backup_enabled,
+        )
+        if not transport_ok:
+            return False, transport_detail
+        log(transport_detail)
 
     marker, marker_error = verified_plugin_generation(manifest_path.parent)
     if marker is None:
@@ -5082,17 +5197,19 @@ def _configure_agents_impl(
                 ch = u_home / ".codex"
                 if ch.resolve() not in [p.resolve() for p in codex_homes]:
                     codex_homes.append(ch)
-    if (
-        agents_cfg.get("codex", True)
-        and _agent_component_enabled(agent_components, "codex", "mcp")
-        and "url" in codex_entry
-        and any(
-            not codex_hub_plugin_enabled(codex_home / "config.toml")
-            for codex_home in codex_homes
-        )
-        and not _http_mcp_ready(codex_entry["url"])
-    ):
-        raise RuntimeError("HTTP MCP transport is not ready; Codex configuration was not changed")
+    plugin_selected = False
+    standalone_selected = False
+    http_probe_ready: bool | None = None
+    if (agents_cfg.get("codex", True) and _agent_component_enabled(agent_components, "codex", "mcp")
+            and "url" in codex_entry):
+        plugin_selected = any(codex_hub_plugin_enabled(home / "config.toml") for home in codex_homes)
+        standalone_selected = any(not codex_hub_plugin_enabled(home / "config.toml") for home in codex_homes)
+        if plugin_selected or standalone_selected:
+            http_probe_ready = _http_mcp_ready(codex_entry["url"])
+            if not http_probe_ready and standalone_selected:
+                raise RuntimeError("HTTP MCP transport is not ready; Codex configuration was not changed")
+            if not http_probe_ready and plugin_selected:
+                log("HTTP MCP transport is not ready; enabled Codex plugin will retain its stdio route")
     backup_enabled = bool(cfg.get("setup", {}).get("backup_existing_configs", True))
     _write_current_generated(
         cfg, install_dir, hub_python, serena,
@@ -5130,11 +5247,18 @@ def _configure_agents_impl(
             if _agent_component_enabled(agent_components, "codex", "mcp"):
                 codex_config = codex_home / "config.toml"
                 if codex_hub_plugin_enabled(codex_config):
-                    cache_ok, cache_detail = refresh_codex_hub_plugin_cache(codex_config, install_dir)
+                    cache_ok, cache_detail = refresh_codex_hub_plugin_cache(
+                        codex_config, install_dir,
+                        mcp_http_url=(codex_entry.get("url") if http_probe_ready else None),
+                        configure_transport=True, backup_enabled=backup_enabled,
+                    )
                     if cache_ok:
                         log(cache_detail)
                     else:
-                        manual_action = f"Codex plugin cache was not refreshed: {cache_detail}"
+                        requested_route = "HTTP" if http_probe_ready and "url" in codex_entry else "stdio"
+                        manual_action = (
+                            f"Codex plugin cache did not verify the requested {requested_route} route: {cache_detail}"
+                        )
                         manual_actions.append(manual_action)
                         log(f"Manual agent setup required: {manual_action}")
                     manual_action = (
@@ -5600,6 +5724,8 @@ def prepared_setup_config(
     for key in vars(persistent_args):
         if key.startswith("skip_"):
             setattr(persistent_args, key, None)
+    if getattr(args, "no_backup_existing_state", False):
+        persistent.setdefault("setup", {})["backup_existing_configs"] = False
     apply_setup_choices(persistent_args, persistent, selection)
     if args.profile is not None:
         persistent.setdefault("hardware", {})["profile"] = args.profile
@@ -5611,6 +5737,8 @@ def prepared_setup_config(
     explicit_keys = getattr(args, "explicit_setup_choice_keys", None)
     if explicit_keys is not None:
         allowed_fields = _setup_wizard_module.config_fields_for_choices(explicit_keys)
+        if getattr(args, "no_backup_existing_state", False):
+            allowed_fields.add(("setup", "backup_existing_configs"))
         changes = {
             table: {key: value for key, value in values.items() if (table, key) in allowed_fields}
             for table, values in changes.items()
@@ -5696,6 +5824,7 @@ def main() -> int:
     parser.add_argument("--full-reinstall", action="store_true", help="Remove the managed virtual environment, Hub state, and Hub model cache before reinstalling")
     parser.add_argument("--confirm-full-reinstall", help="Non-interactive confirmation; must exactly equal `DELETE <resolved state directory>`")
     parser.add_argument("--generate-only", action="store_true", help="Generate dynamic skill, instructions, MCP manifests, and schemas without re-installing dependencies or service.")
+    parser.add_argument("--no-backup-existing-state", action="store_true", help="Persistently disable setup-config and state-migration backups. Failed migrations may lose existing runtime data.")
     parser.add_argument("--expected-revision", help="Exact verified 40-character source commit required for install/update.")
     parser.add_argument("--setup-choices", type=Path, help="Explicit setup choices JSON for non-interactive runs")
     parser.add_argument("--progress-events", action="store_true", help="Emit installation phase events for a setup front end")
@@ -5915,7 +6044,10 @@ def install_managed_runtime(
     migration_error: BaseException | None = None
     core_runtime_error: BaseException | None = None
     embedding_reset_backup: str | None = None
-    runtime_transaction = SetupRuntimeTransaction(install_dir)
+    runtime_transaction = SetupRuntimeTransaction(
+        install_dir,
+        copy_reusable_runtime=bool(cfg.get("setup", {}).get("backup_existing_configs", True)),
+    )
     hub_python = venv_python(install_dir / ".venv")
     previous_state_version = _state_migrations_module.read_state_version(state_dir)
     resume_previous_service = (
@@ -5943,7 +6075,8 @@ def install_managed_runtime(
                 # the candidate; project migration dependencies come from it.
                 _add_runtime_site_packages(venv_python(runtime_transaction.backup))
             migration_result = migrate_release_state(
-                state_dir, config=cfg, migrate_project_state=migrate_project_state,
+                state_dir, config=cfg,
+                migrate_project_state=migrate_project_state,
             )
             embedding_reset_backup = migration_result.get("embedding_reset_backup")
             return True, str(migration_result.get("status", "completed"))

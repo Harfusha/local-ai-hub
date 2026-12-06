@@ -1,19 +1,32 @@
 use super::super::*;
 use crate::drafts::TaskContractLists;
 
+#[path = "i18n/tasks.rs"]
+mod translations;
+
 fn memory_record_enabled(scope: &str, repository_root: &str) -> bool {
     scope != "repository" && !repository_root.trim().is_empty()
 }
 
-fn task_inspection_menu(ui: &mut egui::Ui, enabled: bool) -> Option<&'static str> {
+fn task_inspection_menu(
+    ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
+    enabled: bool,
+) -> Option<&'static str> {
     let mut target = None;
     ui.add_enabled_ui(enabled, |ui| {
-        ui.menu_button("Inspect", |ui| {
-            if ui.button("Shared blackboard").clicked() {
+        ui.menu_button(translations::text(locale, "Inspect"), |ui| {
+            if ui
+                .button(translations::text(locale, "Shared blackboard"))
+                .clicked()
+            {
                 target = Some("Task blackboard");
                 ui.close();
             }
-            if ui.button("Managed processes & output").clicked() {
+            if ui
+                .button(translations::text(locale, "Managed processes & output"))
+                .clicked()
+            {
                 target = Some("Managed processes");
                 ui.close();
             }
@@ -175,11 +188,33 @@ fn event_result_summary(event: &Value) -> Option<String> {
     .find_map(safe_event_summary)
 }
 
-fn receipt_outcome(receipt: &Value) -> &'static str {
+fn receipt_outcome(locale: crate::settings::Locale, receipt: &Value) -> &'static str {
     match receipt.get("passed").and_then(Value::as_bool) {
-        Some(true) => "Passing evidence",
-        Some(false) => "Evidence did not pass",
-        None => "Evidence outcome unavailable",
+        Some(true) => translations::text(locale, "Passing evidence"),
+        Some(false) => translations::text(locale, "Evidence did not pass"),
+        None => translations::text(locale, "Evidence outcome unavailable"),
+    }
+}
+
+fn evidence_type_label(locale: crate::settings::Locale, evidence_type: &str) -> String {
+    let label = match evidence_type {
+        "source_review" => "Source review",
+        "test" => "Test",
+        "benchmark" => "Benchmark",
+        _ => "Unknown evidence type",
+    };
+    translations::text(locale, label).into()
+}
+
+fn evidence_type_tooltip(locale: crate::settings::Locale, evidence_type: &str) -> String {
+    if matches!(evidence_type, "source_review" | "test" | "benchmark") {
+        evidence_type_label(locale, evidence_type)
+    } else {
+        format!(
+            "{}\n{}: {evidence_type}",
+            evidence_type_label(locale, evidence_type),
+            translations::text(locale, "Raw evidence type")
+        )
     }
 }
 
@@ -191,6 +226,10 @@ enum TaskResultKind {
 }
 
 impl TaskResultKind {
+    fn ui_label(self, locale: crate::settings::Locale) -> &'static str {
+        translations::text(locale, self.label())
+    }
+
     fn from_label(label: &str) -> Option<Self> {
         match label {
             "Inspect task contract" => Some(Self::Contract),
@@ -255,18 +294,58 @@ fn task_text(value: &Value, limit: usize) -> Option<String> {
     Some(result)
 }
 
-fn task_title(task: &Value) -> String {
+fn task_title(locale: crate::settings::Locale, task: &Value) -> String {
     task_text(&task["contract"]["goal"], 180)
         .or_else(|| task_text(&task["goal"], 180))
-        .unwrap_or_else(|| "Selected task".into())
+        .unwrap_or_else(|| translations::text(locale, "Selected task").into())
 }
 
-fn task_state_label(state: &str) -> String {
-    let text = state.replace('_', " ");
-    let mut characters = text.chars();
-    characters.next().map_or_else(
-        || "Unknown state".into(),
-        |first| first.to_uppercase().collect::<String>() + characters.as_str(),
+pub(crate) fn task_state_label(locale: crate::settings::Locale, state: &str) -> String {
+    let label = match state {
+        "draft" => "Draft",
+        "planned" => "Planned",
+        "active" => "Active",
+        "verifying" => "Verifying",
+        "completed" => "Completed",
+        "waiting" => "Waiting",
+        "blocked" => "Blocked",
+        "failed" => "Failed",
+        "cancelled" => "Cancelled",
+        "abandoned" => "Abandoned",
+        _ => "Unknown status",
+    };
+    translations::text(locale, label).into()
+}
+
+fn task_state_tooltip(locale: crate::settings::Locale, state: &str) -> String {
+    if matches!(
+        state,
+        "draft"
+            | "planned"
+            | "active"
+            | "verifying"
+            | "completed"
+            | "waiting"
+            | "blocked"
+            | "failed"
+            | "cancelled"
+            | "abandoned"
+    ) {
+        task_state_label(locale, state)
+    } else {
+        format!(
+            "{}\n{}: {state}",
+            task_state_label(locale, state),
+            translations::text(locale, "Raw status")
+        )
+    }
+}
+
+fn task_reported_status_label(locale: crate::settings::Locale, state: &str) -> String {
+    format!(
+        "{}: {}",
+        translations::text(locale, "Reported status"),
+        task_state_label(locale, state)
     )
 }
 
@@ -289,12 +368,31 @@ fn task_inventory_text(ui: &mut egui::Ui, text: &str, heading: bool, rows: usize
         .on_hover_text(text);
 }
 
-fn task_inventory_card(ui: &mut egui::Ui, task: &Value, can_select: bool) -> egui::Response {
-    let displayed = inspector::sanitized_record(task);
+fn task_inventory_card_fields(task: &Value) -> Value {
+    inspector::sanitized_record(&json!({
+        "goal": task.get("goal"),
+        "status": task.get("status"),
+        "owner": task.get("owner"),
+        "updated_at": task.get("updated_at"),
+        "next_action": task.get("next_action"),
+        "checkpoint": {
+            "next_action": task.pointer("/checkpoint/next_action"),
+            "blockers": task.pointer("/checkpoint/blockers"),
+        },
+    }))
+}
+
+fn task_inventory_card(
+    ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
+    task: &Value,
+    can_select: bool,
+) -> egui::Response {
+    let displayed = task_inventory_card_fields(task);
     let title = records::field(&displayed, "goal")
         .as_str()
         .filter(|text| !text.trim().is_empty())
-        .unwrap_or("Untitled task");
+        .unwrap_or(translations::text(locale, "Untitled task"));
     let state = records::field(&displayed, "status").as_str().unwrap_or("");
     let identity = records::selection_id("Tasks", task);
     let mut metadata = Vec::new();
@@ -310,9 +408,15 @@ fn task_inventory_card(ui: &mut egui::Ui, task: &Value, can_select: bool) -> egu
         .ok()
         .map(|duration| duration.as_secs_f64());
     if let Some(relative) = records::relative_time("updated_at", updated, now) {
-        metadata.push(format!("Updated {relative}"));
+        metadata.push(format!(
+            "{} {relative}",
+            translations::text(locale, "Updated")
+        ));
     } else if let Some(updated) = updated.as_str().filter(|value| !value.is_empty()) {
-        metadata.push(format!("Updated {updated}"));
+        metadata.push(format!(
+            "{} {updated}",
+            translations::text(locale, "Updated")
+        ));
     }
     let next_step = displayed
         .pointer("/checkpoint/next_action")
@@ -325,15 +429,21 @@ fn task_inventory_card(ui: &mut egui::Ui, task: &Value, can_select: bool) -> egu
         .and_then(|blockers| blockers.iter().find_map(Value::as_str))
         .filter(|text| !text.trim().is_empty());
     let mut tooltip = format!(
-        "{title}\nTask: {}\nReported state: {}",
-        identity.unwrap_or("Identity not reported"),
-        task_state_label(state)
+        "{title}\n{}: {}\n{}: {}",
+        translations::text(locale, "Task"),
+        identity.unwrap_or(translations::text(locale, "Identity not reported")),
+        translations::text(locale, "Reported state"),
+        task_state_tooltip(locale, state)
     );
     if !metadata.is_empty() {
         tooltip.push('\n');
         tooltip.push_str(&metadata.join(" · "));
     }
-    tooltip.push_str("\nOpen the task to review its contract, run history and verification.");
+    tooltip.push('\n');
+    tooltip.push_str(translations::text(
+        locale,
+        "Open the task to review its contract, run history and verification.",
+    ));
     ui.add_enabled_ui(can_select && identity.is_some(), |ui| {
         let background = ui.painter().add(egui::Shape::Noop);
         let frame = egui::Frame::new().inner_margin(12).show(ui, |ui| {
@@ -341,7 +451,11 @@ fn task_inventory_card(ui: &mut egui::Ui, task: &Value, can_select: bool) -> egu
             ui.spacing_mut().item_spacing.y = 5.0;
             task_inventory_text(ui, title, true, 2);
             ui.horizontal(|ui| {
-                theme::badge(ui, &task_state_label(state), theme::state_color(ui, state));
+                theme::badge(
+                    ui,
+                    &task_state_label(locale, state),
+                    theme::state_color(ui, state),
+                );
                 if !metadata.is_empty() {
                     ui.add(
                         egui::Label::new(
@@ -355,9 +469,19 @@ fn task_inventory_card(ui: &mut egui::Ui, task: &Value, can_select: bool) -> egu
                 }
             });
             if let Some(blocker) = blocker.filter(|_| state == "blocked") {
-                task_inventory_text(ui, &format!("Blocked · {blocker}"), false, 2);
+                task_inventory_text(
+                    ui,
+                    &format!("{} · {blocker}", translations::text(locale, "Blocked")),
+                    false,
+                    2,
+                );
             } else if let Some(next_step) = next_step {
-                task_inventory_text(ui, &format!("Next · {next_step}"), false, 2);
+                task_inventory_text(
+                    ui,
+                    &format!("{} · {next_step}", translations::text(locale, "Next")),
+                    false,
+                    2,
+                );
             }
         });
         let response = ui.interact(
@@ -400,30 +524,42 @@ fn task_inventory_card(ui: &mut egui::Ui, task: &Value, can_select: bool) -> egu
     .inner
 }
 
-fn completion_outcome(completion: &Value) -> (&'static str, &'static str, Option<bool>) {
+fn completion_outcome(
+    locale: crate::settings::Locale,
+    completion: &Value,
+) -> (&'static str, &'static str, Option<bool>) {
     match completion["complete"].as_bool() {
         Some(true) => (
-            "Completion gate satisfied",
-            "The Hub reports passing evidence for the required criteria. Task status is managed separately.",
+            translations::text(locale, "Completion gate satisfied"),
+            translations::text(locale, "The Hub reports passing evidence for the required criteria. Task status is managed separately."),
             Some(true),
         ),
         Some(false) => (
-            "Completion gate not satisfied",
-            "Resolve the missing or stale evidence, then check verification again.",
+            translations::text(locale, "Completion gate not satisfied"),
+            translations::text(locale, "Resolve the missing or stale evidence, then check verification again."),
             Some(false),
         ),
         None => (
-            "Verification not reported",
-            "The response does not contain a valid completion result.",
+            translations::text(locale, "Verification not reported"),
+            translations::text(locale, "The response does not contain a valid completion result."),
             None,
         ),
     }
 }
 
-fn render_observed_list(ui: &mut egui::Ui, title: &str, value: &Value, empty: &str) {
+fn render_observed_list(
+    ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
+    title: &str,
+    value: &Value,
+    empty: &str,
+) {
     ui.label(theme::title(title, 14.0));
     let Some(items) = value.as_array() else {
-        ui.small("Not reported in the loaded task.");
+        ui.small(translations::text(
+            locale,
+            "Not reported in the loaded task.",
+        ));
         return;
     };
     if items.is_empty() {
@@ -442,7 +578,8 @@ fn render_observed_list(ui: &mut egui::Ui, title: &str, value: &Value, empty: &s
             );
             ui.add(
                 egui::Label::new(
-                    task_text(item, 4_000).unwrap_or_else(|| "Entry unavailable".into()),
+                    task_text(item, 4_000)
+                        .unwrap_or_else(|| translations::text(locale, "Entry unavailable").into()),
                 )
                 .wrap(),
             );
@@ -451,14 +588,20 @@ fn render_observed_list(ui: &mut egui::Ui, title: &str, value: &Value, empty: &s
     }
     if items.len() > 64 {
         ui.small(format!(
-            "Showing 64 of {} entries. Technical data contains the full response.",
-            items.len()
+            "{} {} {}",
+            translations::text(locale, "Showing 64 of"),
+            items.len(),
+            translations::text(
+                locale,
+                "entries. Technical data contains the full response."
+            ),
         ));
     }
 }
 
 fn render_contract_entries(
     ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
     title: &str,
     item_label: &str,
     items: &mut Vec<String>,
@@ -471,7 +614,7 @@ fn render_contract_entries(
                 let label = ui
                     .horizontal_wrapped(|ui| {
                         let label = ui.label(format!("{item_label} {}", index + 1));
-                        if theme::quiet_button(ui, "Remove").clicked() {
+                        if theme::quiet_button(ui, translations::text(locale, "Remove")).clicked() {
                             remove = Some(index);
                         }
                         label
@@ -488,7 +631,16 @@ fn render_contract_entries(
         if let Some(index) = remove {
             items.remove(index);
         }
-        if theme::quiet_button(ui, &format!("Add {}", item_label.to_lowercase())).clicked() {
+        if theme::quiet_button(
+            ui,
+            &format!(
+                "{} {}",
+                translations::text(locale, "Add"),
+                item_label.to_lowercase()
+            ),
+        )
+        .clicked()
+        {
             items.push(String::new());
         }
     });
@@ -522,7 +674,7 @@ impl Desktop {
         task_id: &str,
     ) -> bool {
         if root != self.repo || scope_id != self.scope_id || root.trim().is_empty() {
-            self.status = "This task link belongs to a previous project selection. Reload its source in the current project.".into();
+            self.status = translations::text(self.locale, "This task link belongs to a previous project selection. Reload its source in the current project.").into();
             return false;
         }
         if !self.can_navigate() || task_id.trim().is_empty() || task_id != task_id.trim() {
@@ -531,8 +683,11 @@ impl Desktop {
         let (_, payload) = TaskResultKind::Contract.request(root, task_id, 0);
         let (key, mutating) = request_operation_key(&payload);
         if self.operation_conflicts_in_scope(&key, mutating, root) {
-            self.status =
-                "A task contract is still loading. Try this link again after it finishes.".into();
+            self.status = translations::text(
+                self.locale,
+                "A task contract is still loading. Try this link again after it finishes.",
+            )
+            .into();
             return false;
         }
         let (page, view) = view_destination("Tasks").expect("task view exists");
@@ -555,7 +710,7 @@ impl Desktop {
         draft: PlanDraft,
     ) -> bool {
         if root != self.repo || scope_id != self.scope_id || root.trim().is_empty() {
-            self.status = "This plan selection belongs to a previous project. Reload the plan before linking an execution task.".into();
+            self.status = translations::text(self.locale, "This plan selection belongs to a previous project. Reload the plan before linking an execution task.").into();
             return false;
         }
         if !self.can_navigate()
@@ -568,19 +723,23 @@ impl Desktop {
                     && current.patch().is_empty()
             })
         {
-            self.status = "Save or restore the selected plan task and load its current revision before linking an execution task.".into();
+            self.status = translations::text(self.locale, "Save or restore the selected plan task and load its current revision before linking an execution task.").into();
             return false;
         }
         let payload = request(
             "task_page",
-            json!({"root": root, "offset":0,
-            "limit":100, "status":"", "query":""}),
+            json!({
+                "root": root, "offset":0, "limit":100,
+                "status":"", "query":"", "include_counts":false
+            }),
         );
         let (key, mutating) = request_operation_key(&payload);
         if self.operation_conflicts_in_scope(&key, mutating, root) {
-            self.status =
-                "The task list is still loading. Try choosing an execution task after it finishes."
-                    .into();
+            self.status = translations::text(
+                self.locale,
+                "The task list is still loading. Try choosing an execution task after it finishes.",
+            )
+            .into();
             return false;
         }
         let (page, view) = view_destination("Tasks").expect("task view exists");
@@ -588,9 +747,11 @@ impl Desktop {
             return false;
         }
         if self.task_form_dirty() {
-            self.status =
-                "Save or discard your task draft before choosing an execution task for this plan."
-                    .into();
+            self.status = translations::text(
+                self.locale,
+                "Save or discard your task draft before choosing an execution task for this plan.",
+            )
+            .into();
             self.shell.open_plan_editor = true;
             return false;
         }
@@ -599,8 +760,11 @@ impl Desktop {
             .as_ref()
             .is_some_and(|current| !current.patch().is_empty())
         {
-            self.status =
-                "Review your retained plan draft before choosing another plan task.".into();
+            self.status = translations::text(
+                self.locale,
+                "Review your retained plan draft before choosing another plan task.",
+            )
+            .into();
             self.shell.drafts_open = true;
             return false;
         }
@@ -649,11 +813,11 @@ impl Desktop {
             || self.revision != draft.revision
             || self.task_form_dirty()
         {
-            self.status = "Save or discard your task draft and reload the selected plan before preparing execution.".into();
+            self.status = translations::text(self.locale, "Save or discard your task draft and reload the selected plan before preparing execution.").into();
             return false;
         }
         let Some(graph) = draft.execution_graph() else {
-            self.status = "Add explicit evidence types to the plan's acceptance criteria before creating an execution task.".into();
+            self.status = translations::text(self.locale, "Add explicit evidence types to the plan's acceptance criteria before creating an execution task.").into();
             return false;
         };
         if !self.select_task_target("") {
@@ -679,9 +843,11 @@ impl Desktop {
             .as_nanos();
         self.task_session = format!("desktop-plan-{}-{timestamp:x}", std::process::id());
         self.shell.open_plan_editor = true;
-        self.status =
-            "Execution draft prepared from the saved plan. Review it before creating the task."
-                .into();
+        self.status = translations::text(
+            self.locale,
+            "Execution draft prepared from the saved plan. Review it before creating the task.",
+        )
+        .into();
         true
     }
 
@@ -702,7 +868,7 @@ impl Desktop {
         let (label, payload) = kind.request(&self.repo, &self.entity, after);
         let (key, mutating) = request_operation_key(&payload);
         if self.operation_conflicts_in_scope(&key, mutating, &self.repo) {
-            self.status = format!("{label} is still loading. The current section was kept; try again after it finishes.");
+            self.status = translations::text(self.locale, "{label} is still loading. The current section was kept; try again after it finishes.").replace("{label}", translations::text(self.locale, label));
             return;
         }
         // Rapidly changing sections cannot let a slower earlier read replace
@@ -773,23 +939,23 @@ impl Desktop {
                 ui.spacing_mut().button_padding.x = 8.0;
                 ui.spacing_mut().item_spacing.x = 6.0;
             }
-            let title = task.as_ref().map(task_title).unwrap_or_else(|| "Selected task".into());
+            let title = task.as_ref().map(|task| task_title(self.locale, task)).unwrap_or_else(|| translations::text(self.locale, "Selected task").into());
             if compact {
                 let compact_title = title.split_whitespace().collect::<Vec<_>>().join(" ");
                 ui.horizontal(|ui| {
-                    if ui.add_enabled_ui(self.can_edit_context(), |ui| theme::quiet_button(ui, "Back to task list")).inner.clicked() {
+                    if ui.add_enabled_ui(self.can_edit_context(), |ui| theme::quiet_button(ui, translations::text(self.locale, "Back to task list"))).inner.clicked() {
                         back_to_list = true;
                     }
-                    inspection = task_inspection_menu(ui, self.can_navigate() && !self.entity.is_empty());
+                    inspection = task_inspection_menu(ui, self.locale, self.can_navigate() && !self.entity.is_empty());
                     ui.add(egui::Label::new(theme::title(compact_title, 18.0))
                         .truncate()).on_hover_text(&title);
                 });
             } else {
                 ui.horizontal_wrapped(|ui| {
-                    if ui.add_enabled_ui(self.can_edit_context(), |ui| theme::quiet_button(ui, "Back to task list")).inner.clicked() {
+                    if ui.add_enabled_ui(self.can_edit_context(), |ui| theme::quiet_button(ui, translations::text(self.locale, "Back to task list"))).inner.clicked() {
                         back_to_list = true;
                     }
-                    inspection = task_inspection_menu(ui, self.can_navigate() && !self.entity.is_empty());
+                    inspection = task_inspection_menu(ui, self.locale, self.can_navigate() && !self.entity.is_empty());
                 });
                 ui.add(egui::Label::new(theme::title(&title, 24.0)).wrap());
             }
@@ -798,7 +964,8 @@ impl Desktop {
                     if let Some(status) = task_text(&task["status"], 80) {
                         // Keep the same concise context at compact heights.
                         if compact {
-                            ui.label(format!("Reported status: {}", status.replace('_', " ")));
+                            ui.label(task_reported_status_label(self.locale, &status))
+                                .on_hover_text(task_state_tooltip(self.locale, &status));
                         } else {
                             let color = match status.as_str() {
                                 "completed" | "done" => theme::status_color(ui, Some(true)),
@@ -807,57 +974,62 @@ impl Desktop {
                                 "active" | "verifying" => theme::accent(ui),
                                 _ => theme::muted(ui),
                             };
-                            theme::badge(ui, &format!("Reported status: {}", status.replace('_', " ")), color);
+                            theme::badge(
+                                ui,
+                                &task_reported_status_label(self.locale, &status),
+                                color,
+                            )
+                            .on_hover_text(task_state_tooltip(self.locale, &status));
                         }
                     }
                     if compact {
                         if kind != TaskResultKind::Contract {
-                            ui.small("Last loaded contract");
+                            ui.small(translations::text(self.locale, "Last loaded contract"));
                         }
                     } else {
                         if let Some(phase) = task_text(&task["checkpoint"]["phase"], 100) {
-                            ui.small(format!("Phase: {phase}"));
+                            ui.small(format!("{}: {phase}", translations::text(self.locale, "Phase")));
                         }
                         if let Some(owner) = task_text(&task["owner"], 100) {
-                            ui.small(format!("Owner: {owner}"));
+                            ui.small(format!("{}: {owner}", translations::text(self.locale, "Owner")));
                         }
                     }
                 });
                 if !compact && kind != TaskResultKind::Contract {
-                    ui.small("Task context is from its last loaded contract.");
+                    ui.small(translations::text(self.locale, "Task context is from its last loaded contract."));
                 }
                 if task["stale"] == true {
-                    ui.colored_label(ui.visuals().warn_fg_color, "The task heartbeat has expired. Refresh its contract before relying on its execution status.");
+                    ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale, "The task heartbeat has expired. Refresh its contract before relying on its execution status."));
                 }
             } else {
-                ui.small("Open Contract to load this task's goal and current status.");
+                ui.small(translations::text(self.locale, "Open Contract to load this task's goal and current status."));
             }
             ui.add_space(if compact { 2.0 } else { 4.0 });
             ui.horizontal_wrapped(|ui| {
                 for target in [TaskResultKind::Contract, TaskResultKind::Events, TaskResultKind::Verification] {
                     if ui.add_enabled_ui(self.can_edit_context() && !self.entity.is_empty(),
-                        |ui| theme::tab(ui, target.label(), kind == target)).inner.clicked() {
+                        |ui| theme::tab(ui, target.ui_label(self.locale), kind == target)).inner.clicked() {
                         destination = Some(target);
                     }
                 }
                 if kind == TaskResultKind::Contract && self.current() == "Tasks"
                     && ui.add_enabled_ui(self.can_edit_context() && !self.task_contract_revision.is_empty(),
-                        |ui| theme::quiet_button(ui, "Edit contract")).inner.clicked() {
+                        |ui| theme::quiet_button(ui, translations::text(self.locale, "Edit contract"))).inner.clicked() {
                     self.shell.open_plan_editor = true;
                 }
                 if let Some(draft) = self.plan_draft.as_ref().filter(|draft| self.current() == "Tasks" && !draft.task_id.is_empty()).cloned() {
-                    let title = task_text(&draft.original["title"], 240).unwrap_or_else(|| "Selected plan task".into());
-                    let plan_title = task_text(&json!(draft.plan_title), 160).unwrap_or_else(|| "Selected plan".into());
+                    let title = task_text(&draft.original["title"], 240).unwrap_or_else(|| translations::text(self.locale, "Selected plan task").into());
+                    let plan_title = task_text(&json!(draft.display_title(self.locale)), 160).unwrap_or_else(|| translations::text(self.locale, "Selected plan").into());
                     if ui.add_enabled_ui(self.can_edit_context() && self.plan_binding_is_ready(&draft),
-                        |ui| theme::quiet_button(ui, "Link to plan task")).inner
+                        |ui| theme::quiet_button(ui, translations::text(self.locale, "Link to plan task"))).inner
                         .on_hover_text(format!("{plan_title} / {title}"))
-                        .on_disabled_hover_text("Load a saved task with a session, matching criteria and the same execution graph. Save or discard edits before binding.")
+                        .on_disabled_hover_text(translations::text(self.locale, "Load a saved task with a session, matching criteria and the same execution graph. Save or discard edits before binding."))
                         .clicked() {
-                        self.confirm("Bind execution task", plan_binding_request(&self.repo,
+                        self.confirm(translations::text(self.locale, "Bind execution task"), plan_binding_request(&self.repo,
                             &draft.plan_id, &draft.task_id, &self.entity, &draft.revision));
                     }
                 }
-                if ui.add_enabled_ui(self.can_edit_context(), |ui| theme::quiet_button(ui, "More actions")).inner.clicked() {
+                if ui.add_enabled_ui(self.can_edit_context(), |ui| theme::quiet_button(ui, translations::text(self.locale, "More actions"))).inner.clicked() {
                     self.shell.expanded_actions = true;
                 }
             });
@@ -870,7 +1042,7 @@ impl Desktop {
             let payload = self.task_inventory_request();
             let (key, mutating) = request_operation_key(&payload);
             if self.operation_conflicts_in_scope(&key, mutating, &self.repo) {
-                self.status = "The task list is still loading. The current section was kept; try again after it finishes.".into();
+                self.status = translations::text(self.locale, "The task list is still loading. The current section was kept; try again after it finishes.").into();
                 return true;
             }
             advance_view_epoch(&mut self.view_id);
@@ -886,9 +1058,15 @@ impl Desktop {
         let Some(snapshot) = snapshot else {
             if self.current_read_is_pending() {
                 let loading = match kind {
-                    TaskResultKind::Contract => "Loading contract…",
-                    TaskResultKind::Events => "Loading run history…",
-                    TaskResultKind::Verification => "Loading verification…",
+                    TaskResultKind::Contract => {
+                        translations::text(self.locale, "Loading contract…")
+                    }
+                    TaskResultKind::Events => {
+                        translations::text(self.locale, "Loading run history…")
+                    }
+                    TaskResultKind::Verification => {
+                        translations::text(self.locale, "Loading verification…")
+                    }
                 };
                 ui.horizontal(|ui| {
                     ui.spinner();
@@ -897,48 +1075,60 @@ impl Desktop {
             } else if self.response_error.is_none() {
                 theme::empty_state(
                     ui,
-                    "No result loaded",
-                    "Open a section to load the selected task.",
+                    translations::text(self.locale, "No result loaded"),
+                    translations::text(self.locale, "Open a section to load the selected task."),
                 );
             }
             return true;
         };
         if snapshot["success"] != true {
-            inspector::render_record(ui, "Task request", &snapshot);
+            inspector::render_record(ui, self.locale, "Task request", &snapshot);
             return true;
         }
         if !kind.matches_task(&snapshot, &self.entity) {
             ui.colored_label(ui.visuals().warn_fg_color,
-                "This response does not identify the selected task. Reopen the section to load matching data.");
+                translations::text(self.locale, "This response does not identify the selected task. Reopen the section to load matching data."));
             return true;
         }
         egui::ScrollArea::vertical()
             .id_salt(("task_workspace", kind.label(), &self.entity))
             .auto_shrink([false, false])
             .show(ui, |ui| match kind {
-                TaskResultKind::Contract => {
-                    Self::render_task_contract_result(ui, &snapshot["task"], &self.entity)
-                }
+                TaskResultKind::Contract => Self::render_task_contract_result(
+                    ui,
+                    self.locale,
+                    &snapshot["task"],
+                    &self.entity,
+                ),
                 TaskResultKind::Events => self.render_run_events(ui, ctx),
                 TaskResultKind::Verification => self.render_completion_gate(ui, ctx),
             });
         true
     }
 
-    fn render_task_contract_result(ui: &mut egui::Ui, task: &Value, task_id: &str) {
+    fn render_task_contract_result(
+        ui: &mut egui::Ui,
+        locale: crate::settings::Locale,
+        task: &Value,
+        task_id: &str,
+    ) {
         let task = inspector::sanitized_record(task);
         theme::card(ui).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(theme::title("Next step", 17.0));
-                if ui.small_button("Copy task ID").clicked() {
+                ui.label(theme::title(translations::text(locale, "Next step"), 17.0));
+                if ui
+                    .small_button(translations::text(locale, "Copy task ID"))
+                    .clicked()
+                {
                     ui.ctx().copy_text(task_id.to_owned());
                 }
             });
             ui.add(
                 egui::Label::new(
-                    task_text(&task["checkpoint"]["next_action"], 4_000)
-                        .unwrap_or_else(|| "No next step has been recorded yet.".into()),
+                    task_text(&task["checkpoint"]["next_action"], 4_000).unwrap_or_else(|| {
+                        translations::text(locale, "No next step has been recorded yet.").into()
+                    }),
                 )
                 .wrap(),
             );
@@ -947,41 +1137,49 @@ impl Desktop {
                 .is_some_and(|items| !items.is_empty())
             {
                 ui.add_space(6.0);
-                theme::badge(ui, "Needs attention", ui.visuals().warn_fg_color);
+                theme::badge(
+                    ui,
+                    translations::text(locale, "Needs attention"),
+                    ui.visuals().warn_fg_color,
+                );
                 render_observed_list(
                     ui,
-                    "Recorded blockers",
+                    locale,
+                    translations::text(locale, "Recorded blockers"),
                     &task["checkpoint"]["blockers"],
-                    "No blockers recorded.",
+                    translations::text(locale, "No blockers recorded."),
                 );
             }
         });
         ui.add_space(10.0);
         theme::card(ui).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(theme::title("Goal & acceptance", 18.0));
+            ui.label(theme::title(translations::text(locale, "Goal & acceptance"), 18.0));
             ui.add(egui::Label::new(task_text(&task["contract"]["goal"], 8_000)
-                .unwrap_or_else(|| "Goal unavailable.".into())).wrap());
+                .unwrap_or_else(|| translations::text(locale, "Goal unavailable.").into())).wrap());
             if let Some(description) = task_text(&task["contract"]["description"], 8_000) {
                 ui.add_space(4.0);
                 ui.add(egui::Label::new(description).wrap());
             }
             ui.add_space(8.0);
-            render_observed_list(ui, "Acceptance criteria", &task["contract"]["acceptance_criteria"],
-                "No acceptance criteria were reported.");
+            render_observed_list(ui, locale, translations::text(locale, "Acceptance criteria"), &task["contract"]["acceptance_criteria"],
+                translations::text(locale, "No acceptance criteria were reported."));
             ui.add_space(6.0);
-            ui.small("Task status alone does not establish verification. Open Verification to inspect current completion evidence.");
+            ui.small(translations::text(locale, "Task status alone does not establish verification. Open Verification to inspect current completion evidence."));
         });
         ui.add_space(10.0);
         theme::card(ui).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             theme::section_heading(
                 ui,
-                "Scope & constraints",
-                "Boundaries recorded in this task contract.",
+                translations::text(locale, "Scope & constraints"),
+                translations::text(locale, "Boundaries recorded in this task contract."),
             );
             ui.horizontal_wrapped(|ui| {
-                for (field, label) in [("scope", "Scope"), ("risk_profile", "Risk profile")] {
+                for (field, label) in [
+                    ("scope", translations::text(locale, "Scope")),
+                    ("risk_profile", translations::text(locale, "Risk profile")),
+                ] {
                     if let Some(text) = task_text(&task["contract"][field], 100) {
                         theme::badge(ui, &format!("{label}: {text}"), theme::muted(ui));
                     }
@@ -990,62 +1188,64 @@ impl Desktop {
             ui.add_space(6.0);
             render_observed_list(
                 ui,
-                "Non-goals",
+                locale,
+                translations::text(locale, "Non-goals"),
                 &task["contract"]["non_goals"],
-                "None recorded.",
+                translations::text(locale, "None recorded."),
             );
             ui.add_space(6.0);
             render_observed_list(
                 ui,
-                "Constraints",
+                locale,
+                translations::text(locale, "Constraints"),
                 &task["contract"]["constraints"],
-                "None recorded.",
+                translations::text(locale, "None recorded."),
             );
         });
     }
 
     fn render_task_workflow(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.entity.is_empty() {
-            ui.small("Choose a task to review its contract, inspect verification evidence, or change its status.");
+            ui.small(translations::text(self.locale, "Choose a task to review its contract, inspect verification evidence, or change its status."));
             return;
         }
         theme::card(ui).show(ui, |ui| {
-            theme::section_heading(ui, "Selected task", "Review its contract, evidence and next action.");
+            theme::section_heading(ui, translations::text(self.locale, "Selected task"), translations::text(self.locale, "Review its contract, evidence and next action."));
             ui.horizontal_wrapped(|ui| {
-                if ui.add_enabled(!self.repo.trim().is_empty(), egui::Button::new("Inspect task contract")).clicked() {
+                if ui.add_enabled(!self.repo.trim().is_empty(), egui::Button::new(translations::text(self.locale, "Inspect task contract"))).clicked() {
                     self.open_selected_task(ctx);
                 }
-                if ui.add_enabled(!self.repo.trim().is_empty(), egui::Button::new("Check completion receipts")).clicked() {
+                if ui.add_enabled(!self.repo.trim().is_empty(), egui::Button::new(translations::text(self.locale, "Check completion receipts"))).clicked() {
                     self.open_task_result(ctx, TaskResultKind::Verification, 0);
                 }
             });
-            ui.collapsing("Change task status", |ui| {
-                let label = ui.label("Reason for this change");
+            ui.collapsing(translations::text(self.locale, "Change task status"), |ui| {
+                let label = ui.label(translations::text(self.locale, "Reason for this change"));
                 ui.add(egui::TextEdit::multiline(&mut self.reason).desired_rows(2)
-                    .hint_text("Describe what changed and why")
+                    .hint_text(translations::text(self.locale, "Describe what changed and why"))
                     .desired_width(f32::INFINITY)).labelled_by(label.id);
                 let enabled = !self.repo.trim().is_empty() && !self.reason.trim().is_empty();
                 ui.horizontal_wrapped(|ui| {
-                    egui::ComboBox::from_label("Move to").selected_text(&self.task_target).show_ui(ui, |ui| {
+                    egui::ComboBox::from_label(translations::text(self.locale, "Move to")).selected_text(&self.task_target).show_ui(ui, |ui| {
                         for state in ["active", "verifying", "blocked", "planned", "waiting", "cancelled", "abandoned"] {
                             ui.selectable_value(&mut self.task_target, state.into(), state);
                         }
                     });
-                    if ui.add_enabled(enabled, egui::Button::new("Change status")).clicked() {
-                        self.confirm("Transition", request("task", json!({"root": self.repo, "id": self.entity,
+                    if ui.add_enabled(enabled, egui::Button::new(translations::text(self.locale, "Change status"))).clicked() {
+                        self.confirm(translations::text(self.locale, "Transition"), request("task", json!({"root": self.repo, "id": self.entity,
                             "reason": self.reason, "status": self.task_target, "action": "transition", "confirmed": true})));
                     }
                 });
-                ui.small("Completion requires the Hub to verify current evidence for every acceptance criterion.");
+                ui.small(translations::text(self.locale, "Completion requires the Hub to verify current evidence for every acceptance criterion."));
                 ui.horizontal_wrapped(|ui| {
-                    for (title, label, action) in [("Complete", "Complete verified task", "complete"), ("Fail", "Mark task as failed", "fail")] {
+                    for (title, label, action) in [(translations::text(self.locale, "Complete"), translations::text(self.locale, "Complete verified task"), "complete"), (translations::text(self.locale, "Fail"), translations::text(self.locale, "Mark task as failed"), "fail")] {
                         if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
-                            self.confirm(title, request("task", json!({"root": self.repo, "id": self.entity,
+                            self.confirm(translations::text(self.locale, title), request("task", json!({"root": self.repo, "id": self.entity,
                                 "reason": self.reason, "action": action, "confirmed": true})));
                         }
                     }
                 });
-                if self.reason.trim().is_empty() { ui.small("Enter a reason to enable a status change."); }
+                if self.reason.trim().is_empty() { ui.small(translations::text(self.locale, "Enter a reason to enable a status change.")); }
             });
         });
     }
@@ -1061,22 +1261,30 @@ impl Desktop {
         };
         theme::section_heading(
             ui,
-            "Run and verification events",
-            "Follow recorded work and open the evidence behind each step.",
+            translations::text(self.locale, "Run and verification events"),
+            translations::text(
+                self.locale,
+                "Follow recorded work and open the evidence behind each step.",
+            ),
         );
         let events = snapshot["events"].as_array().cloned().unwrap_or_default();
         let next = snapshot["next_seq"].as_i64();
         let has_more = snapshot["has_more"].as_bool();
         ui.horizontal_wrapped(|ui| {
-            ui.label(format!("{} events on this page", events.len()));
+            ui.label(format!(
+                "{} {}",
+                events.len(),
+                translations::text(self.locale, "events on this page")
+            ));
             ui.small(format!(
-                "Next sequence: {} · {}",
+                "{}: {} · {}",
+                translations::text(self.locale, "Next sequence"),
                 next.map(|value| value.to_string())
                     .unwrap_or_else(|| "—".into()),
                 match has_more {
-                    Some(true) => "More events available",
-                    Some(false) => "End of retained page history",
-                    None => "More events not reported",
+                    Some(true) => translations::text(self.locale, "More events available"),
+                    Some(false) => translations::text(self.locale, "End of retained page history"),
+                    None => translations::text(self.locale, "More events not reported"),
                 }
             ));
         });
@@ -1085,7 +1293,7 @@ impl Desktop {
             if ui
                 .add_enabled(
                     self.can_edit_context() && self.history_cursor > 0,
-                    egui::Button::new("First event page"),
+                    egui::Button::new(translations::text(self.locale, "First event page")),
                 )
                 .clicked()
             {
@@ -1096,7 +1304,7 @@ impl Desktop {
                     self.can_edit_context()
                         && has_more == Some(true)
                         && next.is_some_and(|next| next > self.history_cursor),
-                    egui::Button::new("Next event page"),
+                    egui::Button::new(translations::text(self.locale, "Next event page")),
                 )
                 .clicked()
             {
@@ -1110,13 +1318,19 @@ impl Desktop {
         if snapshot["retention_gap_metadata_available"] != true {
             ui.colored_label(
                 ui.visuals().warn_fg_color,
-                "History completeness is not established; retention metadata is unavailable.",
+                translations::text(
+                    self.locale,
+                    "History completeness is not established; retention metadata is unavailable.",
+                ),
             );
         }
         if snapshot["cursor_reset"] == true {
             ui.colored_label(
                 ui.visuals().warn_fg_color,
-                "The Hub reset the event cursor to retained history.",
+                translations::text(
+                    self.locale,
+                    "The Hub reset the event cursor to retained history.",
+                ),
             );
         }
         if let Some(gaps) = snapshot["gap_ranges"]
@@ -1125,11 +1339,18 @@ impl Desktop {
         {
             ui.colored_label(
                 ui.visuals().warn_fg_color,
-                format!("Event history reports {} retention gap(s).", gaps.len()),
+                format!(
+                    "{} {}",
+                    gaps.len(),
+                    translations::text(self.locale, "retention gap(s) reported in event history.")
+                ),
             );
             for gap in gaps.iter().take(8) {
                 if let (Some(from), Some(to)) = (gap["from_seq"].as_u64(), gap["to_seq"].as_u64()) {
-                    ui.small(format!("Missing sequences {from}–{to}"));
+                    ui.small(format!(
+                        "{} {from}–{to}",
+                        translations::text(self.locale, "Missing sequences")
+                    ));
                 }
             }
         }
@@ -1137,17 +1358,21 @@ impl Desktop {
         if events.is_empty() {
             theme::empty_state(
                 ui,
-                "No retained events for this task stream.",
-                "Refresh this section after the task records another event.",
+                translations::text(self.locale, "No retained events for this task stream."),
+                translations::text(
+                    self.locale,
+                    "Refresh this section after the task records another event.",
+                ),
             );
         }
         for (index, event) in events.iter().take(100).enumerate() {
-            let kind = task_text(&event["kind"], 100).unwrap_or_else(|| "Event".into());
+            let kind = task_text(&event["kind"], 100)
+                .unwrap_or_else(|| translations::text(self.locale, "Event").into());
             let seq = event["seq"].as_u64();
             let outcome = match event["payload"]["success"].as_bool() {
-                Some(true) => "Reported success",
-                Some(false) => "Reported failure",
-                None => "Outcome not reported",
+                Some(true) => translations::text(self.locale, "Reported success"),
+                Some(false) => translations::text(self.locale, "Reported failure"),
+                None => translations::text(self.locale, "Outcome not reported"),
             };
             let trace_id = event_trace_id(event).map(str::to_owned);
             let request_id = event_request_id(event).map(str::to_owned);
@@ -1158,7 +1383,7 @@ impl Desktop {
                 ui.horizontal_wrapped(|ui| {
                     ui.strong(kind);
                     if let Some(seq) = seq {
-                        ui.label(format!("Event {seq}"));
+                        ui.label(format!("{} {seq}", translations::text(self.locale, "Event")));
                     }
                     let color = if event["payload"]["success"] == false { ui.visuals().error_fg_color }
                         else { theme::status_color(ui, event["payload"]["success"].as_bool()) };
@@ -1167,14 +1392,14 @@ impl Desktop {
                 if let Some(summary) = event_result_summary(event) {
                     ui.label(summary);
                 } else {
-                    ui.small("No safe concise summary available; structured or identifier-like content is hidden.");
+                    ui.small(translations::text(self.locale, "No safe concise summary available; structured or identifier-like content is hidden."));
                 }
                 ui.horizontal_wrapped(|ui| {
                     if trace_id.is_some()
                         && ui
                             .add_enabled(
                                 self.can_navigate(),
-                                egui::Button::new("Open linked trace"),
+                                egui::Button::new(translations::text(self.locale, "Open linked trace")),
                             )
                             .clicked()
                     {
@@ -1184,14 +1409,14 @@ impl Desktop {
                         && ui
                             .add_enabled(
                                 self.can_navigate(),
-                                egui::Button::new("Find trace for related request"),
+                                egui::Button::new(translations::text(self.locale, "Find trace for related request")),
                             )
                             .clicked()
                     {
                         open_request = true;
                     }
                     if trace_id.is_none() && request_id.is_none() {
-                        ui.small("No trace or request link is recorded for this event.");
+                        ui.small(translations::text(self.locale, "No trace or request link is recorded for this event."));
                     }
                 });
             }));
@@ -1211,8 +1436,14 @@ impl Desktop {
         }
         if events.len() > 100 {
             ui.small(format!(
-                "Showing 100 of {} returned events. Technical data contains the full response.",
-                events.len()
+                "{} 100 {} {} {}",
+                translations::text(self.locale, "Showing"),
+                translations::text(self.locale, "of"),
+                events.len(),
+                translations::text(
+                    self.locale,
+                    "returned events. Technical data contains the full response."
+                ),
             ));
         }
     }
@@ -1228,10 +1459,10 @@ impl Desktop {
             return;
         };
         let completion = inspector::sanitized_record(&completion);
-        let (label, explanation, complete) = completion_outcome(&completion);
+        let (label, explanation, complete) = completion_outcome(self.locale, &completion);
         theme::card(ui).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.heading("Completion verification");
+            ui.heading(translations::text(self.locale, "Completion verification"));
             theme::badge(
                 ui,
                 label,
@@ -1245,9 +1476,18 @@ impl Desktop {
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 for (key, label) in [
-                    ("satisfied_criteria", "Satisfied"),
-                    ("unsatisfied_criteria", "Missing evidence"),
-                    ("stale_criteria", "Stale evidence"),
+                    (
+                        "satisfied_criteria",
+                        translations::text(self.locale, "Satisfied"),
+                    ),
+                    (
+                        "unsatisfied_criteria",
+                        translations::text(self.locale, "Missing evidence"),
+                    ),
+                    (
+                        "stale_criteria",
+                        translations::text(self.locale, "Stale evidence"),
+                    ),
                 ] {
                     let count = completion[key]
                         .as_array()
@@ -1261,20 +1501,42 @@ impl Desktop {
                     theme::badge(ui, &format!("{label}: {count}"), color);
                 }
             });
-            ui.small("— means the count was not reported.");
+            ui.small(translations::text(
+                self.locale,
+                "— means the count was not reported.",
+            ));
         });
         ui.add_space(8.0);
         for (key, title) in [
-            ("satisfied_criteria", "Satisfied criteria"),
-            ("unsatisfied_criteria", "Unsatisfied criteria"),
-            ("stale_criteria", "Stale criteria"),
+            (
+                "satisfied_criteria",
+                translations::text(self.locale, "Satisfied criteria"),
+            ),
+            (
+                "unsatisfied_criteria",
+                translations::text(self.locale, "Unsatisfied criteria"),
+            ),
+            (
+                "stale_criteria",
+                translations::text(self.locale, "Stale criteria"),
+            ),
         ] {
             if let Some(criteria) = completion[key].as_array().filter(|items| !items.is_empty()) {
                 ui.push_id(("completion_criteria", key), |ui| {
                     theme::card(ui).show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
-                        ui.small(format!("{} recorded", criteria.len()));
-                        render_observed_list(ui, title, &completion[key], "None reported.");
+                        ui.small(format!(
+                            "{} {}",
+                            criteria.len(),
+                            translations::text(self.locale, "recorded")
+                        ));
+                        render_observed_list(
+                            ui,
+                            self.locale,
+                            translations::text(self.locale, title),
+                            &completion[key],
+                            translations::text(self.locale, "None reported."),
+                        );
                     })
                 });
                 ui.add_space(8.0);
@@ -1286,14 +1548,19 @@ impl Desktop {
             .unwrap_or_default();
         ui.add_space(8.0);
         ui.heading(match completion["receipts"].as_array() {
-            Some(receipts) => format!("Verification receipts ({})", receipts.len()),
-            None => "Verification receipts · details unavailable".into(),
+            Some(receipts) => format!(
+                "{} ({})",
+                translations::text(self.locale, "Verification receipts"),
+                receipts.len()
+            ),
+            None => translations::text(self.locale, "Verification receipts · details unavailable")
+                .into(),
         });
         if receipts.is_empty() {
             ui.small(if completion["receipts"].is_array() {
-                "No verification receipts were returned. Run the required checks through the execution workflow, then check verification again."
+                translations::text(self.locale, "No verification receipts were returned. Run the required checks through the execution workflow, then check verification again.")
             } else {
-                "Receipt details were not reported in this response."
+                translations::text(self.locale, "Receipt details were not reported in this response.")
             });
         }
         for (index, receipt) in receipts.iter().take(100).enumerate() {
@@ -1312,11 +1579,10 @@ impl Desktop {
             ui.push_id(("task_receipt", index), |ui| {
                 theme::card(ui).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.strong(
-                        task_text(&receipt["criterion"], 4_000)
-                            .unwrap_or_else(|| "Criterion unavailable".into()),
-                    );
-                    let outcome = receipt_outcome(receipt);
+                    ui.strong(task_text(&receipt["criterion"], 4_000).unwrap_or_else(|| {
+                        translations::text(self.locale, "Criterion unavailable").into()
+                    }));
+                    let outcome = receipt_outcome(self.locale, receipt);
                     let color = if receipt["passed"] == false {
                         ui.visuals().error_fg_color
                     } else {
@@ -1324,14 +1590,22 @@ impl Desktop {
                     };
                     theme::badge(ui, outcome, color);
                     if let Some(kind) = task_text(&receipt["evidence_type"], 100) {
-                        ui.small(format!("Evidence: {}", kind.replace('_', " ")));
+                        ui.small(format!(
+                            "{}: {}",
+                            translations::text(self.locale, "Evidence"),
+                            evidence_type_label(self.locale, &kind)
+                        ))
+                        .on_hover_text(evidence_type_tooltip(self.locale, &kind));
                     }
                     ui.horizontal_wrapped(|ui| {
                         if trace_id.is_some()
                             && ui
                                 .add_enabled(
                                     self.can_navigate(),
-                                    egui::Button::new("Open verification trace"),
+                                    egui::Button::new(translations::text(
+                                        self.locale,
+                                        "Open verification trace",
+                                    )),
                                 )
                                 .clicked()
                         {
@@ -1341,14 +1615,20 @@ impl Desktop {
                             && ui
                                 .add_enabled(
                                     self.can_navigate(),
-                                    egui::Button::new("Find verification request"),
+                                    egui::Button::new(translations::text(
+                                        self.locale,
+                                        "Find verification request",
+                                    )),
                                 )
                                 .clicked()
                         {
                             open_request = true;
                         }
                         if trace_id.is_none() && request_id.is_none() {
-                            ui.small("No trace or request link is recorded for this receipt.");
+                            ui.small(translations::text(
+                                self.locale,
+                                "No trace or request link is recorded for this receipt.",
+                            ));
                         }
                     });
                 })
@@ -1369,8 +1649,14 @@ impl Desktop {
         }
         if receipts.len() > 100 {
             ui.small(format!(
-                "Showing 100 of {} receipts. Technical data contains the full response.",
-                receipts.len()
+                "{} 100 {} {} {}",
+                translations::text(self.locale, "Showing"),
+                translations::text(self.locale, "of"),
+                receipts.len(),
+                translations::text(
+                    self.locale,
+                    "receipts. Technical data contains the full response."
+                ),
             ));
         }
     }
@@ -1380,8 +1666,10 @@ impl Desktop {
     }
 
     pub(crate) fn task_inventory_request(&self) -> Value {
-        let mut args = json!({"root":self.repo, "offset":self.task_offset, "limit":self.task_limit,
-            "status":self.task_status, "query":self.task_query});
+        let mut args = json!({
+            "root":self.repo, "offset":self.task_offset, "limit":self.task_limit,
+            "status":self.task_status, "query":self.task_query, "include_counts":false
+        });
         if self.current() == "Run history" {
             args["history"] = Value::Bool(true);
         }
@@ -1400,6 +1688,7 @@ impl Desktop {
     /// the inventory that supplied these rows.
     pub(crate) fn task_inventory_cards(
         ui: &mut egui::Ui,
+        locale: crate::settings::Locale,
         records: &[&Value],
         can_select: bool,
     ) -> Option<Value> {
@@ -1416,7 +1705,7 @@ impl Desktop {
                                 row,
                                 column,
                             ),
-                            |ui| task_inventory_card(ui, task, can_select),
+                            |ui| task_inventory_card(ui, locale, task, can_select),
                         )
                         .inner;
                     if response.clicked() {
@@ -1435,12 +1724,13 @@ impl Desktop {
             if ui
                 .add_enabled_ui(
                     self.can_edit_context() && (!dirty || self.entity.is_empty()),
-                    |ui| theme::primary_button(ui, "New task"),
+                    |ui| theme::primary_button(ui, translations::text(self.locale, "New task")),
                 )
                 .inner
-                .on_disabled_hover_text(
+                .on_disabled_hover_text(translations::text(
+                    self.locale,
                     "Resume your current task draft to save or discard its edits first.",
-                )
+                ))
                 .clicked()
                 && self.select_task_target("")
             {
@@ -1452,9 +1742,9 @@ impl Desktop {
                 && theme::quiet_button(
                     ui,
                     if dirty {
-                        "Resume task draft"
+                        translations::text(self.locale, "Resume task draft")
                     } else {
-                        "Edit selected task contract"
+                        translations::text(self.locale, "Edit selected task contract")
                     },
                 )
                 .clicked()
@@ -1474,23 +1764,32 @@ impl Desktop {
         task_editor_step(
             ui,
             "01",
-            "Define the outcome",
-            "What should be true when this task is finished?",
+            translations::text(self.locale, "Define the outcome"),
+            translations::text(
+                self.locale,
+                "What should be true when this task is finished?",
+            ),
         );
-        let label = ui.label("Goal");
+        let label = ui.label(translations::text(self.locale, "Goal"));
         ui.add(
             egui::TextEdit::multiline(&mut self.goal)
                 .desired_rows(3)
-                .hint_text("Describe the result you want to achieve")
+                .hint_text(translations::text(
+                    self.locale,
+                    "Describe the result you want to achieve",
+                ))
                 .desired_width(f32::INFINITY),
         )
         .labelled_by(label.id);
         ui.add_space(8.0);
-        let label = ui.label("Description");
+        let label = ui.label(translations::text(self.locale, "Description"));
         ui.add(
             egui::TextEdit::multiline(&mut self.description)
                 .desired_rows(3)
-                .hint_text("Optional context, background or useful references")
+                .hint_text(translations::text(
+                    self.locale,
+                    "Optional context, background or useful references",
+                ))
                 .desired_width(f32::INFINITY),
         )
         .labelled_by(label.id);
@@ -1500,31 +1799,47 @@ impl Desktop {
         task_editor_step(
             ui,
             "02",
-            "Set the acceptance criteria",
-            "Describe the checks that will prove the outcome is complete.",
+            translations::text(self.locale, "Set the acceptance criteria"),
+            translations::text(
+                self.locale,
+                "Describe the checks that will prove the outcome is complete.",
+            ),
         );
         if let Some(lists) = lists.as_mut() {
-            render_contract_entries(ui, "Acceptance criteria", "Criterion", &mut lists.criteria);
+            render_contract_entries(
+                ui,
+                self.locale,
+                translations::text(self.locale, "Acceptance criteria"),
+                translations::text(self.locale, "Criterion"),
+                &mut lists.criteria,
+            );
             self.criteria = lists.criteria.join("\n");
         } else {
-            let label = ui.label("Acceptance criteria (one per line)");
+            let label = ui.label(translations::text(
+                self.locale,
+                "Acceptance criteria (one per line)",
+            ));
             ui.add(
                 egui::TextEdit::multiline(&mut self.criteria)
                     .desired_rows(5)
-                    .hint_text("Each line should be one observable, verifiable result")
+                    .hint_text(translations::text(
+                        self.locale,
+                        "Each line should be one observable, verifiable result",
+                    ))
                     .desired_width(f32::INFINITY),
             )
             .labelled_by(label.id);
         }
         if self.task_contract_revision.is_empty() {
-            ui.small("For a new task, prefix each criterion with source_review:, test:, or benchmark:. An explicit execution graph in the SLO profile keeps its own evidence types.");
+            ui.small(translations::text(self.locale, "For a new task, prefix each criterion with source_review:, test:, or benchmark:. An explicit execution graph in the SLO profile keeps its own evidence types."));
         }
         ui.add_space(8.0);
         ui.add(
             egui::Label::new(
-                egui::RichText::new(
+                egui::RichText::new(translations::text(
+                    self.locale,
                     "The Hub checks current evidence before a task can be completed.",
-                )
+                ))
                 .size(12.0)
                 .color(theme::muted(ui)),
             )
@@ -1540,11 +1855,11 @@ impl Desktop {
         task_editor_step(
             ui,
             "03",
-            "Add boundaries & context",
-            "Optional settings to guide execution.",
+            translations::text(self.locale, "Add boundaries & context"),
+            translations::text(self.locale, "Optional settings to guide execution."),
         );
         ui.horizontal_wrapped(|ui| {
-            egui::ComboBox::from_label("Contract scope")
+            egui::ComboBox::from_label(translations::text(self.locale, "Contract scope"))
                 .selected_text(&self.task_scope)
                 .show_ui(ui, |ui| {
                     for scope in [
@@ -1559,7 +1874,7 @@ impl Desktop {
                         ui.selectable_value(&mut self.task_scope, scope.into(), scope);
                     }
                 });
-            egui::ComboBox::from_label("Risk profile")
+            egui::ComboBox::from_label(translations::text(self.locale, "Risk profile"))
                 .selected_text(&self.task_risk)
                 .show_ui(ui, |ui| {
                     for risk in ["low", "normal", "high", "critical"] {
@@ -1569,26 +1884,47 @@ impl Desktop {
         });
         ui.add_space(8.0);
         if let Some(lists) = lists.as_mut() {
-            render_contract_entries(ui, "Non-goals", "Non-goal", &mut lists.non_goals);
+            render_contract_entries(
+                ui,
+                self.locale,
+                translations::text(self.locale, "Non-goals"),
+                translations::text(self.locale, "Non-goal"),
+                &mut lists.non_goals,
+            );
             ui.add_space(8.0);
-            render_contract_entries(ui, "Constraints", "Constraint", &mut lists.constraints);
+            render_contract_entries(
+                ui,
+                self.locale,
+                translations::text(self.locale, "Constraints"),
+                translations::text(self.locale, "Constraint"),
+                &mut lists.constraints,
+            );
             self.task_non_goals = lists.non_goals.join("\n");
             self.task_constraints = lists.constraints.join("\n");
         } else {
-            let label = ui.label("Non-goals (one per line)");
+            let label = ui.label(translations::text(self.locale, "Non-goals (one per line)"));
             ui.add(
                 egui::TextEdit::multiline(&mut self.task_non_goals)
                     .desired_rows(2)
-                    .hint_text("What is outside this task?")
+                    .hint_text(translations::text(
+                        self.locale,
+                        "What is outside this task?",
+                    ))
                     .desired_width(f32::INFINITY),
             )
             .labelled_by(label.id);
             ui.add_space(8.0);
-            let label = ui.label("Constraints (one per line)");
+            let label = ui.label(translations::text(
+                self.locale,
+                "Constraints (one per line)",
+            ));
             ui.add(
                 egui::TextEdit::multiline(&mut self.task_constraints)
                     .desired_rows(2)
-                    .hint_text("Limits or conditions to respect")
+                    .hint_text(translations::text(
+                        self.locale,
+                        "Limits or conditions to respect",
+                    ))
                     .desired_width(f32::INFINITY),
             )
             .labelled_by(label.id);
@@ -1596,11 +1932,17 @@ impl Desktop {
         ui.add_space(12.0);
         ui.separator();
         ui.add_space(8.0);
-        let label = ui.label("Session ID (optional; required for plan binding)");
+        let label = ui.label(translations::text(
+            self.locale,
+            "Session ID (optional; required for plan binding)",
+        ));
         ui.add(egui::TextEdit::singleline(&mut self.task_session).desired_width(f32::INFINITY))
             .labelled_by(label.id);
         ui.add_space(8.0);
-        let label = ui.label("SLO profile (optional JSON object)");
+        let label = ui.label(translations::text(
+            self.locale,
+            "SLO profile (optional JSON object)",
+        ));
         ui.add(
             egui::TextEdit::multiline(&mut self.task_slo)
                 .desired_rows(2)
@@ -1631,10 +1973,11 @@ impl Desktop {
         let revising_contract =
             !self.entity.is_empty() && !self.task_contract_revision.is_empty() && lists.is_some();
         ui.horizontal_wrapped(|ui| {
-            if theme::quiet_button(ui, "Close editor")
-                .on_hover_text(
+            if theme::quiet_button(ui, translations::text(self.locale, "Close editor"))
+                .on_hover_text(translations::text(
+                    self.locale,
                     "Keep your draft and return to tasks. Use Resume task draft to continue.",
-                )
+                ))
                 .clicked()
             {
                 ui.data_mut(|data| data.insert_temp(self.task_composer_id(), false));
@@ -1642,22 +1985,26 @@ impl Desktop {
                 self.shell.open_plan_editor = false;
             }
             if task_dirty {
-                theme::badge(ui, "Unsaved draft", ui.visuals().warn_fg_color);
+                theme::badge(
+                    ui,
+                    translations::text(self.locale, "Unsaved draft"),
+                    ui.visuals().warn_fg_color,
+                );
             }
         });
         ui.add_space(4.0);
         ui.label(theme::title(
             if revising_contract {
-                "Edit task contract"
+                translations::text(self.locale, "Edit task contract")
             } else {
-                "New task"
+                translations::text(self.locale, "New task")
             },
             25.0,
         ));
         ui.add(egui::Label::new(egui::RichText::new(if revising_contract {
-            "Review the loaded contract. Saving creates a new revision and rechecks its evidence."
+            translations::text(self.locale, "Review the loaded contract. Saving creates a new revision and rechecks its evidence.")
         } else {
-            "Start with the outcome. Add measurable checks, then any useful context."
+            translations::text(self.locale, "Start with the outcome. Add measurable checks, then any useful context.")
         }).color(theme::muted(ui))).wrap());
         if self.shell.open_plan_editor {
             ui.scroll_to_cursor(Some(egui::Align::Min));
@@ -1697,10 +2044,16 @@ impl Desktop {
         ui.separator();
         ui.add_space(12.0);
         if revising_contract {
-            let label = ui.label("Reason for revising this contract");
+            let label = ui.label(translations::text(
+                self.locale,
+                "Reason for revising this contract",
+            ));
             ui.add(
                 egui::TextEdit::singleline(&mut self.reason)
-                    .hint_text("Explain what changed and why")
+                    .hint_text(translations::text(
+                        self.locale,
+                        "Explain what changed and why",
+                    ))
                     .desired_width(f32::INFINITY),
             )
             .labelled_by(label.id);
@@ -1720,15 +2073,31 @@ impl Desktop {
                             && !self.entity.trim().is_empty()
                             && !self.reason.trim().is_empty()
                             && !self.task_contract_revision.trim().is_empty(),
-                        |ui| theme::primary_button(ui, "Revise selected task contract"),
+                        |ui| {
+                            theme::primary_button(
+                                ui,
+                                translations::text(self.locale, "Revise selected task contract"),
+                            )
+                        },
                     )
                     .inner
-                    .on_disabled_hover_text("Add a reason for this revision before saving.")
+                    .on_disabled_hover_text(translations::text(
+                        self.locale,
+                        "Add a reason for this revision before saving.",
+                    ))
                     .clicked();
                 create = ui
                     .add_enabled_ui(
                         !self.repo.trim().is_empty() && !self.goal.trim().is_empty(),
-                        |ui| theme::quiet_button(ui, "Create separate task from these fields"),
+                        |ui| {
+                            theme::quiet_button(
+                                ui,
+                                translations::text(
+                                    self.locale,
+                                    "Create separate task from these fields",
+                                ),
+                            )
+                        },
                     )
                     .inner
                     .clicked();
@@ -1736,13 +2105,24 @@ impl Desktop {
                 create = ui
                     .add_enabled_ui(
                         !self.repo.trim().is_empty() && !self.goal.trim().is_empty(),
-                        |ui| theme::primary_button(ui, "Create task"),
+                        |ui| {
+                            theme::primary_button(
+                                ui,
+                                translations::text(self.locale, "Create task"),
+                            )
+                        },
                     )
                     .inner
-                    .on_disabled_hover_text("Select a project and enter a goal to create the task.")
+                    .on_disabled_hover_text(translations::text(
+                        self.locale,
+                        "Select a project and enter a goal to create the task.",
+                    ))
                     .clicked();
             }
-            if task_dirty && theme::quiet_button(ui, "Discard task draft").clicked() {
+            if task_dirty
+                && theme::quiet_button(ui, translations::text(self.locale, "Discard task draft"))
+                    .clicked()
+            {
                 discard_draft = true;
             }
         });
@@ -1768,7 +2148,7 @@ impl Desktop {
             }) {
                 Ok(payload) => {
                     self.task_form_error = None;
-                    self.confirm("Create task", payload);
+                    self.confirm(translations::text(self.locale, "Create task"), payload);
                 }
                 Err(error) => self.task_form_error = Some(error),
             }
@@ -1798,7 +2178,10 @@ impl Desktop {
             ) {
                 Ok(payload) => {
                     self.task_form_error = None;
-                    self.confirm("Revise selected task contract", payload);
+                    self.confirm(
+                        translations::text(self.locale, "Revise selected task contract"),
+                        payload,
+                    );
                 }
                 Err(error) => self.task_form_error = Some(error),
             }
@@ -1811,9 +2194,15 @@ impl Desktop {
 
     pub(super) fn tasks(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.current() == "Vision review" {
-            ui.small("To review a browser page, open the Browser Bridge extension popup. Review its capture notice and any extra confirmation, then click Capture page. Return here and click Refresh saved captures, or choose a local image below.");
-            ui.heading("Saved Browser Bridge captures");
-            if ui.button("Refresh saved captures").clicked() {
+            ui.small(translations::text(self.locale, "To review a browser page, open the Browser Bridge extension popup. Review its capture notice and any extra confirmation, then click Capture page. Return here and click Refresh saved captures, or choose a local image below."));
+            ui.heading(translations::text(
+                self.locale,
+                "Saved Browser Bridge captures",
+            ));
+            if ui
+                .button(translations::text(self.locale, "Refresh saved captures"))
+                .clicked()
+            {
                 self.vision_page_cursor = None;
                 self.vision_cursor_back.clear();
                 self.clear_response();
@@ -1832,7 +2221,10 @@ impl Desktop {
             if let Some(page) = page {
                 let artifacts = page["artifacts"].as_array().cloned().unwrap_or_default();
                 if artifacts.is_empty() {
-                    ui.label("No saved captures on this page.");
+                    ui.label(translations::text(
+                        self.locale,
+                        "No saved captures on this page.",
+                    ));
                 }
                 for artifact in artifacts {
                     let id = review_bundle_id(&artifact).map(str::to_owned);
@@ -1840,7 +2232,7 @@ impl Desktop {
                     let title = artifact["title"]
                         .as_str()
                         .filter(|title| !title.trim().is_empty())
-                        .unwrap_or("Untitled capture");
+                        .unwrap_or(translations::text(self.locale, "Untitled capture"));
                     ui.horizontal_wrapped(|ui| {
                         let label = format!(
                             "{title} · {}",
@@ -1859,13 +2251,31 @@ impl Desktop {
                         {
                             self.vision_selected_bundle = Some(artifact.clone());
                         }
-                        ui.label(if ready { "Ready" } else { "Not ready" });
-                        ui.label(format!("Captured: {}", artifact["captured_at"]));
-                        ui.label(format!("Completeness: {}", artifact["review_completeness"]));
-                        ui.label(format!("Privacy: {}", artifact["privacy_mode"]));
+                        ui.label(if ready {
+                            translations::text(self.locale, "Ready")
+                        } else {
+                            translations::text(self.locale, "Not ready")
+                        });
                         ui.label(format!(
-                            "{} bytes · {}",
-                            artifact["size_bytes"], artifact["mime_type"]
+                            "{}: {}",
+                            translations::text(self.locale, "Captured"),
+                            artifact["captured_at"]
+                        ));
+                        ui.label(format!(
+                            "{}: {}",
+                            translations::text(self.locale, "Completeness"),
+                            artifact["review_completeness"]
+                        ));
+                        ui.label(format!(
+                            "{}: {}",
+                            translations::text(self.locale, "Privacy"),
+                            artifact["privacy_mode"]
+                        ));
+                        ui.label(format!(
+                            "{} {} · {}",
+                            artifact["size_bytes"],
+                            translations::text(self.locale, "bytes"),
+                            artifact["mime_type"]
                         ));
                     });
                 }
@@ -1873,7 +2283,7 @@ impl Desktop {
                     if ui
                         .add_enabled(
                             !self.vision_cursor_back.is_empty(),
-                            egui::Button::new("Previous page"),
+                            egui::Button::new(translations::text(self.locale, "Previous page")),
                         )
                         .clicked()
                     {
@@ -1891,7 +2301,10 @@ impl Desktop {
                         .filter(|cursor| !cursor.is_null())
                         .cloned()
                     {
-                        if ui.button("Next page").clicked() {
+                        if ui
+                            .button(translations::text(self.locale, "Next page"))
+                            .clicked()
+                        {
                             self.vision_cursor_back
                                 .push(self.vision_page_cursor.clone());
                             self.vision_page_cursor = Some(cursor);
@@ -1915,12 +2328,18 @@ impl Desktop {
                 let title = bundle["title"]
                     .as_str()
                     .filter(|title| !title.trim().is_empty())
-                    .unwrap_or("Untitled capture");
-                ui.label(format!("Selected saved capture: {title} ({id})"));
+                    .unwrap_or(translations::text(self.locale, "Untitled capture"));
+                ui.label(format!(
+                    "{}: {title} ({id})",
+                    translations::text(self.locale, "Selected saved capture")
+                ));
             } else {
-                ui.label("Select a server-listed capture marked Ready.");
+                ui.label(translations::text(
+                    self.locale,
+                    "Select a server-listed capture marked Ready.",
+                ));
             }
-            let label = ui.label("Review prompt");
+            let label = ui.label(translations::text(self.locale, "Review prompt"));
             ui.text_edit_multiline(&mut self.prompt)
                 .labelled_by(label.id);
             let selected_bundle = self
@@ -1930,7 +2349,7 @@ impl Desktop {
             if ui
                 .add_enabled(
                     selected_bundle.is_some() && !self.prompt.trim().is_empty(),
-                    egui::Button::new("Review saved capture"),
+                    egui::Button::new(translations::text(self.locale, "Review saved capture")),
                 )
                 .clicked()
             {
@@ -1939,9 +2358,9 @@ impl Desktop {
                     let title = bundle["title"]
                         .as_str()
                         .filter(|title| !title.trim().is_empty())
-                        .unwrap_or("Untitled capture");
+                        .unwrap_or(translations::text(self.locale, "Untitled capture"));
                     self.confirm(
-                        &format!("Send saved capture {title} ({id}) with prompt:\n{}", self.prompt),
+                        &format!("{} {title} ({id}) {}:\n{}", translations::text(self.locale, "Send saved capture"), translations::text(self.locale, "with prompt"), self.prompt),
                         request("vision_bundle_review", json!({
                             "artifact_id": id, "kind": "frontend-review-bundle", "review_ready": true,
                             "prompt": self.prompt, "confirmed": true,
@@ -1950,19 +2369,19 @@ impl Desktop {
                 }
             }
             ui.separator();
-            egui::CollapsingHeader::new("Use a local PNG/JPEG/WebP").show(ui, |ui| {
-                ui.small("Local image upload sends the inspected image bytes to the configured vision route.");
+            egui::CollapsingHeader::new(translations::text(self.locale, "Use a local PNG/JPEG/WebP")).show(ui, |ui| {
+                ui.small(translations::text(self.locale, "Local image upload sends the inspected image bytes to the configured vision route."));
                 ui.horizontal(|ui| {
-                    let label = ui.label("Image file (PNG, JPEG or WebP, maximum 8 MiB)");
+                    let label = ui.label(translations::text(self.locale, "Image file (PNG, JPEG or WebP, maximum 8 MiB)"));
                     ui.text_edit_singleline(&mut self.vision_path).labelled_by(label.id);
-                    if ui.button("Browse…").clicked() {
+                    if ui.button(translations::text(self.locale, "Browse…")).clicked() {
                         if let Some(path) = rfd::FileDialog::new().add_filter("Images", &["png", "jpg", "jpeg", "webp"]).pick_file() {
                             self.vision_path = path.to_string_lossy().into_owned();
                             self.clear_response();
                         }
                     }
                 });
-                if ui.add_enabled(!self.vision_path.trim().is_empty(), egui::Button::new("Inspect local image")).clicked() {
+                if ui.add_enabled(!self.vision_path.trim().is_empty(), egui::Button::new(translations::text(self.locale, "Inspect local image"))).clicked() {
                     self.clear_response();
                     self.submit(ctx, "Image inspection".into(), request("vision_inspect", json!({"file": self.vision_path})));
                 }
@@ -1972,20 +2391,20 @@ impl Desktop {
                     .filter(|digest| digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
                     .map(str::to_owned);
                 if let Some(digest) = digest {
-                    ui.small(format!("Inspected SHA-256: {digest}"));
-                    if ui.add_enabled(!self.prompt.trim().is_empty(), egui::Button::new("Review local image")).clicked() {
-                        self.confirm("Send inspected local image with prompt", request("vision_review", json!({
+                    ui.small(format!("{}: {digest}", translations::text(self.locale, "Inspected SHA-256")));
+                    if ui.add_enabled(!self.prompt.trim().is_empty(), egui::Button::new(translations::text(self.locale, "Review local image"))).clicked() {
+                        self.confirm(translations::text(self.locale, "Send inspected local image with prompt"), request("vision_review", json!({
                             "file": self.vision_path, "image_sha256": digest, "prompt": self.prompt, "confirmed": true,
                         })));
                     }
                 } else {
-                    ui.small("Inspect local image before authorizing upload.");
+                    ui.small(translations::text(self.locale, "Inspect local image before authorizing upload."));
                 }
             });
             if self.snapshot_view == "Vision review" {
                 if let Some(result) = self.snapshot.as_ref() {
                     ui.separator();
-                    ui.heading("Vision review outcome");
+                    ui.heading(translations::text(self.locale, "Vision review outcome"));
                     for field in [
                         "success",
                         "request_id",
@@ -2012,7 +2431,10 @@ impl Desktop {
                 if ui
                     .add_enabled(
                         self.can_edit_context(),
-                        egui::Button::new("Open related request trace"),
+                        egui::Button::new(translations::text(
+                            self.locale,
+                            "Open related request trace",
+                        )),
                     )
                     .clicked()
                 {
@@ -2024,7 +2446,7 @@ impl Desktop {
         if self.current() == "Memory" {
             let previous_scope = self.memory_scope.clone();
             ui.horizontal_wrapped(|ui| {
-                egui::ComboBox::from_label("Memory scope")
+                egui::ComboBox::from_label(translations::text(self.locale, "Memory scope"))
                     .selected_text(&self.memory_scope)
                     .show_ui(ui, |ui| {
                         for scope in [
@@ -2039,7 +2461,7 @@ impl Desktop {
                             ui.selectable_value(&mut self.memory_scope, scope.into(), scope);
                         }
                     });
-                egui::ComboBox::from_label("Memory kind")
+                egui::ComboBox::from_label(translations::text(self.locale, "Memory kind"))
                     .selected_text(&self.memory_kind)
                     .show_ui(ui, |ui| {
                         for kind in [
@@ -2076,7 +2498,11 @@ impl Desktop {
                 self.memory_scope.as_str(),
                 "task" | "session" | "clone" | "worktree" | "branch"
             ) {
-                let label = ui.label(format!("Exact {} identity", self.memory_scope));
+                let label = ui.label(format!(
+                    "{} {}",
+                    translations::text(self.locale, "Exact"),
+                    self.memory_scope
+                ));
                 if ui
                     .text_edit_singleline(&mut self.memory_scope_id)
                     .labelled_by(label.id)
@@ -2091,19 +2517,19 @@ impl Desktop {
                 }
             }
             ui.horizontal_wrapped(|ui| {
-                let label = ui.label("Server search");
+                let label = ui.label(translations::text(self.locale, "Server search"));
                 let query_changed = ui
                     .text_edit_singleline(&mut self.memory_query)
                     .labelled_by(label.id)
                     .changed();
-                let label = ui.label("Exact key");
+                let label = ui.label(translations::text(self.locale, "Exact key"));
                 let key_changed = ui
                     .text_edit_singleline(&mut self.memory_search_key)
                     .labelled_by(label.id)
                     .changed();
                 let previous_status = self.memory_status.clone();
                 let previous_limit = self.memory_limit;
-                egui::ComboBox::from_label("Memory status")
+                egui::ComboBox::from_label(translations::text(self.locale, "Memory status"))
                     .selected_text(if self.memory_status.is_empty() {
                         "Any status"
                     } else {
@@ -2131,7 +2557,7 @@ impl Desktop {
                             );
                         }
                     });
-                egui::ComboBox::from_label("Memory limit")
+                egui::ComboBox::from_label(translations::text(self.locale, "Memory limit"))
                     .selected_text(format!("Up to {}", self.memory_limit))
                     .show_ui(ui, |ui| {
                         for limit in [25, 50, 100] {
@@ -2152,21 +2578,33 @@ impl Desktop {
                     self.reason.clear();
                     self.clear_response();
                 }
-                if ui.button("Search memory").clicked() {
+                if ui
+                    .button(translations::text(self.locale, "Search memory"))
+                    .clicked()
+                {
                     self.memory_record_id.clear();
                     self.clear_response();
                     self.refresh(ctx);
                 }
             });
-            let label = ui.label("New memory key");
+            let label = ui.label(translations::text(self.locale, "New memory key"));
             ui.text_edit_singleline(&mut self.memory_key)
                 .labelled_by(label.id);
-            let label = ui.label("New memory value (text or JSON)");
+            let label = ui.label(translations::text(
+                self.locale,
+                "New memory value (text or JSON)",
+            ));
             ui.text_edit_multiline(&mut self.memory_value)
                 .labelled_by(label.id);
             if self.memory_scope == "repository" {
-                ui.small("Repository facts use the versioned Knowledge preview and save workflow.");
-                if ui.button("Open repository Knowledge").clicked() {
+                ui.small(translations::text(
+                    self.locale,
+                    "Repository facts use the versioned Knowledge preview and save workflow.",
+                ));
+                if ui
+                    .button(translations::text(self.locale, "Open repository Knowledge"))
+                    .clicked()
+                {
                     let (page, view) =
                         view_destination("Knowledge").expect("Knowledge view exists");
                     if self.navigate(page, view) {
@@ -2177,16 +2615,19 @@ impl Desktop {
             if ui
                 .add_enabled(
                     memory_record_enabled(&self.memory_scope, &self.repo),
-                    egui::Button::new("Record memory"),
+                    egui::Button::new(translations::text(self.locale, "Record memory")),
                 )
                 .clicked()
             {
                 self.confirm(
-                    "Record memory",
+                    translations::text(self.locale, "Record memory"),
                     request("memory_record", self.memory_args("memory_record")),
                 );
             }
-            let label = ui.label("Exact record ID (select a row or enter the ID)");
+            let label = ui.label(translations::text(
+                self.locale,
+                "Exact record ID (select a row or enter the ID)",
+            ));
             if ui
                 .text_edit_singleline(&mut self.memory_record_id)
                 .labelled_by(label.id)
@@ -2197,7 +2638,10 @@ impl Desktop {
             }
             let selected = !self.memory_record_id.trim().is_empty();
             if ui
-                .add_enabled(selected, egui::Button::new("Load exact memory record"))
+                .add_enabled(
+                    selected,
+                    egui::Button::new(translations::text(self.locale, "Load exact memory record")),
+                )
                 .clicked()
             {
                 self.submit(
@@ -2206,7 +2650,7 @@ impl Desktop {
                     request("memory_get", self.memory_args("memory_get")),
                 );
             }
-            let label = ui.label("Quarantine reason");
+            let label = ui.label(translations::text(self.locale, "Quarantine reason"));
             ui.text_edit_multiline(&mut self.reason)
                 .labelled_by(label.id);
             ui.horizontal_wrapped(|ui| {
@@ -2214,28 +2658,31 @@ impl Desktop {
                 if ui
                     .add_enabled(
                         mutable && !self.reason.trim().is_empty(),
-                        egui::Button::new("Quarantine record"),
+                        egui::Button::new(translations::text(self.locale, "Quarantine record")),
                     )
                     .clicked()
                 {
                     self.confirm(
-                        "Quarantine exact scoped memory record",
+                        translations::text(self.locale, "Quarantine exact scoped memory record"),
                         request("memory_quarantine", self.memory_args("memory_quarantine")),
                     );
                 }
                 if ui
-                    .add_enabled(mutable, egui::Button::new("Delete memory record"))
+                    .add_enabled(
+                        mutable,
+                        egui::Button::new(translations::text(self.locale, "Delete memory record")),
+                    )
                     .clicked()
                 {
                     self.confirm(
-                        "Delete exact scoped memory record",
+                        translations::text(self.locale, "Delete exact scoped memory record"),
                         request("memory_delete", self.memory_args("memory_delete")),
                     );
                 }
             });
-            ui.small("Results are bounded, not an exhaustive inventory. Global scope is shared; select it explicitly. Compaction and global promotion are not authorized by this HTTP endpoint.");
+            ui.small(translations::text(self.locale, "Results are bounded, not an exhaustive inventory. Global scope is shared; select it explicitly. Compaction and global promotion are not authorized by this HTTP endpoint."));
             if self.memory_scope == "worktree" {
-                ui.small("Worktree mutations require an independently verified scope and are not supported here.");
+                ui.small(translations::text(self.locale, "Worktree mutations require an independently verified scope and are not supported here."));
             }
             return;
         }
@@ -2243,7 +2690,7 @@ impl Desktop {
             ui.horizontal_wrapped(|ui| {
                 let previous = self.incident_status.clone();
                 let previous_limit = self.incident_limit;
-                egui::ComboBox::from_label("Incident status")
+                egui::ComboBox::from_label(translations::text(self.locale, "Incident status"))
                     .selected_text(if self.incident_status.is_empty() {
                         "All states"
                     } else {
@@ -2262,7 +2709,7 @@ impl Desktop {
                             );
                         }
                     });
-                egui::ComboBox::from_label("Incident limit")
+                egui::ComboBox::from_label(translations::text(self.locale, "Incident limit"))
                     .selected_text(format!("Up to {}", self.incident_limit))
                     .show_ui(ui, |ui| {
                         for limit in [25, 50, 100] {
@@ -2276,18 +2723,27 @@ impl Desktop {
                 if previous != self.incident_status || previous_limit != self.incident_limit {
                     self.clear_response();
                 }
-                if ui.button("List incidents").clicked() {
+                if ui
+                    .button(translations::text(self.locale, "List incidents"))
+                    .clicked()
+                {
                     self.refresh(ctx);
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                let label = ui.label("Search prior failures and lessons");
+                let label = ui.label(translations::text(
+                    self.locale,
+                    "Search prior failures and lessons",
+                ));
                 ui.text_edit_singleline(&mut self.incident_query)
                     .labelled_by(label.id);
                 if ui
                     .add_enabled(
                         !self.incident_query.trim().is_empty(),
-                        egui::Button::new("Search negative knowledge"),
+                        egui::Button::new(translations::text(
+                            self.locale,
+                            "Search negative knowledge",
+                        )),
                     )
                     .clicked()
                 {
@@ -2302,128 +2758,150 @@ impl Desktop {
                     );
                 }
             });
-            ui.collapsing("Record repository incident", |ui| {
-                let mut changed = false;
-                egui::ComboBox::from_label("Operation")
-                    .selected_text(&self.incident_operation_class)
-                    .show_ui(ui, |ui| {
-                        for operation in ["agent", "command", "tool", "mcp", "verification"] {
-                            changed |= ui
-                                .selectable_value(
-                                    &mut self.incident_operation_class,
-                                    operation.into(),
-                                    operation,
-                                )
-                                .changed();
-                        }
-                    });
-                let label = ui.label("Error class");
-                changed |= ui
-                    .text_edit_singleline(&mut self.incident_error_class)
-                    .labelled_by(label.id)
-                    .changed();
-                let label =
-                    ui.label("Redacted failure description (do not include secrets or raw dumps)");
-                changed |= ui
-                    .text_edit_multiline(&mut self.incident_message)
-                    .labelled_by(label.id)
-                    .changed();
-                let label = ui.label("Root cause");
-                changed |= ui
-                    .text_edit_multiline(&mut self.incident_root_cause)
-                    .labelled_by(label.id)
-                    .changed();
-                let label = ui.label("Verified fix");
-                changed |= ui
-                    .text_edit_multiline(&mut self.incident_verified_fix)
-                    .labelled_by(label.id)
-                    .changed();
-                changed |= ui
-                    .checkbox(&mut self.incident_resolved, "Resolved")
-                    .changed();
-                ui.horizontal(|ui| {
-                    ui.label("Confidence");
+            ui.collapsing(
+                translations::text(self.locale, "Record repository incident"),
+                |ui| {
+                    let mut changed = false;
+                    egui::ComboBox::from_label(translations::text(self.locale, "Operation"))
+                        .selected_text(&self.incident_operation_class)
+                        .show_ui(ui, |ui| {
+                            for operation in ["agent", "command", "tool", "mcp", "verification"] {
+                                changed |= ui
+                                    .selectable_value(
+                                        &mut self.incident_operation_class,
+                                        operation.into(),
+                                        operation,
+                                    )
+                                    .changed();
+                            }
+                        });
+                    let label = ui.label(translations::text(self.locale, "Error class"));
                     changed |= ui
-                        .add(
-                            egui::DragValue::new(&mut self.incident_confidence)
-                                .range(0.0..=1.0)
-                                .speed(0.01),
-                        )
+                        .text_edit_singleline(&mut self.incident_error_class)
+                        .labelled_by(label.id)
                         .changed();
-                });
-                if changed {
-                    self.clear_response();
-                }
-                let ready = !self.repo.trim().is_empty()
-                    && !self.incident_error_class.trim().is_empty()
-                    && !self.incident_message.trim().is_empty()
-                    && (!self.incident_resolved || !self.incident_verified_fix.trim().is_empty());
-                if ui
-                    .add_enabled(ready, egui::Button::new("Preview incident record"))
-                    .clicked()
-                {
-                    self.submit(
-                        ctx,
-                        "Incident preview".into(),
-                        request(
-                            "incident_record_preview",
-                            json!({"root": self.repo, "incident": incident_record_args(
+                    let label = ui.label(translations::text(
+                        self.locale,
+                        "Redacted failure description (do not include secrets or raw dumps)",
+                    ));
+                    changed |= ui
+                        .text_edit_multiline(&mut self.incident_message)
+                        .labelled_by(label.id)
+                        .changed();
+                    let label = ui.label(translations::text(self.locale, "Root cause"));
+                    changed |= ui
+                        .text_edit_multiline(&mut self.incident_root_cause)
+                        .labelled_by(label.id)
+                        .changed();
+                    let label = ui.label(translations::text(self.locale, "Verified fix"));
+                    changed |= ui
+                        .text_edit_multiline(&mut self.incident_verified_fix)
+                        .labelled_by(label.id)
+                        .changed();
+                    changed |= ui
+                        .checkbox(&mut self.incident_resolved, "Resolved")
+                        .changed();
+                    ui.horizontal(|ui| {
+                        ui.label(translations::text(self.locale, "Confidence"));
+                        changed |= ui
+                            .add(
+                                egui::DragValue::new(&mut self.incident_confidence)
+                                    .range(0.0..=1.0)
+                                    .speed(0.01),
+                            )
+                            .changed();
+                    });
+                    if changed {
+                        self.clear_response();
+                    }
+                    let ready = !self.repo.trim().is_empty()
+                        && !self.incident_error_class.trim().is_empty()
+                        && !self.incident_message.trim().is_empty()
+                        && (!self.incident_resolved
+                            || !self.incident_verified_fix.trim().is_empty());
+                    if ui
+                        .add_enabled(
+                            ready,
+                            egui::Button::new(translations::text(
+                                self.locale,
+                                "Preview incident record",
+                            )),
+                        )
+                        .clicked()
+                    {
+                        self.submit(
+                            ctx,
+                            "Incident preview".into(),
+                            request(
+                                "incident_record_preview",
+                                json!({"root": self.repo, "incident": incident_record_args(
                             &self.incident_operation_class, &self.incident_error_class,
                             &self.incident_message, &self.incident_root_cause,
                             &self.incident_verified_fix, self.incident_resolved,
                             self.incident_confidence)}),
-                        ),
-                    );
-                }
-                let preview = self
-                    .snapshot
-                    .as_ref()
-                    .filter(|_| self.snapshot_view == "Incident preview");
-                let preview_digest = preview
-                    .and_then(|value| value["preview_digest"].as_str())
-                    .filter(|digest| {
-                        digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
-                    })
-                    .map(str::to_owned);
-                let expected_revision = preview
-                    .and_then(|value| value["expected_revision"].as_str())
-                    .filter(|revision| {
-                        revision.is_empty()
-                            || revision.len() == 64
-                                && revision.bytes().all(|b| b.is_ascii_hexdigit())
-                    })
-                    .map(str::to_owned);
-                if let Some(id) = preview.and_then(|value| value["after"]["id"].as_str()) {
-                    ui.small(format!("Reviewed incident ID: {id}"));
-                }
-                let writable = preview.is_some_and(|value| value["writable_mode"] == true);
-                if ui
-                    .add_enabled(
-                        writable && preview_digest.is_some() && expected_revision.is_some(),
-                        egui::Button::new("Save reviewed incident"),
-                    )
-                    .clicked()
-                {
-                    if let (Some(digest), Some(revision)) = (preview_digest, expected_revision) {
-                        let operation_id = format!("incident_{}", &digest[..32]);
-                        self.confirm(
-                            "Save reviewed incident",
-                            request(
-                                "incident_record_save",
-                                json!({"root": self.repo, "incident": incident_record_args(
+                            ),
+                        );
+                    }
+                    let preview = self
+                        .snapshot
+                        .as_ref()
+                        .filter(|_| self.snapshot_view == "Incident preview");
+                    let preview_digest = preview
+                        .and_then(|value| value["preview_digest"].as_str())
+                        .filter(|digest| {
+                            digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
+                        })
+                        .map(str::to_owned);
+                    let expected_revision = preview
+                        .and_then(|value| value["expected_revision"].as_str())
+                        .filter(|revision| {
+                            revision.is_empty()
+                                || revision.len() == 64
+                                    && revision.bytes().all(|b| b.is_ascii_hexdigit())
+                        })
+                        .map(str::to_owned);
+                    if let Some(id) = preview.and_then(|value| value["after"]["id"].as_str()) {
+                        ui.small(format!(
+                            "{}: {id}",
+                            translations::text(self.locale, "Reviewed incident ID")
+                        ));
+                    }
+                    let writable = preview.is_some_and(|value| value["writable_mode"] == true);
+                    if ui
+                        .add_enabled(
+                            writable && preview_digest.is_some() && expected_revision.is_some(),
+                            egui::Button::new(translations::text(
+                                self.locale,
+                                "Save reviewed incident",
+                            )),
+                        )
+                        .clicked()
+                    {
+                        if let (Some(digest), Some(revision)) = (preview_digest, expected_revision)
+                        {
+                            let operation_id = format!("incident_{}", &digest[..32]);
+                            self.confirm(
+                                translations::text(self.locale, "Save reviewed incident"),
+                                request(
+                                    "incident_record_save",
+                                    json!({"root": self.repo, "incident": incident_record_args(
                                 &self.incident_operation_class, &self.incident_error_class,
                                 &self.incident_message, &self.incident_root_cause,
                                 &self.incident_verified_fix, self.incident_resolved,
                                 self.incident_confidence), "expected_revision": revision,
                                 "preview_digest": digest, "operation_id": operation_id,
                                 "confirmed": true}),
-                            ),
-                        );
+                                ),
+                            );
+                        }
                     }
-                }
-            });
-            ui.small("Search uses a separate server operation and is not constrained by the list status filter. Both results are bounded.");
-            if ui.button("Open repository Knowledge").clicked() {
+                },
+            );
+            ui.small(translations::text(self.locale, "Search uses a separate server operation and is not constrained by the list status filter. Both results are bounded."));
+            if ui
+                .button(translations::text(self.locale, "Open repository Knowledge"))
+                .clicked()
+            {
                 let (page, view) = view_destination("Knowledge").expect("Knowledge view exists");
                 if self.navigate(page, view) {
                     self.refresh(ctx);
@@ -2452,8 +2930,11 @@ impl Desktop {
             }
             self.task_primary_actions(ui);
             if ui
-                .button("Endpoint analytics")
-                .on_hover_text("Review request and tool performance")
+                .button(translations::text(self.locale, "Endpoint analytics"))
+                .on_hover_text(translations::text(
+                    self.locale,
+                    "Review request and tool performance",
+                ))
                 .clicked()
             {
                 let (page, view) =
@@ -2475,20 +2956,25 @@ impl Desktop {
         let server_loading = self.task_inventory_loading();
         let search_id = egui::Id::unique(("task_inventory_search", self.scope_id, self.current()));
         ui.horizontal_wrapped(|ui| {
+            let search_tooltip = if self.repo.trim().is_empty() {
+                translations::text(self.locale, "Choose a project to search its tasks.").to_owned()
+            } else {
+                format!(
+                    "{} {}",
+                    translations::text(self.locale, "Search tasks in"),
+                    self.repo
+                )
+            };
             let label = ui
-                .label("Search tasks")
-                .on_hover_text(if self.repo.trim().is_empty() {
-                    "Choose a project to search its tasks.".to_owned()
-                } else {
-                    format!("Search tasks in {}", self.repo)
-                });
+                .label(translations::text(self.locale, "Search tasks"))
+                .on_hover_text(search_tooltip);
             let search = ui
                 .add_enabled(
                     !server_loading,
                     egui::TextEdit::singleline(&mut self.task_query)
                         .id(search_id)
                         .interactive(!server_loading)
-                        .hint_text("Goal, keyword or task ID…")
+                        .hint_text(translations::text(self.locale, "Goal, keyword or task ID…"))
                         .desired_width(220.0),
                 )
                 .labelled_by(label.id);
@@ -2504,12 +2990,12 @@ impl Desktop {
                 && search.lost_focus()
                 && ui.input(|input| input.key_pressed(egui::Key::Enter));
             ui.add_enabled_ui(!server_loading, |ui| {
-                egui::ComboBox::from_label("State")
+                egui::ComboBox::from_label(translations::text(self.locale, "State"))
                     .width(112.0)
                     .selected_text(if self.task_status.is_empty() {
-                        "All states".to_owned()
+                        translations::text(self.locale, "All states").to_owned()
                     } else {
-                        task_state_label(&self.task_status)
+                        task_state_label(self.locale, &self.task_status)
                     })
                     .show_ui(ui, |ui| {
                         ui.add_enabled_ui(!server_loading, |ui| {
@@ -2530,9 +3016,9 @@ impl Desktop {
                                     &mut self.task_status,
                                     state.into(),
                                     if state.is_empty() {
-                                        "All states".into()
+                                        translations::text(self.locale, "All states").into()
                                     } else {
-                                        task_state_label(state)
+                                        task_state_label(self.locale, state)
                                     },
                                 );
                             }
@@ -2542,50 +3028,69 @@ impl Desktop {
             search_requested |= ui
                 .add_enabled(
                     !server_loading && !self.repo.trim().is_empty(),
-                    egui::Button::new("Search"),
+                    egui::Button::new(translations::text(self.locale, "Search")),
                 )
-                .on_hover_text("Search all tasks in this project · Enter")
+                .on_hover_text(translations::text(
+                    self.locale,
+                    "Search all tasks in this project · Enter",
+                ))
                 .clicked();
             ui.menu_button(
                 if self.filter.is_empty() {
-                    "More filters"
+                    translations::text(self.locale, "More filters")
                 } else {
-                    "More filters (1)"
+                    translations::text(self.locale, "More filters (1)")
                 },
                 |ui| {
                     ui.set_min_width(260.0);
-                    ui.label(theme::title("Loaded results", 14.0));
-                    ui.small("Narrow the tasks already loaded on this page.");
-                    let label = ui.label("Filter loaded tasks");
+                    ui.label(theme::title(
+                        translations::text(self.locale, "Loaded results"),
+                        14.0,
+                    ));
+                    ui.small(translations::text(
+                        self.locale,
+                        "Narrow the tasks already loaded on this page.",
+                    ));
+                    let label = ui.label(translations::text(self.locale, "Filter loaded tasks"));
                     local_filter_changed |= ui
                         .add(
                             egui::TextEdit::singleline(&mut self.filter)
-                                .hint_text("Filter this page…")
+                                .hint_text(translations::text(self.locale, "Filter this page…"))
                                 .desired_width(250.0),
                         )
                         .labelled_by(label.id)
                         .changed();
-                    if !self.filter.is_empty() && ui.button("Clear loaded filter").clicked() {
+                    if !self.filter.is_empty()
+                        && ui
+                            .button(translations::text(self.locale, "Clear loaded filter"))
+                            .clicked()
+                    {
                         self.filter.clear();
                         local_filter_changed = true;
                     }
                     ui.separator();
                     ui.add_enabled_ui(!server_loading, |ui| {
-                        egui::ComboBox::from_label("Tasks per page")
-                            .selected_text(self.task_limit.to_string())
-                            .show_ui(ui, |ui| {
-                                ui.add_enabled_ui(!server_loading, |ui| {
-                                    for size in [25, 50, 100, 250] {
-                                        ui.selectable_value(
-                                            &mut self.task_limit,
-                                            size,
-                                            size.to_string(),
-                                        );
-                                    }
-                                });
+                        egui::ComboBox::from_label(translations::text(
+                            self.locale,
+                            "Tasks per page",
+                        ))
+                        .selected_text(self.task_limit.to_string())
+                        .show_ui(ui, |ui| {
+                            ui.add_enabled_ui(!server_loading, |ui| {
+                                for size in [25, 50, 100, 250] {
+                                    ui.selectable_value(
+                                        &mut self.task_limit,
+                                        size,
+                                        size.to_string(),
+                                    );
+                                }
                             });
+                        });
                     });
-                    ui.small("Changing page size loads the first page again.");
+                    ui.small(translations::text(
+                        self.locale,
+                        "Changing page size loads the first page again.",
+                    ));
                 },
             );
         });
@@ -2606,24 +3111,37 @@ impl Desktop {
         if server_loading {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.small("Loading tasks… Search and paging resume when it finishes.");
+                ui.small(translations::text(
+                    self.locale,
+                    "Loading tasks… Search and paging resume when it finishes.",
+                ));
             });
         }
         if self.repo.trim().is_empty() {
-            ui.small("Choose a project to search or create tasks.");
+            ui.small(translations::text(
+                self.locale,
+                "Choose a project to search or create tasks.",
+            ));
         }
         if !self.filter.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new(format!("Loaded filter: {}", self.filter))
-                            .small()
-                            .weak(),
+                        egui::RichText::new(format!(
+                            "{}: {}",
+                            translations::text(self.locale, "Loaded filter"),
+                            self.filter
+                        ))
+                        .small()
+                        .weak(),
                     )
                     .truncate(),
                 )
                 .on_hover_text(&self.filter);
-                if ui.small_button("Clear loaded filter").clicked() {
+                if ui
+                    .small_button(translations::text(self.locale, "Clear loaded filter"))
+                    .clicked()
+                {
                     self.filter.clear();
                     self.refilter();
                 }
@@ -2638,15 +3156,23 @@ impl Desktop {
             .filter(|next| *next > self.task_offset);
         if next.is_some() || !self.task_back.is_empty() || self.task_offset > 0 {
             ui.horizontal_wrapped(|ui| {
-                ui.small(format!("Page {}", self.task_back.len() + 1))
-                    .on_hover_text(format!(
-                        "Server offset {} · up to {} tasks per page",
-                        self.task_offset, self.task_limit
-                    ));
+                ui.small(format!(
+                    "{} {}",
+                    translations::text(self.locale, "Page"),
+                    self.task_back.len() + 1
+                ))
+                .on_hover_text(format!(
+                    "{} {} · {} {} {}",
+                    translations::text(self.locale, "Server offset"),
+                    self.task_offset,
+                    translations::text(self.locale, "up to"),
+                    self.task_limit,
+                    translations::text(self.locale, "tasks per page")
+                ));
                 if ui
                     .add_enabled(
                         !server_loading && !self.task_back.is_empty(),
-                        egui::Button::new("Previous page"),
+                        egui::Button::new(translations::text(self.locale, "Previous page")),
                     )
                     .clicked()
                 {
@@ -2660,7 +3186,7 @@ impl Desktop {
                             && !self.repo.trim().is_empty()
                             && next.is_some()
                             && self.task_back.len() < 500,
-                        egui::Button::new("Next page"),
+                        egui::Button::new(translations::text(self.locale, "Next page")),
                     )
                     .clicked()
                 {
@@ -2679,7 +3205,10 @@ impl Desktop {
         {
             ui.colored_label(
                 ui.visuals().warn_fg_color,
-                "Search is incomplete; refine the search or filters.",
+                translations::text(
+                    self.locale,
+                    "Search is incomplete; refine the search or filters.",
+                ),
             );
         }
         if self.current() == "Tasks" {
@@ -2703,27 +3232,27 @@ impl Desktop {
                 });
             if let Some((plan_id, plan_task_id, revision, ready, title)) = plan_binding {
                 ui.group(|ui| {
-                    ui.strong("Selected plan task");
+                    ui.strong(translations::text(self.locale, "Selected plan task"));
                     ui.label(title);
-                    ui.small("Choose an execution task below, or prepare a new one from this plan. Binding requires a saved session and an identical execution contract.");
+                    ui.small(translations::text(self.locale, "Choose an execution task below, or prepare a new one from this plan. Binding requires a saved session and an identical execution contract."));
                     if let Some(draft) = self.plan_draft.as_ref().cloned() {
                         if ui.add_enabled(
                             draft.execution_graph().is_some() && draft.patch().is_empty()
                                 && !self.task_form_dirty() && self.revision == draft.revision,
-                            egui::Button::new("Create execution task from this plan"),
-                        ).on_disabled_hover_text("Save the plan with typed acceptance criteria and finish any open task draft first.").clicked() {
+                            egui::Button::new(translations::text(self.locale, "Create execution task from this plan")),
+                        ).on_disabled_hover_text(translations::text(self.locale, "Save the plan with typed acceptance criteria and finish any open task draft first.")).clicked() {
                             self.draft_execution_from_plan(&draft);
                         }
                     }
                     if ui
                         .add_enabled(
                             ready,
-                            egui::Button::new("Bind selected execution task"),
+                            egui::Button::new(translations::text(self.locale, "Bind selected execution task")),
                         )
                         .clicked()
                     {
                         self.confirm(
-                            "Bind execution task",
+                            translations::text(self.locale, "Bind execution task"),
                             plan_binding_request(
                                 &self.repo,
                                 &plan_id,
@@ -2734,11 +3263,11 @@ impl Desktop {
                         );
                     }
                     if self.revision != revision {
-                        ui.small("Return to the plan task to reload its current revision before binding.");
+                        ui.small(translations::text(self.locale, "Return to the plan task to reload its current revision before binding."));
                     } else if self.task_form_dirty() {
-                        ui.small("Save or discard the execution task draft before binding its persisted contract.");
+                        ui.small(translations::text(self.locale, "Save or discard the execution task draft before binding its persisted contract."));
                     }
-                    if ui.add_enabled(self.can_navigate(), egui::Button::new("Back to plan task")).clicked() {
+                    if ui.add_enabled(self.can_navigate(), egui::Button::new(translations::text(self.locale, "Back to plan task"))).clicked() {
                         if let Some((page, view)) = view_destination("Plan board") {
                             if self.navigate(page, view) && self.select_plan_target(&plan_id,&plan_task_id,&revision) {
                                 self.board_plan_filter = plan_id.clone();
@@ -2756,7 +3285,10 @@ impl Desktop {
                 && ui
                     .add_enabled(
                         !self.repo.trim().is_empty(),
-                        egui::Button::new("Open selected task run history"),
+                        egui::Button::new(translations::text(
+                            self.locale,
+                            "Open selected task run history",
+                        )),
                     )
                     .clicked()
             {
@@ -2764,19 +3296,19 @@ impl Desktop {
             }
         }
         if self.current() == "Run history" {
-            ui.label("Choose a task to see its recorded events, including runs from earlier revisions of this repository.");
+            ui.label(translations::text(self.locale, "Choose a task to see its recorded events, including runs from earlier revisions of this repository."));
             ui.small(if self.entity.is_empty() {
-                "No task selected."
+                translations::text(self.locale, "No task selected.")
             } else {
-                "Task selected from the list."
+                translations::text(self.locale, "Task selected from the list.")
             });
             ui.horizontal_wrapped(|ui| {
-                ui.label("After sequence");
+                ui.label(translations::text(self.locale, "After sequence"));
                 ui.add(egui::DragValue::new(&mut self.history_cursor).range(0..=i64::MAX));
                 if ui
                     .add_enabled(
                         !self.repo.trim().is_empty() && !self.entity.trim().is_empty(),
-                        egui::Button::new("Inspect run events"),
+                        egui::Button::new(translations::text(self.locale, "Inspect run events")),
                     )
                     .clicked()
                 {
@@ -2802,6 +3334,97 @@ mod tests {
     use eframe::egui;
     use serde_json::json;
     use std::sync::mpsc;
+
+    #[test]
+    fn task_inventory_cards_sanitize_only_the_fields_they_render() {
+        let task = json!({
+            "goal": "Review parser",
+            "status": "active",
+            "owner": "runtime",
+            "updated_at": "2026-12-06T12:00:00Z",
+            "checkpoint": {"next_action": "Review changes", "blockers": []},
+            "large_result": {"access_key": "must stay outside the display record"}
+        });
+
+        let displayed = super::task_inventory_card_fields(&task);
+        assert_eq!(displayed["goal"], "Review parser");
+        assert_eq!(displayed["checkpoint"]["next_action"], "Review changes");
+        assert!(displayed.get("large_result").is_none());
+
+        let flat_next_action = json!({"next_action": "Continue task"});
+        assert_eq!(
+            super::task_inventory_card_fields(&flat_next_action)["next_action"],
+            "Continue task"
+        );
+
+        let credential = json!({"goal": "Review parser", "owner": {"access_key": "secret"}});
+        let displayed = super::task_inventory_card_fields(&credential);
+        assert_eq!(displayed["owner"]["access_key"], "[redacted]");
+    }
+
+    #[test]
+    fn task_status_labels_localize_known_values_and_keep_unknown_details() {
+        use crate::settings::Locale;
+
+        assert_eq!(
+            super::task_state_label(Locale::English, "in_progress"),
+            "Unknown status"
+        );
+        assert_eq!(super::task_state_label(Locale::Czech, "active"), "Aktivní");
+        assert_eq!(
+            super::task_state_label(Locale::Czech, "vendor_state"),
+            "Neznámý stav"
+        );
+        assert_eq!(
+            super::task_state_tooltip(Locale::Czech, "vendor_state"),
+            "Neznámý stav\nSurový stav: vendor_state"
+        );
+        assert_eq!(
+            super::task_state_label(Locale::Czech, "completed"),
+            "Dokončeno"
+        );
+    }
+
+    #[test]
+    fn task_detail_status_keeps_localized_copy_and_unknown_raw_value_in_tooltip() {
+        use crate::settings::Locale;
+
+        assert_eq!(
+            super::task_reported_status_label(Locale::Czech, "completed"),
+            "Nahlášený stav: Dokončeno"
+        );
+        assert_eq!(
+            super::task_reported_status_label(Locale::Czech, "vendor_state"),
+            "Nahlášený stav: Neznámý stav"
+        );
+        assert_eq!(
+            super::task_state_tooltip(Locale::Czech, "vendor_state"),
+            "Neznámý stav\nSurový stav: vendor_state"
+        );
+    }
+
+    #[test]
+    fn evidence_type_labels_localize_supported_values_and_keep_unknown_details() {
+        use crate::settings::Locale;
+
+        assert_eq!(
+            super::evidence_type_label(Locale::English, "source_review"),
+            "Source review"
+        );
+        assert_eq!(super::evidence_type_label(Locale::Czech, "test"), "Test");
+        assert_eq!(
+            super::evidence_type_label(Locale::Czech, "benchmark"),
+            "Benchmark"
+        );
+        assert_eq!(
+            super::evidence_type_label(Locale::Czech, "vendor_probe"),
+            "Neznámý typ důkazu"
+        );
+        assert_eq!(
+            super::evidence_type_tooltip(Locale::Czech, "vendor_probe"),
+            "Neznámý typ důkazu\nSurový typ důkazu: vendor_probe"
+        );
+    }
 
     fn observed_task() -> serde_json::Value {
         json!({"task_id":"task_exact","status":"completed","owner":"Desktop team",
@@ -3060,6 +3683,7 @@ mod tests {
             conflict_scope: "/repo".into(),
             label: "Inspect task contract".into(),
             mutating,
+            lifecycle_restart: false,
             receiver,
         });
         let scope = app.scope_id;
@@ -3111,16 +3735,24 @@ mod tests {
             json!({"status":"completed"}),
             json!({"complete":"true"}),
         ] {
-            assert_eq!(completion_outcome(&value).2, None);
+            assert_eq!(
+                completion_outcome(crate::settings::Locale::English, &value).2,
+                None
+            );
         }
-        assert_eq!(completion_outcome(&json!({"complete":true})).2, Some(true));
         assert_eq!(
-            completion_outcome(&json!({"complete":false})).2,
+            completion_outcome(crate::settings::Locale::English, &json!({"complete":true})).2,
+            Some(true)
+        );
+        assert_eq!(
+            completion_outcome(crate::settings::Locale::English, &json!({"complete":false})).2,
             Some(false)
         );
-        assert!(completion_outcome(&json!({"complete":true}))
-            .1
-            .contains("status is managed separately"));
+        assert!(
+            completion_outcome(crate::settings::Locale::English, &json!({"complete":true}))
+                .1
+                .contains("status is managed separately")
+        );
     }
 
     #[test]
@@ -3164,6 +3796,7 @@ mod tests {
                 conflict_scope: app.repo.clone(),
                 label: label.into(),
                 mutating,
+                lifecycle_restart: false,
                 receiver,
             });
             app.operation_views.insert(id, epoch);
@@ -3238,7 +3871,7 @@ mod tests {
             .collect();
         for required in [
             "Finish the project workspace",
-            "Reported status: completed",
+            "Reported status: Completed",
             "Copy task ID",
             "Next step",
             "Review the current evidence",
@@ -3272,6 +3905,7 @@ mod tests {
             conflict_scope: app.repo.clone(),
             label: "Completion gate".into(),
             mutating: false,
+            lifecycle_restart: false,
             receiver,
         });
         app.operation_views.insert(1, app.view_id);
@@ -3395,7 +4029,7 @@ mod tests {
         app.snapshot = Some(json!({"success":true,"events":[],"next_seq":0,"has_more":false}));
         let output = frame(&mut app, vec![]);
         let nodes = output.platform_output.accesskit_update.unwrap().nodes;
-        for label in ["Reported status: completed", "Last loaded contract"] {
+        for label in ["Reported status: Completed", "Last loaded contract"] {
             assert!(
                 nodes
                     .iter()
@@ -3532,7 +4166,12 @@ mod tests {
                         ..Default::default()
                     },
                     |ui| {
-                        selected = Desktop::task_inventory_cards(ui, &records, true);
+                        selected = Desktop::task_inventory_cards(
+                            ui,
+                            crate::settings::Locale::English,
+                            &records,
+                            true,
+                        );
                     },
                 );
                 (output, selected)
@@ -3616,6 +4255,7 @@ mod tests {
         let mut app = Desktop::new();
         app.auto_probe = false;
         app.install.root = "/nonexistent-task-analytics-test-installation".into();
+        app.locale = crate::settings::Locale::Czech;
         app.repo = "/repo".into();
         (app.page, app.view) = crate::view_destination("Tasks").unwrap();
         app.goal = "Unfinished task".into();
@@ -3637,15 +4277,39 @@ mod tests {
             )
         };
         let _ = frame(&mut app, vec![]);
+        let _ = frame(&mut app, vec![]);
         let output = frame(&mut app, vec![]);
-        let bounds = output
-            .platform_output
-            .accesskit_update
-            .unwrap()
+        let update = output.platform_output.accesskit_update.unwrap();
+        assert!(update.nodes.iter().any(|(_, node)| {
+            node.label().or_else(|| node.value()) == Some("Analytika endpointů")
+        }));
+        assert!(
+            update.nodes.iter().any(|(_, node)| {
+                node.label().or_else(|| node.value()) == Some("Hledat úlohy")
+            }),
+            "Accessible text: {:?}",
+            update
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            super::translations::text(crate::settings::Locale::Czech, "Goal, keyword or task ID…"),
+            "Cíl, klíčové slovo nebo ID úlohy…"
+        );
+        assert_eq!(
+            super::translations::text(
+                crate::settings::Locale::Czech,
+                "Review request and tool performance"
+            ),
+            "Zkontrolovat požadavek a výkon nástroje"
+        );
+        let bounds = update
             .nodes
             .into_iter()
             .find_map(|(_, node)| {
-                (node.label() == Some("Endpoint analytics"))
+                (node.label() == Some("Analytika endpointů"))
                     .then(|| node.bounds())
                     .flatten()
             })
@@ -3795,8 +4459,11 @@ mod tests {
         );
         let payload = crate::request(
             "task_page",
-            json!({"root":app.repo, "query":app.task_query,
-            "status":app.task_status, "limit":app.task_limit, "offset":app.task_offset}),
+            json!({
+                "root":app.repo, "query":app.task_query,
+                "status":app.task_status, "limit":app.task_limit,
+                "offset":app.task_offset, "include_counts":false
+            }),
         );
         let (key, mutating) = crate::request_operation_key(&payload);
         let (sender, receiver) = mpsc::channel();
@@ -3809,6 +4476,7 @@ mod tests {
             conflict_scope: app.repo.clone(),
             label: "Tasks".into(),
             mutating,
+            lifecycle_restart: false,
             receiver,
         });
         assert!(app.task_inventory_loading());
@@ -4224,6 +4892,7 @@ mod tests {
             conflict_scope: app.repo.clone(),
             label: "Memory".into(),
             mutating: false,
+            lifecycle_restart: false,
             receiver,
         });
         tx.send(Completed {
@@ -4330,14 +4999,20 @@ mod tests {
 
     #[test]
     fn missing_receipt_result_is_unknown_instead_of_failed() {
-        assert_eq!(receipt_outcome(&json!({"passed":true})), "Passing evidence");
         assert_eq!(
-            receipt_outcome(&json!({"passed":false})),
+            receipt_outcome(crate::settings::Locale::English, &json!({"passed":true})),
+            "Passing evidence"
+        );
+        assert_eq!(
+            receipt_outcome(crate::settings::Locale::English, &json!({"passed":false})),
             "Evidence did not pass"
         );
-        assert_eq!(receipt_outcome(&json!({})), "Evidence outcome unavailable");
         assert_eq!(
-            receipt_outcome(&json!({"passed":"false"})),
+            receipt_outcome(crate::settings::Locale::English, &json!({})),
+            "Evidence outcome unavailable"
+        );
+        assert_eq!(
+            receipt_outcome(crate::settings::Locale::English, &json!({"passed":"false"})),
             "Evidence outcome unavailable"
         );
     }
@@ -4441,11 +5116,19 @@ mod tests {
         );
         assert!(!crate::request_operation_key(&listing).1);
         assert_eq!(
-            crate::operation_result_label(Some("vision_artifact_list"), "Vision review".into()),
+            crate::operation_result_label(
+                crate::settings::Locale::English,
+                Some("vision_artifact_list"),
+                "Vision review".into()
+            ),
             "Vision captures"
         );
         assert_eq!(
-            crate::operation_result_label(Some("vision_bundle_review"), "Send bundle".into()),
+            crate::operation_result_label(
+                crate::settings::Locale::English,
+                Some("vision_bundle_review"),
+                "Send bundle".into()
+            ),
             "Vision review"
         );
     }

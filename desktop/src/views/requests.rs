@@ -1,5 +1,8 @@
 use super::super::*;
 
+#[path = "i18n/requests.rs"]
+mod translations;
+
 fn request_action_counts(snapshot: &Value) -> (usize, BTreeMap<String, usize>) {
     let Some(table) = records::records("Requests", snapshot) else {
         return (0, BTreeMap::new());
@@ -19,14 +22,14 @@ fn request_action_counts(snapshot: &Value) -> (usize, BTreeMap<String, usize>) {
 
 const TRACE_SEARCH_SCOPE_NOTICE: &str = "Trace search filters the full retained set before paging. Results still honor the selected request ID and other filters.";
 
-fn trace_content_label(field: &str) -> &'static str {
+fn trace_content_label(field: &str, locale: crate::settings::Locale) -> &'static str {
     match field {
-        "request" => "Request input",
-        "effective_payload" => "Effective input",
-        "output" => "Operation output",
-        "response" => "Response output",
-        _ if field.starts_with("event:") => "Event payload",
-        _ => "Unknown field",
+        "request" => translations::text(locale, "Request input"),
+        "effective_payload" => translations::text(locale, "Effective input"),
+        "output" => translations::text(locale, "Operation output"),
+        "response" => translations::text(locale, "Response output"),
+        _ if field.starts_with("event:") => translations::text(locale, "Event payload"),
+        _ => translations::text(locale, "Unknown field"),
     }
 }
 
@@ -60,23 +63,42 @@ fn retained_result_outcome(result: &Result<Value, String>) -> &'static str {
     }
 }
 
+#[cfg(test)]
 fn retained_result_summary(result: &Result<Value, String>) -> String {
+    retained_result_summary_locale(result, crate::settings::Locale::English)
+}
+
+fn retained_result_summary_locale(
+    result: &Result<Value, String>,
+    locale: crate::settings::Locale,
+) -> String {
     match result {
-        result if result_outcome_unknown(result) => {
-            "The operation outcome could not be confirmed. Refresh to verify its current state."
-                .into()
-        }
-        Err(_) => "The operation failed. Refresh to retry or verify its current state.".into(),
-        Ok(value) if value["success"] == false => {
-            "The service reported a failure. Refresh to inspect the current state.".into()
-        }
+        result if result_outcome_unknown(result) => translations::text(
+            locale,
+            "The operation outcome could not be confirmed. Refresh to verify its current state.",
+        )
+        .into(),
+        Err(_) => translations::text(
+            locale,
+            "The operation failed. Refresh to retry or verify its current state.",
+        )
+        .into(),
+        Ok(value) if value["success"] == false => translations::text(
+            locale,
+            "The service reported a failure. Refresh to inspect the current state.",
+        )
+        .into(),
         Ok(value) => {
             for key in ["total", "count", "created", "updated"] {
                 if let Some(count) = value.get(key).and_then(Value::as_u64) {
                     return format!("{key}: {count}");
                 }
             }
-            "Response received. No additional safe summary is available.".into()
+            translations::text(
+                locale,
+                "Response received. No additional safe summary is available.",
+            )
+            .into()
         }
     }
 }
@@ -88,11 +110,12 @@ impl Desktop {
         }
         theme::section_heading(
             ui,
-            &format!(
-                "Retained background results ({})",
-                self.background_results.len()
+            &translations::text(self.locale, "Retained background results ({})")
+                .replace("{}", &self.background_results.len().to_string()),
+            translations::text(
+                self.locale,
+                "Operations that finished while you were elsewhere.",
             ),
-            "Operations that finished while you were elsewhere.",
         );
         egui::ScrollArea::vertical()
             .id_salt("request_retained_results")
@@ -101,27 +124,41 @@ impl Desktop {
                 for result in self.background_results.values().rev().take(8) {
                     let outcome = retained_result_outcome(&result.result);
                     let scope = if result.scope_id != self.scope_id {
-                        "previous repository scope"
+                        translations::text(self.locale, "previous repository scope")
                     } else if result.view_id == self.view_id {
-                        "current view"
+                        translations::text(self.locale, "current view")
                     } else {
-                        "previous view"
+                        translations::text(self.locale, "previous view")
                     };
                     theme::card(ui).inner_margin(12).show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         ui.horizontal_wrapped(|ui| {
                             ui.strong(&result.label);
-                            theme::badge(ui, outcome, request_state_color(ui, outcome));
+                            theme::badge(
+                                ui,
+                                translations::text(self.locale, outcome),
+                                request_state_color(ui, outcome),
+                            );
                             ui.small(scope);
                         });
-                        ui.add(egui::Label::new(retained_result_summary(&result.result)).wrap());
+                        ui.add(
+                            egui::Label::new(retained_result_summary_locale(
+                                &result.result,
+                                self.locale,
+                            ))
+                            .wrap(),
+                        );
                     });
                 }
                 let remaining = self.background_results.len().saturating_sub(8);
                 if remaining > 0 {
-                    ui.small(format!(
-                        "{remaining} older results omitted from this panel."
-                    ));
+                    ui.small(
+                        translations::text(
+                            self.locale,
+                            "{} older results omitted from this panel.",
+                        )
+                        .replace("{}", &remaining.to_string()),
+                    );
                 }
             });
         ui.add_space(12.0);
@@ -139,20 +176,25 @@ impl Desktop {
         let traffic = records::endpoint_traffic_rows(snapshot, &self.endpoint_type);
         ui.separator();
         ui.columns(2, |columns| {
-            columns[0].heading("Latency · highest p95");
+            columns[0].heading(translations::text(self.locale, "Latency · highest p95"));
             if latency.is_empty() {
-                columns[0].weak("No active endpoints with measured p95 latency.");
+                columns[0].weak(translations::text(
+                    self.locale,
+                    "No active endpoints with measured p95 latency.",
+                ));
             } else {
                 let maximum = latency[0]["p95_ms"].as_f64().unwrap_or(1.0).max(1.0);
                 for item in latency {
                     let kind = match item["type"].as_str() {
                         Some("endpoint") => "HTTP",
                         Some("mcp") => "MCP",
-                        _ => "Unknown type",
+                        _ => translations::text(self.locale, "Unknown type"),
                     };
                     columns[0].label(format!(
                         "{kind} · {}",
-                        item["name"].as_str().unwrap_or("Unnamed endpoint")
+                        item["name"]
+                            .as_str()
+                            .unwrap_or(translations::text(self.locale, "Unnamed endpoint"))
                     ));
                     let values = format!(
                         "p50 {} ms · p95 {} ms · p99 {} ms",
@@ -170,20 +212,25 @@ impl Desktop {
                 }
             }
 
-            columns[1].heading("Traffic · most calls");
+            columns[1].heading(translations::text(self.locale, "Traffic · most calls"));
             if traffic.is_empty() {
-                columns[1].weak("No active endpoints with measured calls.");
+                columns[1].weak(translations::text(
+                    self.locale,
+                    "No active endpoints with measured calls.",
+                ));
             } else {
                 let maximum = traffic[0]["calls"].as_u64().unwrap_or(1).max(1);
                 for item in traffic {
                     let kind = match item["type"].as_str() {
                         Some("endpoint") => "HTTP",
                         Some("mcp") => "MCP",
-                        _ => "Unknown type",
+                        _ => translations::text(self.locale, "Unknown type"),
                     };
                     columns[1].label(format!(
                         "{kind} · {}",
-                        item["name"].as_str().unwrap_or("Unnamed endpoint")
+                        item["name"]
+                            .as_str()
+                            .unwrap_or(translations::text(self.locale, "Unnamed endpoint"))
                     ));
                     let calls = item["calls"].as_u64().unwrap_or_default();
                     let success = item["success_rate"]
@@ -216,62 +263,69 @@ impl Desktop {
     pub(super) fn requests(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         self.render_retained_results(ui);
         if self.current() == "Recovery journal" {
-            ui.small(
+            ui.small(translations::text(
+                self.locale,
                 "Retained request metadata. Request payloads and response bodies are never listed.",
-            );
+            ));
             let previous_state = self.recovery_journal_state.clone();
             let previous_action = self.recovery_journal_action.clone();
             let previous_period = self.recovery_journal_since_seconds;
             ui.horizontal_wrapped(|ui| {
-                egui::ComboBox::from_label("Recovery journal state")
-                    .selected_text(if self.recovery_journal_state.is_empty() {
-                        "All states"
-                    } else {
-                        &self.recovery_journal_state
-                    })
-                    .show_ui(ui, |ui| {
-                        for state in ["", "running", "done", "failed", "abandoned"] {
-                            ui.selectable_value(
-                                &mut self.recovery_journal_state,
-                                state.into(),
-                                if state.is_empty() {
-                                    "All states"
-                                } else {
-                                    state
-                                },
-                            );
-                        }
-                    });
-                let label = ui.label("Exact action");
+                egui::ComboBox::from_label(translations::text(
+                    self.locale,
+                    "Recovery journal state",
+                ))
+                .selected_text(if self.recovery_journal_state.is_empty() {
+                    translations::text(self.locale, "All states")
+                } else {
+                    &self.recovery_journal_state
+                })
+                .show_ui(ui, |ui| {
+                    for state in ["", "running", "done", "failed", "abandoned"] {
+                        ui.selectable_value(
+                            &mut self.recovery_journal_state,
+                            state.into(),
+                            if state.is_empty() {
+                                translations::text(self.locale, "All states")
+                            } else {
+                                state
+                            },
+                        );
+                    }
+                });
+                let label = ui.label(translations::text(self.locale, "Exact action"));
                 ui.add(
                     egui::TextEdit::singleline(&mut self.recovery_journal_action)
                         .char_limit(128)
-                        .hint_text("Exact action"),
+                        .hint_text(translations::text(self.locale, "Exact action")),
                 )
                 .labelled_by(label.id);
-                egui::ComboBox::from_label("Recovery journal period")
-                    .selected_text(match self.recovery_journal_since_seconds {
-                        3600 => "Last hour",
-                        86400 => "Last 24 hours",
-                        604800 => "Last 7 days",
-                        2592000 => "Last 30 days",
-                        _ => "All time",
-                    })
-                    .show_ui(ui, |ui| {
-                        for (seconds, label) in [
-                            (0, "All time"),
-                            (3600, "Last hour"),
-                            (86400, "Last 24 hours"),
-                            (604800, "Last 7 days"),
-                            (2592000, "Last 30 days"),
-                        ] {
-                            ui.selectable_value(
-                                &mut self.recovery_journal_since_seconds,
-                                seconds,
-                                label,
-                            );
-                        }
-                    });
+                egui::ComboBox::from_label(translations::text(
+                    self.locale,
+                    "Recovery journal period",
+                ))
+                .selected_text(match self.recovery_journal_since_seconds {
+                    3600 => translations::text(self.locale, "Last hour"),
+                    86400 => translations::text(self.locale, "Last 24 hours"),
+                    604800 => translations::text(self.locale, "Last 7 days"),
+                    2592000 => translations::text(self.locale, "Last 30 days"),
+                    _ => translations::text(self.locale, "All time"),
+                })
+                .show_ui(ui, |ui| {
+                    for (seconds, label) in [
+                        (0, translations::text(self.locale, "All time")),
+                        (3600, translations::text(self.locale, "Last hour")),
+                        (86400, translations::text(self.locale, "Last 24 hours")),
+                        (604800, translations::text(self.locale, "Last 7 days")),
+                        (2592000, translations::text(self.locale, "Last 30 days")),
+                    ] {
+                        ui.selectable_value(
+                            &mut self.recovery_journal_since_seconds,
+                            seconds,
+                            label,
+                        );
+                    }
+                });
             });
             ui.horizontal_wrapped(|ui| {
                 let next = self
@@ -282,11 +336,14 @@ impl Desktop {
                 let newer = ui
                     .add_enabled(
                         self.recovery_journal_offset > 0,
-                        egui::Button::new("Newer requests"),
+                        egui::Button::new(translations::text(self.locale, "Newer requests")),
                     )
                     .clicked();
                 let older = ui
-                    .add_enabled(next.is_some(), egui::Button::new("Older requests"))
+                    .add_enabled(
+                        next.is_some(),
+                        egui::Button::new(translations::text(self.locale, "Older requests")),
+                    )
                     .clicked();
                 if previous_state != self.recovery_journal_state
                     || previous_action != self.recovery_journal_action
@@ -316,8 +373,12 @@ impl Desktop {
             {
                 let mut open_settings = false;
                 ui.horizontal_wrapped(|ui| {
-                    ui.small("Request history is off.");
-                    open_settings = theme::quiet_button(ui, "Open telemetry settings").clicked();
+                    ui.small(translations::text(self.locale, "Request history is off."));
+                    open_settings = theme::quiet_button(
+                        ui,
+                        translations::text(self.locale, "Open telemetry settings"),
+                    )
+                    .clicked();
                 });
                 if open_settings {
                     let (page, view) = view_destination("Settings").unwrap();
@@ -325,18 +386,25 @@ impl Desktop {
                     return;
                 }
             } else {
-                ui.small("Search and filters apply to the requests loaded on this page.");
+                ui.small(translations::text(
+                    self.locale,
+                    "Search and filters apply to the requests loaded on this page.",
+                ));
             }
             ui.horizontal_wrapped(|ui| {
                 let previous = self.telemetry_limit;
-                egui::ComboBox::from_label("Request page size")
-                    .selected_text(format!("{} rows", self.telemetry_limit))
+                egui::ComboBox::from_label(translations::text(self.locale, "Request page size"))
+                    .selected_text(format!(
+                        "{} {}",
+                        self.telemetry_limit,
+                        translations::text(self.locale, "rows")
+                    ))
                     .show_ui(ui, |ui| {
                         for limit in [50, 100, 250] {
                             ui.selectable_value(
                                 &mut self.telemetry_limit,
                                 limit,
-                                format!("{limit} rows"),
+                                format!("{} {}", limit, translations::text(self.locale, "rows")),
                             );
                         }
                     });
@@ -352,17 +420,20 @@ impl Desktop {
                 let newest = ui
                     .add_enabled(
                         self.telemetry_before != 0,
-                        egui::Button::new("Newest requests"),
+                        egui::Button::new(translations::text(self.locale, "Newest requests")),
                     )
                     .clicked();
                 let newer = ui
                     .add_enabled(
                         !self.telemetry_page_back.is_empty(),
-                        egui::Button::new("Newer requests"),
+                        egui::Button::new(translations::text(self.locale, "Newer requests")),
                     )
                     .clicked();
                 let older = ui
-                    .add_enabled(next.is_some(), egui::Button::new("Older requests"))
+                    .add_enabled(
+                        next.is_some(),
+                        egui::Button::new(translations::text(self.locale, "Older requests")),
+                    )
                     .clicked();
                 if newest || previous != self.telemetry_limit {
                     self.reset_telemetry_paging();
@@ -381,17 +452,21 @@ impl Desktop {
             });
         }
         if self.current() == "Telemetry history" {
-            ui.small("Installation-wide retained diagnostic events. The search applies to the loaded page only.");
+            ui.small(translations::text(self.locale, "Installation-wide retained diagnostic events. The search applies to the loaded page only."));
             ui.horizontal_wrapped(|ui| {
                 let previous = self.telemetry_limit;
-                egui::ComboBox::from_label("Telemetry page size")
-                    .selected_text(format!("{} rows", self.telemetry_limit))
+                egui::ComboBox::from_label(translations::text(self.locale, "Telemetry page size"))
+                    .selected_text(format!(
+                        "{} {}",
+                        self.telemetry_limit,
+                        translations::text(self.locale, "rows")
+                    ))
                     .show_ui(ui, |ui| {
                         for limit in [50, 100, 250] {
                             ui.selectable_value(
                                 &mut self.telemetry_limit,
                                 limit,
-                                format!("{limit} rows"),
+                                format!("{} {}", limit, translations::text(self.locale, "rows")),
                             );
                         }
                     });
@@ -404,15 +479,20 @@ impl Desktop {
                     .filter(|next| {
                         *next > 0 && (self.telemetry_before == 0 || *next < self.telemetry_before)
                     });
-                let newest = ui.button("Newest page").clicked();
+                let newest = ui
+                    .button(translations::text(self.locale, "Newest page"))
+                    .clicked();
                 let newer = ui
                     .add_enabled(
                         !self.telemetry_page_back.is_empty(),
-                        egui::Button::new("Newer page"),
+                        egui::Button::new(translations::text(self.locale, "Newer page")),
                     )
                     .clicked();
                 let older = ui
-                    .add_enabled(next.is_some(), egui::Button::new("Older page"))
+                    .add_enabled(
+                        next.is_some(),
+                        egui::Button::new(translations::text(self.locale, "Older page")),
+                    )
                     .clicked();
                 if newest || previous != self.telemetry_limit {
                     self.reset_telemetry_paging();
@@ -436,7 +516,11 @@ impl Desktop {
             let op = if async_job { "async_job" } else { "work_order" };
             if async_job {
                 ui.small(format!(
-                    "Inventory is limited to the selected repository: {}",
+                    "{}: {}",
+                    translations::text(
+                        self.locale,
+                        "Inventory is limited to the selected repository"
+                    ),
                     self.repo
                 ));
                 let previous_state = self.async_job_state.clone();
@@ -446,9 +530,9 @@ impl Desktop {
                 let previous_sort = self.async_job_sort.clone();
                 let previous_descending = self.async_job_descending;
                 ui.horizontal_wrapped(|ui| {
-                    egui::ComboBox::from_label("Async job state")
+                    egui::ComboBox::from_label(translations::text(self.locale, "Async job state"))
                         .selected_text(if self.async_job_state.is_empty() {
-                            "All states"
+                            translations::text(self.locale, "All states")
                         } else {
                             &self.async_job_state
                         })
@@ -467,16 +551,16 @@ impl Desktop {
                                     &mut self.async_job_state,
                                     state.into(),
                                     if state.is_empty() {
-                                        "All states"
+                                        translations::text(self.locale, "All states")
                                     } else {
                                         state
                                     },
                                 );
                             }
                         });
-                    egui::ComboBox::from_label("Async job action")
+                    egui::ComboBox::from_label(translations::text(self.locale, "Async job action"))
                         .selected_text(if self.async_job_action.is_empty() {
-                            "All actions"
+                            translations::text(self.locale, "All actions")
                         } else {
                             &self.async_job_action
                         })
@@ -498,28 +582,28 @@ impl Desktop {
                                     &mut self.async_job_action,
                                     action.into(),
                                     if action.is_empty() {
-                                        "All actions"
+                                        translations::text(self.locale, "All actions")
                                     } else {
                                         action
                                     },
                                 );
                             }
                         });
-                    egui::ComboBox::from_label("Async job period")
+                    egui::ComboBox::from_label(translations::text(self.locale, "Async job period"))
                         .selected_text(match self.async_job_since_seconds {
-                            3600 => "Last hour",
-                            86400 => "Last 24 hours",
-                            604800 => "Last 7 days",
-                            2592000 => "Last 30 days",
-                            _ => "All time",
+                            3600 => translations::text(self.locale, "Last hour"),
+                            86400 => translations::text(self.locale, "Last 24 hours"),
+                            604800 => translations::text(self.locale, "Last 7 days"),
+                            2592000 => translations::text(self.locale, "Last 30 days"),
+                            _ => translations::text(self.locale, "All time"),
                         })
                         .show_ui(ui, |ui| {
                             for (seconds, label) in [
-                                (0, "All time"),
-                                (3600, "Last hour"),
-                                (86400, "Last 24 hours"),
-                                (604800, "Last 7 days"),
-                                (2592000, "Last 30 days"),
+                                (0, translations::text(self.locale, "All time")),
+                                (3600, translations::text(self.locale, "Last hour")),
+                                (86400, translations::text(self.locale, "Last 24 hours")),
+                                (604800, translations::text(self.locale, "Last 7 days")),
+                                (2592000, translations::text(self.locale, "Last 30 days")),
                             ] {
                                 ui.selectable_value(
                                     &mut self.async_job_since_seconds,
@@ -528,49 +612,72 @@ impl Desktop {
                                 );
                             }
                         });
-                    egui::ComboBox::from_label("Async job page size")
-                        .selected_text(format!("{} rows", self.async_job_limit))
-                        .show_ui(ui, |ui| {
-                            for limit in [25, 50, 100] {
-                                ui.selectable_value(
-                                    &mut self.async_job_limit,
-                                    limit,
-                                    format!("{limit} rows"),
-                                );
-                            }
-                        });
-                    egui::ComboBox::from_label("Async job sort")
+                    egui::ComboBox::from_label(translations::text(
+                        self.locale,
+                        "Async job page size",
+                    ))
+                    .selected_text(format!(
+                        "{} {}",
+                        self.async_job_limit,
+                        translations::text(self.locale, "rows")
+                    ))
+                    .show_ui(ui, |ui| {
+                        for limit in [25, 50, 100] {
+                            ui.selectable_value(
+                                &mut self.async_job_limit,
+                                limit,
+                                format!("{} {}", limit, translations::text(self.locale, "rows")),
+                            );
+                        }
+                    });
+                    egui::ComboBox::from_label(translations::text(self.locale, "Async job sort"))
                         .selected_text(match self.async_job_sort.as_str() {
-                            "updated_at" => "Last updated",
-                            "state" => "State",
-                            "action" => "Action",
-                            _ => "Created",
+                            "updated_at" => translations::text(self.locale, "Last updated"),
+                            "state" => translations::text(self.locale, "State"),
+                            "action" => translations::text(self.locale, "Action"),
+                            _ => translations::text(self.locale, "Created"),
                         })
                         .show_ui(ui, |ui| {
                             for (sort, label) in [
-                                ("created_at", "Created"),
-                                ("updated_at", "Last updated"),
-                                ("state", "State"),
-                                ("action", "Action"),
+                                ("created_at", translations::text(self.locale, "Created")),
+                                (
+                                    "updated_at",
+                                    translations::text(self.locale, "Last updated"),
+                                ),
+                                ("state", translations::text(self.locale, "State")),
+                                ("action", translations::text(self.locale, "Action")),
                             ] {
                                 ui.selectable_value(&mut self.async_job_sort, sort.into(), label);
                             }
                         });
-                    ui.checkbox(&mut self.async_job_descending, "Descending");
+                    ui.checkbox(
+                        &mut self.async_job_descending,
+                        translations::text(self.locale, "Descending"),
+                    );
                     let next_offset = self
                         .snapshot
                         .as_ref()
                         .filter(|_| self.snapshot_view == "Async jobs")
                         .filter(|snapshot| snapshot["has_more"] == true)
                         .and_then(|snapshot| snapshot["next_offset"].as_i64());
-                    let first = ui.button("First page").clicked();
+                    let first = ui
+                        .button(translations::text(self.locale, "First page"))
+                        .clicked();
                     let newer = ui
-                        .add_enabled(self.async_job_offset > 0, egui::Button::new("Newer jobs"))
+                        .add_enabled(
+                            self.async_job_offset > 0,
+                            egui::Button::new(translations::text(self.locale, "Newer jobs")),
+                        )
                         .clicked();
                     let older = ui
-                        .add_enabled(next_offset.is_some(), egui::Button::new("Older jobs"))
+                        .add_enabled(
+                            next_offset.is_some(),
+                            egui::Button::new(translations::text(self.locale, "Older jobs")),
+                        )
                         .clicked();
-                    let reset = ui.button("Reset filters").clicked();
+                    let reset = ui
+                        .button(translations::text(self.locale, "Reset filters"))
+                        .clicked();
                     if reset {
                         self.reset_async_job_filters();
                         self.clear_response();
@@ -609,8 +716,11 @@ impl Desktop {
                 if jobs.is_empty() {
                     theme::empty_state(
                         ui,
-                        "No jobs on this page",
-                        "Adjust the state or action filter, or return to the newest jobs.",
+                        translations::text(self.locale, "No jobs on this page"),
+                        translations::text(
+                            self.locale,
+                            "Adjust the state or action filter, or return to the newest jobs.",
+                        ),
                     );
                 }
                 for job in jobs {
@@ -620,18 +730,29 @@ impl Desktop {
                         theme::card(ui).inner_margin(12).show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             ui.horizontal_wrapped(|ui| {
-                                ui.strong(job["action"].as_str().unwrap_or("Unknown action"));
+                                ui.strong(
+                                    job["action"].as_str().unwrap_or(translations::text(
+                                        self.locale,
+                                        "Unknown action",
+                                    )),
+                                );
                                 let state = job["state"].as_str().unwrap_or("Unknown state");
                                 theme::badge(ui, state, request_state_color(ui, state));
-                                ui.small(format!("Attempt {}", records::display(&job["attempts"])));
+                                ui.small(format!(
+                                    "{} {}",
+                                    translations::text(self.locale, "Attempt"),
+                                    records::display(&job["attempts"])
+                                ));
                             });
                             ui.horizontal_wrapped(|ui| {
                                 ui.small(format!(
-                                    "Created {}",
+                                    "{} {}",
+                                    translations::text(self.locale, "Created"),
                                     records::display(&job["created_at"])
                                 ));
                                 ui.small(format!(
-                                    "Updated {}",
+                                    "{} {}",
+                                    translations::text(self.locale, "Updated"),
                                     records::display(&job["updated_at"])
                                 ));
                             });
@@ -648,36 +769,53 @@ impl Desktop {
                                             .text(format!("{progress:.0}%")),
                                     );
                                 } else {
-                                    ui.small("Progress unavailable");
+                                    ui.small(translations::text(
+                                        self.locale,
+                                        "Progress unavailable",
+                                    ));
                                 }
                             } else {
-                                ui.small("Progress unavailable");
+                                ui.small(translations::text(self.locale, "Progress unavailable"));
                             }
                             ui.horizontal_wrapped(|ui| {
                                 if job["cancel_requested"] == true {
                                     theme::badge(
                                         ui,
-                                        "Cancellation requested",
+                                        translations::text(self.locale, "Cancellation requested"),
                                         ui.visuals().warn_fg_color,
                                     );
                                 }
                                 if job["error_available"] == true {
-                                    theme::badge(ui, "Error recorded", ui.visuals().error_fg_color);
+                                    theme::badge(
+                                        ui,
+                                        translations::text(self.locale, "Error recorded"),
+                                        ui.visuals().error_fg_color,
+                                    );
                                 }
                                 if records::can_retry_async_job(&job)
                                     && ui
                                         .add_enabled(
                                             self.can_edit_context(),
-                                            egui::Button::new("Retry safe review"),
+                                            egui::Button::new(translations::text(
+                                                self.locale,
+                                                "Retry safe review",
+                                            )),
                                         )
                                         .clicked()
                                 {
                                     retry_job = Some(job_id.clone());
                                 }
-                                if ui.button("Select").clicked() {
+                                if ui
+                                    .button(translations::text(self.locale, "Select"))
+                                    .clicked()
+                                {
                                     self.entity = job_id.clone();
                                 }
-                                if !task_id.is_empty() && ui.button("Open task").clicked() {
+                                if !task_id.is_empty()
+                                    && ui
+                                        .button(translations::text(self.locale, "Open task"))
+                                        .clicked()
+                                {
                                     linked_task =
                                         Some((self.repo.clone(), self.scope_id, task_id.clone()));
                                 }
@@ -696,7 +834,7 @@ impl Desktop {
                 }
                 if let Some(job_id) = retry_job {
                     self.confirm(
-                        "Retry safe review",
+                        translations::text(self.locale, "Retry safe review"),
                         request(
                             "async_job",
                             json!({"action":"retry","id":job_id,"root":self.repo,"confirmed":true}),
@@ -706,7 +844,11 @@ impl Desktop {
             }
             if !async_job {
                 ui.small(format!(
-                    "Inventory is limited to the selected repository: {}",
+                    "{}: {}",
+                    translations::text(
+                        self.locale,
+                        "Inventory is limited to the selected repository"
+                    ),
                     self.repo
                 ));
                 let previous_status = self.work_order_status.clone();
@@ -714,88 +856,109 @@ impl Desktop {
                 let previous_sort = self.work_order_sort.clone();
                 let previous_descending = self.work_order_descending;
                 ui.horizontal_wrapped(|ui| {
-                    egui::ComboBox::from_label("Work order status")
-                        .selected_text(if self.work_order_status.is_empty() {
-                            "All states"
-                        } else {
-                            &self.work_order_status
-                        })
-                        .show_ui(ui, |ui| {
-                            for status in [
-                                "",
-                                "queued",
-                                "planning",
-                                "executing",
-                                "integrating",
-                                "verifying",
-                                "needs_agent",
-                                "partial",
-                                "complete",
-                                "failed",
-                                "cancelled",
-                            ] {
-                                ui.selectable_value(
-                                    &mut self.work_order_status,
-                                    status.into(),
-                                    if status.is_empty() {
-                                        "All states"
-                                    } else {
-                                        status
-                                    },
-                                );
-                            }
-                        });
-                    egui::ComboBox::from_label("Work order page size")
-                        .selected_text(format!("{} rows", self.work_order_limit))
-                        .show_ui(ui, |ui| {
-                            for limit in [25, 50, 100] {
-                                ui.selectable_value(
-                                    &mut self.work_order_limit,
-                                    limit,
-                                    format!("{limit} rows"),
-                                );
-                            }
-                        });
-                    egui::ComboBox::from_label("Work order sort")
+                    egui::ComboBox::from_label(translations::text(
+                        self.locale,
+                        "Work order status",
+                    ))
+                    .selected_text(if self.work_order_status.is_empty() {
+                        translations::text(self.locale, "All states")
+                    } else {
+                        &self.work_order_status
+                    })
+                    .show_ui(ui, |ui| {
+                        for status in [
+                            "",
+                            "queued",
+                            "planning",
+                            "executing",
+                            "integrating",
+                            "verifying",
+                            "needs_agent",
+                            "partial",
+                            "complete",
+                            "failed",
+                            "cancelled",
+                        ] {
+                            ui.selectable_value(
+                                &mut self.work_order_status,
+                                status.into(),
+                                if status.is_empty() {
+                                    translations::text(self.locale, "All states")
+                                } else {
+                                    status
+                                },
+                            );
+                        }
+                    });
+                    egui::ComboBox::from_label(translations::text(
+                        self.locale,
+                        "Work order page size",
+                    ))
+                    .selected_text(format!(
+                        "{} {}",
+                        self.work_order_limit,
+                        translations::text(self.locale, "rows")
+                    ))
+                    .show_ui(ui, |ui| {
+                        for limit in [25, 50, 100] {
+                            ui.selectable_value(
+                                &mut self.work_order_limit,
+                                limit,
+                                format!("{} {}", limit, translations::text(self.locale, "rows")),
+                            );
+                        }
+                    });
+                    egui::ComboBox::from_label(translations::text(self.locale, "Work order sort"))
                         .selected_text(match self.work_order_sort.as_str() {
-                            "updated_at" => "Last updated",
-                            "state" => "State",
-                            _ => "Created",
+                            "updated_at" => translations::text(self.locale, "Last updated"),
+                            "state" => translations::text(self.locale, "State"),
+                            _ => translations::text(self.locale, "Created"),
                         })
                         .show_ui(ui, |ui| {
                             ui.selectable_value(
                                 &mut self.work_order_sort,
                                 "created_at".into(),
-                                "Created",
+                                translations::text(self.locale, "Created"),
                             );
                             ui.selectable_value(
                                 &mut self.work_order_sort,
                                 "updated_at".into(),
-                                "Last updated",
+                                translations::text(self.locale, "Last updated"),
                             );
-                            ui.selectable_value(&mut self.work_order_sort, "state".into(), "State");
+                            ui.selectable_value(
+                                &mut self.work_order_sort,
+                                "state".into(),
+                                translations::text(self.locale, "State"),
+                            );
                         });
-                    ui.checkbox(&mut self.work_order_descending, "Descending");
+                    ui.checkbox(
+                        &mut self.work_order_descending,
+                        translations::text(self.locale, "Descending"),
+                    );
                     let next_offset = self
                         .snapshot
                         .as_ref()
                         .filter(|_| self.snapshot_view == "Work orders")
                         .filter(|snapshot| snapshot["has_more"] == true)
                         .and_then(|snapshot| snapshot["next_offset"].as_i64());
-                    let newest = ui.button("Newest work orders").clicked();
+                    let newest = ui
+                        .button(translations::text(self.locale, "Newest work orders"))
+                        .clicked();
                     let newer = ui
                         .add_enabled(
                             self.work_order_offset > 0,
-                            egui::Button::new("Newer work orders"),
+                            egui::Button::new(translations::text(self.locale, "Newer work orders")),
                         )
                         .clicked();
                     let older = ui
                         .add_enabled(
                             next_offset.is_some(),
-                            egui::Button::new("Older work orders"),
+                            egui::Button::new(translations::text(self.locale, "Older work orders")),
                         )
                         .clicked();
-                    let reset = ui.button("Reset filters").clicked();
+                    let reset = ui
+                        .button(translations::text(self.locale, "Reset filters"))
+                        .clicked();
                     if reset {
                         self.reset_work_order_filters();
                         self.clear_response();
@@ -832,8 +995,11 @@ impl Desktop {
                 if orders.is_empty() {
                     theme::empty_state(
                         ui,
-                        "No work orders on this page",
-                        "Adjust the status filter or return to the newest work orders.",
+                        translations::text(self.locale, "No work orders on this page"),
+                        translations::text(
+                            self.locale,
+                            "Adjust the status filter or return to the newest work orders.",
+                        ),
                     );
                 }
                 for order in orders {
@@ -847,19 +1013,28 @@ impl Desktop {
                                     order["goal"]
                                         .as_str()
                                         .or_else(|| order["title"].as_str())
-                                        .unwrap_or("Work order"),
+                                        .unwrap_or(translations::text(self.locale, "Work order")),
                                 );
                                 let state = order["state"].as_str().unwrap_or("Unknown state");
                                 theme::badge(ui, state, request_state_color(ui, state));
-                                ui.small(format!("Updated {}", order["updated_at"]));
+                                ui.small(format!(
+                                    "{} {}",
+                                    translations::text(self.locale, "Updated"),
+                                    order["updated_at"]
+                                ));
                             });
                             ui.horizontal_wrapped(|ui| {
-                                if ui.button("Select").clicked() {
+                                if ui
+                                    .button(translations::text(self.locale, "Select"))
+                                    .clicked()
+                                {
                                     self.entity = work_id.clone();
                                 }
                                 if !async_job
                                     && !task_id.is_empty()
-                                    && ui.button("Open task").clicked()
+                                    && ui
+                                        .button(translations::text(self.locale, "Open task"))
+                                        .clicked()
                                 {
                                     linked_task =
                                         Some((self.repo.clone(), self.scope_id, task_id.clone()));
@@ -879,14 +1054,14 @@ impl Desktop {
                 }
             }
             let label = ui.label(if async_job {
-                "Async job ID"
+                translations::text(self.locale, "Async job ID")
             } else {
-                "Work order ID"
+                translations::text(self.locale, "Work order ID")
             });
             ui.text_edit_singleline(&mut self.entity)
                 .labelled_by(label.id);
             if !async_job {
-                let label = ui.label("Answer for continuation");
+                let label = ui.label(translations::text(self.locale, "Answer for continuation"));
                 ui.text_edit_multiline(&mut self.reason)
                     .labelled_by(label.id);
             }
@@ -904,11 +1079,11 @@ impl Desktop {
             return;
         }
         if self.current() == "Requests" {
-            ui.small("HTTP request history is global retained telemetry; the selected repository does not filter these rows.");
+            ui.small(translations::text(self.locale, "HTTP request history is global retained telemetry; the selected repository does not filter these rows."));
             ui.horizontal_wrapped(|ui| {
-                egui::ComboBox::from_label("Request status")
+                egui::ComboBox::from_label(translations::text(self.locale, "Request status"))
                     .selected_text(match self.request_status.as_str() {
-                        "outcome_unknown" => "Outcome unknown",
+                        "outcome_unknown" => translations::text(self.locale, "Outcome unknown"),
                         status => status,
                     })
                     .show_ui(ui, |ui| {
@@ -917,14 +1092,14 @@ impl Desktop {
                                 &mut self.request_status,
                                 status.into(),
                                 if status == "outcome_unknown" {
-                                    "Outcome unknown"
+                                    translations::text(self.locale, "Outcome unknown")
                                 } else {
                                     status
                                 },
                             );
                         }
                     });
-                let label = ui.label("Exact action");
+                let label = ui.label(translations::text(self.locale, "Exact action"));
                 ui.text_edit_singleline(&mut self.request_action)
                     .labelled_by(label.id);
                 let (request_count, action_counts) = self
@@ -933,7 +1108,7 @@ impl Desktop {
                     .filter(|_| self.snapshot_view == "Requests")
                     .map(request_action_counts)
                     .unwrap_or_default();
-                egui::ComboBox::from_label("Actions on this page")
+                egui::ComboBox::from_label(translations::text(self.locale, "Actions on this page"))
                     .selected_text(if self.request_action.is_empty() {
                         format!("All actions ({request_count})")
                     } else {
@@ -953,42 +1128,54 @@ impl Desktop {
                             );
                         }
                     });
-                ui.label("Time period");
-                egui::ComboBox::from_label("Request period")
+                ui.label(translations::text(self.locale, "Time period"));
+                egui::ComboBox::from_label(translations::text(self.locale, "Request period"))
                     .selected_text(records::request_period_label(&self.request_period))
                     .show_ui(ui, |ui| {
                         for (period, label) in records::REQUEST_PERIODS {
                             ui.selectable_value(&mut self.request_period, period.into(), label);
                         }
                     });
-                egui::ComboBox::from_label("Request sort")
+                egui::ComboBox::from_label(translations::text(self.locale, "Request sort"))
                     .selected_text(&self.request_sort)
                     .show_ui(ui, |ui| {
                         for key in ["created_at", "duration_ms", "status_code", "action"] {
                             ui.selectable_value(&mut self.request_sort, key.into(), key);
                         }
                     });
-                ui.checkbox(&mut self.request_desc, "Descending");
-                if ui.button("Reset filters").clicked() {
+                ui.checkbox(
+                    &mut self.request_desc,
+                    translations::text(self.locale, "Descending"),
+                );
+                if ui
+                    .button(translations::text(self.locale, "Reset filters"))
+                    .clicked()
+                {
                     self.reset_request_filters();
                     self.clear_response();
                     self.refresh(ctx);
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                let label = ui.label("Selected request (click a row or enter its ID)");
+                let label = ui.label(translations::text(
+                    self.locale,
+                    "Selected request (click a row or enter its ID)",
+                ));
                 ui.text_edit_singleline(&mut self.entity)
                     .labelled_by(label.id);
                 if ui
                     .add_enabled(
                         !self.entity.trim().is_empty(),
-                        egui::Button::new("Find linked traces"),
+                        egui::Button::new(translations::text(self.locale, "Find linked traces")),
                     )
                     .clicked()
                 {
                     self.open_request_trace_search(ctx, self.entity.clone());
                 }
-                if ui.button("Apply request filters").clicked() {
+                if ui
+                    .button(translations::text(self.locale, "Apply request filters"))
+                    .clicked()
+                {
                     self.reset_telemetry_paging();
                     self.clear_response();
                     self.refresh(ctx);
@@ -997,29 +1184,37 @@ impl Desktop {
         }
         if self.current() == "Endpoint analytics" {
             ui.horizontal_wrapped(|ui| {
-                egui::ComboBox::from_label("Endpoint type")
+                egui::ComboBox::from_label(translations::text(self.locale, "Endpoint type"))
                     .selected_text(match self.endpoint_type.as_str() {
-                        "endpoint" => "HTTP endpoints",
-                        "mcp" => "MCP tools",
-                        _ => "All types",
+                        "endpoint" => translations::text(self.locale, "HTTP endpoints"),
+                        "mcp" => translations::text(self.locale, "MCP tools"),
+                        _ => translations::text(self.locale, "All types"),
                     })
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.endpoint_type, "all".into(), "All types");
+                        ui.selectable_value(
+                            &mut self.endpoint_type,
+                            "all".into(),
+                            translations::text(self.locale, "All types"),
+                        );
                         ui.selectable_value(
                             &mut self.endpoint_type,
                             "endpoint".into(),
-                            "HTTP endpoints",
+                            translations::text(self.locale, "HTTP endpoints"),
                         );
-                        ui.selectable_value(&mut self.endpoint_type, "mcp".into(), "MCP tools");
+                        ui.selectable_value(
+                            &mut self.endpoint_type,
+                            "mcp".into(),
+                            translations::text(self.locale, "MCP tools"),
+                        );
                     });
-                egui::ComboBox::from_label("Endpoint scope")
+                egui::ComboBox::from_label(translations::text(self.locale, "Endpoint scope"))
                     .selected_text(&self.endpoint_scope)
                     .show_ui(ui, |ui| {
                         for scope in ["all", "active", "unused"] {
                             ui.selectable_value(&mut self.endpoint_scope, scope.into(), scope);
                         }
                     });
-                egui::ComboBox::from_label("Endpoint sort")
+                egui::ComboBox::from_label(translations::text(self.locale, "Endpoint sort"))
                     .selected_text(&self.endpoint_sort)
                     .show_ui(ui, |ui| {
                         for key in [
@@ -1034,13 +1229,22 @@ impl Desktop {
                             ui.selectable_value(&mut self.endpoint_sort, key.into(), key);
                         }
                     });
-                ui.checkbox(&mut self.endpoint_desc, "Descending");
-                if ui.button("Reset selected statistics").clicked() {
+                ui.checkbox(
+                    &mut self.endpoint_desc,
+                    translations::text(self.locale, "Descending"),
+                );
+                if ui
+                    .button(translations::text(self.locale, "Reset selected statistics"))
+                    .clicked()
+                {
                     let global = self.repo.trim().is_empty();
                     let label = if global {
-                        "Reset ALL project statistics and retained telemetry"
+                        translations::text(
+                            self.locale,
+                            "Reset ALL project statistics and retained telemetry",
+                        )
                     } else {
-                        "Reset statistics for selected repository"
+                        translations::text(self.locale, "Reset statistics for selected repository")
                     };
                     self.confirm(
                         label,
@@ -1070,17 +1274,20 @@ impl Desktop {
                     }
                 }
                 ui.label(
-                    egui::RichText::new("Open a trace to follow output, thinking and tools.")
-                        .small()
-                        .weak(),
+                    egui::RichText::new(translations::text(
+                        self.locale,
+                        "Open a trace to follow output, thinking and tools.",
+                    ))
+                    .small()
+                    .weak(),
                 );
             });
-            ui.small(TRACE_SEARCH_SCOPE_NOTICE);
+            ui.small(translations::text(self.locale, TRACE_SEARCH_SCOPE_NOTICE));
             let mut telemetry_settings = false;
             ui.horizontal_wrapped(|ui| {
-                ui.small("Input, output and thinking depend on telemetry recording.")
-                    .on_hover_text("Full inputs and outputs are captured only when detailed telemetry is enabled. Stored details appear as recorded; local access only; separate local retention policy.");
-                telemetry_settings = theme::quiet_button(ui, "Telemetry settings").clicked();
+                ui.small(translations::text(self.locale, "Input, output and thinking depend on telemetry recording."))
+                    .on_hover_text(translations::text(self.locale, "Full inputs and outputs are captured only when detailed telemetry is enabled. Stored details appear as recorded; local access only; separate local retention policy."));
+                telemetry_settings = theme::quiet_button(ui, translations::text(self.locale, "Telemetry settings")).clicked();
             });
             if telemetry_settings {
                 let (page, view) =
@@ -1089,10 +1296,10 @@ impl Desktop {
                 return;
             }
             ui.horizontal_wrapped(|ui| {
-                ui.label("Kind");
-                egui::ComboBox::from_label("Trace kind")
+                ui.label(translations::text(self.locale, "Kind"));
+                egui::ComboBox::from_label(translations::text(self.locale, "Trace kind"))
                     .selected_text(if self.trace_kind.is_empty() {
-                        "All"
+                        translations::text(self.locale, "All")
                     } else {
                         &self.trace_kind
                     })
@@ -1101,14 +1308,18 @@ impl Desktop {
                             ui.selectable_value(
                                 &mut self.trace_kind,
                                 kind.into(),
-                                if kind.is_empty() { "All" } else { kind },
+                                if kind.is_empty() {
+                                    translations::text(self.locale, "All")
+                                } else {
+                                    kind
+                                },
                             );
                         }
                     });
-                ui.label("State");
-                egui::ComboBox::from_label("Trace state")
+                ui.label(translations::text(self.locale, "State"));
+                egui::ComboBox::from_label(translations::text(self.locale, "Trace state"))
                     .selected_text(if self.trace_state.is_empty() {
-                        "All"
+                        translations::text(self.locale, "All")
                     } else {
                         &self.trace_state
                     })
@@ -1124,45 +1335,55 @@ impl Desktop {
                             ui.selectable_value(
                                 &mut self.trace_state,
                                 state.into(),
-                                if state.is_empty() { "All" } else { state },
+                                if state.is_empty() {
+                                    translations::text(self.locale, "All")
+                                } else {
+                                    state
+                                },
                             );
                         }
                     });
-                let label = ui.label("Action");
+                let label = ui.label(translations::text(self.locale, "Action"));
                 ui.text_edit_singleline(&mut self.trace_action)
                     .labelled_by(label.id);
-                let label = ui.label("Request ID");
+                let label = ui.label(translations::text(self.locale, "Request ID"));
                 ui.text_edit_singleline(&mut self.trace_request_id)
                     .labelled_by(label.id);
-                ui.label("Minimum ms");
+                ui.label(translations::text(self.locale, "Minimum ms"));
                 ui.add(egui::DragValue::new(&mut self.trace_min_ms).range(0..=86400000));
-                let label = ui.label("Search");
+                let label = ui.label(translations::text(self.locale, "Search"));
                 ui.add(egui::TextEdit::singleline(&mut self.trace_query).char_limit(160))
                     .labelled_by(label.id);
-                egui::ComboBox::from_label("Trace sort")
+                egui::ComboBox::from_label(translations::text(self.locale, "Trace sort"))
                     .selected_text(match self.trace_sort.as_str() {
-                        "oldest" => "Oldest first",
-                        "action" => "Action A–Z",
-                        "duration" => "Longest run",
-                        "state" => "State",
-                        _ => "Newest first",
+                        "oldest" => translations::text(self.locale, "Oldest first"),
+                        "action" => translations::text(self.locale, "Action A–Z"),
+                        "duration" => translations::text(self.locale, "Longest run"),
+                        "state" => translations::text(self.locale, "State"),
+                        _ => translations::text(self.locale, "Newest first"),
                     })
                     .show_ui(ui, |ui| {
                         for (key, label) in [
-                            ("newest", "Newest first"),
-                            ("oldest", "Oldest first"),
-                            ("action", "Action A–Z"),
-                            ("duration", "Longest run"),
-                            ("state", "State"),
+                            ("newest", translations::text(self.locale, "Newest first")),
+                            ("oldest", translations::text(self.locale, "Oldest first")),
+                            ("action", translations::text(self.locale, "Action A–Z")),
+                            ("duration", translations::text(self.locale, "Longest run")),
+                            ("state", translations::text(self.locale, "State")),
                         ] {
                             ui.selectable_value(&mut self.trace_sort, key.into(), label);
                         }
                     });
-                if ui.button("Apply trace filters").clicked() {
+                if ui
+                    .button(translations::text(self.locale, "Apply trace filters"))
+                    .clicked()
+                {
                     self.trace_offset = 0;
                     self.refresh(ctx);
                 }
-                if ui.button("Reset").clicked() {
+                if ui
+                    .button(translations::text(self.locale, "Reset"))
+                    .clicked()
+                {
                     self.trace_kind.clear();
                     self.trace_state.clear();
                     self.trace_query.clear();
@@ -1183,7 +1404,7 @@ impl Desktop {
                 if ui
                     .add_enabled(
                         self.trace_offset > 0,
-                        egui::Button::new("Previous trace page"),
+                        egui::Button::new(translations::text(self.locale, "Previous trace page")),
                     )
                     .clicked()
                 {
@@ -1193,7 +1414,7 @@ impl Desktop {
                 if ui
                     .add_enabled(
                         total.is_some_and(|n| self.trace_offset + 100 < n),
-                        egui::Button::new("Next trace page"),
+                        egui::Button::new(translations::text(self.locale, "Next trace page")),
                     )
                     .clicked()
                 {
@@ -1210,24 +1431,27 @@ impl Desktop {
             });
             if !self.shell.expanded_actions {
                 ui.horizontal_wrapped(|ui| {
-                    let label = ui.label("Trace ID");
+                    let label = ui.label(translations::text(self.locale, "Trace ID"));
                     ui.add(
                         egui::TextEdit::singleline(&mut self.entity)
                             .desired_width(240.0)
-                            .hint_text("Or choose a trace below…"),
+                            .hint_text(translations::text(self.locale, "Or choose a trace below…")),
                     )
                     .labelled_by(label.id);
                     if ui
                         .add_enabled(
                             !self.entity.trim().is_empty(),
-                            egui::Button::new("Open trace"),
+                            egui::Button::new(translations::text(self.locale, "Open trace")),
                         )
                         .clicked()
                     {
                         self.open_linked_trace(ctx, self.entity.trim().to_owned());
                     }
-                    if theme::quiet_button(ui, "Trace tools")
-                        .on_hover_text("Event cursors, stored content pages, metrics and export")
+                    if theme::quiet_button(ui, translations::text(self.locale, "Trace tools"))
+                        .on_hover_text(translations::text(
+                            self.locale,
+                            "Event cursors, stored content pages, metrics and export",
+                        ))
                         .clicked()
                     {
                         self.shell.expanded_actions = true;
@@ -1238,63 +1462,66 @@ impl Desktop {
             ui.add_space(12.0);
             theme::section_heading(
                 ui,
-                "Trace tools",
-                "Inspect retained event pages, read stored content or export this trace.",
+                translations::text(self.locale, "Trace tools"),
+                translations::text(
+                    self.locale,
+                    "Inspect retained event pages, read stored content or export this trace.",
+                ),
             );
-            ui.small("Recorded content is available when detailed telemetry was enabled for the request.");
+            ui.small(translations::text(self.locale, "Recorded content is available when detailed telemetry was enabled for the request."));
             ui.horizontal_wrapped(|ui| {
-                let label = ui.label("Selected trace (click a row or enter its ID)");
+                let label = ui.label(translations::text(self.locale, "Selected trace (click a row or enter its ID)"));
                 if ui.text_edit_singleline(&mut self.entity).labelled_by(label.id).changed() {
                     self.trace_cursor = 0;
                     self.trace_before = 0;
                     self.trace_content_offset = 0;
                     if self.snapshot_view != "Trace index" { self.clear_response(); }
                 }
-                ui.label("After sequence");
+                ui.label(translations::text(self.locale, "After sequence"));
                 ui.add(egui::DragValue::new(&mut self.trace_cursor).range(0..=i64::MAX));
-                ui.label("Before sequence (0 = unset)");
+                ui.label(translations::text(self.locale, "Before sequence (0 = unset)"));
                 ui.add(egui::DragValue::new(&mut self.trace_before).range(0..=i64::MAX));
-                if ui.add_enabled(!self.entity.trim().is_empty(), egui::Button::new("Load trace events")).clicked() {
+                if ui.add_enabled(!self.entity.trim().is_empty(), egui::Button::new(translations::text(self.locale, "Load trace events"))).clicked() {
                     self.submit(ctx, "Trace detail".into(), request("trace_detail",
                         json!({"id": self.entity, "after": self.trace_cursor, "before": self.trace_before})));
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                if ui.add_enabled(!self.entity.trim().is_empty(), egui::Button::new("Trace metrics")).clicked() {
+                if ui.add_enabled(!self.entity.trim().is_empty(), egui::Button::new(translations::text(self.locale, "Trace metrics"))).clicked() {
                     self.submit(ctx, "Trace metrics".into(), request("trace_metrics", json!({"id": self.entity})));
                 }
                 let previous_field = self.trace_content_field.clone();
-                egui::ComboBox::from_label("Stored content")
-                    .selected_text(trace_content_label(&self.trace_content_field))
+                egui::ComboBox::from_label(translations::text(self.locale, "Stored content"))
+                    .selected_text(trace_content_label(&self.trace_content_field, self.locale))
                     .show_ui(ui, |ui| {
                         for field in ["request", "effective_payload", "output", "response"] {
-                            ui.selectable_value(&mut self.trace_content_field, field.into(), trace_content_label(field));
+                            ui.selectable_value(&mut self.trace_content_field, field.into(), trace_content_label(field, self.locale));
                         }
-                        if ui.selectable_label(self.trace_content_field.starts_with("event:"), "Event payload").clicked()
+                        if ui.selectable_label(self.trace_content_field.starts_with("event:"), translations::text(self.locale, "Event payload")).clicked()
                             && !self.trace_content_field.starts_with("event:") {
                             self.trace_content_field = "event:0".into();
                         }
                     });
                 if self.trace_content_field.starts_with("event:") {
                     let mut sequence = self.trace_content_field[6..].to_owned();
-                    let label = ui.label("Event sequence");
+                    let label = ui.label(translations::text(self.locale, "Event sequence"));
                     if ui.text_edit_singleline(&mut sequence).labelled_by(label.id).changed() {
                         self.trace_content_field = format!("event:{sequence}");
                     }
                 }
                 if self.trace_content_field != previous_field { self.trace_content_offset = 0; }
-                ui.label("Offset");
+                ui.label(translations::text(self.locale, "Offset"));
                 ui.add(egui::DragValue::new(&mut self.trace_content_offset).range(0..=i64::MAX));
-                if ui.add_enabled(!self.entity.trim().is_empty(), egui::Button::new("Read stored content page")).clicked() {
-                    self.confirm("Read sensitive locally retained content", request("trace_content",
+                if ui.add_enabled(!self.entity.trim().is_empty(), egui::Button::new(translations::text(self.locale, "Read stored content page"))).clicked() {
+                    self.confirm(translations::text(self.locale, "Read sensitive locally retained content"), request("trace_content",
                         json!({"id": self.entity, "field": self.trace_content_field, "offset": self.trace_content_offset, "confirmed": true})));
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                let label = ui.label("Redacted export file");
+                let label = ui.label(translations::text(self.locale, "Redacted export file"));
                 ui.text_edit_singleline(&mut self.archive_path).labelled_by(label.id);
-                if ui.add_enabled(!self.entity.trim().is_empty() && !self.archive_path.trim().is_empty(), egui::Button::new("Export redacted trace page")).clicked() {
-                    self.confirm("Export server-redacted trace page to a new file", request("trace_export",
+                if ui.add_enabled(!self.entity.trim().is_empty() && !self.archive_path.trim().is_empty(), egui::Button::new(translations::text(self.locale, "Export redacted trace page"))).clicked() {
+                    self.confirm(translations::text(self.locale, "Export server-redacted trace page to a new file"), request("trace_export",
                         json!({"id": self.entity, "after": self.trace_cursor, "file": self.archive_path, "confirmed": true})));
                 }
             });

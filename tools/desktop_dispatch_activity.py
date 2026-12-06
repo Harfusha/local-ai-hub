@@ -140,12 +140,17 @@ def dispatch_activity(bridge: Any, control: Any, op: str, args: dict[str, Any], 
         limit = args.get("limit", 100)
         if type(limit) is not int or limit not in (25, 50, 100, 250):
             raise ValueError("Invalid task page size")
+        include_counts = args.get("include_counts", True)
+        if type(include_counts) is not bool:
+            raise ValueError("Invalid task count option")
         client = control._client()
         try:
             if not client._online(timeout=2.0):
                 raise RuntimeError("Hub is not reachable.")
             result = client.get("/api/agent-state/tasks?" + urlencode({
-                "root": root, "limit": limit, "offset": offset, "include_stale": "true", "query": query,
+                "root": root, "limit": limit, "offset": offset,
+                "include_stale": "true", "query": query,
+                "include_counts": str(include_counts).lower(),
                 **({"status": status} if status else {}),
                 **({"history": "true"} if args.get("history") is True else {}),
             }), timeout=15.0, requires_heavy_work=False)

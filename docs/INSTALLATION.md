@@ -2,10 +2,11 @@
 
 [Documentation index](README.md) · [Configuration](CONFIGURATION.md) · [Recovery and updates](INSTALLER_RECOVERY.md)
 
-These instructions describe the checked-in installer. The current `master` is a release candidate with consolidation repairs tracked in [PR #13](https://github.com/Harfusha/local-ai-hub/pull/13); it is not an accepted production upgrade. Select a release or exact commit with the required passing checks before changing a working installation.
+These instructions describe the current source bootstrap and the checked-in Windows wizard. The latest public stable release, [v5.1.4](https://github.com/Harfusha/local-ai-hub/releases/tag/v5.1.4), has GitHub-generated source archives but no uploaded `LocalAIHub-Setup.exe`. Until a signed wizard is published under a verified stable release, use the source-based steps below. The checked-in `master` is a release candidate; select a verified release or exact commit before changing a working installation.
 
-On Windows x64, see the [graphical setup executable](#windows-setup-executable).
-The following requirements and commands cover source installations.
+On Windows x64, no signed graphical installer is currently published; follow
+[Choose the source revision](#choose-the-source-revision) for installation and
+see [Windows setup executable](#windows-setup-executable) for its status.
 
 ## Requirements
 
@@ -81,7 +82,7 @@ The wizard selects the hardware profile, optional Python packages, Serena, Token
 
 Selected companion skills include the generated `local-ai-orchestrator`, Token Economy helpers and static companion skills. Installing a skill does not establish host trust, load it into an existing session or install third-party lifecycle hooks. Reopen the configured client and verify the actual MCP connection.
 
-When service installation is selected, setup creates **one per-user supervisor/service** shared by all clients, repositories and worktrees. The default MCP transport runs a lightweight stdio adapter per client session, forwarding calls to that service. With `mcp_http.enabled = true`, standalone Codex instead gets a loopback HTTP MCP URL after setup verifies its handshake. The MCP endpoint defaults to port 11436 and is separate from the REST API on port 11435. Multiple stdio adapters are expected; multiple Hub daemons for the same installation are not.
+When service installation is selected, setup creates **one per-user supervisor/service** shared by all clients, repositories and worktrees. The default MCP transport runs a lightweight stdio adapter per client session, forwarding calls to that service. With `mcp_http.enabled = true`, setup-managed Codex uses a loopback HTTP MCP route after setup verifies its handshake, including for an enabled native plugin. The MCP endpoint defaults to port 11436 and is separate from the REST API on port 11435. Multiple stdio adapters are expected when HTTP is disabled or unavailable; multiple Hub daemons for the same installation are not.
 
 The usual platform service identities are Windows `LocalAIHubSupervisor`, macOS `com.localai.hub`, and Linux `local-ai-hub.service`. [Operations](OPERATIONS.md) explains how to inspect the actual registration and distinguish a persistent service from a session-only process.
 
@@ -210,11 +211,16 @@ For optional tests that use PyTorch or Pillow, install the `ml-tests` extra in a
 For programmatic use of the Hub, see the [Python SDK](PYTHON_SDK.md).
 ## Windows setup executable
 
-For a tagged stable release on Windows x64, download the Authenticode-signed
-`LocalAIHub-Setup.exe` from that release's assets. The wizard can install missing
-Git and Python through Windows App Installer and fetches the exact commit
-embedded in the executable. It uses the managed installer for both clean
-installation and repair.
+The latest public stable release, v5.1.4, has no uploaded
+`LocalAIHub-Setup.exe`; a signed graphical installer is not currently available
+to download. Use the source-based Windows instructions above and keep
+`-SkipDesktop` for a headless service installation. Build the optional native
+desktop from source as described in [Desktop](DESKTOP.md#build-and-launch).
+
+When a signed wizard is published with a verified stable release, its download
+will be linked here. The wizard source below describes that future release
+artifact; an unsigned local build is only suitable for the render check noted
+below, not as a production installer.
 
 The first screen reads the Windows processor, memory and graphics inventory
 before downloading anything. Leave the hardware profile on Automatic or select

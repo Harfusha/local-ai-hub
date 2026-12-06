@@ -183,6 +183,16 @@ class TaskQuestionMixin:
                         ON agent_tasks_projection (status, updated_at DESC);
                         """
                     )
+                    con.execute(
+                        """
+                        CREATE INDEX IF NOT EXISTS idx_agent_tasks_project_updated
+                        ON agent_tasks_projection (
+                            json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END,
+                                         '$.state_data._agent_task_scope.project_id'),
+                            updated_at DESC, task_id DESC
+                        );
+                        """
+                    )
                     self._backfill_task_search_index(con)
                     con.commit()
             with self.state_store._schema_init_lock:

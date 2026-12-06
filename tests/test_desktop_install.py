@@ -102,6 +102,24 @@ def test_linux_launcher_tracks_installed_version_atomically(files):
     assert old.read_bytes() == b"old"
 
 
+def test_versioned_install_refreshes_an_owned_login_startup_target(files, monkeypatch, tmp_path):
+    import platform
+
+    from tools.desktop_autostart import NAME, set_autostart
+
+    root, binary = files
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    old = install(binary, root, hashlib.sha256(binary.read_bytes()).hexdigest(), version="8.2.1")
+    set_autostart(True, old)
+
+    new = install(binary, root, hashlib.sha256(binary.read_bytes()).hexdigest(), version="8.2.2")
+    entry = tmp_path / "config" / "autostart" / f"{NAME}.desktop"
+    from tools.install_desktop import _desktop_entry_string
+
+    assert f"X-LocalAIHub-Executable={_desktop_entry_string(new)}" in entry.read_text(encoding="utf-8")
+
+
 def test_linux_launcher_preserves_an_unrelated_application_entry(files, tmp_path):
     from tools.install_desktop import _install_linux_launcher
 

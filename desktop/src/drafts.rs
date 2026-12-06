@@ -1,4 +1,7 @@
 //! Session-only drafts and explicit transitions that would discard them.
+#[path = "i18n/drafts.rs"]
+mod translations;
+
 use super::*;
 use std::collections::BTreeSet;
 
@@ -20,6 +23,26 @@ mod tests {
         app.repo = "/repo".into();
         app.install.root = PathBuf::from("/nonexistent-draft-test-installation");
         app
+    }
+
+    #[test]
+    fn empty_draft_titles_use_locale_fallbacks_and_preserve_user_titles() {
+        for (fallback, czech) in [
+            ("Untitled plan item", "Nepojmenovaná položka plánu"),
+            ("New task", "Nová úloha"),
+            ("Knowledge record", "Záznam znalostí"),
+            ("New task in a plan", "Nová úloha v plánu"),
+        ] {
+            assert_eq!(
+                title(crate::settings::Locale::English, "", fallback),
+                fallback
+            );
+            assert_eq!(title(crate::settings::Locale::Czech, "", fallback), czech);
+        }
+        assert_eq!(
+            title(crate::settings::Locale::Czech, "  User title  ", "New task"),
+            "User title"
+        );
     }
 
     fn dirty_plan(app: &mut Desktop) {
@@ -371,6 +394,7 @@ mod tests {
                 conflict_scope: app.repo.clone(),
                 label: "Revise task contract".into(),
                 mutating: true,
+                lifecycle_restart: false,
                 receiver,
             });
             let (page, view) = view_destination("Overview").unwrap();
@@ -547,7 +571,7 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
-        click(&mut app, &ctx, "Open task");
+        assert!(app.open_linked_task(&ctx, "/repo", scope, "task_linked"));
         assert_eq!(app.scope_id, scope);
         assert_eq!(app.current(), "Tasks");
         assert_eq!(app.entity, "task_linked");
@@ -690,10 +714,38 @@ pub(super) struct DraftEntry {
     target: Target,
 }
 
-fn title(value: &str, fallback: &str) -> String {
+fn localized_draft_detail(locale: crate::settings::Locale, detail: &str) -> String {
+    let translated = match detail {
+        "Plan details" => Some(translations::text(locale, "Plan details")),
+        "Hub settings" => Some(translations::text(locale, "Hub settings")),
+        "Changed configuration overrides" => Some(translations::text(
+            locale,
+            "Changed configuration overrides",
+        )),
+        "Task contract" => Some(translations::text(locale, "Task contract")),
+        "Project settings" => Some(translations::text(locale, "Project settings")),
+        "Repository configuration" => Some(translations::text(locale, "Repository configuration")),
+        "Save outcome needs review" => {
+            Some(translations::text(locale, "Save outcome needs review"))
+        }
+        "Knowledge record changes" => Some(translations::text(locale, "Knowledge record changes")),
+        "New plan" => Some(translations::text(locale, "New plan")),
+        "New task in a plan" => Some(translations::text(locale, "New task in a plan")),
+        _ => None,
+    };
+    if let Some(translated) = translated {
+        translated.to_owned()
+    } else if let Some(plan) = detail.strip_prefix("Task in ") {
+        format!("{}{}", translations::text(locale, "Task in "), plan)
+    } else {
+        detail.to_owned()
+    }
+}
+
+fn title(locale: crate::settings::Locale, value: &str, fallback: &'static str) -> String {
     let value = value.trim();
     if value.is_empty() {
-        fallback.into()
+        translations::text(locale, fallback).into()
     } else {
         value.chars().take(160).collect()
     }
@@ -1055,7 +1107,11 @@ impl Desktop {
 
     pub(super) fn select_task_target(&mut self, id: &str) -> bool {
         if self.entity != id && self.task_form_dirty() {
-            self.status = "Save or discard your task draft before choosing another task.".into();
+            self.status = translations::text(
+                self.locale,
+                "Save or discard your task draft before choosing another task.",
+            )
+            .into();
             self.shell.open_plan_editor = true;
             return false;
         }
@@ -1152,6 +1208,7 @@ impl Desktop {
             (
                 Target::Plan(draft.plan_id.clone(), draft.task_id.clone()),
                 title(
+                    self.locale,
                     draft
                         .edited
                         .get("title")
@@ -1162,7 +1219,7 @@ impl Desktop {
                 if draft.task_id.is_empty() {
                     "Plan details".into()
                 } else {
-                    format!("Task in {}", draft.plan_title)
+                    format!("Task in {}", draft.display_title(self.locale))
                 },
             )
         };
@@ -1195,7 +1252,7 @@ impl Desktop {
             push(
                 Target::Task,
                 "Tasks",
-                title(&self.goal, "New task"),
+                title(self.locale, &self.goal, "New task"),
                 "Task contract".into(),
             );
         }
@@ -1235,7 +1292,7 @@ impl Desktop {
                 push(
                     Target::Task,
                     "Tasks",
-                    title(&cached.task_form.goal, "New task"),
+                    title(self.locale, &cached.task_form.goal, "New task"),
                     "Task contract".into(),
                 );
             }
@@ -1263,6 +1320,7 @@ impl Desktop {
                 Target::Knowledge,
                 "Knowledge",
                 title(
+                    self.locale,
                     editor.draft.as_ref().map_or("", |d| d.title.as_str()),
                     "Knowledge record",
                 ),
@@ -1277,7 +1335,7 @@ impl Desktop {
             push(
                 Target::NewPlan,
                 "Plans",
-                title(&self.drafts.new_plan.title, "New plan"),
+                title(self.locale, &self.drafts.new_plan.title, "New plan"),
                 "New plan".into(),
             );
         }
@@ -1290,7 +1348,7 @@ impl Desktop {
             push(
                 Target::NewPlanTask(id.clone()),
                 "Plans",
-                title(&draft.title, "New plan task"),
+                title(self.locale, &draft.title, "New task in a plan"),
                 "New task in a plan".into(),
             );
         }
@@ -1399,6 +1457,9 @@ impl Desktop {
                     config: (!config.trim().is_empty()).then(|| PathBuf::from(config)),
                 };
                 self.service = None;
+                self.installation_error = None;
+                self.installation_prompted = true;
+                self.status = "Checking the selected Hub installation…".into();
                 self.reset_scope();
                 self.operator_catalog.clear();
                 self.repo.clear();
@@ -1413,19 +1474,31 @@ impl Desktop {
     }
 
     pub(super) fn protect_window_close(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.viewport().close_requested())
-            && !self.drafts.allow_close
-            && !self.draft_inventory().is_empty()
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            if self.pending.is_some() {
-                self.pending = None;
+        if !ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        match crate::tray::close_behavior(
+            self.tray.is_some(),
+            !self.draft_inventory().is_empty(),
+            self.drafts.allow_close,
+        ) {
+            crate::tray::CloseBehavior::HideToTray => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             }
-            self.request_workspace_transition(ctx, Transition::Close);
+            crate::tray::CloseBehavior::ConfirmDiscard => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                if self.pending.is_some() {
+                    self.pending = None;
+                }
+                self.request_workspace_transition(ctx, Transition::Close);
+            }
+            crate::tray::CloseBehavior::ExitDesktop => {}
         }
     }
 
     pub(super) fn draft_dialogs(&mut self, ctx: &egui::Context) {
+        let locale = self.locale;
         if self
             .drafts
             .pending
@@ -1439,21 +1512,21 @@ impl Desktop {
             let mut decision = None;
             egui::Modal::new(egui::Id::unique("unsaved_workspace_transition")).show(ctx,|ui| {
                 ui.set_width((ctx.input(|i|i.content_rect().width())-48.0).clamp(260.0,520.0));
-                ui.heading("Keep your unsaved work?");
+                ui.heading(translations::text(locale, "Keep your unsaved work?"));
                 let (description,action)=match &self.drafts.pending.as_ref().unwrap().transition {
-                    Transition::Project {root,..} => (format!("Opening {} will discard these drafts.",shell::repository_name(root)),"Discard and switch"),
-                    Transition::Installation {..} => ("Changing the Hub installation will discard these drafts.".into(),"Discard and change"),
-                    Transition::Close => ("These changes have not been saved. Closing this window will discard them.".into(),"Discard and close"),
+                    Transition::Project {root,..} => (translations::text(locale, "Opening {} will discard these drafts.").replace("{}", shell::repository_name(root)),translations::text(locale, "Discard and switch")),
+                    Transition::Installation {..} => (translations::text(locale, "Changing the Hub installation will discard these drafts.").into(),translations::text(locale, "Discard and change")),
+                    Transition::Close => (translations::text(locale, "These changes have not been saved. Closing this window will discard them.").into(),translations::text(locale, "Discard and close")),
                 };
                 ui.label(description);
                 egui::ScrollArea::vertical().max_height(220.0).show(ui,|ui| {
-                    for entry in &entries { ui.label(format!("• {} · {}",entry.title,entry.detail)); }
+                    for entry in &entries { ui.label(format!("• {} · {}",entry.title,localized_draft_detail(locale, &entry.detail))); }
                 });
-                ui.small("You can return to each editor to review and save. Nothing is saved automatically.");
+                ui.small(translations::text(locale, "You can return to each editor to review and save. Nothing is saved automatically."));
                 ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("Keep working").clicked() { decision=Some(0); }
-                    if ui.button("Review drafts").clicked() { decision=Some(1); }
+                    if ui.button(translations::text(locale, "Keep working")).clicked() { decision=Some(0); }
+                    if ui.button(translations::text(locale, "Review drafts")).clicked() { decision=Some(1); }
                     if ui.button(action).clicked() { decision=Some(2); }
                 });
             });
@@ -1474,15 +1547,21 @@ impl Desktop {
         if self.shell.drafts_open && self.drafts.pending.is_none() {
             let mut open = true;
             let mut selected = None;
-            egui::Window::new("Unsaved work")
+            egui::Window::new(translations::text(locale, "Unsaved work"))
                 .open(&mut open)
                 .collapsible(false)
                 .default_width(560.0)
                 .show(ctx, |ui| {
-                    ui.label("Drafts are kept in this window until you save them.");
+                    ui.label(translations::text(
+                        locale,
+                        "Drafts are kept in this window until you save them.",
+                    ));
                     let entries = self.draft_inventory();
                     if entries.is_empty() {
-                        ui.label("You're up to date. No unsaved changes in this project.");
+                        ui.label(translations::text(
+                            locale,
+                            "You're up to date. No unsaved changes in this project.",
+                        ));
                     }
                     egui::ScrollArea::vertical()
                         .max_height(380.0)
@@ -1491,11 +1570,14 @@ impl Desktop {
                                 ui.push_id(index, |ui| {
                                     theme::card(ui).show(ui, |ui| {
                                         ui.strong(&entry.title);
-                                        ui.small(&entry.detail);
+                                        ui.small(localized_draft_detail(locale, &entry.detail));
                                         if ui
                                             .add_enabled(
                                                 self.can_navigate(),
-                                                egui::Button::new("Resume editing"),
+                                                egui::Button::new(translations::text(
+                                                    locale,
+                                                    "Resume editing",
+                                                )),
                                             )
                                             .clicked()
                                         {

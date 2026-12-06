@@ -82,6 +82,15 @@ def task_creation_payload(bridge: Any, args: dict[str, Any], root: str) -> dict[
 
 
 def dispatch_state(bridge: Any, control: Any, op: str, args: dict[str, Any]) -> Any:
+    if op == "desktop_autostart":
+        from tools.desktop_autostart import set_autostart
+
+        enabled = args.get("enabled")
+        if type(enabled) is not bool:
+            raise ValueError("Startup preference must be a boolean")
+        executable = bridge.text_field(args, "executable", 4096)
+        return set_autostart(enabled, executable)
+
     if op == "project":
         if args.get("confirmed") is not True:
             raise ValueError("Explicit confirmation required")

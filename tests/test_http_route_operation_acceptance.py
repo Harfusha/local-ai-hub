@@ -760,6 +760,34 @@ def test_http_get_agent_state_tasks_forwards_filters_and_serializes(running_http
     assert result["tasks"] == [{"task_id": "task-77", "status": "active", "summary": "T08 task"}]
 
 
+def test_http_get_agent_state_tasks_can_skip_count_queries(running_http_hub, monkeypatch, tmp_path):
+    base_url, app = running_http_hub
+    calls = []
+
+    def list_tasks(*, include_counts=True, **_kwargs):
+        calls.append(include_counts)
+        return TaskPage()
+
+    monkeypatch.setattr(app.agent_tasks, "list_tasks", list_tasks)
+    monkeypatch.setattr(
+        app.agent_tasks, "count_summary",
+        lambda: pytest.fail("count_summary must be skipped when include_counts=false"),
+    )
+    root = str(tmp_path.resolve())
+    with urllib_request.urlopen(
+        f"{base_url}/api/agent-state/tasks?root={quote(root)}&history=true&include_counts=false",
+        timeout=15,
+    ) as response:
+        result = json.load(response)
+
+    assert result["success"] is True
+    assert calls == [False]
+    assert not (
+        {"total_count", "active_count", "global_total_count", "global_active_count"}
+        & result.keys()
+    )
+
+
 @pytest.mark.parametrize("root_changes", [False, True])
 def test_scoped_task_list_reuses_the_validated_request_root(running_http_hub, monkeypatch, tmp_path, root_changes):
     base_url, app = running_http_hub

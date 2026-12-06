@@ -151,6 +151,7 @@ fn a_running_diagnostic_operation_cannot_be_submitted_again_from_the_report() {
         conflict_scope: app.repo.clone(),
         label: "Diagnostics".into(),
         mutating,
+        lifecycle_restart: false,
         receiver,
     });
     let (text, output) = render(&mut app, 420.0);

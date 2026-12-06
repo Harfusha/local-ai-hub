@@ -24,7 +24,7 @@ Capabilities depend on enabled features, the hardware profile, installed models 
 
 ## Install
 
-On Windows x64, use the signed `LocalAIHub-Setup.exe` from a verified stable release to configure the Hub, desktop, models, and coding agents graphically. See [Windows setup](docs/INSTALLATION.md#windows-setup-executable).
+**Windows x64:** The latest public stable release, [v5.1.4](https://github.com/Harfusha/local-ai-hub/releases/tag/v5.1.4), provides GitHub-generated source archives only; it has no uploaded `LocalAIHub-Setup.exe`. Install the service from a clean verified source checkout using the [Windows instructions](docs/INSTALLATION.md#choose-the-source-revision), with `-SkipDesktop` for a headless install. Build the optional [native desktop](docs/DESKTOP.md#build-and-launch) from source. A signed graphical installer is a future release deliverable and will be linked here when published.
 
 Use Windows, macOS or Linux with Git and Python 3.11 or newer. The bootstrap can attempt Python installation through the platform package manager. A GPU is optional for the core service. Native desktop builds additionally require Rust and platform graphics libraries.
 

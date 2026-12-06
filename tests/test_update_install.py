@@ -586,10 +586,11 @@ def test_v8_update_runs_state_migrations_and_rolls_back_in_reverse_order(tmp_pat
     )
     real_reset = update_install.apply_embedding_reset
 
-    def reset(path, *, index_fingerprint):
+    def reset(path, *, index_fingerprint, create_backup=True):
         events.append("embedding-reset")
         assert index_fingerprint == fingerprint
-        return real_reset(path, index_fingerprint=index_fingerprint)
+        assert create_backup is True
+        return real_reset(path, index_fingerprint=index_fingerprint, create_backup=create_backup)
 
     monkeypatch.setattr(update_install, "configured_state", lambda _root: state)
     monkeypatch.setattr(update_install, "load_config", lambda *_args, **_kwargs: config)
@@ -649,23 +650,37 @@ def test_v8_update_runs_state_migrations_and_rolls_back_in_reverse_order(tmp_pat
         assert con.execute("SELECT value FROM rag_meta WHERE key='embedding_reset_version'").fetchone() is None
 
 
-def test_embedding_reset_only_runs_when_update_crosses_v8_boundary(tmp_path, monkeypatch):
+@pytest.mark.parametrize("backup_enabled", [True, False])
+def test_update_uses_persisted_backup_preference_for_runtime_and_state(tmp_path, monkeypatch, backup_enabled):
     install, source, state = tmp_path / "install", tmp_path / "source", tmp_path / "state"
     install.mkdir()
     source.mkdir()
     (install / ".venv").mkdir()
-    (install / "config.toml").write_text("", encoding="utf-8")
+    (install / "config.toml").write_text("[setup]\nbackup_existing_configs = " + str(backup_enabled).lower() + "\n", encoding="utf-8")
     state.mkdir()
     recovery = tmp_path / "recovery"
     events = []
+    migration_options = []
+    runtime_copies = []
+    real_copytree = update_install.shutil.copytree
+    def copytree(source, destination, **kwargs):
+        if Path(source) == recovery / ".venv":
+            runtime_copies.append((Path(source), Path(destination)))
+        return real_copytree(source, destination, **kwargs)
+    monkeypatch.setattr(update_install.shutil, "copytree", copytree)
 
     monkeypatch.setattr(update_install, "configured_state", lambda _root: state)
-    monkeypatch.setattr(update_install, "install_runtime", lambda *_args: None)
-    monkeypatch.setattr(update_install, "venv_python", lambda _venv: tmp_path / "python.exe")
+    monkeypatch.setattr(update_install, "load_config", lambda *_args, **_kwargs: {"setup": {"backup_existing_configs": backup_enabled}})
+    monkeypatch.setattr(update_install, "install_runtime", lambda python, *_args: events.append(("runtime", python.parent.parent)))
+    monkeypatch.setattr(update_install, "venv_python", lambda venv: Path(venv) / "python.exe")
+    def run(command, **_kwargs):
+        if command[1:3] == ["-m", "venv"]:
+            Path(command[-1]).mkdir()
+    monkeypatch.setattr(update_install, "run", run)
     monkeypatch.setattr(
         update_install,
         "run_state_migrations",
-        lambda *_args, **_kwargs: {"status": "current", "version": 3, "backups": []},
+        lambda *_args, **kwargs: (migration_options.append(kwargs) or {"status": "current", "version": 3, "backups": []}),
     )
     monkeypatch.setattr(update_install, "stop_existing_runtime", lambda *_args: (True, "stopped"))
 
@@ -693,7 +708,11 @@ def test_embedding_reset_only_runs_when_update_crosses_v8_boundary(tmp_path, mon
     )
 
     assert result["success"] is True
-    assert events == []
+    assert migration_options[0]["backup_current"] is backup_enabled
+    assert migration_options[0]["create_backup"] is backup_enabled
+    assert ("runtime", install) in events
+    assert bool(runtime_copies) is backup_enabled
+    assert (install / ".venv").is_dir()
 
 
 def test_update_lock_blocks_other_operations(tmp_path):

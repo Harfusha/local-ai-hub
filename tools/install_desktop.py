@@ -408,6 +408,9 @@ def _install_platform_launcher(root: Path, target: Path) -> Path | None:
 
 def remove_platform_launcher(root: Path) -> None:
     root = root.resolve(strict=False)
+    from tools.desktop_autostart import remove_autostart_for_root
+
+    remove_autostart_for_root(root)
     system = platform.system()
     if system == "Windows":
         app_data = os.environ.get("APPDATA")
@@ -561,6 +564,9 @@ def install(binary: Path, root: Path, expected_sha256: str, *, version: str | No
     finally:
         tmp.unlink(missing_ok=True)
     _migrate_unversioned_desktop(root)
+    from tools.desktop_autostart import refresh_autostart_for_install
+
+    refresh_autostart_for_install(root, target)
     if install_launcher:
         _install_platform_launcher(root, target)
     return target

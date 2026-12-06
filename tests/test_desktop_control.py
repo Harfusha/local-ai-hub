@@ -13,6 +13,41 @@ import pytest
 from tools import desktop
 
 
+def test_tray_snapshot_uses_hub_status_resources_and_system_gpu_view():
+    from tools.desktop_dispatch import dispatch
+
+    control = MagicMock()
+    control.read.side_effect = [
+        {"success": True, "mode": "active"},
+        {"success": True, "cpu_percent": 2.5, "memory_bytes": 1024},
+        {"available": True, "gpu_utilization_pct": 12.0},
+    ]
+
+    assert dispatch(desktop, control, {"op": "tray_snapshot", "args": {}}) == {
+        "status": {"success": True, "mode": "active"},
+        "resources": {"success": True, "cpu_percent": 2.5, "memory_bytes": 1024},
+        "gpu": {"available": True, "gpu_utilization_pct": 12.0},
+    }
+    assert control.read.call_args_list == [call("Overview"), call("Tray resources"), call("GPU")]
+
+
+def test_tray_snapshot_keeps_hub_metrics_when_gpu_telemetry_fails():
+    from tools.desktop_dispatch import dispatch
+
+    control = MagicMock()
+    control.read.side_effect = [
+        {"success": True, "mode": "active"},
+        {"success": True, "cpu_percent": 2.5, "memory_bytes": 1024},
+        RuntimeError("GPU telemetry unavailable"),
+    ]
+
+    result = dispatch(desktop, control, {"op": "tray_snapshot", "args": {}})
+
+    assert result["status"]["success"] is True
+    assert result["resources"]["cpu_percent"] == 2.5
+    assert result["gpu"] == {"available": False}
+
+
 def test_native_settings_form_matches_the_server_override_allowlist():
     from local_ai_hub.operator_settings_contracts import _BOOLEAN_SETTINGS, _PROFILES
 
@@ -1634,7 +1669,7 @@ def test_task_page_uses_server_filters_and_exact_continuation(tmp_path):
     client.get.return_value = page
     result = desktop.dispatch(control, {"op": "task_page", "args": {
         "root": str(tmp_path), "status": "waiting", "query": "a & b",
-        "limit": 25, "offset": 50,
+        "limit": 25, "offset": 50, "include_counts": False,
     }})
     assert result == page
     query = parse_qs(urlsplit(client.get.call_args.args[0]).query)
@@ -1642,10 +1677,13 @@ def test_task_page_uses_server_filters_and_exact_continuation(tmp_path):
     assert query["query"] == ["a & b"]
     assert query["limit"] == ["25"] and query["offset"] == ["50"]
     assert query["root"] == [str(tmp_path.resolve())]
+    assert query["include_counts"] == ["false"]
     client.close.assert_called_once()
 
 
-@pytest.mark.parametrize("patch_fields", [{"status": "unknown"}, {"limit": True}, {"limit": 1000}])
+@pytest.mark.parametrize("patch_fields", [
+    {"status": "unknown"}, {"limit": True}, {"limit": 1000}, {"include_counts": 0},
+])
 def test_invalid_task_filters_rejected_before_transport(tmp_path, patch_fields):
     control = MagicMock()
     with pytest.raises(ValueError):

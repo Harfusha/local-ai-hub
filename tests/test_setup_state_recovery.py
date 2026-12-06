@@ -241,3 +241,56 @@ def test_source_setup_reports_unconfirmed_projection_recovery_even_at_same_schem
     assert (failure.value.backup_path / "operator.json").read_text() == "original operator state"
     assert read_state_version(state) == CURRENT_STATE_VERSION
     assert (state / "operator.json").read_text() == "partial projection"
+
+
+def test_migration_backup_setting_is_opt_out_and_defaults_safe(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(setup, "SOURCE_ROOT", tmp_path)
+    (tmp_path / "pyproject.toml").write_text('[project]\nversion = "8.2.1"\n', encoding="utf-8")
+    monkeypatch.setattr(setup, "run_state_migrations", lambda state, **kwargs: seen.append(kwargs) or {"status": "ok"})
+    monkeypatch.setattr(setup, "apply_embedding_reset", lambda *args, **kwargs: {"status": "skipped"})
+
+    setup.migrate_release_state(tmp_path / "state-default", config={})
+    setup.migrate_release_state(
+        tmp_path / "state-opt-out", config={"setup": {"backup_existing_configs": False}},
+    )
+
+    assert seen[0]["create_backup"] is True and seen[0]["backup_current"] is True
+    assert seen[1]["create_backup"] is False and seen[1]["backup_current"] is False
+
+
+def test_no_backup_opt_out_is_persisted_into_prepared_install_config(tmp_path, monkeypatch):
+    import argparse
+
+    install = tmp_path / "install"
+    install.mkdir()
+    source = tmp_path / "config.toml"
+    source.write_text(
+        f'[setup]\ninstall_dir = "{install.as_posix()}"\nbackup_existing_configs = true\n'
+        f'[server]\nstate_dir = "{(install / "state").as_posix()}"\n'
+        '[local_ai_hub]\nconfig_schema_version = 1\n',
+        encoding="utf-8",
+    )
+    args = argparse.Namespace(
+        persisted_setup_choices={}, persist_config_choices=False, no_backup_existing_state=True,
+        profile=None, explicit_setup_choice_keys=set(), ollama_model=None,
+    )
+    monkeypatch.setattr(setup, "apply_setup_choices", lambda *_: None)
+    monkeypatch.setattr(setup._setup_wizard_module, "config_fields_for_choices", lambda _keys: set())
+    monkeypatch.setattr(setup, "run_config_migrations", lambda _path: None)
+    with setup.prepared_setup_config(args, source, {"setup": {"install_dir": str(install), "backup_existing_configs": True}, "server": {"state_dir": str(install / "state")}}, install) as (prepared, effective):
+        assert effective["setup"]["backup_existing_configs"] is False
+        assert "backup_existing_configs = false" in prepared.read_text(encoding="utf-8")
+
+
+def test_intermediate_migration_directories_are_gitignored():
+    import subprocess
+
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        ["git", "check-ignore", "--no-index", "-v", ".state.migration-test/work", ".state.pre-migration-test/state.json"],
+        cwd=root, capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0
+    assert ".state.migration-*/" in result.stdout
+    assert ".state.pre-migration-*/" in result.stdout

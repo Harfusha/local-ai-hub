@@ -110,8 +110,8 @@ def test_gaming_mode_keeps_read_only_agent_task_route_available(monkeypatch, tmp
         def list_tasks(self, **_kwargs):
             return http_server.TaskPage(total_count=0, active_count=0)
 
-        def count(self, *_args, **_kwargs):
-            return 0
+        def count_summary(self):
+            return 0, 0
 
     _install_mode_api(monkeypatch, "gaming")
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(

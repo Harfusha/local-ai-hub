@@ -802,6 +802,23 @@ class TaskCoreMixin:
             active_count=counts[1] if counts is not None else None,
         )
 
+    def count_summary(self) -> tuple[int, int]:
+        """Return global total and active task counts from one database snapshot."""
+        if not self._db_path_available():
+            return 0, 0
+        self._init_projection_table()
+
+        def _fetch_counts() -> tuple[int, int]:
+            with closing(connect_sqlite(self.state_store.db_path)) as con:
+                row = con.execute(
+                    "SELECT COUNT(1), COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0) "
+                    "FROM agent_tasks_projection",
+                    (TaskStatus.ACTIVE.value,),
+                ).fetchone()
+                return (int(row[0]), int(row[1])) if row else (0, 0)
+
+        return retry_busy(_fetch_counts, retries=5, base_delay_seconds=0.02)
+
     def count(self, status: TaskStatus | None = None, *, include_stale: bool = True, repo_root: str | None = None) -> int:
         if not self._db_path_available():
             return 0

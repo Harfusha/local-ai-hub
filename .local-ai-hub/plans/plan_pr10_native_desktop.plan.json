@@ -24,10 +24,13 @@
     "task_pr10_completion": {
       "acceptance_criteria": [
         "All explicit requirements in the supplied document and the active PR #10 plan are mapped to verified native behavior or a documented external blocker.",
-        "No legacy runtime behavior or backward-compatibility path remains; only a one-time update migration is retained.",
+        "No legacy runtime behavior or backward-compatibility path remains; only a one-time migration during update is retained.",
         "The native Rust application replaces the web dashboard while preserving supported canonical HTTP, MCP and CLI contracts.",
         "Required cross-platform runtime, security, performance, installation/update, regression, CI and release checks pass with authentic evidence.",
-        "PR #10 is synchronized with current master, updated, merged under required branch protections, and post-merge state is verified."
+        "PR #10 is synchronized with current master, updated, merged under required branch protections, and post-merge state is verified.",
+        "The requested cross-platform tray is part of the one Rust/eframe application: close hides, tray restores the same instance, and startup preference works without spawning duplicates.",
+        "Tray state, resources and actions use canonical contracts and report unavailable or stale metrics truthfully; mode, preprocessing, lifecycle, no-GUI and backend failure cases are safe.",
+        "Installer, portable and uninstall integration, automated regressions, and the requested full Windows GUI acceptance are completed or recorded as exact external blockers."
       ],
       "blocker": "Broader historical parity, full integration, physical Windows/macOS interaction, OS screen-reader acceptance, installed-service/GPU/performance and signed/notarized release evidence remain open. Inspect the newly published candidate CI; retain draft status.",
       "clarifications": [
@@ -123,7 +126,7 @@
       "depends_on": [],
       "description": "Deliver every requirement in the supplied goal document, sections 1–35, including branch synchronization, complete native UI and CLI parity, system and workload views, Agent OS and knowledge workflows, project/model/telemetry features, security, performance, cross-platform runtime, installation/updater, documentation, complete validation, independent audit, and actual PR merge/post-merge verification. No runtime backward compatibility or legacy behavior; the only exception is one-time migration during update.",
       "kind": "code",
-      "next_action": "The bounded observability completion passes 394 Rust tests, formatting, all-target Clippy with warnings denied, locked offline debug/release builds, 760 Python bridge/source/policy/pagination/packaging tests, and working-checkout release checks. Actual Linux native interaction at 1200x760 and 800x500 is recorded in docs/DESKTOP_PARITY.md and docs/images/native-observability. Coverage includes five fixed log families, cursor history, structured agent telemetry, degraded health, workflow outcomes, repair coverage, capabilities, repository swarms, task blackboard and task-owned process inspection. Broader historical parity, full integration, physical Windows/macOS interaction, OS screen-reader acceptance, installed-service/GPU/performance and signed/notarized release evidence remain open. Inspect the newly published candidate CI; retain draft status.",
+      "next_action": "Resolve the missing Windows MSVC linker before rerunning tray and single-instance test binaries. Resume the Agent OS task against the current repository snapshot, then complete Windows GUI tray acceptance. Run full verification only after these gates pass; retain PR draft until exact-head CI is terminal and green.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",

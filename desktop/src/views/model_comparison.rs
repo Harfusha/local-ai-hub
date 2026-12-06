@@ -1,6 +1,9 @@
 //! Side-by-side results for the two explicitly requested comparison routes.
 use super::super::*;
 
+#[path = "i18n/model_comparison.rs"]
+mod translations;
+
 const PREVIEW_CHARS: usize = 65_536;
 
 fn state(arm: &Value) -> &'static str {
@@ -21,24 +24,30 @@ fn state(arm: &Value) -> &'static str {
     }
 }
 
-fn state_label(arm: &Value) -> &'static str {
+fn state_label(locale: crate::settings::Locale, arm: &Value) -> &'static str {
     match state(arm) {
-        "succeeded" => "Response returned",
-        "failed" => "Failed",
-        "not_sent" => "Not sent",
-        _ => "Outcome unknown",
+        "succeeded" => translations::text(locale, "Response returned"),
+        "failed" => translations::text(locale, "Failed"),
+        "not_sent" => translations::text(locale, "Not sent"),
+        _ => translations::text(locale, "Outcome unknown"),
     }
 }
 
-fn overall_label(snapshot: &Value) -> &'static str {
+fn overall_label(locale: crate::settings::Locale, snapshot: &Value) -> &'static str {
     let states = [state(&snapshot["auto"]), state(&snapshot["high"])];
     if states.contains(&"unknown") {
-        "An outcome is unknown · retained responses are shown below"
+        translations::text(
+            locale,
+            "An outcome is unknown · retained responses are shown below",
+        )
     } else {
         match states.iter().filter(|state| **state == "succeeded").count() {
-            2 => "Both responses are ready",
-            1 => "One response is ready · the other route did not complete",
-            _ => "Neither route completed successfully",
+            2 => translations::text(locale, "Both responses are ready"),
+            1 => translations::text(
+                locale,
+                "One response is ready · the other route did not complete",
+            ),
+            _ => translations::text(locale, "Neither route completed successfully"),
         }
     }
 }
@@ -49,9 +58,9 @@ fn nonnegative(value: &Value) -> Option<f64> {
         .filter(|value| value.is_finite() && *value >= 0.0)
 }
 
-fn seconds(value: &Value) -> String {
+fn seconds(locale: crate::settings::Locale, value: &Value) -> String {
     nonnegative(value).map_or_else(
-        || "Not reported".into(),
+        || translations::text(locale, "Not reported").into(),
         |value| {
             if value < 1.0 {
                 format!("{value:.3} s")
@@ -95,9 +104,9 @@ fn error_text(result: &Value) -> Option<String> {
         })
 }
 
-fn metric(ui: &mut egui::Ui, title: &str, value: String) {
+fn metric(ui: &mut egui::Ui, locale: crate::settings::Locale, title: &'static str, value: String) {
     ui.vertical(|ui| {
-        ui.small(title);
+        ui.small(translations::text(locale, title));
         ui.add(egui::Label::new(theme::title(value, 20.0)).wrap());
     });
 }
@@ -120,16 +129,29 @@ fn trace_destination(result: &Value) -> Option<TraceDestination> {
         })
 }
 
-fn output(ui: &mut egui::Ui, title: &str, text: &str, copy_label: &str, id: &str) {
+fn output(
+    ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
+    title: &'static str,
+    text: &str,
+    copy_label: &'static str,
+    id: &str,
+) {
     ui.horizontal_wrapped(|ui| {
-        ui.label(theme::title(title, 14.0));
-        if ui.small_button(copy_label).clicked() {
+        ui.label(theme::title(translations::text(locale, title), 14.0));
+        if ui
+            .small_button(translations::text(locale, copy_label))
+            .clicked()
+        {
             ui.ctx().copy_text(text.to_owned());
         }
     });
     let displayed = preview(text);
     if displayed.len() != text.len() {
-        ui.small("The preview is shortened. Copy keeps the complete captured text.");
+        ui.small(translations::text(
+            locale,
+            "The preview is shortened. Copy keeps the complete captured text.",
+        ));
     }
     egui::ScrollArea::vertical()
         .id_salt(id)
@@ -141,7 +163,8 @@ fn output(ui: &mut egui::Ui, title: &str, text: &str, copy_label: &str, id: &str
 
 fn route_card(
     ui: &mut egui::Ui,
-    title: &str,
+    locale: crate::settings::Locale,
+    title: &'static str,
     arm: &Value,
     can_navigate: bool,
 ) -> Option<TraceDestination> {
@@ -156,12 +179,14 @@ fn route_card(
             _ => ui.visuals().warn_fg_color,
         };
         ui.horizontal_wrapped(|ui| {
-            ui.label(theme::title(title, 18.0));
-            theme::badge(ui, state_label(arm), color);
+            ui.label(theme::title(translations::text(locale, title), 18.0));
+            theme::badge(ui, state_label(locale, arm), color);
         });
         ui.add(
             egui::Label::new(theme::title(
-                result["model"].as_str().unwrap_or("Model not reported"),
+                result["model"]
+                    .as_str()
+                    .unwrap_or(translations::text(locale, "Model not reported")),
                 15.0,
             ))
             .wrap(),
@@ -170,35 +195,54 @@ fn route_card(
             .as_str()
             .filter(|requested| Some(*requested) != result["model"].as_str())
         {
-            ui.small(format!("Requested model: {requested}"));
+            ui.small(format!(
+                "{}: {requested}",
+                translations::text(locale, "Requested model")
+            ));
         }
         if result["cache_hit"] == true {
-            theme::badge(ui, "Cached response", theme::muted(ui));
+            theme::badge(
+                ui,
+                translations::text(locale, "Cached response"),
+                theme::muted(ui),
+            );
         }
         if let Some(error) = error_text(result) {
             ui.add(egui::Label::new(egui::RichText::new(preview(&error)).color(color)).wrap());
         }
         if state(arm) == "unknown" {
-            ui.small("Inspect the recorded request before deciding whether another run is needed.");
+            ui.small(translations::text(
+                locale,
+                "Inspect the recorded request before deciding whether another run is needed.",
+            ));
         }
         ui.columns(2, |columns| {
             metric(
                 &mut columns[0],
+                locale,
                 "Elapsed request time",
-                seconds(&arm["elapsed_seconds"]),
+                seconds(locale, &arm["elapsed_seconds"]),
             );
             metric(
                 &mut columns[1],
+                locale,
                 "Reported output tokens",
-                result["eval_count"]
-                    .as_u64()
-                    .map_or_else(|| "Not reported".into(), |count| count.to_string()),
+                result["eval_count"].as_u64().map_or_else(
+                    || translations::text(locale, "Not reported").into(),
+                    |count| count.to_string(),
+                ),
             );
         });
         if let Some(rate) = generation_speed(result) {
-            ui.small(format!("Measured generation: {rate:.1} tokens/s"));
+            ui.small(format!(
+                "{}: {rate:.1} tokens/s",
+                translations::text(locale, "Measured generation")
+            ));
         } else if result["cache_hit"] == true {
-            ui.small("Cached output; this request does not measure a fresh generation rate.");
+            ui.small(translations::text(
+                locale,
+                "Cached output; this request does not measure a fresh generation rate.",
+            ));
         }
         if let Some(warning) = result["quality_warning"]
             .as_str()
@@ -213,7 +257,10 @@ fn route_card(
         }
         if let Some(link) = trace_destination(result) {
             if ui
-                .add_enabled(can_navigate, egui::Button::new("Inspect request trace"))
+                .add_enabled(
+                    can_navigate,
+                    egui::Button::new(translations::text(locale, "Inspect request trace")),
+                )
                 .clicked()
             {
                 destination = Some(link);
@@ -222,23 +269,28 @@ fn route_card(
         ui.separator();
         match result["text"].as_str() {
             Some("") => {
-                ui.small("The captured output is empty.");
+                ui.small(translations::text(locale, "The captured output is empty."));
             }
             Some(text) => output(
                 ui,
+                locale,
                 "Captured output",
                 text,
                 "Copy output",
                 "comparison_output",
             ),
             None => {
-                ui.small("No output text was reported for this route.");
+                ui.small(translations::text(
+                    locale,
+                    "No output text was reported for this route.",
+                ));
             }
         }
         if let Some(thinking) = result["thinking"].as_str().filter(|text| !text.is_empty()) {
-            ui.collapsing("Recorded thinking", |ui| {
+            ui.collapsing(translations::text(locale, "Recorded thinking"), |ui| {
                 output(
                     ui,
+                    locale,
                     "Thinking",
                     thinking,
                     "Copy thinking",
@@ -271,21 +323,38 @@ impl Desktop {
         };
         theme::section_heading(
             ui,
-            "Route comparison",
-            "The same prompt, run through two routes in sequence",
+            translations::text(self.locale, "Route comparison"),
+            translations::text(
+                self.locale,
+                "The same prompt, run through two routes in sequence",
+            ),
         );
-        ui.add(egui::Label::new(theme::title(overall_label(snapshot), 17.0)).wrap());
+        ui.add(egui::Label::new(theme::title(overall_label(self.locale, snapshot), 17.0)).wrap());
         if let Some(model) = snapshot["auto"]["result"]["model"]
             .as_str()
             .filter(|model| !model.is_empty())
         {
             if snapshot["high"]["result"]["model"].as_str() == Some(model) {
-                ui.small(format!("Both routes used {model}. Compare the reported cache and timing details alongside the outputs."));
+                ui.small(format!(
+                    "{} {model}. {}",
+                    translations::text(self.locale, "Both routes used"),
+                    translations::text(
+                        self.locale,
+                        "Compare the reported cache and timing details alongside the outputs."
+                    )
+                ));
             }
         }
         if let Some(prompt) = snapshot["prompt"].as_str() {
-            ui.collapsing("Comparison prompt", |ui| {
-                output(ui, "Prompt", prompt, "Copy prompt", "comparison_prompt")
+            ui.collapsing(translations::text(self.locale, "Comparison prompt"), |ui| {
+                output(
+                    ui,
+                    self.locale,
+                    "Prompt",
+                    prompt,
+                    "Copy prompt",
+                    "comparison_prompt",
+                )
             });
         }
         ui.add_space(10.0);
@@ -302,7 +371,7 @@ impl Desktop {
                 let ui = &mut columns[index % count];
                 let selected = ui
                     .push_id(key, |ui| {
-                        route_card(ui, title, &snapshot[key], self.can_navigate())
+                        route_card(ui, self.locale, title, &snapshot[key], self.can_navigate())
                     })
                     .inner;
                 destination = selected.or(destination.take());
@@ -350,7 +419,8 @@ mod tests {
             "not_sent"
         );
         assert_eq!(state(&json!({"result":{}})), "unknown");
-        assert!(overall_label(&fixture()).contains("One response is ready"));
+        assert!(overall_label(crate::settings::Locale::English, &fixture())
+            .contains("One response is ready"));
     }
 
     #[test]

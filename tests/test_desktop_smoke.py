@@ -56,6 +56,35 @@ def test_online_smoke_fails_if_initial_projects_read_is_missing():
         desktop_smoke._wait_for_initial_view_read(threading.Event(), timeout=0.01)
 
 
+def test_wait_for_window_does_not_reap_exited_posix_child(monkeypatch):
+    monkeypatch.setattr(desktop_smoke.sys, "platform", "linux")
+    monkeypatch.setattr(desktop_smoke.os, "name", "posix")
+    for name, value in (
+        ("P_PID", 1), ("WEXITED", 2), ("WNOHANG", 4), ("WNOWAIT", 8), ("CLD_EXITED", 1),
+    ):
+        monkeypatch.setattr(desktop_smoke.os, name, value, raising=False)
+    waitid = Mock(return_value=SimpleNamespace(si_pid=123, si_code=1, si_status=7))
+    monkeypatch.setattr(desktop_smoke.os, "waitid", waitid, raising=False)
+    process = SimpleNamespace(
+        pid=123, returncode=None, _waitpid_lock=threading.Lock(),
+        poll=Mock(side_effect=AssertionError("reaped child")),
+    )
+    errors = SimpleNamespace(seek=Mock(), read=Mock(return_value=b"startup failure"))
+
+    with pytest.raises(RuntimeError, match="Desktop exited before first window: 7; startup failure"):
+        desktop_smoke.wait_for_window(process, errors, desktop_smoke.time.monotonic())
+
+    waitid.assert_called_once_with(1, 123, 14)
+    process.poll.assert_not_called()
+
+
+def test_peek_returncode_uses_poll_for_unowned_process_fixture():
+    process = SimpleNamespace(pid=123, poll=Mock(return_value=4))
+
+    assert desktop_smoke._peek_returncode(process) == 4
+    process.poll.assert_called_once_with()
+
+
 def test_linux_window_id_matches_xwininfo_tree_entry():
     tree = '0x50d (the root window) (has no name)\n  0x200003 "Local AI Hub": ("local-ai-hub-desktop" "local-ai-hub-desktop") 1200x760+0+0  +0+0\n'
 
@@ -251,8 +280,10 @@ def test_isolated_hub_observes_projects_refresh(tmp_path):
 
 
 def test_online_smoke_requires_initial_projects_read_before_f5(tmp_path, monkeypatch):
-    process = SimpleNamespace(pid=123, poll=lambda: 0)
-    monkeypatch.setattr(desktop_smoke.subprocess, "Popen", lambda *_args, **_kwargs: process)
+    process = SimpleNamespace(pid=123, poll=lambda: 0, wait=Mock())
+    monkeypatch.setattr(desktop_smoke, "popen_managed", lambda *_args, **_kwargs: process)
+    cleanup = Mock(return_value=False)
+    monkeypatch.setattr(desktop_smoke, "terminate_tree", cleanup)
     monkeypatch.setattr(desktop_smoke, "wait_for_window", lambda *_args: 456)
     monkeypatch.setattr(desktop_smoke, "focus_window", lambda *_args: None)
     verify = Mock()
@@ -262,9 +293,15 @@ def test_online_smoke_requires_initial_projects_read_before_f5(tmp_path, monkeyp
     projects = Mock()
     projects.wait.return_value = False
 
-    with pytest.raises(RuntimeError, match="Initial native Projects read did not return a successful inventory"):
+    with pytest.raises(
+        RuntimeError, match="Initial native Projects read did not return a successful inventory",
+    ) as raised:
         desktop_smoke.measure(tmp_path / "desktop", tmp_path, {}, 1, online=(None, ready, "", projects))
+    assert any("Unable to confirm native desktop process-tree cleanup" in note
+               for note in raised.value.__notes__)
     verify.assert_not_called()
+    cleanup.assert_called_once_with(123, process_handle=process, grace_seconds=5)
+    process.wait.assert_called_once_with(timeout=5)
 
 
 def test_online_smoke_observes_reads_from_the_desktop_startup_view(tmp_path):

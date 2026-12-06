@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import subprocess
 import uuid
 from dataclasses import replace
@@ -24,13 +25,34 @@ from local_ai_hub.agent_tasks import (
     _task_scope_root,
 )
 from local_ai_hub.operation_contracts import operation_parameters_schema, validate_operation_arguments
-from local_ai_hub.repo_agent_state import ensure_agent_os_layout
+from local_ai_hub.repo_agent_state import _ensure_projection_schema, ensure_agent_os_layout
 from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 
 
 @pytest.fixture
 def store(tmp_path: Path) -> TaskStore:
     return TaskStore(AgentStateStore(tmp_path / "agent_state.sqlite"))
+
+
+def test_projection_schema_installs_project_scope_updated_index():
+    con = sqlite3.connect(":memory:")
+    try:
+        _ensure_projection_schema(con)
+        row = con.execute(
+            "SELECT tbl_name, sql FROM sqlite_master WHERE type='index' "
+            "AND name='idx_agent_tasks_project_updated'"
+        ).fetchone()
+    finally:
+        con.close()
+
+    assert row is not None
+    assert row[0] == "agent_tasks_projection"
+    index_sql = " ".join(row[1].split())
+    assert (
+        "json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, "
+        "'$.state_data._agent_task_scope.project_id')"
+    ) in index_sql
+    assert "updated_at DESC, task_id DESC" in index_sql
 
 
 def _create_task(store: TaskStore, root: Path | None, task_id: str, *, actor: str = "agent") -> TaskState:

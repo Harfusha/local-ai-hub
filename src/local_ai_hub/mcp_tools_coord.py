@@ -332,10 +332,13 @@ def local_ai_coord(
         if action == "plan_board_view" and isinstance(result, dict) and result.get("success") is True:
             raw_columns = result.get("columns", {})
             compact_columns = {}
+            omitted_done = 0
             for col_name, items in raw_columns.items():
                 if not isinstance(items, list):
                     compact_columns[col_name] = items
                     continue
+                if col_name == "done" and len(items) > 8:
+                    omitted_done = len(items) - 8
                 col_items = items[-8:] if col_name == "done" and len(items) > 8 else items
                 compact_items = []
                 for it in col_items:
@@ -355,6 +358,19 @@ def local_ai_coord(
                         compact_items.append(it)
                 compact_columns[col_name] = compact_items
             result["columns"] = compact_columns
+            if omitted_done:
+                result["partial"] = True
+                result["truncated"] = True
+                result["complete"] = False
+                omitted_fields = result.get("omitted_fields")
+                result["omitted_fields"] = list(dict.fromkeys([
+                    *(omitted_fields if isinstance(omitted_fields, list) else []),
+                    "columns.done",
+                ]))
+                result["next_action"] = (
+                    "Narrow plan_board_view with plan_id and an exact task ID query "
+                    "to retrieve omitted completed cards."
+                )
 
         plan_extra = [
             "plan", "plans", "file_revision", "plan_id", "rel_path", "git_branch", "git_head",
@@ -373,6 +389,9 @@ def local_ai_coord(
             and isinstance(projected, dict)
         ):
             for key in ("columns", "counts", "total_items", "project_root"):
+                if key in result:
+                    projected[key] = services_module.copy.deepcopy(result[key])
+            for key in ("partial", "truncated", "complete", "omitted_fields", "next_action"):
                 if key in result:
                     projected[key] = services_module.copy.deepcopy(result[key])
         if action == "plan_get" and isinstance(result, dict) and result.get("success") is True:

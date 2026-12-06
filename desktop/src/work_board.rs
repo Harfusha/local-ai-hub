@@ -1,6 +1,9 @@
 //! Local task discovery over the exact board snapshot returned by the Hub.
 
 use super::{board_density, egui, inspector, records, theme, Value};
+use crate::settings::Locale;
+#[path = "i18n/work_board.rs"]
+mod translations;
 
 const MAX_SHOWN_PER_COLUMN: usize = 500;
 
@@ -214,8 +217,13 @@ impl<'a> Card<'a> {
             .unwrap_or("Untitled task")
     }
 
-    fn tooltip(&self) -> String {
-        let mut lines = vec![shorten(self.title(), 500)];
+    fn tooltip(&self, locale: Locale) -> String {
+        let title = if self.title() == "Untitled task" {
+            translations::text(locale, "Untitled task")
+        } else {
+            self.title()
+        };
+        let mut lines = vec![shorten(title, 500)];
         for (label, field) in [
             ("Plan", "plan_title"),
             ("Task", "task_id"),
@@ -225,11 +233,21 @@ impl<'a> Card<'a> {
             ("Description", "description"),
         ] {
             if let Some(text) = self.text(field) {
-                lines.push(format!("{label}: {}", shorten(text, 500)));
+                lines.push(format!(
+                    "{}: {}",
+                    translations::text(locale, label),
+                    shorten(text, 500)
+                ));
             }
         }
         if self.original["description_truncated"] == true {
-            lines.push("Description is a loaded preview; open the task for details.".into());
+            lines.push(
+                translations::text(
+                    locale,
+                    "Description is a loaded preview; open the task for details.",
+                )
+                .into(),
+            );
         }
         lines.join("\n")
     }
@@ -254,8 +272,10 @@ struct Projection {
 }
 
 impl Projection {
-    fn count_label(&self) -> String {
-        format!("Showing {} of {} loaded tasks", self.shown, self.loaded)
+    fn count_label(&self, locale: Locale) -> String {
+        translations::text(locale, "Showing {} of {} loaded tasks")
+            .replacen("{}", &self.shown.to_string(), 1)
+            .replacen("{}", &self.loaded.to_string(), 1)
     }
 }
 
@@ -383,6 +403,7 @@ fn bounded_card_text(
 fn render_card(
     ui: &mut egui::Ui,
     card: &Card<'_>,
+    locale: Locale,
     compact: bool,
     can_select: bool,
     short: bool,
@@ -394,16 +415,21 @@ fn render_card(
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = if short { 6.0 } else { 8.0 };
-                bounded_card_text(ui, card.title(), 15.0, 2, ui.visuals().text_color(), true);
+                let title = if card.title() == "Untitled task" {
+                    translations::text(locale, "Untitled task")
+                } else {
+                    card.title()
+                };
+                bounded_card_text(ui, title, 15.0, 2, ui.visuals().text_color(), true);
                 if let Some(plan) = card.text("plan_title").or_else(|| card.text("plan_id")) {
                     bounded_card_text(ui, plan, 11.5, 1, theme::muted(ui), false);
                 }
                 if card.state == State::Completed {
                     let verification = card.original["verified"].as_bool();
                     let label = match verification {
-                        Some(true) => "Verified complete",
-                        Some(false) => "Marked complete · unverified",
-                        None => "Verification not reported",
+                        Some(true) => translations::text(locale, "Verified complete"),
+                        Some(false) => translations::text(locale, "Marked complete · unverified"),
+                        None => translations::text(locale, "Verification not reported"),
                     };
                     bounded_card_text(
                         ui,
@@ -415,9 +441,17 @@ fn render_card(
                     );
                 } else {
                     let (label, field, missing) = if card.state == State::Blocked {
-                        ("Blocker", "blocker", "No blocker detail recorded")
+                        (
+                            translations::text(locale, "Blocker"),
+                            "blocker",
+                            translations::text(locale, "No blocker detail recorded"),
+                        )
                     } else {
-                        ("Next", "next_action", "No next step recorded")
+                        (
+                            translations::text(locale, "Next"),
+                            "next_action",
+                            translations::text(locale, "No next step recorded"),
+                        )
                     };
                     let text = card
                         .text(field)
@@ -433,7 +467,7 @@ fn render_card(
                 if let Some(owner) = card.text("accountable_role").filter(|_| !compact) {
                     bounded_card_text(
                         ui,
-                        &format!("Owner · {owner}"),
+                        &format!("{} · {owner}", translations::text(locale, "Owner")),
                         11.5,
                         1,
                         theme::muted(ui),
@@ -474,7 +508,7 @@ fn render_card(
         );
         response
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(card.tooltip())
+            .on_hover_text(card.tooltip(locale))
     })
     .inner
 }
@@ -483,6 +517,7 @@ fn render_lane(
     ui: &mut egui::Ui,
     column: &Column,
     board: &Board<'_>,
+    locale: Locale,
     compact: bool,
     can_select: bool,
     short: bool,
@@ -497,7 +532,10 @@ fn render_lane(
         let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
         ui.painter()
             .circle_filled(dot.center(), 3.5, state_color(ui, column.state));
-        ui.label(theme::title(column.state.label(), 14.0));
+        ui.label(theme::title(
+            translations::text(locale, column.state.label()),
+            14.0,
+        ));
         let shown = column.indices.len().min(MAX_SHOWN_PER_COLUMN);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.label(
@@ -509,17 +547,17 @@ fn render_lane(
                 .size(12.0)
                 .color(theme::muted(ui)),
             )
-            .on_hover_text("Shown / loaded in this state");
+            .on_hover_text(translations::text(locale, "Shown / loaded in this state"));
         });
     });
     ui.separator();
     if column.indices.is_empty() {
         ui.add_space(20.0);
         let (title, detail) = column.state.empty_message();
-        ui.label(theme::title(title, 13.0).color(theme::muted(ui)));
+        ui.label(theme::title(translations::text(locale, title), 13.0).color(theme::muted(ui)));
         ui.add(
             egui::Label::new(
-                egui::RichText::new(detail)
+                egui::RichText::new(translations::text(locale, detail))
                     .size(12.0)
                     .color(theme::muted(ui)),
             )
@@ -531,7 +569,7 @@ fn render_lane(
         let card = &board.cards[*index];
         if ui
             .push_id(index, |ui| {
-                render_card(ui, card, compact, can_select, short)
+                render_card(ui, card, locale, compact, can_select, short)
             })
             .inner
             .clicked()
@@ -550,42 +588,58 @@ fn show_selected_plan_progress(snapshot: &Value, total: usize) -> bool {
         )
 }
 
-fn render_counts(ui: &mut egui::Ui, snapshot: &Value, projection: &Projection, short: bool) {
+fn render_counts(
+    ui: &mut egui::Ui,
+    snapshot: &Value,
+    projection: &Projection,
+    locale: Locale,
+    short: bool,
+) {
     let label = if short {
-        format!("{}/{} loaded", projection.shown, projection.loaded)
+        format!(
+            "{}/{} {}",
+            projection.shown,
+            projection.loaded,
+            translations::text(locale, "loaded")
+        )
     } else {
-        projection.count_label()
+        projection.count_label(locale)
     };
-    ui.small(label).on_hover_text(format!(
-        "{}. Counts cover tasks already loaded for the selected plans. Search includes task and plan names, descriptions, blockers and next steps.",
-        projection.count_label(),
-    ));
+    ui.small(label).on_hover_text(
+        translations::text(locale, "{}. Counts cover tasks already loaded for the selected plans. Search includes task and plan names, descriptions, blockers and next steps.")
+            .replacen("{}", &projection.count_label(locale), 1),
+    );
     if let Some((total, declared, verified)) = records::progress(snapshot) {
         if show_selected_plan_progress(snapshot, total) {
             ui.add(
                 egui::ProgressBar::new(verified as f32 / total as f32)
                     .desired_width(if short { 112.0 } else { 150.0 })
-                    .text(format!("Verified {verified}/{total}")),
+                    .text(format!("{} {verified}/{total}", translations::text(locale, "Verified"))),
             )
-            .on_hover_text(format!(
-                "{declared} marked complete. {} awaiting verification. Counts cover loaded tasks.",
-                declared.saturating_sub(verified)
-            ));
+            .on_hover_text(
+                translations::text(locale, "{declared} marked complete. {} awaiting verification. Counts cover loaded tasks.")
+                    .replace("{declared}", &declared.to_string())
+                    .replacen("{}", &declared.saturating_sub(verified).to_string(), 1),
+            );
         } else {
             ui.small(if short {
-                format!("{declared} complete · {verified} verified")
+                translations::text(locale, "{declared} complete · {verified} verified")
+                    .replace("{declared}", &declared.to_string())
+                    .replace("{verified}", &verified.to_string())
             } else {
-                format!("{declared} marked complete · {verified} verified")
-            }).on_hover_text("Completion counts cover the loaded board before local filtering. A completed plan status is separate from reported verification.");
+                translations::text(locale, "{declared} marked complete · {verified} verified")
+                    .replace("{declared}", &declared.to_string())
+                    .replace("{verified}", &verified.to_string())
+            }).on_hover_text(translations::text(locale, "Completion counts cover the loaded board before local filtering. A completed plan status is separate from reported verification."));
         }
     }
 }
 
-fn pager_button(ui: &mut egui::Ui, previous: bool, short: bool) -> egui::Response {
+fn pager_button(ui: &mut egui::Ui, previous: bool, short: bool, locale: Locale) -> egui::Response {
     let label = if previous {
-        "Previous columns"
+        translations::text(locale, "Previous columns")
     } else {
-        "Next columns"
+        translations::text(locale, "Next columns")
     };
     if !short {
         return theme::quiet_button(ui, label);
@@ -606,6 +660,20 @@ fn pager_button(ui: &mut egui::Ui, previous: bool, short: bool) -> egui::Respons
 pub(super) fn render(
     ui: &mut egui::Ui,
     snapshot: &Value,
+    locale: Locale,
+    filter: &mut Filter,
+    query: &mut String,
+    compact: &mut bool,
+    can_select: bool,
+) -> Option<BoardResponse> {
+    ui.scope(|ui| render_contents(ui, snapshot, locale, filter, query, compact, can_select))
+        .inner
+}
+
+fn render_contents(
+    ui: &mut egui::Ui,
+    snapshot: &Value,
+    locale: Locale,
     filter: &mut Filter,
     query: &mut String,
     compact: &mut bool,
@@ -614,26 +682,11 @@ pub(super) fn render(
     let short = ui
         .ctx()
         .input(|input| input.content_rect().height() < 650.0);
-    ui.scope(|ui| {
-        if short {
-            ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
-            ui.spacing_mut().button_padding.y = 3.0;
-            ui.spacing_mut().interact_size.y = 26.0;
-        }
-        render_contents(ui, snapshot, filter, query, compact, can_select, short)
-    })
-    .inner
-}
-
-fn render_contents(
-    ui: &mut egui::Ui,
-    snapshot: &Value,
-    filter: &mut Filter,
-    query: &mut String,
-    compact: &mut bool,
-    can_select: bool,
-    short: bool,
-) -> Option<BoardResponse> {
+    if short {
+        ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
+        ui.spacing_mut().button_padding.y = 3.0;
+        ui.spacing_mut().interact_size.y = 26.0;
+    }
     let board = Board::new(snapshot)?;
     let mut response = BoardResponse {
         selected: None,
@@ -647,16 +700,22 @@ fn render_contents(
                 Filter::Blocked,
                 Filter::Completed,
             ] {
-                if theme::tab(ui, choice.label(), *filter == choice)
-                    .on_hover_text(choice.explanation())
-                    .clicked()
+                if theme::tab(
+                    ui,
+                    translations::text(locale, choice.label()),
+                    *filter == choice,
+                )
+                .on_hover_text(translations::text(locale, choice.explanation()))
+                .clicked()
                 {
                     *filter = choice;
                 }
             }
-            ui.checkbox(compact, "Compact cards");
+            ui.checkbox(compact, translations::text(locale, "Compact cards"));
             if (*filter != Filter::All || !query.trim().is_empty())
-                && ui.small_button("Clear filters").clicked()
+                && ui
+                    .small_button(translations::text(locale, "Clear filters"))
+                    .clicked()
             {
                 *filter = Filter::All;
                 response.query_changed = !query.is_empty();
@@ -667,12 +726,18 @@ fn render_contents(
     let projection = board.project(*filter, query);
     let counts_rendered = !short || projection.matching == 0;
     if counts_rendered {
-        ui.horizontal_wrapped(|ui| render_counts(ui, snapshot, &projection, short));
+        ui.horizontal_wrapped(|ui| render_counts(ui, snapshot, &projection, locale, short));
     }
     if projection.shown < projection.matching {
         ui.small(format!(
-            "{} tasks match; showing at most {MAX_SHOWN_PER_COLUMN} per column. Narrow the search to find another task.",
+            "{} {} {} {}",
             projection.matching,
+            translations::text(locale, "tasks match; showing at most"),
+            MAX_SHOWN_PER_COLUMN,
+            translations::text(
+                locale,
+                "per column. Narrow the search to find another task."
+            ),
         ));
     }
     // A distribution of observed states, not a claim of verified completion.
@@ -700,7 +765,7 @@ fn render_contents(
             );
             x += width;
         }
-        response.on_hover_text("Distribution of reported states across all loaded tasks. Verification is shown separately on each completed task.");
+        response.on_hover_text(translations::text(locale, "Distribution of reported states across all loaded tasks. Verification is shown separately on each completed task."));
         ui.add_space(10.0);
     }
     if projection.matching == 0 {
@@ -708,17 +773,20 @@ fn render_contents(
         if projection.loaded == 0 {
             theme::empty_state(
                 ui,
-                "No tasks loaded in this board.",
-                "Create a task or adjust the plan filters above.",
+                translations::text(locale, "No tasks loaded in this board."),
+                translations::text(locale, "Create a task or adjust the plan filters above."),
             );
         } else if !query.trim().is_empty() {
             theme::empty_state(
                 ui,
-                "No tasks match these filters.",
-                "Try another task or plan name, or clear these filters.",
+                translations::text(locale, "No tasks match these filters."),
+                translations::text(
+                    locale,
+                    "Try another task or plan name, or clear these filters.",
+                ),
             );
             ui.push_id("work_board_empty", |ui| {
-                if theme::quiet_button(ui, "Clear filters").clicked() {
+                if theme::quiet_button(ui, translations::text(locale, "Clear filters")).clicked() {
                     *filter = Filter::All;
                     response.query_changed = !query.is_empty();
                     query.clear();
@@ -750,30 +818,37 @@ fn render_contents(
     if lanes.len() > visible || !counts_rendered {
         ui.horizontal_wrapped(|ui| {
             if !counts_rendered {
-                render_counts(ui, snapshot, &projection, short);
+                render_counts(ui, snapshot, &projection, locale, short);
             }
             if lanes.len() <= visible {
                 return;
             }
+            let columns_label = translations::text(locale, "Columns {}–{} of {}")
+                .replacen("{}", &(viewport.first + 1).to_string(), 1)
+                .replacen(
+                    "{}",
+                    &(viewport.first + visible).min(lanes.len()).to_string(),
+                    1,
+                )
+                .replacen("{}", &lanes.len().to_string(), 1);
             ui.label(
-                egui::RichText::new(format!(
-                    "Columns {}–{} of {}",
-                    viewport.first + 1,
-                    (viewport.first + visible).min(lanes.len()),
-                    lanes.len()
-                ))
-                .size(12.0)
-                .color(theme::muted(ui)),
+                egui::RichText::new(columns_label)
+                    .size(12.0)
+                    .color(theme::muted(ui)),
             );
             if ui
-                .add_enabled_ui(viewport.first > 0, |ui| pager_button(ui, true, short))
+                .add_enabled_ui(viewport.first > 0, |ui| {
+                    pager_button(ui, true, short, locale)
+                })
                 .inner
                 .clicked()
             {
                 viewport.first = viewport.first.saturating_sub(visible);
             }
             if ui
-                .add_enabled_ui(viewport.first < last, |ui| pager_button(ui, false, short))
+                .add_enabled_ui(viewport.first < last, |ui| {
+                    pager_button(ui, false, short, locale)
+                })
                 .inner
                 .clicked()
             {
@@ -792,7 +867,7 @@ fn render_contents(
                 for (ui, column) in columns.iter_mut().zip(lanes.iter().skip(viewport.first)) {
                     ui.push_id(column.state, |ui| {
                         if let Some(selected) =
-                            render_lane(ui, column, &board, *compact, can_select, short)
+                            render_lane(ui, column, &board, locale, *compact, can_select, short)
                         {
                             response.selected = Some(selected);
                         }
@@ -932,10 +1007,18 @@ mod tests {
                     },
                     |ui| {
                         ui.set_width(width);
-                        assert!(render(ui, &snapshot, filter, query, &mut compact, true)
-                            .unwrap()
-                            .selected
-                            .is_none());
+                        assert!(render(
+                            ui,
+                            &snapshot,
+                            Locale::English,
+                            filter,
+                            query,
+                            &mut compact,
+                            true
+                        )
+                        .unwrap()
+                        .selected
+                        .is_none());
                     },
                 )
             };
@@ -1040,7 +1123,15 @@ mod tests {
             },
             |ui| {
                 ui.set_width(1000.0);
-                render(ui, &snapshot, &mut filter, &mut query, &mut compact, true);
+                render(
+                    ui,
+                    &snapshot,
+                    Locale::English,
+                    &mut filter,
+                    &mut query,
+                    &mut compact,
+                    true,
+                );
             },
         );
         let update = output.platform_output.accesskit_update.unwrap();
@@ -1095,7 +1186,15 @@ mod tests {
                 },
                 |ui| {
                     ui.set_width(1000.0);
-                    render(ui, &snapshot, &mut filter, &mut query, &mut compact, true);
+                    render(
+                        ui,
+                        &snapshot,
+                        Locale::English,
+                        &mut filter,
+                        &mut query,
+                        &mut compact,
+                        true,
+                    );
                 },
             );
             let update = output.platform_output.accesskit_update.unwrap();
@@ -1202,7 +1301,10 @@ mod tests {
         let board = Board::new(&snapshot).unwrap();
         let all = board.project(Filter::All, "");
         assert_eq!((all.loaded, all.matching, all.shown), (601, 601, 500));
-        assert_eq!(all.count_label(), "Showing 500 of 601 loaded tasks");
+        assert_eq!(
+            all.count_label(Locale::English),
+            "Showing 500 of 601 loaded tasks"
+        );
         let found = board.project(Filter::Open, "task 600");
         assert_eq!((found.loaded, found.matching, found.shown), (601, 1, 1));
         assert_eq!(board.cards[found.columns[0].indices[0]].title(), "Task 600");
@@ -1242,7 +1344,15 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    render(ui, &snapshot, &mut filter, &mut query, &mut compact, false);
+                    render(
+                        ui,
+                        &snapshot,
+                        Locale::English,
+                        &mut filter,
+                        &mut query,
+                        &mut compact,
+                        false,
+                    );
                 },
             );
             let tree = output.platform_output.accesskit_update.unwrap();
@@ -1288,8 +1398,16 @@ mod tests {
             };
             let mut cleared = false;
             let _ = crate::run_ui_frame(&ctx, input, |ui| {
-                let response =
-                    render(ui, &snapshot, &mut filter, &mut query, &mut compact, false).unwrap();
+                let response = render(
+                    ui,
+                    &snapshot,
+                    Locale::English,
+                    &mut filter,
+                    &mut query,
+                    &mut compact,
+                    false,
+                )
+                .unwrap();
                 cleared = response.query_changed;
                 assert!(response.selected.is_none());
             });
@@ -1309,7 +1427,15 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    render(ui, &snapshot, &mut filter, &mut query, &mut compact, false);
+                    render(
+                        ui,
+                        &snapshot,
+                        Locale::English,
+                        &mut filter,
+                        &mut query,
+                        &mut compact,
+                        false,
+                    );
                 },
             );
             assert!(output
@@ -1336,6 +1462,7 @@ mod tests {
                 render(
                     ui,
                     &snapshot,
+                    Locale::English,
                     &mut filter,
                     &mut query,
                     &mut compact,
@@ -1376,6 +1503,7 @@ mod tests {
                 selected = render(
                     ui,
                     &snapshot,
+                    Locale::English,
                     &mut filter,
                     &mut query,
                     &mut compact,

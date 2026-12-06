@@ -1,5 +1,8 @@
 //! A focused entry point to the Hub's existing diagnostic workspaces. Every
 //! number comes from reported evidence; absent, stale and disabled stay distinct.
+#[path = "i18n/observability.rs"]
+mod translations;
+
 use super::{egui, inspector, theme, view_destination, Desktop, Value};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -19,12 +22,12 @@ impl Area {
         Self::Recovery,
     ];
 
-    fn label(self) -> &'static str {
+    fn label(self, locale: crate::settings::Locale) -> &'static str {
         match self {
-            Self::Investigate => "Requests & logs",
-            Self::Work => "Work & agents",
-            Self::Resources => "Models & resources",
-            Self::Recovery => "Health & recovery",
+            Self::Investigate => translations::text(locale, "Requests & logs"),
+            Self::Work => translations::text(locale, "Work & agents"),
+            Self::Resources => translations::text(locale, "Models & resources"),
+            Self::Recovery => translations::text(locale, "Health & recovery"),
         }
     }
 }
@@ -400,13 +403,13 @@ const DESTINATIONS: &[Destination] = &[
     },
 ];
 
-fn matches(destination: &Destination, query: &str) -> bool {
+fn matches(destination: &Destination, query: &str, locale: crate::settings::Locale) -> bool {
     let text = format!(
         "{} {} {} {} {}",
         destination.view,
-        destination.title,
-        destination.description,
-        destination.area.label(),
+        translations::text(locale, destination.title),
+        translations::text(locale, destination.description),
+        destination.area.label(locale),
         destination.keywords
     )
     .to_lowercase();
@@ -471,27 +474,41 @@ impl Health {
         }
     }
 
-    fn title(&self) -> &'static str {
+    fn title(&self, locale: crate::settings::Locale) -> &'static str {
         match self {
-            Self::Unavailable => "Hub unavailable",
-            Self::Warming => "Preparing status",
-            Self::Stale => "Status needs a refresh",
-            Self::Attention => "Signals need attention",
-            Self::Responding => "Hub responding",
-            Self::Unverified => "Status not verified",
+            Self::Unavailable => translations::text(locale, "Hub unavailable"),
+            Self::Warming => translations::text(locale, "Preparing status"),
+            Self::Stale => translations::text(locale, "Status needs a refresh"),
+            Self::Attention => translations::text(locale, "Signals need attention"),
+            Self::Responding => translations::text(locale, "Hub responding"),
+            Self::Unverified => translations::text(locale, "Status not verified"),
         }
     }
 
-    fn detail(&self) -> &'static str {
+    fn detail(&self, locale: crate::settings::Locale) -> &'static str {
         match self {
-            Self::Unavailable => "The latest service check could not reach the Hub.",
-            Self::Warming => "The Hub is preparing its first status snapshot.",
-            Self::Stale => "Last reported values are retained; current health is unknown.",
-            Self::Attention => "Review the reported signals below to choose the next step.",
-            Self::Responding => {
-                "Process liveness is reported. Each source has its own availability."
+            Self::Unavailable => {
+                translations::text(locale, "The latest service check could not reach the Hub.")
             }
-            Self::Unverified => "Refresh to request current health and workload evidence.",
+            Self::Warming => {
+                translations::text(locale, "The Hub is preparing its first status snapshot.")
+            }
+            Self::Stale => translations::text(
+                locale,
+                "Last reported values are retained; current health is unknown.",
+            ),
+            Self::Attention => translations::text(
+                locale,
+                "Review the reported signals below to choose the next step.",
+            ),
+            Self::Responding => translations::text(
+                locale,
+                "Process liveness is reported. Each source has its own availability.",
+            ),
+            Self::Unverified => translations::text(
+                locale,
+                "Refresh to request current health and workload evidence.",
+            ),
         }
     }
 
@@ -530,7 +547,7 @@ fn dependency_destination(name: &str) -> &'static str {
     }
 }
 
-fn issues(snapshot: Option<&Value>) -> Vec<Issue> {
+fn issues(snapshot: Option<&Value>, locale: crate::settings::Locale) -> Vec<Issue> {
     let Some(snapshot) = snapshot else {
         return Vec::new();
     };
@@ -544,11 +561,18 @@ fn issues(snapshot: Option<&Value>) -> Vec<Issue> {
             if state["degraded"] != true {
                 continue;
             }
-            let title = format!("{} needs attention", super::records::column_label(name));
+            let title = format!(
+                "{} {}",
+                super::records::localized_column_label(locale, name),
+                translations::text(locale, "needs attention")
+            );
             let detail = state["reason"]
                 .as_str()
                 .filter(|s| !s.trim().is_empty())
-                .unwrap_or("The latest dependency check reported degraded availability.");
+                .unwrap_or(translations::text(
+                    locale,
+                    "The latest dependency check reported degraded availability.",
+                ));
             result.push(Issue {
                 title: safe_text(&title, 110),
                 detail: safe_text(detail, 220),
@@ -560,8 +584,12 @@ fn issues(snapshot: Option<&Value>) -> Vec<Issue> {
         && !result.iter().any(|issue| issue.view == "Ollama management")
     {
         result.push(Issue {
-            title: "Model runtime unavailable".into(),
-            detail: "The status snapshot reports that Ollama is offline.".into(),
+            title: translations::text(locale, "Model runtime unavailable").into(),
+            detail: translations::text(
+                locale,
+                "The status snapshot reports that Ollama is offline.",
+            )
+            .into(),
             view: "Ollama management",
         });
     }
@@ -569,12 +597,15 @@ fn issues(snapshot: Option<&Value>) -> Vec<Issue> {
         && !result.iter().any(|issue| issue.view == "Recovery journal")
     {
         result.push(Issue {
-            title: "Recovery journal unavailable".into(),
+            title: translations::text(locale, "Recovery journal unavailable").into(),
             detail: safe_text(
                 snapshot
                     .pointer("/recovery/journal_unavailable_reason")
                     .and_then(Value::as_str)
-                    .unwrap_or("The request journal could not be read."),
+                    .unwrap_or(translations::text(
+                        locale,
+                        "The request journal could not be read.",
+                    )),
                 220,
             ),
             view: "Recovery journal",
@@ -586,7 +617,7 @@ fn issues(snapshot: Option<&Value>) -> Vec<Issue> {
     {
         if !error.is_empty() && !result.iter().any(|issue| issue.view == "Trace index") {
             result.push(Issue {
-                title: "Trace storage needs attention".into(),
+                title: translations::text(locale, "Trace storage needs attention").into(),
                 detail: safe_text(error, 220),
                 view: "Trace index",
             });
@@ -596,8 +627,16 @@ fn issues(snapshot: Option<&Value>) -> Vec<Issue> {
         for (name, breaker) in breakers {
             if breaker["open"] == true {
                 result.push(Issue {
-                    title: format!("{} circuit is open", safe_text(name, 70)),
-                    detail: "An open protection circuit was reported by the Hub.".into(),
+                    title: format!(
+                        "{} {}",
+                        safe_text(name, 70),
+                        translations::text(locale, "circuit is open")
+                    ),
+                    detail: translations::text(
+                        locale,
+                        "An open protection circuit was reported by the Hub.",
+                    )
+                    .into(),
                     view: "Recovery journal",
                 });
             }
@@ -605,8 +644,12 @@ fn issues(snapshot: Option<&Value>) -> Vec<Issue> {
     }
     if result.is_empty() && snapshot["degraded"] == true {
         result.push(Issue {
-            title: "Runtime reports degraded health".into(),
-            detail: "Open Doctor to inspect the available diagnostic checks.".into(),
+            title: translations::text(locale, "Runtime reports degraded health").into(),
+            detail: translations::text(
+                locale,
+                "Open Doctor to inspect the available diagnostic checks.",
+            )
+            .into(),
             view: "Diagnostics",
         });
     }
@@ -623,24 +666,26 @@ enum Count {
 }
 
 impl Count {
-    fn label(&self) -> String {
+    fn label(&self, locale: crate::settings::Locale) -> String {
         match self {
             Self::Value(value) => value.to_string(),
-            Self::Stale(_) => "Stale".into(),
-            Self::Unavailable => "Unavailable".into(),
-            Self::Disabled => "Disabled".into(),
-            Self::Warming => "Warming".into(),
+            Self::Stale(_) => translations::text(locale, "Stale").into(),
+            Self::Unavailable => translations::text(locale, "Unavailable").into(),
+            Self::Disabled => translations::text(locale, "Disabled").into(),
+            Self::Warming => translations::text(locale, "Warming").into(),
         }
     }
 
-    fn detail(&self) -> String {
+    fn detail(&self, locale: crate::settings::Locale) -> String {
         match self {
-            Self::Value(_) => "Reported total".into(),
-            Self::Stale(Some(value)) => format!("Last reported: {value}"),
-            Self::Stale(None) => "No current count".into(),
-            Self::Unavailable => "No reported count".into(),
-            Self::Disabled => "Recording is off".into(),
-            Self::Warming => "Snapshot in progress".into(),
+            Self::Value(_) => translations::text(locale, "Reported total").into(),
+            Self::Stale(Some(value)) => {
+                format!("{} {value}", translations::text(locale, "Last reported:"))
+            }
+            Self::Stale(None) => translations::text(locale, "No current count").into(),
+            Self::Unavailable => translations::text(locale, "No reported count").into(),
+            Self::Disabled => translations::text(locale, "Recording is off").into(),
+            Self::Warming => translations::text(locale, "Snapshot in progress").into(),
         }
     }
 }
@@ -675,12 +720,21 @@ fn count(snapshot: Option<&Value>, service: Option<bool>, path: &str, dependency
     value.map(Count::Value).unwrap_or(Count::Unavailable)
 }
 
-fn recording_labels(snapshot: Option<&Value>) -> (&'static str, &'static str) {
+fn recording_labels(
+    snapshot: Option<&Value>,
+    locale: crate::settings::Locale,
+) -> (&'static str, &'static str) {
     let Some(snapshot) = snapshot else {
-        return ("Telemetry unknown", "Trace capture unknown");
+        return (
+            translations::text(locale, "Telemetry unknown"),
+            translations::text(locale, "Trace capture unknown"),
+        );
     };
     if snapshot["snapshot_warming"] == true {
-        return ("Telemetry unknown", "Trace capture unknown");
+        return (
+            translations::text(locale, "Telemetry unknown"),
+            translations::text(locale, "Trace capture unknown"),
+        );
     }
     let unavailable = |name: &str| {
         let state = &snapshot["dependency_status"][name];
@@ -688,15 +742,15 @@ fn recording_labels(snapshot: Option<&Value>) -> (&'static str, &'static str) {
     };
     let telemetry = &snapshot["observability"];
     let telemetry_label = if unavailable("telemetry.summary") {
-        "Telemetry unknown"
+        translations::text(locale, "Telemetry unknown")
     } else if telemetry["enabled"] == false {
-        "Telemetry disabled"
+        translations::text(locale, "Telemetry disabled")
     } else {
         match telemetry["mode"].as_str() {
-            Some("minimal") => "Minimal telemetry",
-            Some("full") => "Full telemetry",
-            _ if telemetry["enabled"] == true => "Telemetry enabled",
-            _ => "Telemetry unknown",
+            Some("minimal") => translations::text(locale, "Minimal telemetry"),
+            Some("full") => translations::text(locale, "Full telemetry"),
+            _ if telemetry["enabled"] == true => translations::text(locale, "Telemetry enabled"),
+            _ => translations::text(locale, "Telemetry unknown"),
         }
     };
     let traces = match (!unavailable("debug_traces"))
@@ -707,9 +761,9 @@ fn recording_labels(snapshot: Option<&Value>) -> (&'static str, &'static str) {
         })
         .flatten()
     {
-        Some(true) => "Trace capture on",
-        Some(false) => "Trace capture off",
-        None => "Trace capture unknown",
+        Some(true) => translations::text(locale, "Trace capture on"),
+        Some(false) => translations::text(locale, "Trace capture off"),
+        None => translations::text(locale, "Trace capture unknown"),
     };
     (telemetry_label, traces)
 }
@@ -751,11 +805,12 @@ fn interactive_card(
 
 fn quick_action(
     ui: &mut egui::Ui,
-    title: &str,
-    detail: &str,
+    title: &'static str,
+    detail: &'static str,
     icon: usize,
     view: &'static str,
     enabled: bool,
+    locale: crate::settings::Locale,
 ) -> bool {
     interactive_card(
         ui,
@@ -767,11 +822,14 @@ fn quick_action(
                 let (rect, _) =
                     ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
                 theme::icon(ui.painter(), rect.shrink(2.0), icon, theme::accent(ui));
-                ui.add(egui::Label::new(theme::title(title, 14.0)).truncate());
+                ui.add(
+                    egui::Label::new(theme::title(translations::text(locale, title), 14.0))
+                        .truncate(),
+                );
             });
             ui.add(
                 egui::Label::new(
-                    egui::RichText::new(detail)
+                    egui::RichText::new(translations::text(locale, detail))
                         .size(11.0)
                         .color(theme::muted(ui)),
                 )
@@ -779,11 +837,16 @@ fn quick_action(
             );
         },
     )
-    .on_hover_text(detail)
+    .on_hover_text(translations::text(locale, detail))
     .clicked()
 }
 
-fn health_ribbon(ui: &mut egui::Ui, health: &Health, snapshot: Option<&Value>) {
+fn health_ribbon(
+    ui: &mut egui::Ui,
+    health: &Health,
+    snapshot: Option<&Value>,
+    locale: crate::settings::Locale,
+) {
     theme::card(ui).inner_margin(12).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 3.0;
@@ -791,30 +854,30 @@ fn health_ribbon(ui: &mut egui::Ui, health: &Health, snapshot: Option<&Value>) {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
             ui.painter()
                 .circle_filled(rect.center(), 4.0, health.color(ui));
-            ui.label(theme::title(health.title(), 15.0));
+            ui.label(theme::title(health.title(locale), 15.0));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let label = match health {
-                    Health::Stale => "Stale",
-                    Health::Warming => "Warming",
-                    Health::Unavailable => "Unavailable",
-                    Health::Unverified => "Unverified",
+                    Health::Stale => translations::text(locale, "Stale"),
+                    Health::Warming => translations::text(locale, "Warming"),
+                    Health::Unavailable => translations::text(locale, "Unavailable"),
+                    Health::Unverified => translations::text(locale, "Unverified"),
                     _ if snapshot.is_some_and(|s| s["snapshot_cached"] == true) => {
-                        "Cached snapshot"
+                        translations::text(locale, "Cached snapshot")
                     }
-                    _ => "Latest snapshot",
+                    _ => translations::text(locale, "Latest snapshot"),
                 };
                 theme::badge(ui, label, health.color(ui));
             });
         });
         ui.add(
             egui::Label::new(
-                egui::RichText::new(health.detail())
+                egui::RichText::new(health.detail(locale))
                     .size(12.0)
                     .color(theme::muted(ui)),
             )
             .truncate(),
         )
-        .on_hover_text(health.detail());
+        .on_hover_text(health.detail(locale));
     });
 }
 
@@ -825,6 +888,7 @@ fn attention(
     health: &Health,
     state: &mut State,
     enabled: bool,
+    locale: crate::settings::Locale,
 ) -> Option<&'static str> {
     let mut selected = None;
     if items.is_empty() {
@@ -833,11 +897,11 @@ fn attention(
                 .and_then(|s| s["dependency_status"].as_object())
                 .is_some_and(|items| !items.is_empty())
         {
-            "No degraded dependencies reported"
+            translations::text(locale, "No degraded dependencies reported")
         } else if matches!(health, Health::Warming) {
-            "Dependency checks are warming up"
+            translations::text(locale, "Dependency checks are warming up")
         } else {
-            "Dependency health has not been verified"
+            translations::text(locale, "Dependency health has not been verified")
         };
         ui.add(
             egui::Label::new(
@@ -850,9 +914,9 @@ fn attention(
         return selected;
     }
     let heading = if matches!(health, Health::Stale | Health::Unavailable) {
-        "Last reported signals"
+        translations::text(locale, "Last reported signals")
     } else {
-        "Needs attention"
+        translations::text(locale, "Needs attention")
     };
     ui.horizontal_wrapped(|ui| {
         ui.label(theme::title(heading, 13.0));
@@ -860,9 +924,9 @@ fn attention(
         if items.len() > 2
             && ui
                 .small_button(if state.all_signals {
-                    "Show less".into()
+                    translations::text(locale, "Show less").into()
                 } else {
-                    format!("Show all {}", items.len())
+                    format!("{} {}", translations::text(locale, "Show all"), items.len())
                 })
                 .clicked()
         {
@@ -919,7 +983,7 @@ fn attention(
                 "{}\n{}\nOpen {}",
                 issue.title,
                 issue.detail,
-                super::view_label(issue.view)
+                translations::text(locale, super::view_label(issue.view))
             ));
         if response.clicked() {
             selected = Some(issue.view);
@@ -933,6 +997,7 @@ fn workload(
     snapshot: Option<&Value>,
     service: Option<bool>,
     enabled: bool,
+    locale: crate::settings::Locale,
 ) -> Option<&'static str> {
     let metrics = [
         (
@@ -975,7 +1040,11 @@ fn workload(
             let response = interactive_card(
                 ui,
                 ("observability_metric", view),
-                &format!("{label}: {}", count.label()),
+                &format!(
+                    "{}: {}",
+                    translations::text(locale, label),
+                    count.label(locale)
+                ),
                 enabled && view_destination(view).is_some(),
                 |ui| {
                     ui.add(
@@ -994,7 +1063,7 @@ fn workload(
                     ui.add(
                         egui::Label::new(
                             theme::title(
-                                count.label(),
+                                count.label(locale),
                                 if matches!(count, Count::Value(_)) {
                                     24.0
                                 } else {
@@ -1005,15 +1074,17 @@ fn workload(
                         )
                         .truncate(),
                     )
-                    .on_hover_text(count.label());
+                    .on_hover_text(count.label(locale));
                     // This field counts the endpoint's bounded active-request
                     // sample (currently at most 24), unlike scheduler totals.
                     let detail = match (view, count) {
-                        ("Active requests", Count::Value(_)) => "Reported sample · up to 24".into(),
-                        ("Active requests", Count::Stale(Some(value))) => {
-                            format!("Last sample: {value}")
+                        ("Active requests", Count::Value(_)) => {
+                            translations::text(locale, "Reported sample · up to 24").into()
                         }
-                        _ => count.detail(),
+                        ("Active requests", Count::Stale(Some(value))) => {
+                            format!("{} {value}", translations::text(locale, "Last sample:"))
+                        }
+                        _ => count.detail(locale),
                     };
                     ui.add(
                         egui::Label::new(
@@ -1054,25 +1125,40 @@ fn workload(
     selected
 }
 
-fn directory(ui: &mut egui::Ui, state: &mut State, enabled: bool) -> Option<&'static str> {
+fn directory(
+    ui: &mut egui::Ui,
+    state: &mut State,
+    enabled: bool,
+    locale: crate::settings::Locale,
+) -> Option<&'static str> {
     let mut selected = None;
     ui.add_space(5.0);
-    let search_label = ui.label(theme::title("Explore diagnostics", 16.0));
+    let search_label = ui.label(theme::title(
+        translations::text(locale, "Explore diagnostics"),
+        16.0,
+    ));
     let input = ui
         .add(
             egui::TextEdit::singleline(&mut state.query)
-                .hint_text("Search logs, queues, tokens, recovery…")
+                .hint_text(translations::text(
+                    locale,
+                    "Search logs, queues, tokens, recovery…",
+                ))
                 .desired_width(f32::INFINITY),
         )
         .labelled_by(search_label.id);
     input.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::TextInput, ui.is_enabled(), "Search diagnostics")
+        egui::WidgetInfo::labeled(
+            egui::Role::TextInput,
+            ui.is_enabled(),
+            translations::text(locale, "Search diagnostics"),
+        )
     });
     ui.horizontal_wrapped(|ui| {
         for area in Area::ALL {
             if theme::tab(
                 ui,
-                area.label(),
+                area.label(locale),
                 state.area == area && state.query.trim().is_empty(),
             )
             .clicked()
@@ -1086,19 +1172,30 @@ fn directory(ui: &mut egui::Ui, state: &mut State, enabled: bool) -> Option<&'st
     let rows = DESTINATIONS
         .iter()
         .filter(|destination| {
-            (searching || destination.area == state.area) && matches(destination, &state.query)
+            (searching || destination.area == state.area)
+                && matches(destination, &state.query, locale)
         })
         .collect::<Vec<_>>();
     if searching {
         ui.horizontal(|ui| {
-            ui.small(format!("{} matching destinations · all areas", rows.len()));
-            if ui.small_button("Clear search").clicked() {
+            ui.small(format!(
+                "{} {}",
+                rows.len(),
+                translations::text(locale, "matching destinations · all areas")
+            ));
+            if ui
+                .small_button(translations::text(locale, "Clear search"))
+                .clicked()
+            {
                 state.query.clear();
             }
         });
     }
     if rows.is_empty() {
-        ui.label("No matching destination. Try logs, requests, models or recovery.");
+        ui.label(translations::text(
+            locale,
+            "No matching destination. Try logs, requests, models or recovery.",
+        ));
     }
     let columns = if ui.available_width() >= 620.0 { 2 } else { 1 };
     for row in rows.chunks(columns) {
@@ -1107,12 +1204,16 @@ fn directory(ui: &mut egui::Ui, state: &mut State, enabled: bool) -> Option<&'st
                 let response = interactive_card(
                     ui,
                     ("diagnostics_destination", destination.view),
-                    destination.title,
+                    translations::text(locale, destination.title),
                     enabled && view_destination(destination.view).is_some(),
                     |ui| {
                         ui.horizontal(|ui| {
                             ui.add(
-                                egui::Label::new(theme::title(destination.title, 13.0)).truncate(),
+                                egui::Label::new(theme::title(
+                                    translations::text(locale, destination.title),
+                                    13.0,
+                                ))
+                                .truncate(),
                             );
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
@@ -1123,15 +1224,18 @@ fn directory(ui: &mut egui::Ui, state: &mut State, enabled: bool) -> Option<&'st
                         });
                         ui.add(
                             egui::Label::new(
-                                egui::RichText::new(destination.description)
-                                    .size(11.0)
-                                    .color(theme::muted(ui)),
+                                egui::RichText::new(translations::text(
+                                    locale,
+                                    destination.description,
+                                ))
+                                .size(11.0)
+                                .color(theme::muted(ui)),
                             )
                             .truncate(),
                         );
                     },
                 )
-                .on_hover_text(destination.description);
+                .on_hover_text(translations::text(locale, destination.description));
                 if response.clicked() {
                     selected = Some(destination.view);
                 }
@@ -1148,13 +1252,13 @@ impl Desktop {
         let snapshot = (self.snapshot_view == "Runtime health")
             .then_some(self.snapshot.as_ref())
             .flatten();
-        let signals = issues(snapshot);
+        let signals = issues(snapshot, self.locale);
         let health = Health::from_snapshot(snapshot, self.service, &signals);
         let enabled = self.can_navigate();
         let mut selected = None;
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(10.0, 8.0);
-            health_ribbon(ui, &health, snapshot);
+            health_ribbon(ui, &health, snapshot, self.locale);
             ui.columns(3, |columns| {
                 for (ui, (title, detail, icon, view)) in columns.iter_mut().zip([
                     ("Logs", "Live tail & retained logs", 2, "Service health"),
@@ -1171,15 +1275,24 @@ impl Desktop {
                         "Recent errors",
                     ),
                 ]) {
-                    if quick_action(ui, title, detail, icon, view, enabled) {
+                    if quick_action(ui, title, detail, icon, view, enabled, self.locale) {
                         selected = Some(view);
                     }
                 }
             });
-            selected = attention(ui, &signals, snapshot, &health, &mut state, enabled).or(selected);
+            selected = attention(
+                ui,
+                &signals,
+                snapshot,
+                &health,
+                &mut state,
+                enabled,
+                self.locale,
+            )
+            .or(selected);
             ui.add_space(3.0);
-            selected = workload(ui, snapshot, self.service, enabled).or(selected);
-            let (telemetry, traces) = recording_labels(snapshot);
+            selected = workload(ui, snapshot, self.service, enabled, self.locale).or(selected);
+            let (telemetry, traces) = recording_labels(snapshot, self.locale);
             ui.horizontal_wrapped(|ui| {
                 let recording_stale = snapshot.is_some_and(|snapshot| {
                     ["telemetry.summary", "debug_traces"]
@@ -1188,9 +1301,9 @@ impl Desktop {
                 });
                 let reported =
                     if matches!(health, Health::Stale | Health::Unavailable) || recording_stale {
-                        "Last reported:"
+                        translations::text(self.locale, "Last reported:")
                     } else {
-                        "Recording:"
+                        translations::text(self.locale, "Recording:")
                     };
                 ui.label(
                     egui::RichText::new(reported)
@@ -1200,13 +1313,16 @@ impl Desktop {
                 theme::badge(ui, telemetry, theme::muted(ui));
                 theme::badge(ui, traces, theme::muted(ui));
                 if ui
-                    .add_enabled(enabled, egui::Button::new("Activity mode").small())
+                    .add_enabled(
+                        enabled,
+                        egui::Button::new(translations::text(self.locale, "Activity mode")).small(),
+                    )
                     .clicked()
                 {
                     selected = Some("Settings — activity mode");
                 }
             });
-            selected = directory(ui, &mut state, enabled).or(selected);
+            selected = directory(ui, &mut state, enabled, self.locale).or(selected);
         });
         ctx.data_mut(|data| data.insert_temp(state_id, state));
         if let Some((page, view)) = selected.and_then(view_destination) {
@@ -1297,7 +1413,11 @@ mod tests {
         );
         let degraded = json!({"success":false,"hub_online":true,"degraded":true,"dependency_status":{"scheduler":{"degraded":true,"reason":"deadline exceeded"}}});
         assert_eq!(
-            Health::from_snapshot(Some(&degraded), None, &issues(Some(&degraded))),
+            Health::from_snapshot(
+                Some(&degraded),
+                None,
+                &issues(Some(&degraded), crate::settings::Locale::English)
+            ),
             Health::Attention
         );
         assert_eq!(
@@ -1400,7 +1520,14 @@ mod tests {
         theme::install(&ctx);
         ctx.enable_accesskit();
         let output = crate::run_ui_frame(&ctx, Default::default(), |ui| {
-            assert!(workload(ui, Some(&snapshot), Some(true), true).is_none());
+            assert!(workload(
+                ui,
+                Some(&snapshot),
+                Some(true),
+                true,
+                crate::settings::Locale::English
+            )
+            .is_none());
         });
         let update = output.platform_output.accesskit_update.unwrap();
         for label in ["Running jobs: 7", "Queued jobs: 11"] {
@@ -1426,10 +1553,14 @@ mod tests {
 
     #[test]
     fn attention_only_uses_reported_failures_and_exact_destinations() {
-        assert!(issues(Some(&json!({}))).is_empty());
-        assert!(issues(Some(&json!({"snapshot_warming":true,"degraded":true}))).is_empty());
+        assert!(issues(Some(&json!({})), crate::settings::Locale::English).is_empty());
+        assert!(issues(
+            Some(&json!({"snapshot_warming":true,"degraded":true})),
+            crate::settings::Locale::English
+        )
+        .is_empty());
         let snapshot = json!({"dependency_status":{"scheduler":{"degraded":true,"reason":"deadline exceeded"},"telemetry.summary":{"degraded":false}},"circuit_breakers":{"model":{"open":true},"embeddings":{"open":false}},"debug_traces":{"enabled":false}});
-        let signals = issues(Some(&snapshot));
+        let signals = issues(Some(&snapshot), crate::settings::Locale::English);
         assert_eq!(signals.len(), 2);
         assert_eq!(signals[0].view, "Scheduler queue");
         assert_eq!(signals[1].view, "Recovery journal");
@@ -1442,19 +1573,23 @@ mod tests {
     #[test]
     fn recording_and_directory_search_are_explicit_and_search_all_areas() {
         assert_eq!(
-            recording_labels(None),
+            recording_labels(None, crate::settings::Locale::English),
             ("Telemetry unknown", "Trace capture unknown")
         );
         assert_eq!(
-            recording_labels(Some(
-                &json!({"observability":{"enabled":false,"mode":"full"},"debug_traces":{"enabled":false}})
-            )),
+            recording_labels(
+                Some(
+                    &json!({"observability":{"enabled":false,"mode":"full"},"debug_traces":{"enabled":false}})
+                ),
+                crate::settings::Locale::English
+            ),
             ("Telemetry disabled", "Trace capture off")
         );
         assert_eq!(
-            recording_labels(Some(
-                &json!({"observability":{"enabled":true,"mode":"minimal"}})
-            )),
+            recording_labels(
+                Some(&json!({"observability":{"enabled":true,"mode":"minimal"}})),
+                crate::settings::Locale::English
+            ),
             ("Minimal telemetry", "Trace capture unknown")
         );
         for (query, target) in [
@@ -1466,8 +1601,35 @@ mod tests {
         ] {
             assert!(DESTINATIONS
                 .iter()
-                .any(|destination| destination.view == target && matches(destination, query)));
+                .any(|destination| destination.view == target
+                    && matches(destination, query, crate::settings::Locale::English)));
         }
+    }
+
+    #[test]
+    fn czech_directory_renders_localized_navigation_and_search_labels() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let output = crate::run_ui_frame(&ctx, input(egui::vec2(900.0, 700.0), vec![]), |ui| {
+            directory(
+                ui,
+                &mut State::default(),
+                true,
+                crate::settings::Locale::Czech,
+            );
+        });
+        let rendered = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(rendered.contains("Procházet diagnostiku"));
+        assert!(rendered.contains("Požadavky a protokoly"));
+        assert!(rendered.contains("Protokoly"));
     }
 
     fn app(snapshot: Value) -> Desktop {

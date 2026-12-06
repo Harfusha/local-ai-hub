@@ -1223,6 +1223,43 @@ def test_planning_deadline_is_not_misreported_as_backend_cancellation(tmp_path, 
         wo.close()
 
 
+def test_deadline_interruption_is_recorded_as_timeout(tmp_path, monkeypatch):
+    import time as real_time
+    import local_ai_hub.work_orchestrator as work_module
+    from test_work_orchestrator import FakeArtifacts, FakeLeases, FakeServices, config, init_repo, wait_terminal
+
+    class Clock:
+        expired = False
+        def monotonic(self):
+            return real_time.monotonic() + (120 if self.expired else 0)
+        def __getattr__(self, name):
+            return getattr(real_time, name)
+
+    clock = Clock()
+    monkeypatch.setattr(work_module, "time", clock)
+    root = init_repo(tmp_path)
+    wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", FakeServices(""), None, FakeLeases(), FakeArtifacts())
+
+    def interrupt_after_deadline(*_args, **_kwargs):
+        clock.expired = True
+        raise InterruptedError("work order cancelled")
+
+    monkeypatch.setattr(wo, "_execute_fenced", interrupt_after_deadline)
+    try:
+        submitted = wo.submit({"root": str(root), "task": "change", "mode": "bounded",
+            "acceptance_criteria": ["change is correct"], "allowed_paths": ["a.txt"],
+            "approved_commands": ["git diff --check"], "budget": {"max_steps": 8, "max_seconds": 60},
+            "permissions": {"edit": True, "tests": True, "build": True}})
+        assert submitted["success"] is True
+        handoff = wait_terminal(wo, submitted["work_id"], timeout=10)
+        assert handoff["status"] == "failed", handoff
+        assert "work time budget exhausted" in handoff["error"]
+        assert "InterruptedError" not in handoff["error"]
+        assert (root / "a.txt").read_text(encoding="utf-8").strip() == "old"
+    finally:
+        wo.close()
+
+
 def test_real_deadline_stops_late_planner_before_patch(tmp_path, monkeypatch):
     from test_work_orchestrator import FakeArtifacts, FakeLeases, FakeServices, config, init_repo, wait_terminal
 

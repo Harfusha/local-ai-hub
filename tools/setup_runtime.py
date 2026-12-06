@@ -50,8 +50,9 @@ def _can_reuse_runtime(venv: Path, python: Path) -> bool:
 class SetupRuntimeTransaction:
     """Stage at the final venv path so its entrypoint paths remain valid."""
 
-    def __init__(self, install_dir: Path):
+    def __init__(self, install_dir: Path, *, copy_reusable_runtime: bool = True):
         self.install = Path(os.path.abspath(install_dir))
+        self.copy_reusable_runtime = copy_reusable_runtime
         self.venv = self.install / ".venv"
         self.recovery = update_recovery_path(self.install)
         self.backup = self.recovery / ".venv"
@@ -100,7 +101,10 @@ class SetupRuntimeTransaction:
         if has_unexpected_python_link(self.install, python):
             raise ValueError(f"managed runtime contains an unexpected Python link: {python}")
         self._original = _directory_identity(self.venv)
-        self._reuse_runtime = self._original is not None and _can_reuse_runtime(self.venv, python)
+        self._reuse_runtime = (
+            self.copy_reusable_runtime and self._original is not None
+            and _can_reuse_runtime(self.venv, python)
+        )
         self.recovery.mkdir(parents=True)
         self._recovery_identity = _directory_identity(self.recovery)
         self._write_status("preparing")

@@ -1,4 +1,6 @@
 use super::*;
+#[path = "i18n/execution.rs"]
+mod translations;
 
 #[derive(Clone)]
 pub(crate) struct State {
@@ -310,14 +312,20 @@ impl Desktop {
 
     pub(super) fn execution(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.current() == "Work Center" {
-            if labelled_input(ui, "Agent OS task ID", &mut self.entity).changed() {
+            if labelled_input(
+                ui,
+                translations::text(self.locale, "Agent OS task ID"),
+                &mut self.entity,
+            )
+            .changed()
+            {
                 self.reset_execution_target(true);
             }
             ui.horizontal(|ui| {
                 if ui
                     .add_enabled(
                         !self.entity.trim().is_empty(),
-                        egui::Button::new("Load / refresh task"),
+                        egui::Button::new(translations::text(self.locale, "Load / refresh task")),
                     )
                     .clicked()
                 {
@@ -326,7 +334,7 @@ impl Desktop {
                 if ui
                     .add_enabled(
                         !self.entity.trim().is_empty() && self.busy.is_none(),
-                        egui::Button::new("View task history"),
+                        egui::Button::new(translations::text(self.locale, "View task history")),
                     )
                     .clicked()
                 {
@@ -349,7 +357,9 @@ impl Desktop {
             if !snapshot.is_null() {
                 let requested = egui::ScrollArea::vertical()
                     .id_salt("work_center_projection")
-                    .show(ui, |ui| crate::execution::render(ui, &snapshot))
+                    .show(ui, |ui| {
+                        crate::execution::render(ui, &snapshot, self.locale)
+                    })
                     .inner;
                 if let Some(requested) = requested {
                     if let Some(offset) = requested.obligation_offset {
@@ -376,13 +386,22 @@ impl Desktop {
             }
             self.work_center_mutations(ui, ctx, &snapshot);
         } else {
-            if labelled_input(ui, "Repository plan ID", &mut self.plan_execution_id).changed() {
+            if labelled_input(
+                ui,
+                translations::text(self.locale, "Repository plan ID"),
+                &mut self.plan_execution_id,
+            )
+            .changed()
+            {
                 self.reset_execution_target(false);
             }
             if ui
                 .add_enabled(
                     !self.plan_execution_id.trim().is_empty(),
-                    egui::Button::new("Load / refresh plan execution"),
+                    egui::Button::new(translations::text(
+                        self.locale,
+                        "Load / refresh plan execution",
+                    )),
                 )
                 .clicked()
             {
@@ -394,21 +413,27 @@ impl Desktop {
                 .filter(|_| self.snapshot_view == "Plan execution")
                 .cloned();
             if let Some(snapshot) = snapshot.as_ref() {
-                crate::execution::render_plan(ui, snapshot);
+                crate::execution::render_plan(ui, snapshot, self.locale);
                 let page = &snapshot["execution"]["task_page"];
                 let offset = self.execution.plan_task_offset;
                 let total = page["total"].as_i64().unwrap_or(0);
                 let has_more = page["has_more"].as_bool().unwrap_or(false);
                 ui.horizontal(|ui| {
                     if ui
-                        .add_enabled(offset >= 64, egui::Button::new("Previous 64 tasks"))
+                        .add_enabled(
+                            offset >= 64,
+                            egui::Button::new(translations::text(self.locale, "Previous 64 tasks")),
+                        )
                         .clicked()
                     {
                         self.execution.plan_task_offset = offset.saturating_sub(64);
                         self.refresh(ctx);
                     }
                     if ui
-                        .add_enabled(has_more, egui::Button::new("Next 64 tasks"))
+                        .add_enabled(
+                            has_more,
+                            egui::Button::new(translations::text(self.locale, "Next 64 tasks")),
+                        )
                         .clicked()
                     {
                         self.execution.plan_task_offset =
@@ -416,10 +441,12 @@ impl Desktop {
                         self.refresh(ctx);
                     }
                     let first = if total == 0 { 0 } else { offset + 1 };
-                    ui.label(format!(
-                        "Tasks {first}–{} of {total}",
-                        (offset + 64).min(total)
-                    ));
+                    ui.label(
+                        translations::text(self.locale, "Tasks {first}–{} of {total}")
+                            .replace("{first}", &first.to_string())
+                            .replace("{}", &(offset + 64).min(total).to_string())
+                            .replace("{total}", &total.to_string()),
+                    );
                 });
             }
         }
@@ -432,243 +459,308 @@ impl Desktop {
             .pointer("/completion/execution/contract_revision")
             .and_then(Value::as_i64)
             .unwrap_or(0);
-        ui.collapsing("Amend execution graph", |ui| {
-            ui.small("Add obligations or strengthen metadata. Existing obligations, inventory, and prerequisites cannot be removed; changed proofs are invalidated by the Hub.");
-            ui.label(format!("Current contract revision: {}", if revision > 0 { revision.to_string() } else { "unavailable; refresh before editing".into() }));
-            labelled_input(ui, "Graph amendment reason", &mut self.reason);
-            labelled_multiline(ui, "Additive graph amendment JSON object", &mut self.execution.graph_patch, 5);
+        ui.collapsing(translations::text(self.locale, "Amend execution graph"), |ui| {
+            ui.small(translations::text(self.locale, "Add obligations or strengthen metadata. Existing obligations, inventory, and prerequisites cannot be removed; changed proofs are invalidated by the Hub."));
+            ui.label(format!("{}: {}", translations::text(self.locale, "Current contract revision"), if revision > 0 { revision.to_string() } else { translations::text(self.locale, "unavailable; refresh before editing").into() }));
+            labelled_input(ui, translations::text(self.locale, "Graph amendment reason"), &mut self.reason);
+            labelled_multiline(ui, translations::text(self.locale, "Additive graph amendment JSON object"), &mut self.execution.graph_patch, 5);
             let patch_is_object = serde_json::from_str::<Value>(&self.execution.graph_patch).is_ok_and(|value| value.is_object());
             if ui.add_enabled(revision > 0 && !task_id.trim().is_empty() && !self.reason.trim().is_empty() && patch_is_object,
-                egui::Button::new("Revise graph (Hub validates)")).clicked() {
+                egui::Button::new(translations::text(self.locale, "Revise graph (Hub validates)"))).clicked() {
                 self.confirm("Revise execution graph", graph_revision(&root, &task_id, revision, &self.reason, &self.execution.graph_patch));
             }
-            ui.small("Plan-bound tasks require plan reconciliation; the Hub rejects standalone amendments.");
+            ui.small(translations::text(self.locale, "Plan-bound tasks require plan reconciliation; the Hub rejects standalone amendments."));
         });
-        ui.collapsing("Reconcile plan-bound task contract", |ui| {
-            labelled_input(ui, "Stable steering ID", &mut self.execution.steering_id);
-            labelled_input(
-                ui,
-                "Repository-relative specification path",
-                &mut self.execution.steering_spec_path,
-            );
-            labelled_multiline(
-                ui,
-                "Full updated specification content",
-                &mut self.execution.steering_spec_content,
-                6,
-            );
-            labelled_multiline(
-                ui,
-                "Acceptance criteria (one per line)",
-                &mut self.execution.steering_criteria,
-                4,
-            );
-            labelled_input(
-                ui,
-                "Expected plan SHA-256 revision",
-                &mut self.execution.steering_plan_revision,
-            );
-            labelled_input(
-                ui,
-                "Expected specification SHA-256",
-                &mut self.execution.steering_spec_revision,
-            );
-            labelled_input(ui, "Change summary", &mut self.execution.steering_summary);
-            labelled_multiline(
-                ui,
-                "Optional execution patch JSON object",
-                &mut self.execution.steering_execution_patch,
-                3,
-            );
-            let patch_ok = self.execution.steering_execution_patch.trim().is_empty()
-                || serde_json::from_str::<Value>(&self.execution.steering_execution_patch)
-                    .is_ok_and(|value| value.is_object());
-            let ready = !task_id.trim().is_empty()
-                && !self.execution.steering_id.trim().is_empty()
-                && !self.execution.steering_spec_path.trim().is_empty()
-                && !self.execution.steering_spec_content.trim().is_empty()
-                && !self.execution.steering_criteria.trim().is_empty()
-                && !self.execution.steering_plan_revision.trim().is_empty()
-                && !self.execution.steering_spec_revision.trim().is_empty()
-                && !self.execution.steering_summary.trim().is_empty()
-                && patch_ok;
-            if ui
-                .add_enabled(
-                    ready,
-                    egui::Button::new("Reconcile plan contract (Hub checks binding and CAS)"),
-                )
-                .clicked()
-            {
-                self.confirm(
-                    "Reconcile plan contract",
-                    plan_steering(&root, &task_id, &self.execution),
+        ui.collapsing(
+            translations::text(self.locale, "Reconcile plan-bound task contract"),
+            |ui| {
+                labelled_input(
+                    ui,
+                    translations::text(self.locale, "Stable steering ID"),
+                    &mut self.execution.steering_id,
                 );
-            }
-        });
-        ui.collapsing("Report blocking problem", |ui| {
-            if labelled_input(ui, "Unique problem ID", &mut self.execution.problem_id).changed() {
-                self.invalidate_execution_publication();
-            }
-            labelled_input(ui, "Problem title", &mut self.execution.problem_title);
-            labelled_input(
-                ui,
-                "Affected criterion",
-                &mut self.execution.problem_criterion,
-            );
-            ui.checkbox(
-                &mut self.execution.share_problem,
-                "Share this problem with repository knowledge",
-            );
-            if ui
-                .add_enabled(
-                    !task_id.trim().is_empty()
-                        && !self.execution.problem_id.trim().is_empty()
-                        && !self.execution.problem_title.trim().is_empty()
-                        && !self.execution.problem_criterion.trim().is_empty(),
-                    egui::Button::new("Report problem"),
+                labelled_input(
+                    ui,
+                    translations::text(self.locale, "Repository-relative specification path"),
+                    &mut self.execution.steering_spec_path,
+                );
+                labelled_multiline(
+                    ui,
+                    translations::text(self.locale, "Full updated specification content"),
+                    &mut self.execution.steering_spec_content,
+                    6,
+                );
+                labelled_multiline(
+                    ui,
+                    translations::text(self.locale, "Acceptance criteria (one per line)"),
+                    &mut self.execution.steering_criteria,
+                    4,
+                );
+                labelled_input(
+                    ui,
+                    translations::text(self.locale, "Expected plan SHA-256 revision"),
+                    &mut self.execution.steering_plan_revision,
+                );
+                labelled_input(
+                    ui,
+                    translations::text(self.locale, "Expected specification SHA-256"),
+                    &mut self.execution.steering_spec_revision,
+                );
+                labelled_input(
+                    ui,
+                    translations::text(self.locale, "Change summary"),
+                    &mut self.execution.steering_summary,
+                );
+                labelled_multiline(
+                    ui,
+                    translations::text(self.locale, "Optional execution patch JSON object"),
+                    &mut self.execution.steering_execution_patch,
+                    3,
+                );
+                let patch_ok = self.execution.steering_execution_patch.trim().is_empty()
+                    || serde_json::from_str::<Value>(&self.execution.steering_execution_patch)
+                        .is_ok_and(|value| value.is_object());
+                let ready = !task_id.trim().is_empty()
+                    && !self.execution.steering_id.trim().is_empty()
+                    && !self.execution.steering_spec_path.trim().is_empty()
+                    && !self.execution.steering_spec_content.trim().is_empty()
+                    && !self.execution.steering_criteria.trim().is_empty()
+                    && !self.execution.steering_plan_revision.trim().is_empty()
+                    && !self.execution.steering_spec_revision.trim().is_empty()
+                    && !self.execution.steering_summary.trim().is_empty()
+                    && patch_ok;
+                if ui
+                    .add_enabled(
+                        ready,
+                        egui::Button::new(translations::text(
+                            self.locale,
+                            "Reconcile plan contract (Hub checks binding and CAS)",
+                        )),
+                    )
+                    .clicked()
+                {
+                    self.confirm(
+                        "Reconcile plan contract",
+                        plan_steering(&root, &task_id, &self.execution),
+                    );
+                }
+            },
+        );
+        ui.collapsing(
+            translations::text(self.locale, "Report blocking problem"),
+            |ui| {
+                if labelled_input(
+                    ui,
+                    translations::text(self.locale, "Unique problem ID"),
+                    &mut self.execution.problem_id,
                 )
-                .clicked()
-            {
-                self.confirm(
-                    "Report execution problem",
-                    problem_report(
-                        &root,
-                        &task_id,
-                        &self.execution.problem_id,
-                        &self.execution.problem_title,
-                        &self.execution.problem_criterion,
-                        self.execution.share_problem,
+                .changed()
+                {
+                    self.invalidate_execution_publication();
+                }
+                labelled_input(
+                    ui,
+                    translations::text(self.locale, "Problem title"),
+                    &mut self.execution.problem_title,
+                );
+                labelled_input(
+                    ui,
+                    translations::text(self.locale, "Affected criterion"),
+                    &mut self.execution.problem_criterion,
+                );
+                ui.checkbox(
+                    &mut self.execution.share_problem,
+                    translations::text(self.locale, "Share this problem with repository knowledge"),
+                );
+                if ui
+                    .add_enabled(
+                        !task_id.trim().is_empty()
+                            && !self.execution.problem_id.trim().is_empty()
+                            && !self.execution.problem_title.trim().is_empty()
+                            && !self.execution.problem_criterion.trim().is_empty(),
+                        egui::Button::new(translations::text(self.locale, "Report problem")),
+                    )
+                    .clicked()
+                {
+                    self.confirm(
+                        "Report execution problem",
+                        problem_report(
+                            &root,
+                            &task_id,
+                            &self.execution.problem_id,
+                            &self.execution.problem_title,
+                            &self.execution.problem_criterion,
+                            self.execution.share_problem,
+                        ),
+                    );
+                }
+            },
+        );
+        ui.collapsing(
+            translations::text(self.locale, "Record problem disposition"),
+            |ui| {
+                labelled_input(
+                    ui,
+                    translations::text(self.locale, "Problem ID"),
+                    &mut self.execution.disposition_id,
+                );
+                labelled_input(
+                    ui,
+                    translations::text(self.locale, "Stable decision ID"),
+                    &mut self.execution.disposition_decision_id,
+                );
+                egui::ComboBox::from_label(translations::text(self.locale, "Problem disposition"))
+                    .selected_text(&self.execution.disposition_action)
+                    .show_ui(ui, |ui| {
+                        for action in ["defer", "reject", "resume", "publish"] {
+                            ui.selectable_value(
+                                &mut self.execution.disposition_action,
+                                action.into(),
+                                action,
+                            );
+                        }
+                    });
+                labelled_multiline(
+                    ui,
+                    translations::text(self.locale, "Reason"),
+                    &mut self.execution.disposition_reason,
+                    3,
+                );
+                labelled_input(
+                    ui,
+                    translations::text(self.locale, "Reviewer identity"),
+                    &mut self.execution.disposition_reviewer,
+                );
+                labelled_input(
+                    ui,
+                    translations::text(self.locale, "Reviewer signature"),
+                    &mut self.execution.disposition_signature,
+                );
+                let ready = !task_id.trim().is_empty()
+                    && !self.execution.disposition_id.trim().is_empty()
+                    && !self.execution.disposition_decision_id.trim().is_empty()
+                    && !self.execution.disposition_reason.trim().is_empty()
+                    && !self.execution.disposition_reviewer.trim().is_empty()
+                    && !self.execution.disposition_signature.trim().is_empty();
+                if ui
+                    .add_enabled(
+                        ready,
+                        egui::Button::new(translations::text(
+                            self.locale,
+                            "Record signed disposition",
+                        )),
+                    )
+                    .clicked()
+                {
+                    self.confirm(
+                        "Record execution problem disposition",
+                        problem_disposition(&root, &task_id, &self.execution),
+                    );
+                }
+            },
+        );
+        ui.collapsing(
+            translations::text(self.locale, "Publish reviewed knowledge"),
+            |ui| {
+                if labelled_input(
+                    ui,
+                    translations::text(self.locale, "Problem ID"),
+                    &mut self.execution.problem_id,
+                )
+                .changed()
+                {
+                    self.invalidate_execution_publication();
+                }
+                if labelled_input(
+                    ui,
+                    translations::text(
+                        self.locale,
+                        "Expected knowledge revision (empty for a new file)",
                     ),
-                );
-            }
-        });
-        ui.collapsing("Record problem disposition", |ui| {
-            labelled_input(ui, "Problem ID", &mut self.execution.disposition_id);
-            labelled_input(
-                ui,
-                "Stable decision ID",
-                &mut self.execution.disposition_decision_id,
-            );
-            egui::ComboBox::from_label("Problem disposition")
-                .selected_text(&self.execution.disposition_action)
-                .show_ui(ui, |ui| {
-                    for action in ["defer", "reject", "resume", "publish"] {
-                        ui.selectable_value(
-                            &mut self.execution.disposition_action,
-                            action.into(),
-                            action,
-                        );
-                    }
-                });
-            labelled_multiline(ui, "Reason", &mut self.execution.disposition_reason, 3);
-            labelled_input(
-                ui,
-                "Reviewer identity",
-                &mut self.execution.disposition_reviewer,
-            );
-            labelled_input(
-                ui,
-                "Reviewer signature",
-                &mut self.execution.disposition_signature,
-            );
-            let ready = !task_id.trim().is_empty()
-                && !self.execution.disposition_id.trim().is_empty()
-                && !self.execution.disposition_decision_id.trim().is_empty()
-                && !self.execution.disposition_reason.trim().is_empty()
-                && !self.execution.disposition_reviewer.trim().is_empty()
-                && !self.execution.disposition_signature.trim().is_empty();
-            if ui
-                .add_enabled(ready, egui::Button::new("Record signed disposition"))
-                .clicked()
-            {
-                self.confirm(
-                    "Record execution problem disposition",
-                    problem_disposition(&root, &task_id, &self.execution),
-                );
-            }
-        });
-        ui.collapsing("Publish reviewed knowledge", |ui| {
-            if labelled_input(ui, "Problem ID", &mut self.execution.problem_id).changed() {
-                self.invalidate_execution_publication();
-            }
-            if labelled_input(
-                ui,
-                "Expected knowledge revision (empty for a new file)",
-                &mut self.execution.publication_revision,
-            )
-            .changed()
-            {
-                self.invalidate_execution_publication();
-            }
-            if ui
-                .add_enabled(
-                    !task_id.trim().is_empty() && !self.execution.problem_id.trim().is_empty(),
-                    egui::Button::new("Preview publication"),
+                    &mut self.execution.publication_revision,
                 )
-                .clicked()
-            {
-                self.submit(
-                    ctx,
-                    "Knowledge publication preview".into(),
-                    knowledge_publication(
-                        &root,
-                        &task_id,
-                        &self.execution.problem_id,
-                        &self.execution.publication_revision,
-                        "",
-                        "",
-                        false,
-                    ),
+                .changed()
+                {
+                    self.invalidate_execution_publication();
+                }
+                if ui
+                    .add_enabled(
+                        !task_id.trim().is_empty() && !self.execution.problem_id.trim().is_empty(),
+                        egui::Button::new(translations::text(self.locale, "Preview publication")),
+                    )
+                    .clicked()
+                {
+                    self.submit(
+                        ctx,
+                        "Knowledge publication preview".into(),
+                        knowledge_publication(
+                            &root,
+                            &task_id,
+                            &self.execution.problem_id,
+                            &self.execution.publication_revision,
+                            "",
+                            "",
+                            false,
+                        ),
+                    );
+                }
+                if let Some(preview) = &self.execution.publication_preview {
+                    ui.label(format!(
+                        "{}: {}",
+                        translations::text(self.locale, "Reviewed preview digest"),
+                        preview["preview_digest"].as_str().unwrap_or("unavailable")
+                    ));
+                }
+                labelled_input(
+                    ui,
+                    translations::text(self.locale, "Operation ID (stable for replay)"),
+                    &mut self.execution.publication_operation_id,
                 );
-            }
-            if let Some(preview) = &self.execution.publication_preview {
-                ui.label(format!(
-                    "Reviewed preview digest: {}",
-                    preview["preview_digest"].as_str().unwrap_or("unavailable")
-                ));
-            }
-            labelled_input(
-                ui,
-                "Operation ID (stable for replay)",
-                &mut self.execution.publication_operation_id,
-            );
-            let digest_ready = self.execution.publication_digest.len() == 64
-                && self
-                    .execution
-                    .publication_digest
-                    .bytes()
-                    .all(|b| b.is_ascii_hexdigit());
-            if ui
-                .add_enabled(
-                    digest_ready
-                        && !task_id.trim().is_empty()
-                        && !self.execution.problem_id.trim().is_empty()
-                        && !self.execution.publication_operation_id.trim().is_empty(),
-                    egui::Button::new("Apply reviewed publication"),
-                )
-                .clicked()
-            {
-                self.confirm(
-                    "Apply knowledge publication",
-                    knowledge_publication(
-                        &root,
-                        &task_id,
-                        &self.execution.problem_id,
-                        &self.execution.publication_revision,
-                        &self.execution.publication_digest,
-                        &self.execution.publication_operation_id,
-                        true,
-                    ),
-                );
-            }
-        });
+                let digest_ready = self.execution.publication_digest.len() == 64
+                    && self
+                        .execution
+                        .publication_digest
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit());
+                if ui
+                    .add_enabled(
+                        digest_ready
+                            && !task_id.trim().is_empty()
+                            && !self.execution.problem_id.trim().is_empty()
+                            && !self.execution.publication_operation_id.trim().is_empty(),
+                        egui::Button::new(translations::text(
+                            self.locale,
+                            "Apply reviewed publication",
+                        )),
+                    )
+                    .clicked()
+                {
+                    self.confirm(
+                        "Apply knowledge publication",
+                        knowledge_publication(
+                            &root,
+                            &task_id,
+                            &self.execution.problem_id,
+                            &self.execution.publication_revision,
+                            &self.execution.publication_digest,
+                            &self.execution.publication_operation_id,
+                            true,
+                        ),
+                    );
+                }
+            },
+        );
         let ready = self.snapshot_view == "Work Center" && completion_ready(snapshot);
-        labelled_input(ui, "Task action reason", &mut self.reason);
+        labelled_input(
+            ui,
+            translations::text(self.locale, "Task action reason"),
+            &mut self.reason,
+        );
         ui.horizontal(|ui| {
-            if ui.add_enabled(ready && !self.reason.trim().is_empty(), egui::Button::new("Complete task")).clicked() {
+            if ui.add_enabled(ready && !self.reason.trim().is_empty(), egui::Button::new(translations::text(self.locale, "Complete task"))).clicked() {
                 self.confirm("Complete task", request("task", json!({"root":root,"id":task_id,"action":"complete","reason":self.reason,"confirmed":true})));
             }
-            if ui.add_enabled(!task_id.trim().is_empty() && !self.reason.trim().is_empty(), egui::Button::new("Fail task")).clicked() {
+            if ui.add_enabled(!task_id.trim().is_empty() && !self.reason.trim().is_empty(), egui::Button::new(translations::text(self.locale, "Fail task"))).clicked() {
                 self.confirm("Fail task", request("task", json!({"root":root,"id":task_id,"action":"fail","reason":self.reason,"confirmed":true})));
             }
         });

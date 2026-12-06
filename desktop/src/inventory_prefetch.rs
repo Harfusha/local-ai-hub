@@ -5,7 +5,7 @@ use super::*;
 const FRESH_FOR: Duration = Duration::from_secs(30);
 const CHECK_CHANGES_EVERY: Duration = Duration::from_secs(2);
 const MAX_PREFETCH_BYTES: usize = 2 * 1024 * 1024;
-const PREFETCH_VIEWS: &[&str] = &["Projects", "Run history", "Search workspaces", "Tasks"];
+const PREFETCH_VIEWS: &[&str] = &["Run history", "Projects", "Search workspaces", "Tasks"];
 const INVENTORY_FILES: [&str; 3] = ["preprocess.sqlite3", "rag.sqlite3", "agent_state.sqlite"];
 
 type FileStamp = Option<(std::time::SystemTime, u64, Option<(u64, u64)>)>;
@@ -219,8 +219,10 @@ impl Desktop {
             "Updates" => request("update_status", json!({})),
             "Tasks" | "Run history" if !initial => self.task_inventory_request(),
             "Tasks" | "Run history" => {
-                let mut args =
-                    json!({"root":self.repo, "offset":0, "limit":100, "status":"", "query":""});
+                let mut args = json!({
+                    "root":self.repo, "offset":0, "limit":100,
+                    "status":"", "query":"", "include_counts":false
+                });
                 if view == "Run history" {
                     args["history"] = Value::Bool(true);
                 }
@@ -555,15 +557,9 @@ mod tests {
     use std::time::SystemTime;
 
     #[test]
-    fn run_history_is_the_first_background_inventory_after_projects() {
-        assert_eq!(PREFETCH_VIEWS[0], "Projects");
-        assert_eq!(
-            PREFETCH_VIEWS
-                .iter()
-                .copied()
-                .find(|view| *view != "Projects"),
-            Some("Run history")
-        );
+    fn run_history_is_the_first_background_inventory() {
+        assert_eq!(PREFETCH_VIEWS[0], "Run history");
+        assert_eq!(PREFETCH_VIEWS[1], "Projects");
     }
 
     struct LiveFailureDiagnostics<'a> {
@@ -1034,6 +1030,82 @@ mod tests {
         let task_request = app.inventory_request("Run history", true);
         assert!(app.inventory_prefetch.take(&project_request).is_none());
         assert!(app.inventory_prefetch.take(&task_request).is_none());
+    }
+
+    #[test]
+    #[ignore = "manual synthetic desktop frame benchmark"]
+    fn measure_synthetic_run_history_in_desktop_frames() {
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        theme::install(&context);
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.repo = "synthetic://run-history".into();
+        let rows: Vec<_> = (0..100)
+            .map(|index| {
+                json!({
+                    "task_id": format!("synthetic-task-{index:03}"),
+                    "goal": format!("Synthetic run history row {index:03}"),
+                    "status": if index % 4 == 0 { "completed" } else { "active" },
+                    "owner": "Synthetic benchmark",
+                    "checkpoint": {"next_action": "Render a local fabricated row"}
+                })
+            })
+            .collect();
+        let inventory = json!({"success":true,"tasks":rows,"total":100,"has_more":false});
+        let count = inventory["tasks"].as_array().unwrap().len();
+        let (page, view) = view_destination("Run history").unwrap();
+        let request = app.inventory_request("Run history", true);
+        app.inventory_prefetch
+            .cache(request, inventory.clone(), Instant::now());
+        let frame = |app: &mut Desktop| {
+            crate::run_ui_frame(
+                &context,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 760.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            )
+        };
+        app.open_destination(&context, page, view);
+        let first = Instant::now();
+        let first_output = frame(&mut app);
+        let first_us = first.elapsed().as_micros();
+        let displayed = app.snapshot.as_ref().unwrap()["tasks"].as_array().unwrap();
+        assert_eq!(displayed.len(), count);
+        assert_eq!(displayed[0]["task_id"], "synthetic-task-000");
+        assert_eq!(displayed[99]["task_id"], "synthetic-task-099");
+        assert!(first_output.platform_output.accesskit_update.is_some());
+        let labels: Vec<_> = first_output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        assert!(labels.contains(&"Synthetic run history row 000"));
+
+        assert!(app.navigate(0, 0));
+        app.open_destination(&context, page, view);
+        let warm = Instant::now();
+        let warm_output = frame(&mut app);
+        let warm_us = warm.elapsed().as_micros();
+        println!(
+            "synthetic desktop run history (1200x760): {count} rows, first frame {first_us} us, warm frame {warm_us} us"
+        );
+        assert!(
+            app.operations.is_empty(),
+            "a warm visit must not start a second request"
+        );
+        assert!(!app.current_read_is_pending());
+        assert!(warm_output.platform_output.accesskit_update.is_some());
+        assert_eq!(app.snapshot.as_ref(), Some(&inventory));
     }
 
     #[test]

@@ -159,7 +159,14 @@ fn export_readiness_preserves_partial_failed_missing_and_stale_states() {
     let stale = json!({"success":true, "snapshot_stale":true, "projects":[{"root":"/repo","status":"complete","files":15}]});
     let index = export_index("/repo", Some(&stale));
     assert_eq!(index.state, ExportIndexState::Stale);
-    assert_eq!(export_count(index.project.unwrap(), "files"), "15");
+    assert_eq!(
+        export_count(
+            index.project.unwrap(),
+            "files",
+            crate::settings::Locale::English
+        ),
+        "15"
+    );
     assert_eq!(
         export_index(
             "/repo",
@@ -172,11 +179,25 @@ fn export_readiness_preserves_partial_failed_missing_and_stale_states() {
 
 #[test]
 fn export_progress_and_counts_keep_missing_measurements_distinct_from_zero() {
-    assert_eq!(export_count(&json!({}), "files"), "Not reported");
-    assert_eq!(export_count(&json!({"files":0}), "files"), "0");
+    assert_eq!(
+        export_count(&json!({}), "files", crate::settings::Locale::English),
+        "Not reported"
+    );
+    assert_eq!(
+        export_count(
+            &json!({"files":0}),
+            "files",
+            crate::settings::Locale::English
+        ),
+        "0"
+    );
     for count in [json!(-1), json!(1.5), json!("12"), Value::Null] {
         assert_eq!(
-            export_count(&json!({"files":count}), "files"),
+            export_count(
+                &json!({"files":count}),
+                "files",
+                crate::settings::Locale::English
+            ),
             "Not reported"
         );
     }

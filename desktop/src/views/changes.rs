@@ -1,4 +1,7 @@
 use super::*;
+#[path = "i18n/changes.rs"]
+mod translations;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
@@ -183,10 +186,11 @@ impl State {
                         .extend(hunk_catalog(value, "unstaged"));
                 }
             }
-        } else if label == "Stage preview" && value["success"] == true {
+        } else if is_operation_label(label, "Stage preview") && value["success"] == true {
             self.change_tree = value["prospective_tree_oid"].as_str().unwrap_or("").into();
         }
-        if matches!(label, "Sequence preview" | "Verification receipt status")
+        if (is_operation_label(label, "Sequence preview")
+            || is_operation_label(label, "Verification receipt status"))
             && value["success"] == true
         {
             if let Some(digest) = value["preview_digest"].as_str().filter(|digest| {
@@ -346,18 +350,29 @@ fn build_verification_manifest(environment_id: &str, commands: &[Vec<String>]) -
     }
     Some(json!({"environment_id": environment_id, "commands": commands}))
 }
-fn verification_command_editor(ui: &mut egui::Ui, command: &mut Vec<String>) -> bool {
+fn verification_command_editor(
+    ui: &mut egui::Ui,
+    command: &mut Vec<String>,
+    locale: crate::settings::Locale,
+) -> bool {
     let mut changed = false;
     let mut remove = None;
     for (index, argument) in command.iter_mut().enumerate() {
         ui.horizontal(|ui| {
             changed |= labelled_input(
                 ui,
-                if index == 0 { "Executable" } else { "Argument" },
+                translations::text(locale, if index == 0 { "Executable" } else { "Argument" }),
                 argument,
             )
             .changed();
-            if index > 0 && ui.button(format!("Remove argument {index}")).clicked() {
+            if index > 0
+                && ui
+                    .button(format!(
+                        "{} {index}",
+                        translations::text(locale, "Remove argument")
+                    ))
+                    .clicked()
+            {
                 remove = Some(index);
             }
         });
@@ -367,7 +382,10 @@ fn verification_command_editor(ui: &mut egui::Ui, command: &mut Vec<String>) -> 
         changed = true;
     }
     if ui
-        .add_enabled(command.len() < 32, egui::Button::new("Add argument"))
+        .add_enabled(
+            command.len() < 32,
+            egui::Button::new(translations::text(locale, "Add argument")),
+        )
         .clicked()
     {
         command.push(String::new());
@@ -450,9 +468,19 @@ fn review_annotation_record(
     Some(json!({"atom_ids": atom_ids, "actor": actor, "task_id": task_id, "status": status}))
 }
 fn invalidate_commit_preview_for_operation(preview_digest: &mut String, label: &str) {
-    if label == "Record local review declaration" {
+    if label == "Record local review declaration"
+        || label
+            == translations::text(
+                crate::settings::Locale::Czech,
+                "Record local review declaration",
+            )
+    {
         preview_digest.clear();
     }
+}
+
+fn is_operation_label(label: &str, english: &'static str) -> bool {
+    label == english || label == translations::text(crate::settings::Locale::Czech, english)
 }
 
 impl Desktop {
@@ -464,16 +492,23 @@ impl Desktop {
     pub(super) fn changes(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let mode_name = REVIEW_MODES
             .iter()
-            .find_map(|&(value, label)| (self.changes.change_mode == value).then_some(label))
-            .unwrap_or("Change groups");
+            .find_map(|&(value, label)| {
+                (self.changes.change_mode == value)
+                    .then_some(translations::text(self.locale, label))
+            })
+            .unwrap_or(translations::text(self.locale, "Change groups"));
         ui.horizontal_wrapped(|ui| {
-            if egui::ComboBox::from_label("Review mode")
+            if egui::ComboBox::from_label(translations::text(self.locale, "Review mode"))
                 .selected_text(mode_name)
                 .show_ui(ui, |ui| {
                     let mut changed = false;
                     for &(mode, label) in REVIEW_MODES {
                         changed |= ui
-                            .selectable_value(&mut self.changes.change_mode, mode.into(), label)
+                            .selectable_value(
+                                &mut self.changes.change_mode,
+                                mode.into(),
+                                translations::text(self.locale, label),
+                            )
                             .changed();
                     }
                     changed
@@ -486,13 +521,25 @@ impl Desktop {
                 self.invalidate_change_preview();
                 self.clear_response();
             }
-            if labelled_input(ui, "Base (optional)", &mut self.changes.change_base).changed() {
+            if labelled_input(
+                ui,
+                translations::text(self.locale, "Base (optional)"),
+                &mut self.changes.change_base,
+            )
+            .changed()
+            {
                 self.changes.change_offset = 0;
                 self.changes.change_expected.clear();
                 self.invalidate_change_preview();
                 self.clear_response();
             }
-            if labelled_input(ui, "Head", &mut self.changes.change_head).changed() {
+            if labelled_input(
+                ui,
+                translations::text(self.locale, "Head"),
+                &mut self.changes.change_head,
+            )
+            .changed()
+            {
                 self.changes.change_offset = 0;
                 self.changes.change_expected.clear();
                 self.invalidate_change_preview();
@@ -501,7 +548,7 @@ impl Desktop {
         });
         if labelled_input(
             ui,
-            "File path (optional, for Files & hunks)",
+            translations::text(self.locale, "File path (optional, for Files & hunks)"),
             &mut self.entity,
         )
         .changed()
@@ -512,7 +559,8 @@ impl Desktop {
             self.clear_response();
         }
         ui.horizontal_wrapped(|ui| {
-            if theme::primary_button(ui, "Load changes").clicked() {
+            if theme::primary_button(ui, translations::text(self.locale, "Load changes")).clicked()
+            {
                 self.changes.change_offset = 0;
                 self.changes.change_expected.clear();
                 self.refresh(ctx);
@@ -520,13 +568,13 @@ impl Desktop {
             if ui
                 .add_enabled(
                     !self.repo.trim().is_empty(),
-                    egui::Button::new("Show worktrees"),
+                    egui::Button::new(translations::text(self.locale, "Show worktrees")),
                 )
                 .clicked()
             {
                 self.submit(
                     ctx,
-                    "Git worktrees".into(),
+                    translations::text(self.locale, "Git worktrees").into(),
                     request("worktrees", json!({"root": self.repo})),
                 );
             }
@@ -543,7 +591,7 @@ impl Desktop {
             if ui
                 .add_enabled(
                     next.is_some() && !revision.is_empty(),
-                    egui::Button::new("Next change groups"),
+                    egui::Button::new(translations::text(self.locale, "Next change groups")),
                 )
                 .clicked()
             {
@@ -555,16 +603,19 @@ impl Desktop {
             }
         });
         if matches!(self.changes.change_mode.as_str(), "pr" | "release") {
-            ui.small("Enter the base ref to compare with Head.");
+            ui.small(translations::text(
+                self.locale,
+                "Enter the base ref to compare with Head.",
+            ));
         }
         ui.separator();
-        egui::CollapsingHeader::new("Stage and commit reviewed changes")
+        egui::CollapsingHeader::new(translations::text(self.locale, "Stage and commit reviewed changes"))
             .default_open(true)
             .show(ui, |ui| {
-            ui.small("Local only. No push. Confirm the exact paths, revision and tree; a successful transaction is not proof of verification.");
-            ui.label("Select observed repository paths");
+            ui.small(translations::text(self.locale, "Local only. No push. Confirm the exact paths, revision and tree; a successful transaction is not proof of verification."));
+            ui.label(translations::text(self.locale, "Select observed repository paths"));
             if self.changes.change_path_catalog.is_empty() {
-                ui.small("Choose Files & hunks and select Load changes to review paths for staging.");
+                ui.small(translations::text(self.locale, "Choose Files & hunks and select Load changes to review paths for staging."));
             }
             let path_catalog = self.changes.change_path_catalog.clone();
             let mut selection_changed = false;
@@ -585,17 +636,17 @@ impl Desktop {
             let paths: Vec<String> = self.changes.selected_change_paths.iter().cloned().collect();
             let multiple_paths = paths.len() != 1;
             if multiple_paths && paths.len() > 1 {
-                ui.small("Partial staging selects hunks from one path at a time.");
+                ui.small(translations::text(self.locale, "Partial staging selects hunks from one path at a time."));
             }
             let unstaged_hunks = self.changes.change_unstaged_hunk_catalog.clone();
             for path in &paths {
                 if let Some(ids) = unstaged_hunks.get(path) {
-                    ui.collapsing(format!("Unstaged hunks: {path}"), |ui| {
+                    ui.collapsing(format!("{} {path}", translations::text(self.locale, "Unstaged hunks:")), |ui| {
                         for (index, id) in ids.iter().enumerate() {
                             let mut selected = self.changes.change_stage_hunks.get(path)
                                 .is_some_and(|items| items.contains(id));
                             if ui.add_enabled_ui(!multiple_paths, |ui| {
-                                ui.checkbox(&mut selected, format!("Hunk {} ({})", index + 1, &id[..8]))
+                                ui.checkbox(&mut selected, format!("{} {} ({})", translations::text(self.locale, "Hunk"), index + 1, &id[..8]))
                             }).inner.changed() {
                                 let items = self.changes.change_stage_hunks.entry(path.clone()).or_default();
                                 if selected { items.insert(id.clone()); } else { items.remove(id); }
@@ -612,14 +663,14 @@ impl Desktop {
                 self.changes.change_tree.clear();
             }
             ui.horizontal_wrapped(|ui| {
-                ui.label("Observed change-set ID");
-                ui.monospace(if self.changes.change_revision.is_empty() { "unknown" } else { &self.changes.change_revision });
+                ui.label(translations::text(self.locale, "Observed change-set ID"));
+                ui.monospace(if self.changes.change_revision.is_empty() { translations::text(self.locale, "unknown") } else { &self.changes.change_revision });
             });
             ui.horizontal_wrapped(|ui| {
-                ui.label("Approved tree ID");
-                ui.monospace(if self.changes.change_tree.is_empty() { "unknown" } else { &self.changes.change_tree });
+                ui.label(translations::text(self.locale, "Approved tree ID"));
+                ui.monospace(if self.changes.change_tree.is_empty() { translations::text(self.locale, "unknown") } else { &self.changes.change_tree });
             });
-            if ui.checkbox(&mut self.changes.change_mixed, "Explicitly leave remaining hunks unstaged").changed() {
+            if ui.checkbox(&mut self.changes.change_mixed, translations::text(self.locale, "Explicitly leave remaining hunks unstaged")).changed() {
                 self.invalidate_change_preview();
             }
             let hunks = selected_stage_hunks(
@@ -637,29 +688,45 @@ impl Desktop {
             let preview = payload("stage-preview", false);
             let stage = payload("stage-apply", true);
             ui.horizontal_wrapped(|ui| {
-                if ui.add_enabled(ready, egui::Button::new("Preview staging")).clicked() {
-                    self.submit(ctx, "Stage preview".into(), preview);
+                if ui.add_enabled(ready, egui::Button::new(translations::text(self.locale, "Preview staging"))).clicked() {
+                    self.submit(ctx, translations::text(self.locale, "Stage preview").into(), preview);
                 }
-                if ui.add_enabled(ready && tree_ready, egui::Button::new("Apply reviewed staging")).clicked() {
-                    self.confirm("Apply reviewed staging", stage);
+                if ui.add_enabled(ready && tree_ready, egui::Button::new(translations::text(self.locale, "Apply reviewed staging"))).clicked() {
+                    self.confirm(translations::text(self.locale, "Apply reviewed staging"), stage);
                 }
             });
-            ui.small("After staging, refresh the plan and use the new observed revision and staged tree ID. Publish only through the verified sequence panel below.");
+            ui.small(translations::text(self.locale, "After staging, refresh the plan and use the new observed revision and staged tree ID. Publish only through the verified sequence panel below."));
             });
-        ui.collapsing("Review and assign observed atoms", |ui| {
-            ui.small("Local declarations only; not authenticated ownership or verification. Use the observed revision above.");
-            labelled_input(ui, "Actor", &mut self.changes.change_annotation_actor);
-            labelled_input(ui, "Optional task ID", &mut self.changes.change_annotation_task);
-            egui::ComboBox::from_label("Review status")
-                .selected_text(&self.changes.change_annotation_status)
+        ui.collapsing(translations::text(self.locale, "Review and assign observed atoms"), |ui| {
+            ui.small(translations::text(self.locale, "Local declarations only; not authenticated ownership or verification. Use the observed revision above."));
+            labelled_input(ui, translations::text(self.locale, "Actor"), &mut self.changes.change_annotation_actor);
+            labelled_input(ui, translations::text(self.locale, "Optional task ID"), &mut self.changes.change_annotation_task);
+            let review_status_label = match self.changes.change_annotation_status.as_str() {
+                "assigned" => translations::text(self.locale, "Assigned"),
+                "reviewed" => translations::text(self.locale, "Reviewed"),
+                "needs_review" => translations::text(self.locale, "Needs review"),
+                "withdrawn" => translations::text(self.locale, "Withdrawn"),
+                other => other,
+            };
+            egui::ComboBox::from_label(translations::text(self.locale, "Review status"))
+                .selected_text(review_status_label)
                 .show_ui(ui, |ui| {
-                    for status in ["assigned", "reviewed", "needs_review", "withdrawn"] {
-                        ui.selectable_value(&mut self.changes.change_annotation_status, status.into(), status);
+                    for (status, label) in [
+                        ("assigned", "Assigned"),
+                        ("reviewed", "Reviewed"),
+                        ("needs_review", "Needs review"),
+                        ("withdrawn", "Withdrawn"),
+                    ] {
+                        ui.selectable_value(
+                            &mut self.changes.change_annotation_status,
+                            status.into(),
+                            translations::text(self.locale, label),
+                        );
                     }
                 });
             let atom_options = self.snapshot.as_ref()
                 .map(annotation_atom_catalog).unwrap_or_default();
-            ui.small("Choose up to 64 atoms from the displayed observation.");
+            ui.small(translations::text(self.locale, "Choose up to 64 atoms from the displayed observation."));
             for (id, path, scope) in atom_options {
                 let mut selected = self.changes.selected_annotation_atoms.contains(&id);
                 let enabled = selected || self.changes.selected_annotation_atoms.len() < 64;
@@ -676,23 +743,23 @@ impl Desktop {
                 &self.changes.change_annotation_task,
                 &self.changes.change_annotation_status,
             );
-            if ui.add_enabled(record.is_some() && self.changes.change_revision.len() == 64, egui::Button::new("Record declaration")).clicked() {
+            if ui.add_enabled(record.is_some() && self.changes.change_revision.len() == 64, egui::Button::new(translations::text(self.locale, "Record declaration"))).clicked() {
                 if let Some(record) = record {
-                    self.confirm("Record local review declaration", request("change_transaction", json!({
+                    self.confirm(translations::text(self.locale, "Record local review declaration"), request("change_transaction", json!({
                         "action": "annotate", "root": self.repo, "expected_revision": self.changes.change_revision,
                         "record": record, "confirmed": true
                     })));
                 }
             }
         });
-        ui.collapsing("Ordered staged commit sequence", |ui| {
-            ui.small("Use the exact staged paths, revision and tree above. Preview first. Inspect receipt status or explicitly run configured git_commit policy checks. For other local checks use hubctl sequence-verify. Checks run as your OS user, not in a security sandbox.");
-            if ui.button("Suggest sequence from staged changes").clicked() {
-                self.submit(ctx, "Sequence suggestion".into(), request("change_transaction", json!({
+        ui.collapsing(translations::text(self.locale, "Ordered staged commit sequence"), |ui| {
+            ui.small(translations::text(self.locale, "Use the exact staged paths, revision and tree above. Preview first. Inspect receipt status or explicitly run configured git_commit policy checks. For other local checks use hubctl sequence-verify. Checks run as your OS user, not in a security sandbox."));
+            if ui.button(translations::text(self.locale, "Suggest sequence from staged changes")).clicked() {
+                self.submit(ctx, translations::text(self.locale, "Sequence suggestion").into(), request("change_transaction", json!({
                     "action": "sequence-suggest", "root": self.repo
                 })));
             }
-            if ui.button("Load displayed suggestion").clicked() {
+            if ui.button(translations::text(self.locale, "Load displayed suggestion")).clicked() {
                 if let Some(value) = self.snapshot.as_ref() {
                     if let (Some(sequence), Some(paths), Some(revision), Some(tree)) = (
                         value["sequence"].as_array(), value["selected_paths"].as_array(),
@@ -707,31 +774,31 @@ impl Desktop {
                 }
             }
             let mut sequence_changed = false;
-            if ui.button("Add commit step").clicked() {
+            if ui.button(translations::text(self.locale, "Add commit step")).clicked() {
                 self.changes.change_sequence_steps.push(CommitStepUi {
                     paths: Vec::new(), hunks: BTreeMap::new(),
                     message: "chore: reviewed changes".into(),
                 });
                 sequence_changed = true;
             }
-            ui.small("Select whole staged paths or assign each observed staged hunk to one step. Load Details to enable hunk selection.");
+            ui.small(translations::text(self.locale, "Select whole staged paths or assign each observed staged hunk to one step."));
             if let Some(rows) = self.snapshot.as_ref().and_then(|value| value["atom_accounting"].as_array()) {
-                ui.collapsing("Change atom accounting", |ui| {
+                ui.collapsing(translations::text(self.locale, "Change atom accounting"), |ui| {
                     for row in rows {
-                        let path = row["path"].as_str().unwrap_or("unknown path");
-                        let scope = row["scope"].as_str().unwrap_or("unknown scope");
+                        let path = row["path"].as_str().unwrap_or(translations::text(self.locale, "unknown path"));
+                        let scope = row["scope"].as_str().unwrap_or(translations::text(self.locale, "unknown scope"));
                         let disposition = row["disposition"].as_str().unwrap_or("unknown");
                         ui.label(format!("{path} · {scope} · {disposition}"));
                         if let Some(atom_id) = row["atom_id"].as_str() {
                             ui.monospace(atom_id);
                         }
                         if let Some(reason) = row["reason"].as_str() {
-                            ui.small(format!("Reason: {reason}"));
+                            ui.small(format!("{} {reason}", translations::text(self.locale, "Reason:")));
                         }
                         if let Some(steps) = row["step_numbers"].as_array() {
                             let numbers = steps.iter().filter_map(Value::as_u64)
                                 .map(|number| number.to_string()).collect::<Vec<_>>().join(", ");
-                            ui.small(format!("Commit steps: {numbers}"));
+                            ui.small(format!("{} {numbers}", translations::text(self.locale, "Commit steps:")));
                         }
                         if let Some(hunks) = row["hunk_ids"].as_array() {
                             for hunk in hunks.iter().filter_map(Value::as_str) {
@@ -747,20 +814,20 @@ impl Desktop {
             for step_index in 0..self.changes.change_sequence_steps.len() {
                 ui.group(|ui| {
                     ui.horizontal(|ui| {
-                        ui.strong(format!("Commit {}", step_index + 1));
-                        if ui.add_enabled(step_index > 0, egui::Button::new("Move up")).clicked() {
+                        ui.strong(format!("{} {}", translations::text(self.locale, "Commit"), step_index + 1));
+                        if ui.add_enabled(step_index > 0, egui::Button::new(translations::text(self.locale, "Move up"))).clicked() {
                             move_step = Some((step_index, step_index - 1));
                         }
                         if ui.add_enabled(step_index + 1 < self.changes.change_sequence_steps.len(),
-                            egui::Button::new("Move down")).clicked() {
+                            egui::Button::new(translations::text(self.locale, "Move down"))).clicked() {
                             move_step = Some((step_index, step_index + 1));
                         }
-                        if ui.button("Remove").clicked() {
+                        if ui.button(translations::text(self.locale, "Remove")).clicked() {
                             remove_step = Some(step_index);
                         }
                     });
                     let mut message = self.changes.change_sequence_steps[step_index].message.clone();
-                    if labelled_input(ui, "Commit message", &mut message).changed() {
+                    if labelled_input(ui, translations::text(self.locale, "Commit message"), &mut message).changed() {
                         self.changes.change_sequence_steps[step_index].message = message;
                         sequence_changed = true;
                     }
@@ -771,7 +838,7 @@ impl Desktop {
                             owner != step_index && (step.paths.contains(path) || step.hunks.contains_key(path))
                         });
                         let response = ui.add_enabled_ui(!assigned_elsewhere || whole_here, |ui| {
-                            ui.checkbox(&mut whole, format!("Whole file: {path}"))
+                            ui.checkbox(&mut whole, format!("{} {path}", translations::text(self.locale, "Whole file:")))
                         });
                         if response.inner.changed() {
                             if whole {
@@ -795,7 +862,7 @@ impl Desktop {
                                 let mut selected = self.changes.change_sequence_steps[step_index].hunks.get(path)
                                     .is_some_and(|items| items.contains(hunk_id));
                                 let response = ui.add_enabled_ui(!assigned_elsewhere && !whole_here, |ui| {
-                                    ui.checkbox(&mut selected, format!("Hunk {} ({})", hunk_index + 1, &hunk_id[..8]))
+                                    ui.checkbox(&mut selected, format!("{} {} ({})", translations::text(self.locale, "Hunk"), hunk_index + 1, &hunk_id[..8]))
                                 });
                                 if response.inner.changed() {
                                     if selected {
@@ -828,28 +895,28 @@ impl Desktop {
                 self.invalidate_change_preview();
             }
             ui.horizontal_wrapped(|ui| {
-                ui.label("Reviewed preview digest");
-                ui.monospace(if self.changes.change_preview_digest.is_empty() { "not previewed" } else { &self.changes.change_preview_digest });
+                ui.label(translations::text(self.locale, "Reviewed preview digest"));
+                ui.monospace(if self.changes.change_preview_digest.is_empty() { translations::text(self.locale, "not previewed") } else { &self.changes.change_preview_digest });
             });
-            if ui.button("Resolve configured verification policy").clicked() {
-                self.submit(ctx, "Project verification policy".into(), request("change_transaction", json!({
+            if ui.button(translations::text(self.locale, "Resolve configured verification policy")).clicked() {
+                self.submit(ctx, translations::text(self.locale, "Project verification policy").into(), request("change_transaction", json!({
                     "action": "verification-policy", "root": self.repo
                 })));
             }
-            if ui.button("Load displayed policy manifest template").clicked() {
+            if ui.button(translations::text(self.locale, "Load displayed policy manifest template")).clicked() {
                 if let Some(value) = self.snapshot.as_ref().and_then(|v| v.get("verification_manifest")) {
                     self.changes.change_verification_commands = verification_commands(value);
                     self.changes.change_verification_environment = value["environment_id"].as_str().unwrap_or("").into();
                     self.invalidate_change_preview();
                 }
             }
-            ui.small("Supply the actual environment capsule SHA-256; the template never generates or certifies it.");
-            if labelled_input(ui, "Environment capsule SHA-256", &mut self.changes.change_verification_environment).changed() {
+            ui.small(translations::text(self.locale, "Supply the actual environment capsule SHA-256; the template never generates or certifies it."));
+            if labelled_input(ui, translations::text(self.locale, "Environment capsule SHA-256"), &mut self.changes.change_verification_environment).changed() {
                 self.invalidate_change_preview();
             }
             let mut manifest_changed = false;
             if ui.add_enabled(self.changes.change_verification_commands.len() < 4,
-                egui::Button::new("Add verification command")).clicked() {
+                egui::Button::new(translations::text(self.locale, "Add verification command"))).clicked() {
                 self.changes.change_verification_commands.push(vec![String::new()]);
                 manifest_changed = true;
             }
@@ -857,13 +924,13 @@ impl Desktop {
             for command_index in 0..self.changes.change_verification_commands.len() {
                 ui.group(|ui| {
                     ui.horizontal(|ui| {
-                        ui.strong(format!("Command {}", command_index + 1));
-                        if ui.button("Remove command").clicked() {
+                        ui.strong(format!("{} {}", translations::text(self.locale, "Command"), command_index + 1));
+                        if ui.button(translations::text(self.locale, "Remove command")).clicked() {
                             remove_command = Some(command_index);
                         }
                     });
                     manifest_changed |= verification_command_editor(
-                        ui, &mut self.changes.change_verification_commands[command_index],
+                        ui, &mut self.changes.change_verification_commands[command_index], self.locale,
                     );
                 });
             }
@@ -893,45 +960,45 @@ impl Desktop {
                 "expected_tree": self.changes.change_tree, "sequence": sequence,
                 "allow_mixed_staged": self.changes.change_mixed
             });
-            if ui.add_enabled(ready, egui::Button::new("Preview ordered commits")).clicked() {
+            if ui.add_enabled(ready, egui::Button::new(translations::text(self.locale, "Preview ordered commits"))).clicked() {
                 let mut args = common.clone();
                 args["action"] = json!("sequence-preview");
-                self.submit(ctx, "Sequence preview".into(), request("change_transaction", args));
+                self.submit(ctx, translations::text(self.locale, "Sequence preview").into(), request("change_transaction", args));
             }
             let verified_input = ready && manifest.is_some() && self.changes.change_preview_digest.len() == 64;
-            if ui.add_enabled(verified_input, egui::Button::new("Inspect exact-tree receipt status")).clicked() {
+            if ui.add_enabled(verified_input, egui::Button::new(translations::text(self.locale, "Inspect exact-tree receipt status"))).clicked() {
                 let mut args = common.clone();
                 args["action"] = json!("sequence-status");
                 args["verification_manifest"] = json!(manifest.clone());
                 args["preview_digest"] = json!(self.changes.change_preview_digest);
-                self.submit(ctx, "Verification receipt status".into(), request("change_transaction", args));
+                self.submit(ctx, translations::text(self.locale, "Verification receipt status").into(), request("change_transaction", args));
             }
-            if ui.add_enabled(verified_input, egui::Button::new("Run configured project checks")).clicked() {
+            if ui.add_enabled(verified_input, egui::Button::new(translations::text(self.locale, "Run configured project checks"))).clicked() {
                 let mut args = common.clone();
                 args["action"] = json!("sequence-verify-policy");
                 args["verification_manifest"] = json!(manifest.clone());
                 args["preview_digest"] = json!(self.changes.change_preview_digest);
                 args["confirmed"] = json!(true);
-                self.confirm("Run reviewed project policy commands as local user (not sandboxed)", request("change_transaction", args));
+                self.confirm(translations::text(self.locale, "Run reviewed project policy commands as local user (not sandboxed)"), request("change_transaction", args));
             }
             if ui.add_enabled(verified_input,
-                egui::Button::new("Publish verified sequence (no push)")).clicked() {
+                egui::Button::new(translations::text(self.locale, "Publish verified sequence (no push)"))).clicked() {
                 let mut args = common;
                 args["action"] = json!("sequence-apply");
                 args["verification_manifest"] = json!(manifest);
                 args["preview_digest"] = json!(self.changes.change_preview_digest);
                 args["confirmed"] = json!(true);
-                self.confirm("Publish exact verified commit sequence (no push)", request("change_transaction", args));
+                self.confirm(translations::text(self.locale, "Publish exact verified commit sequence (no push)"), request("change_transaction", args));
             }
         });
-        ui.collapsing("Commit recovery", |ui| {
-            if ui.button("List recent local operations").clicked() {
-                self.submit(ctx, "Commit operations".into(), request("change_transaction",
+        ui.collapsing(translations::text(self.locale, "Commit recovery"), |ui| {
+            if ui.button(translations::text(self.locale, "List recent local operations")).clicked() {
+                self.submit(ctx, translations::text(self.locale, "Commit operations").into(), request("change_transaction",
                     json!({"action":"commit-list", "root": self.repo})));
             }
-            labelled_input(ui, "Operation ID", &mut self.changes.change_operation);
-            if ui.button("Inspect operation (no retry)").clicked() {
-                self.submit(ctx, "Commit inspection".into(), request("change_transaction",
+            labelled_input(ui, translations::text(self.locale, "Operation ID"), &mut self.changes.change_operation);
+            if ui.button(translations::text(self.locale, "Inspect operation (no retry)")).clicked() {
+                self.submit(ctx, translations::text(self.locale, "Commit inspection").into(), request("change_transaction",
                     json!({"action":"commit-inspect", "root": self.repo, "operation_id": self.changes.change_operation})));
             }
             let reconcile_ready = self.snapshot.as_ref().is_some_and(|value| {
@@ -939,12 +1006,12 @@ impl Desktop {
                     && value["state"] == "prepared"
                     && value["recovery_status"] == "candidate_is_branch_tip"
             });
-            if ui.add_enabled(reconcile_ready, egui::Button::new("Reconcile published operation")).clicked() {
-                self.confirm("Mark the already-published candidate as complete (no Git retry)", request("change_transaction",
+            if ui.add_enabled(reconcile_ready, egui::Button::new(translations::text(self.locale, "Reconcile published operation"))).clicked() {
+                self.confirm(translations::text(self.locale, "Mark the already-published candidate as complete (no Git retry)"), request("change_transaction",
                     json!({"action":"commit-reconcile", "root": self.repo,
                         "operation_id": self.changes.change_operation, "confirmed": true})));
             }
-            ui.small("Reconciliation changes only the local journal, and only when inspection shows that exact candidate is already the branch tip.");
+            ui.small(translations::text(self.locale, "Reconciliation changes only the local journal, and only when inspection shows that exact candidate is already the branch tip."));
         });
     }
 }
@@ -1074,7 +1141,7 @@ mod integration_tests {
                     ..Default::default()
                 },
                 |ui| {
-                    verification_command_editor(ui, command);
+                    verification_command_editor(ui, command, crate::settings::Locale::English);
                 },
             )
         };

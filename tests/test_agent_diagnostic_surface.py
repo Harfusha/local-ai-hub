@@ -215,6 +215,19 @@ def test_mcp_callers_cannot_override_disabled_diagnostics(monkeypatch, arguments
     assert result == {"success": True, "text": "answer"}
 
 
+def test_agent_diagnostics_flag_cannot_override_minimal_telemetry(monkeypatch):
+    from local_ai_hub import mcp_server
+
+    monkeypatch.setattr(
+        mcp_server, "CFG", {"telemetry": {"mode": "minimal", "agent_diagnostics": True}},
+    )
+    result = mcp_server._agent_output(
+        {"success": True, "text": "answer", "telemetry": {"requests": 2}},
+        "local_ai_repo", {},
+    )
+    assert result == {"success": True, "text": "answer"}
+
+
 def test_mcp_wire_filter_catches_accounting_added_by_pagination(monkeypatch):
     import json
     from local_ai_hub import mcp_server

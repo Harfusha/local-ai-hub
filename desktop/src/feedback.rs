@@ -1,6 +1,9 @@
 //! Visible failures are observations, never an instruction to repeat a write.
 use super::*;
 
+#[path = "i18n/feedback.rs"]
+mod translations;
+
 #[derive(Clone)]
 pub(super) struct Failure {
     label: String,
@@ -28,9 +31,15 @@ impl Failure {
     }
 
     pub(super) fn status(&self) -> String {
+        self.status_for(crate::settings::Locale::English)
+    }
+
+    pub(super) fn status_for(&self, locale: crate::settings::Locale) -> String {
         format!(
-            "{}: {} — reload to obtain fresh state",
-            self.label, self.detail
+            "{}: {} — {}",
+            self.label,
+            self.detail,
+            translations::text(locale, "reload to obtain fresh state")
         )
     }
 
@@ -39,7 +48,12 @@ impl Failure {
     }
 
     /// Returns a request to reload the view's normal read, not the failed command.
-    pub(super) fn render(&self, ui: &mut egui::Ui, enabled: bool) -> bool {
+    pub(super) fn render(
+        &self,
+        locale: crate::settings::Locale,
+        ui: &mut egui::Ui,
+        enabled: bool,
+    ) -> bool {
         let mut reload = false;
         theme::card(ui).inner_margin(12).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
@@ -51,9 +65,9 @@ impl Failure {
                         ui.visuals().error_fg_color
                     },
                     egui::RichText::new(if self.unknown {
-                        "Outcome needs checking"
+                        translations::text(locale, "Outcome needs checking")
                     } else {
-                        "Request failed"
+                        translations::text(locale, "Request failed")
                     })
                     .strong(),
                 );
@@ -70,18 +84,27 @@ impl Failure {
             ui.add(egui::Label::new(summary).wrap());
             ui.horizontal_wrapped(|ui| {
                 if ui
-                    .add_enabled(enabled, egui::Button::new("Reload current view"))
-                    .on_hover_text("Read current state. This does not repeat the failed operation.")
+                    .add_enabled(
+                        enabled,
+                        egui::Button::new(translations::text(locale, "Reload current view")),
+                    )
+                    .on_hover_text(translations::text(
+                        locale,
+                        "Read current state. This does not repeat the failed operation.",
+                    ))
                     .clicked()
                 {
                     reload = true;
                 }
                 if self.unknown {
-                    ui.small("Check what happened before repeating this operation.");
+                    ui.small(translations::text(
+                        locale,
+                        "Check what happened before repeating this operation.",
+                    ));
                 }
             });
             if self.detail.chars().count() > 220 || self.detail.contains('\n') {
-                ui.collapsing("Error details", |ui| {
+                ui.collapsing(translations::text(locale, "Error details"), |ui| {
                     egui::ScrollArea::vertical()
                         .max_height(160.0)
                         .show(ui, |ui| {
@@ -130,6 +153,7 @@ mod tests {
             conflict_scope: app.repo.clone(),
             label: label.into(),
             mutating: label != "Overview",
+            lifecycle_restart: false,
             receiver,
         });
         app.sync_busy();
@@ -238,6 +262,7 @@ mod tests {
             conflict_scope: app.repo.clone(),
             label: "Overview".into(),
             mutating: false,
+            lifecycle_restart: false,
             receiver,
         });
         app.sync_busy();

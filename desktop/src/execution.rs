@@ -1,6 +1,205 @@
 //! Native, read-only view of the canonical Hub verification projection.
+use crate::settings::Locale;
 use eframe::egui;
 use serde_json::Value;
+#[path = "i18n/execution.rs"]
+mod translations;
+
+fn translated_line(locale: Locale, mut line: String) -> String {
+    if locale == Locale::English {
+        return line;
+    }
+    if let Some((from, dependency)) = line.split_once(" depends on ") {
+        return format!(
+            "{from} {} {dependency}",
+            translations::text(locale, "depends on")
+        );
+    }
+    for english in [
+        " coverage complete: ",
+        "; dependency graph complete: ",
+        "; truncated: ",
+        " · checked=",
+        " · verified=",
+        " · stale=",
+        " · unknown=",
+        "; dependency relation remains unverified",
+        " · criterion: ",
+        " · evidence: ",
+        " · paths: ",
+        " edges at its queue limit.",
+    ] {
+        line = line.replace(english, translations::text(locale, english));
+    }
+    let labels = [
+        (
+            "Declared verification cost estimate: ",
+            "Odhad deklarovaných nákladů na ověření: ",
+        ),
+        ("Declared risk score: ", "Deklarované skóre rizika: "),
+        ("Target: ", "Cíl: "),
+        ("Target resource: ", "Cílový zdroj: "),
+        (
+            "Required independent critic review: blocked · ",
+            "Povinná nezávislá kontrola kritika: blokováno · ",
+        ),
+        ("Status: ", "Stav: "),
+        (
+            "Completion gate: blocked · ",
+            "Brána dokončení: blokováno · ",
+        ),
+        ("Reviewer identity: ", "Totožnost kontrolující osoby: "),
+        ("Repository revision: ", "Revize repozitáře: "),
+        ("Reason: ", "Důvod: "),
+        ("Finding: ", "Nález: "),
+        ("Criterion: ", "Kritérium: "),
+        ("Current state: ", "Aktuální stav: "),
+        ("Receipt result: ", "Výsledek dokladu: "),
+        ("Receipt ID: ", "ID dokladu: "),
+        ("Evidence type: ", "Typ důkazu: "),
+        ("Evidence ID: ", "ID důkazu: "),
+        ("Command ID: ", "ID příkazu: "),
+        ("Mutation generation: ", "Generace změn: "),
+        ("Owner: ", "Vlastník: "),
+        ("Observed at: ", "Zaznamenáno: "),
+        ("Expires at: ", "Platnost do: "),
+        ("Details: ", "Podrobnosti: "),
+        ("Added resources: ", "Přidané zdroje: "),
+        ("Removed resources: ", "Odebrané zdroje: "),
+        ("Added: ", "Přidáno: "),
+        ("Removed: ", "Odebráno: "),
+        (
+            "Additional Added paths omitted: ",
+            "Další přidané cesty vynechány: ",
+        ),
+        (
+            "Additional Removed paths omitted: ",
+            "Další odebrané cesty vynechány: ",
+        ),
+        ("Additional exclusions: ", "Další výjimky: "),
+        (
+            "Additional Added paths omitted: ",
+            "Další přidané cesty vynechány: ",
+        ),
+        (
+            "Additional Removed paths omitted: ",
+            "Další odebrané cesty vynechány: ",
+        ),
+        (
+            "Additional receipt records omitted from this view.",
+            "Další záznamy dokladů jsou v tomto zobrazení vynechány.",
+        ),
+        (
+            "Reverify after prerequisite: ",
+            "Znovu ověřit po splnění předpokladu: ",
+        ),
+        ("Dependency preview omitted ", "Náhled závislostí vynechal "),
+        ("{from} depends on ", "{from} závisí na "),
+        (
+            "Additional critic findings omitted: ",
+            "Další nálezy kritika vynechány: ",
+        ),
+        (
+            "Indexed impact candidates (unverified; full repository remains required): ",
+            "Kandidáti dopadu z indexu (neověřeno; stále je nutné prověřit celý repozitář): ",
+        ),
+        ("Analysis: ", "Analýza: "),
+        (
+            "Source hash freshness only: ",
+            "Pouze aktuálnost otisku zdroje: ",
+        ),
+        (
+            "Additional impact candidates omitted from preview.",
+            "Další kandidáti dopadu jsou v náhledu vynecháni.",
+        ),
+        ("Additional progress status: ", "Další stav postupu: "),
+        (
+            "Task-bound operations active: ",
+            "Aktivní operace navázané na úkol: ",
+        ),
+        (
+            "Repeated completion attempts: ",
+            "Opakované pokusy o dokončení: ",
+        ),
+        (
+            "Additional exclusions: inspect the task contract.",
+            "Další výjimky: zkontrolujte kontrakt úkolu.",
+        ),
+        ("Parent obligation: ", "Nadřazená povinnost: "),
+        ("Required evidence: ", "Požadovaný důkaz: "),
+        (
+            "Reverify after prerequisite: ",
+            "Znovu ověřit po předpokladu: ",
+        ),
+        ("Dimension: ", "Dimenze: "),
+        ("Parent: ", "Nadřazená položka: "),
+        ("Verified receipt: ", "Ověřený doklad: "),
+        (
+            "Verified receipt IDs (preview)",
+            "ID ověřených dokladů (náhled)",
+        ),
+        (
+            "Additional verified receipts are omitted from this bounded preview.",
+            "Další ověřené doklady jsou v tomto omezeném náhledu vynechány.",
+        ),
+        (
+            "Verified receipt count unavailable.",
+            "Počet ověřených dokladů není k dispozici.",
+        ),
+        (
+            "Receipt history unavailable.",
+            "Historie dokladů není k dispozici.",
+        ),
+        ("Independent critic", "Nezávislý kritik"),
+        ("Problem reports", "Hlášení problémů"),
+        ("Blocking", "Blokující"),
+        ("Additional reports exist.", "Existují další hlášení."),
+        (
+            "Plan verification unavailable.",
+            "Ověření plánu není k dispozici.",
+        ),
+        ("Plan execution", "Provádění plánu"),
+        ("Plan task graph", "Graf úkolů plánu"),
+        ("Dependency graph", "Graf závislostí"),
+        ("Partition manifests", "Manifesty oddílů"),
+    ];
+    for (english, _) in labels {
+        if let Some(rest) = line.strip_prefix(english) {
+            return format!("{}{rest}", translations::text(locale, english));
+        }
+    }
+    match line.as_str() {
+        "No independent critic result recorded." => translations::text(locale, "No independent critic result recorded.").into(),
+        "No recent verified evidence" => translations::text(locale, "No recent verified evidence").into(),
+        "Alternating checkpoint cycle" => translations::text(locale, "Alternating checkpoint cycle").into(),
+        "Open blocking problem" => translations::text(locale, "Open blocking problem").into(),
+        "Repository scope drift detected" => translations::text(locale, "Repository scope drift detected").into(),
+        "Repository scope incomplete" => translations::text(locale, "Repository scope incomplete").into(),
+        "Knowledge check incomplete" => translations::text(locale, "Knowledge check incomplete").into(),
+        "Waiting on checkpoint blocker" => translations::text(locale, "Waiting on checkpoint blocker").into(),
+        "Checkpoint churn without verified evidence" => translations::text(locale, "Checkpoint churn without verified evidence").into(),
+        "Completion-attempt history unavailable" => translations::text(locale, "Completion-attempt history unavailable").into(),
+        "Repeated failed verification of the next obligation" => translations::text(locale, "Repeated failed verification of the next obligation").into(),
+        "Repeated checkpoint pattern without new verified evidence" => translations::text(locale, "Repeated checkpoint pattern without new verified evidence").into(),
+        "No recent verified evidence. Check for blocked or repetitive work." => translations::text(locale, "No recent verified evidence. Check for blocked or repetitive work.").into(),
+        "Repeated checkpoint pattern without a new receipt; diagnose the loop or hand off." => translations::text(locale, "Repeated checkpoint pattern without a new receipt; diagnose the loop or hand off.").into(),
+        "Alternating checkpoint cycle without new evidence; choose one unresolved obligation or record a blocker." => translations::text(locale, "Alternating checkpoint cycle without new evidence; choose one unresolved obligation or record a blocker.").into(),
+        "Repeated failed verification. Diagnose the failure before retrying." => translations::text(locale, "Repeated failed verification. Diagnose the failure before retrying.").into(),
+        _ => line,
+    }
+}
+
+fn localized(locale: Locale, english: &'static str, values: &[String]) -> String {
+    let mut result = translations::text(locale, english).to_owned();
+    for value in values {
+        if let Some(start) = result.find('{') {
+            if let Some(end) = result[start..].find('}') {
+                result.replace_range(start..=start + end, value);
+            }
+        }
+    }
+    result
+}
 
 fn count(value: &Value, key: &str) -> Option<u64> {
     value.get(key)?.as_u64()
@@ -454,79 +653,114 @@ fn dependency_edges(tasks: &Value) -> Vec<String> {
     edges
 }
 
-pub fn render(ui: &mut egui::Ui, snapshot: &Value) -> Option<ExecutionPageRequest> {
+pub fn render(ui: &mut egui::Ui, snapshot: &Value, locale: Locale) -> Option<ExecutionPageRequest> {
     let completion = &snapshot["completion"];
     let execution = &completion["execution"];
     let mut requested_page = ExecutionPageRequest::default();
     if snapshot["success"].as_bool() != Some(true) || !execution.is_object() {
-        ui.label("Verification status unavailable.");
+        ui.label(translations::text(
+            locale,
+            "Verification status unavailable.",
+        ));
         return None;
     }
-    ui.heading("Verified execution");
-    ui.label(format!("Profile: {}", label(execution, "profile")));
+    ui.heading(translations::text(locale, "Verified execution"));
+    ui.label(format!(
+        "{}: {}",
+        translations::text(locale, "Profile"),
+        label(execution, "profile")
+    ));
     let ready = completion["complete"].as_bool() == Some(true)
         && execution["ready_for_completion_attempt"].as_bool() == Some(true);
     ui.label(if ready {
-        "Ready for completion attempt — not a completed task."
+        translations::text(
+            locale,
+            "Ready for completion attempt — not a completed task.",
+        )
     } else {
-        "Incomplete or blocked."
+        translations::text(locale, "Incomplete or blocked.")
     });
     if execution["progress"]["status"].as_str() == Some("no_recent_verified_evidence") {
-        ui.label("No recent verified evidence. Check for blocked or repetitive work.");
+        ui.label(translations::text(
+            locale,
+            "No recent verified evidence. Check for blocked or repetitive work.",
+        ));
     }
     if execution["progress"]["status"].as_str() == Some("repeated_checkpoint_pattern") {
-        ui.label(
+        ui.label(translations::text(
+            locale,
             "Repeated checkpoint pattern without a new receipt; diagnose the loop or hand off.",
-        );
+        ));
     }
     if execution["progress"]["status"].as_str() == Some("checkpoint_cycle") {
-        ui.label("Alternating checkpoint cycle without new evidence; choose one unresolved obligation or record a blocker.");
+        ui.label(translations::text(locale, "Alternating checkpoint cycle without new evidence; choose one unresolved obligation or record a blocker."));
     }
     if execution["progress"]["status"].as_str() == Some("repeated_failed_verification") {
-        ui.label("Repeated failed verification. Diagnose the failure before retrying.");
+        ui.label(translations::text(
+            locale,
+            "Repeated failed verification. Diagnose the failure before retrying.",
+        ));
     }
     if let Some(status) = progress_status_label(&execution["progress"]) {
-        ui.label(format!("Progress status: {status}"));
+        ui.label(format!(
+            "{}: {}",
+            translations::text(locale, "Progress status"),
+            translated_line(locale, status)
+        ));
     }
     if let Some(action) = execution["progress"]["recommended_action"].as_str() {
-        ui.label(format!("Recommended next action: {action}"));
+        ui.label(format!(
+            "{}: {action}",
+            translations::text(locale, "Recommended next action")
+        ));
     }
     let coverage = &execution["coverage"];
     if let Some((verified, total)) = progress(coverage) {
-        ui.label(format!("{verified}/{total} verified obligations"));
+        ui.label(localized(
+            locale,
+            "{}/{} verified obligations",
+            &[verified.to_string(), total.to_string()],
+        ));
         ui.add(egui::ProgressBar::new(verified as f32 / total as f32).show_percentage());
     } else {
-        ui.label("Coverage unavailable.");
+        ui.label(translations::text(locale, "Coverage unavailable."));
     }
     for key in ["unverified", "stale", "dependency_blocked"] {
         if let Some(n) = count(coverage, key) {
             ui.label(format!("{key}: {n}"));
         }
     }
-    ui.label(format!(
+    ui.label(localized(
+        locale,
         "Checkpoint blockers: {}",
-        count(execution, "checkpoint_blocker_count")
+        &[count(execution, "checkpoint_blocker_count")
             .map(|n| n.to_string())
-            .unwrap_or_else(|| "unknown".into())
+            .unwrap_or_else(|| translations::text(locale, "unknown").into())],
     ));
     let migration_lines = migration_recovery_lines(execution);
     if !migration_lines.is_empty() {
-        ui.heading("Update migration recovery");
+        ui.heading(translations::text(locale, "Update migration recovery"));
         for line in migration_lines {
-            ui.label(line);
+            ui.label(translated_line(locale, line));
         }
     }
     if let Some(scope) = execution.get("scope_check") {
-        ui.label(format!("Scope: {}", label(scope, "status")));
+        ui.label(format!(
+            "{}: {}",
+            translations::text(locale, "Scope"),
+            label(scope, "status")
+        ));
         for line in scope_change_lines(scope) {
-            ui.small(line);
+            ui.small(translated_line(locale, line));
         }
     }
     let inventory = &execution["inventory"];
     if let Some(excluded) = count(inventory, "excluded_count") {
         if excluded > 0 {
-            ui.label(format!(
-                "Explicit scope exclusions: {excluded} (not covered)"
+            ui.label(localized(
+                locale,
+                "Explicit scope exclusions: {} (not covered)",
+                &[excluded.to_string()],
             ));
             if let Some(entries) = inventory["exclusions_preview"].as_array() {
                 for entry in entries.iter().take(12) {
@@ -538,60 +772,82 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value) -> Option<ExecutionPageReques
                 }
             }
             if excluded > 12 {
-                ui.small("Additional exclusions: inspect the task contract.");
+                ui.small(translations::text(
+                    locale,
+                    "Additional exclusions: inspect the task contract.",
+                ));
             }
         }
     }
     for line in semantic_impact_lines(inventory) {
-        ui.small(line);
+        ui.small(translated_line(locale, line));
     }
     if let Some(dimensions) = execution["dimensions"].as_object() {
-        ui.heading("Coverage by dimension");
+        ui.heading(translations::text(locale, "Coverage by dimension"));
         for (name, counts) in dimensions.iter().take(512) {
             if let Some((verified, total)) = progress(counts) {
                 ui.label(format!("{name}: {verified}/{total}"));
             } else {
-                ui.label(format!("{name}: unavailable"));
+                ui.label(format!(
+                    "{name}: {}",
+                    translations::text(locale, "unavailable")
+                ));
             }
         }
     }
     let withheld_next_obligation = next_obligation_is_blocked(execution);
     if execution["next_obligation"].is_object() && !withheld_next_obligation {
-        ui.heading("Next obligation");
+        ui.heading(translations::text(locale, "Next obligation"));
         let next = &execution["next_obligation"];
         ui.label(label(next, "criterion"));
         if let Some(risk) = obligation_risk_label(next) {
-            ui.small(risk);
+            ui.small(translated_line(locale, risk));
         }
         if let Some(cost) = verification_cost_label(next) {
-            ui.small(cost);
+            ui.small(translated_line(locale, cost));
         }
         if let Some(target) = next_obligation_target_label(next) {
-            ui.small(target);
+            ui.small(translated_line(locale, target));
         }
         if let Some(parent) = next["parent"].as_str() {
-            ui.small(format!("Parent obligation: {parent}"));
+            ui.small(format!(
+                "{}: {parent}",
+                translations::text(locale, "Parent obligation")
+            ));
         }
         if let Some(kind) = next["evidence_type"].as_str() {
-            ui.small(format!("Required evidence: {kind}"));
+            ui.small(format!(
+                "{}: {kind}",
+                translations::text(locale, "Required evidence")
+            ));
         }
         if let Some(superseded) = next["superseded_by"].as_array() {
             for prerequisite in superseded.iter().filter_map(Value::as_str).take(12) {
-                ui.small(format!("Reverify after prerequisite: {prerequisite}"));
+                ui.small(format!(
+                    "{}: {prerequisite}",
+                    translations::text(locale, "Reverify after prerequisite")
+                ));
             }
         }
     } else if withheld_next_obligation {
-        ui.heading("Next obligation");
-        ui.label("Withheld while an unrelated blocking problem remains unresolved.");
+        ui.heading(translations::text(locale, "Next obligation"));
+        ui.label(translations::text(
+            locale,
+            "Withheld while an unrelated blocking problem remains unresolved.",
+        ));
     }
     if let Some(page) = execution["obligation_page"].as_object() {
         let offset = page.get("offset").and_then(Value::as_u64).unwrap_or(0);
         let limit = page.get("limit").and_then(Value::as_u64).unwrap_or(12);
         let total = page.get("total").and_then(Value::as_u64).unwrap_or(0);
-        ui.heading(format!(
-            "Obligations ({}–{} of {total})",
-            if total == 0 { 0 } else { offset + 1 },
-            (offset + limit).min(total)
+        ui.heading(localized(
+            locale,
+            "Obligations ({}–{} of {})",
+            &[
+                if total == 0 { 0 } else { offset + 1 }.to_string(),
+                (offset + limit).min(total).to_string(),
+                total.to_string(),
+            ],
         ));
         for row in execution["obligations_preview"]
             .as_array()
@@ -604,13 +860,19 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value) -> Option<ExecutionPageReques
                 label(row, "criterion")
             ));
             if let Some(value) = row["dimension"].as_str() {
-                ui.small(format!("Dimension: {value}"));
+                ui.small(format!(
+                    "{}: {value}",
+                    translations::text(locale, "Dimension")
+                ));
             }
             if let Some(value) = row["evidence_type"].as_str() {
-                ui.small(format!("Required evidence: {value}"));
+                ui.small(format!(
+                    "{}: {value}",
+                    translations::text(locale, "Required evidence")
+                ));
             }
             if let Some(value) = row["parent"].as_str() {
-                ui.small(format!("Parent: {value}"));
+                ui.small(format!("{}: {value}", translations::text(locale, "Parent")));
             }
             for key in ["depends_on", "waiting_on", "superseded_by"] {
                 if let Some(values) = row[key].as_array().filter(|values| !values.is_empty()) {
@@ -619,16 +881,25 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value) -> Option<ExecutionPageReques
                         .filter_map(Value::as_str)
                         .collect::<Vec<_>>()
                         .join(", ");
-                    ui.small(format!("{key}: {names}"));
+                    ui.small(format!(
+                        "{}: {names}",
+                        translated_line(locale, key.to_owned())
+                    ));
                 }
             }
             if let Some(value) = row["verified_receipt_id"].as_str() {
-                ui.small(format!("Verified receipt: {value}"));
+                ui.small(format!(
+                    "{}: {value}",
+                    translations::text(locale, "Verified receipt")
+                ));
             }
         }
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(offset > 0, egui::Button::new("Previous 12"))
+                .add_enabled(
+                    offset > 0,
+                    egui::Button::new(translations::text(locale, "Previous 12")),
+                )
                 .clicked()
             {
                 requested_page.obligation_offset =
@@ -637,7 +908,7 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value) -> Option<ExecutionPageReques
             if ui
                 .add_enabled(
                     page.get("has_more").and_then(Value::as_bool) == Some(true),
-                    egui::Button::new("Next 12"),
+                    egui::Button::new(translations::text(locale, "Next 12")),
                 )
                 .clicked()
             {
@@ -647,17 +918,26 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value) -> Option<ExecutionPageReques
         });
     }
     if let Some(receipts) = execution["verified_receipts_preview"].as_array() {
-        ui.heading("Verified receipt IDs (preview)");
+        ui.heading(translations::text(locale, "Verified receipt IDs (preview)"));
         if let Some(count) = count(execution, "verified_receipt_count") {
-            ui.small(format!("{count} verified receipts"));
+            ui.small(format!(
+                "{count} {}",
+                translations::text(locale, "verified receipts")
+            ));
         } else {
-            ui.small("Verified receipt count unavailable.");
+            ui.small(translations::text(
+                locale,
+                "Verified receipt count unavailable.",
+            ));
         }
         for receipt in receipts.iter().take(12) {
-            ui.label(verified_receipt_label(receipt));
+            ui.label(translated_line(locale, verified_receipt_label(receipt)));
         }
         if execution["verified_receipts_truncated"].as_bool() == Some(true) {
-            ui.small("Additional verified receipts are omitted from this bounded preview.");
+            ui.small(translations::text(
+                locale,
+                "Additional verified receipts are omitted from this bounded preview.",
+            ));
         }
     }
     if let Some(receipts) = completion["receipts"]
@@ -665,19 +945,24 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value) -> Option<ExecutionPageReques
         .filter(|rows| !rows.is_empty())
     {
         ui.collapsing(
-            format!("Current receipt details ({})", receipts.len()),
+            format!(
+                "{} ({})",
+                translations::text(locale, "Current receipt details"),
+                receipts.len()
+            ),
             |ui| {
                 for receipt in receipts.iter().take(12) {
                     ui.group(|ui| {
                         for line in receipt_detail_lines(receipt, completion) {
-                            ui.small(line);
+                            ui.small(translated_line(locale, line));
                         }
                     });
                 }
                 if receipts.len() > 12 {
-                    ui.small(format!(
+                    ui.small(localized(
+                        locale,
                         "{} additional receipt records omitted from this view.",
-                        receipts.len() - 12
+                        &[(receipts.len() - 12).to_string()],
                     ));
                 }
             },
@@ -689,10 +974,14 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value) -> Option<ExecutionPageReques
             let offset = page.get("offset").and_then(Value::as_u64).unwrap_or(0);
             let limit = page.get("limit").and_then(Value::as_u64).unwrap_or(12);
             let total = page.get("total").and_then(Value::as_u64).unwrap_or(0);
-            ui.heading(format!(
-                "Receipt history ({}–{} of {total})",
-                if total == 0 { 0 } else { offset + 1 },
-                (offset + limit).min(total)
+            ui.heading(localized(
+                locale,
+                "Receipt history ({}–{} of {})",
+                &[
+                    if total == 0 { 0 } else { offset + 1 }.to_string(),
+                    (offset + limit).min(total).to_string(),
+                    total.to_string(),
+                ],
             ));
             for receipt in receipt_history["receipts"]
                 .as_array()
@@ -703,7 +992,10 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value) -> Option<ExecutionPageReques
                 ui.group(|ui| {
                     ui.label(format!(
                         "{} — {} — receipt {}",
-                        receipt_history_status(receipt, completion),
+                        translated_line(
+                            locale,
+                            receipt_history_status(receipt, completion).to_owned()
+                        ),
                         label(receipt, "criterion"),
                         label(receipt, "receipt_id")
                     ));
@@ -716,14 +1008,17 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value) -> Option<ExecutionPageReques
                         ("expires_at", "Expires at"),
                     ] {
                         if let Some(value) = receipt.get(key).filter(|value| !value.is_null()) {
-                            ui.small(format!("{title}: {value}"));
+                            ui.small(format!("{}: {value}", translations::text(locale, title)));
                         }
                     }
                 });
             }
             ui.horizontal(|ui| {
                 if ui
-                    .add_enabled(offset > 0, egui::Button::new("Previous receipts"))
+                    .add_enabled(
+                        offset > 0,
+                        egui::Button::new(translations::text(locale, "Previous receipts")),
+                    )
                     .clicked()
                 {
                     requested_page.receipt_history_offset =
@@ -732,7 +1027,7 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value) -> Option<ExecutionPageReques
                 if ui
                     .add_enabled(
                         page.get("has_more").and_then(Value::as_bool) == Some(true),
-                        egui::Button::new("Next receipts"),
+                        egui::Button::new(translations::text(locale, "Next receipts")),
                     )
                     .clicked()
                 {
@@ -742,15 +1037,21 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value) -> Option<ExecutionPageReques
             });
         }
     } else {
-        ui.label("Receipt history unavailable.");
+        ui.label(translations::text(locale, "Receipt history unavailable."));
     }
     let knowledge = &execution["knowledge_check"];
     if knowledge.is_object() {
-        ui.heading("Repository knowledge consistency");
-        ui.label(format!(
+        ui.heading(translations::text(
+            locale,
+            "Repository knowledge consistency",
+        ));
+        ui.label(localized(
+            locale,
             "Status: {} · blocking findings: {}",
-            label(knowledge, "status"),
-            count(knowledge, "blocking_count").unwrap_or(0)
+            &[
+                label(knowledge, "status"),
+                count(knowledge, "blocking_count").unwrap_or(0).to_string(),
+            ],
         ));
         if let Some(findings) = knowledge["findings_preview"].as_array() {
             for finding in findings.iter().take(12) {
@@ -762,27 +1063,47 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value) -> Option<ExecutionPageReques
             }
         }
     }
-    ui.heading("Independent critic");
+    ui.heading(translations::text(locale, "Independent critic"));
     for line in critic_review_lines(execution) {
-        ui.label(line);
+        ui.label(translated_line(locale, line));
     }
-    if ui.button("Run independent critic review").clicked() {
+    if ui
+        .button(translations::text(locale, "Run independent critic review"))
+        .clicked()
+    {
         requested_page.critic_review_requested = true;
     }
     let problems = &execution["problems"];
-    ui.heading("Problem reports");
-    ui.label(format!(
+    ui.heading(translations::text(locale, "Problem reports"));
+    ui.label(localized(
+        locale,
         "Open: {} · blocking: {} · resolved: {}",
-        count(problems, "open").map_or("unknown".into(), |n| n.to_string()),
-        count(problems, "blocking_open").map_or("unknown".into(), |n| n.to_string()),
-        count(problems, "resolved").map_or("unknown".into(), |n| n.to_string())
+        &[
+            count(problems, "open").map_or(translations::text(locale, "unknown").into(), |n| {
+                n.to_string()
+            }),
+            count(problems, "blocking_open")
+                .map_or(translations::text(locale, "unknown").into(), |n| {
+                    n.to_string()
+                }),
+            count(problems, "resolved").map_or(translations::text(locale, "unknown").into(), |n| {
+                n.to_string()
+            }),
+        ],
     ));
     if problems["dispositions_preview"].is_array() {
-        ui.small(format!(
+        ui.small(localized(
+            locale,
             "Deferred open: {} · verified rejections: {} · rejection awaiting evidence: {}",
-            count(problems, "deferred_open").unwrap_or(0),
-            count(problems, "rejected_verified").unwrap_or(0),
-            count(problems, "rejection_pending_evidence").unwrap_or(0)
+            &[
+                count(problems, "deferred_open").unwrap_or(0).to_string(),
+                count(problems, "rejected_verified")
+                    .unwrap_or(0)
+                    .to_string(),
+                count(problems, "rejection_pending_evidence")
+                    .unwrap_or(0)
+                    .to_string(),
+            ],
         ));
         if let Some(decisions) = problems["dispositions_preview"].as_array() {
             for decision in decisions.iter().take(12) {
@@ -804,18 +1125,20 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value) -> Option<ExecutionPageReques
                 label(report, "title")
             ));
             if report["blocking"].as_bool() == Some(true) {
-                ui.small("Blocking");
+                ui.small(translations::text(locale, "Blocking"));
             }
             if let Some(criterion) = report["resolution_criterion"].as_str() {
                 ui.small(format!(
-                    "Confirmation: {criterion} — {}",
-                    label(report, "resolution_status")
+                    "{}: {} — {}",
+                    translations::text(locale, "Confirmation"),
+                    criterion,
+                    translated_line(locale, label(report, "resolution_status")),
                 ));
             }
         }
     }
     if problems["preview_truncated"].as_bool() == Some(true) {
-        ui.label("Additional reports exist.");
+        ui.label(translations::text(locale, "Additional reports exist."));
     }
     (requested_page.obligation_offset.is_some()
         || requested_page.receipt_history_offset.is_some()
@@ -971,42 +1294,65 @@ mod obligation_page_tests {
     }
 }
 
-pub fn render_plan(ui: &mut egui::Ui, snapshot: &Value) {
+pub fn render_plan(ui: &mut egui::Ui, snapshot: &Value, locale: Locale) {
     let plan = &snapshot["execution"];
     if !plan.is_object() {
-        ui.label("Plan verification unavailable.");
+        ui.label(translations::text(locale, "Plan verification unavailable."));
         return;
     }
-    ui.heading("Plan execution");
+    ui.heading(translations::text(locale, "Plan execution"));
     ui.label(if plan["complete"].as_bool() == Some(true) {
-        "All scanned plan tasks and partitions verified (snapshot)."
+        translations::text(
+            locale,
+            "All scanned plan tasks and partitions verified (snapshot).",
+        )
     } else {
-        "Plan incomplete or verification unavailable."
+        translations::text(locale, "Plan incomplete or verification unavailable.")
     });
-    ui.label(format!("Status: {}", label(plan, "status")));
-    ui.small(format!(
-        "Repository revision: {} · plan revision: {}",
-        label(plan, "repository_revision"),
-        label(plan, "plan_revision")
+    ui.label(format!(
+        "{}: {}",
+        translations::text(locale, "Status"),
+        label(plan, "status")
     ));
-    ui.small(format!(
+    ui.small(localized(
+        locale,
+        "Repository revision: {} · plan revision: {}",
+        &[
+            label(plan, "repository_revision"),
+            label(plan, "plan_revision"),
+        ],
+    ));
+    ui.small(localized(
+        locale,
         "Execution snapshot: {}",
-        label(plan, "execution_snapshot_id")
+        &[label(plan, "execution_snapshot_id")],
     ));
     if let (Some(scanned), Some(total)) = (count(plan, "scanned_tasks"), count(plan, "total_tasks"))
     {
-        ui.label(format!("Scanned {scanned}/{total} tasks"));
+        ui.label(localized(
+            locale,
+            "Scanned {scanned}/{total} tasks",
+            &[scanned.to_string(), total.to_string()],
+        ));
     }
     if plan["truncated"].as_bool() == Some(true) {
-        ui.label("Scan limit reached. Unscanned tasks cannot be counted as complete.");
+        ui.label(translations::text(
+            locale,
+            "Scan limit reached. Unscanned tasks cannot be counted as complete.",
+        ));
     }
     let aggregate = &plan["obligation_coverage"];
     if let Some((verified, total)) = progress(&aggregate["counts"]) {
-        ui.label(format!(
-            "Observed plan obligations: {verified}/{total} verified"
+        ui.label(localized(
+            locale,
+            "Observed plan obligations: {verified}/{total} verified",
+            &[verified.to_string(), total.to_string()],
         ));
         if aggregate["partial"].as_bool() == Some(true) {
-            ui.small("Partial coverage: not all task obligations are available in this snapshot.");
+            ui.small(translations::text(
+                locale,
+                "Partial coverage: not all task obligations are available in this snapshot.",
+            ));
         }
         if let Some(dimensions) = aggregate["dimensions"].as_object() {
             for (name, counts) in dimensions.iter().take(64) {
@@ -1021,21 +1367,23 @@ pub fn render_plan(ui: &mut egui::Ui, snapshot: &Value) {
         count(referenced, "verified_tasks"),
         count(referenced, "scanned_tasks"),
     ) {
-        ui.label(format!(
-            "Referenced plan tasks: {verified}/{scanned} verified"
+        ui.label(localized(
+            locale,
+            "Referenced plan tasks: {verified}/{scanned} verified",
+            &[verified.to_string(), scanned.to_string()],
         ));
         if referenced["truncated"].as_bool() == Some(true) {
-            ui.small("Referenced dependency scan incomplete; next task is not authorized by this preview.");
+            ui.small(translations::text(locale, "Referenced dependency scan incomplete; next task is not authorized by this preview."));
         }
         if let Some(notice) = omitted_dependency_notice(referenced) {
-            ui.small(notice);
+            ui.small(translated_line(locale, notice));
         }
         if let Some(rows) = referenced["unresolved_preview"].as_array() {
             for row in rows.iter().take(12) {
-                ui.small(format!(
+                ui.small(localized(
+                    locale,
                     "Unresolved: {}/{}",
-                    label(row, "plan_id"),
-                    label(row, "task_id")
+                    &[label(row, "plan_id"), label(row, "task_id")],
                 ));
             }
         }
@@ -1043,12 +1391,17 @@ pub fn render_plan(ui: &mut egui::Ui, snapshot: &Value) {
     let actionable = &plan["actionability"];
     if let Some(next) = actionable["next_plan_task"].as_object() {
         if let Some(task_id) = next.get("plan_task_id").and_then(Value::as_str) {
-            ui.label(format!("Next actionable plan task: {task_id}"));
+            ui.label(format!(
+                "{}: {task_id}",
+                translations::text(locale, "Next actionable plan task")
+            ));
         }
     }
     if let Some(waiting) = count(actionable, "waiting_count") {
-        ui.small(format!(
-            "{waiting} tasks waiting for dependencies or reconciliation"
+        ui.small(localized(
+            locale,
+            "{waiting} tasks waiting for dependencies or reconciliation",
+            &[waiting.to_string()],
         ));
         if let Some(rows) = actionable["waiting_preview"].as_array() {
             for row in rows.iter().take(12) {
@@ -1061,7 +1414,7 @@ pub fn render_plan(ui: &mut egui::Ui, snapshot: &Value) {
         }
     }
     if let Some(tasks) = plan["tasks"].as_array() {
-        ui.heading("Plan task graph");
+        ui.heading(translations::text(locale, "Plan task graph"));
         for task in tasks.iter().take(64) {
             ui.separator();
             ui.label(format!(
@@ -1070,10 +1423,10 @@ pub fn render_plan(ui: &mut egui::Ui, snapshot: &Value) {
                 label(task, "plan_task_id"),
                 label(task, "status")
             ));
-            ui.small(format!(
+            ui.small(localized(
+                locale,
                 "Plan: {} · work status: {}",
-                label(task, "plan_id"),
-                label(task, "work_status")
+                &[label(task, "plan_id"), label(task, "work_status")],
             ));
             if let Some(description) = task["description"]
                 .as_str()
@@ -1082,20 +1435,25 @@ pub fn render_plan(ui: &mut egui::Ui, snapshot: &Value) {
                 ui.small(description);
             }
             if let Some((verified, total)) = progress(&task["coverage"]) {
-                ui.label(format!("{verified}/{total} obligations verified"));
+                ui.label(localized(
+                    locale,
+                    "{}/{} obligations verified",
+                    &[verified.to_string(), total.to_string()],
+                ));
             }
             if task["next_obligation"].is_object() {
                 ui.small(format!(
-                    "Next: {}",
+                    "{}: {}",
+                    translations::text(locale, "Next"),
                     label(&task["next_obligation"], "criterion")
                 ));
             }
         }
         let edges = dependency_edges(&plan["tasks"]);
         if !edges.is_empty() {
-            ui.heading("Dependency graph");
+            ui.heading(translations::text(locale, "Dependency graph"));
             for edge in &edges {
-                ui.small(edge);
+                ui.small(translated_line(locale, edge.clone()));
             }
             if tasks
                 .iter()
@@ -1103,27 +1461,35 @@ pub fn render_plan(ui: &mut egui::Ui, snapshot: &Value) {
                 .count()
                 > edges.len()
             {
-                ui.small(
+                ui.small(translations::text(
+                    locale,
                     "Dependency edge display capped at 256; use task pages for remaining edges.",
-                );
+                ));
             }
         }
     }
     if let Some(partitions) = plan["partition_groups"].as_array() {
-        ui.heading("Partition manifests");
+        ui.heading(translations::text(locale, "Partition manifests"));
         for group in partitions.iter().take(64) {
-            ui.label(format!(
+            ui.label(localized(
+                locale,
                 "{} — {}/{} partitions, missing {}, duplicate {}",
-                label(group, "manifest_sha256"),
-                count(group, "present_partitions").unwrap_or(0),
-                count(group, "expected_partitions").unwrap_or(0),
-                count(group, "missing_count").unwrap_or(0),
-                count(group, "duplicate_count").unwrap_or(0)
+                &[
+                    label(group, "manifest_sha256"),
+                    count(group, "present_partitions").unwrap_or(0).to_string(),
+                    count(group, "expected_partitions").unwrap_or(0).to_string(),
+                    count(group, "missing_count").unwrap_or(0).to_string(),
+                    count(group, "duplicate_count").unwrap_or(0).to_string(),
+                ],
             ));
             if let Some(verified) = count(group, "verified_partitions") {
-                ui.small(format!(
+                ui.small(localized(
+                    locale,
                     "Verified partitions: {verified}/{}",
-                    count(group, "expected_partitions").unwrap_or(0)
+                    &[
+                        verified.to_string(),
+                        count(group, "expected_partitions").unwrap_or(0).to_string(),
+                    ],
                 ));
             }
         }

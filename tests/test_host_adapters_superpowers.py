@@ -40,6 +40,22 @@ Custom rule 2: Always use Python 3.11+.
     assert "Custom rule 1: Do not touch production db." in cleaned
 
 
+def test_managed_instruction_injection_collapses_duplicate_blocks():
+    first = f"{PLANNER_BLOCK_START}\nold planner\n{PLANNER_BLOCK_END}"
+    second = f"{PLANNER_BLOCK_START}\nolder planner\n{PLANNER_BLOCK_END}"
+    content = f"# Project rules\n\n{first}\n\nUser rule stays\n\n{second}\n"
+    updated_block = f"{PLANNER_BLOCK_START}\ncurrent planner\n{PLANNER_BLOCK_END}"
+
+    updated = inject_managed_instructions(content, block=updated_block)
+
+    assert updated.count(PLANNER_BLOCK_START) == 1
+    assert updated.count(PLANNER_BLOCK_END) == 1
+    assert "current planner" in updated
+    assert "old planner" not in updated
+    assert "older planner" not in updated
+    assert "User rule stays" in updated
+
+
 def test_probe_host_capabilities(tmp_path: Path):
     """Test capability probing across different directory setups."""
     # Setup repo root without instructions

@@ -5,6 +5,9 @@ use eframe::egui;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "i18n/activity_center.rs"]
+mod translations;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Outcome {
     Running,
@@ -27,13 +30,13 @@ impl Outcome {
         }
     }
 
-    fn label(self) -> &'static str {
+    fn label(self, locale: crate::settings::Locale) -> &'static str {
         match self {
-            Self::Running => "Running",
-            Self::Completed => "Completed",
-            Self::Failed => "Failed",
-            Self::Unknown => "Outcome unknown",
-            Self::Unreported => "Outcome not reported",
+            Self::Running => translations::text(locale, "Running"),
+            Self::Completed => translations::text(locale, "Completed"),
+            Self::Failed => translations::text(locale, "Failed"),
+            Self::Unknown => translations::text(locale, "Outcome unknown"),
+            Self::Unreported => translations::text(locale, "Outcome not reported"),
         }
     }
 
@@ -63,12 +66,12 @@ enum Filter {
 impl Filter {
     const ALL: [Self; 4] = [Self::All, Self::Running, Self::Attention, Self::Completed];
 
-    fn label(self) -> &'static str {
+    fn label(self, locale: crate::settings::Locale) -> &'static str {
         match self {
-            Self::All => "All",
-            Self::Running => "Running",
-            Self::Attention => "Needs attention",
-            Self::Completed => "Completed",
+            Self::All => translations::text(locale, "All"),
+            Self::Running => translations::text(locale, "Running"),
+            Self::Attention => translations::text(locale, "Needs attention"),
+            Self::Completed => translations::text(locale, "Completed"),
         }
     }
 
@@ -147,37 +150,42 @@ fn result_summary(result: &Result<Value, String>) -> Option<String> {
 }
 
 impl Entry {
-    fn running(operation: &RunningOperation) -> Self {
+    fn running(operation: &RunningOperation, locale: crate::settings::Locale) -> Self {
         Self {
             request_id: operation.request_id,
             scope_id: operation.scope_id,
             label: safe_text(&operation.label, 160)
-                .unwrap_or_else(|| "Background operation".into()),
+                .unwrap_or_else(|| translations::text(locale, "Background operation").into()),
             summary: None,
             outcome: Outcome::Running,
         }
     }
 
-    fn completed(completed: &Completed) -> Self {
+    fn completed(completed: &Completed, locale: crate::settings::Locale) -> Self {
         Self {
             request_id: completed.request_id,
             scope_id: completed.scope_id,
             label: safe_text(&completed.label, 160)
-                .unwrap_or_else(|| "Background operation".into()),
+                .unwrap_or_else(|| translations::text(locale, "Background operation").into()),
             summary: result_summary(&completed.result),
             outcome: Outcome::from_result(&completed.result),
         }
     }
 
-    fn scope_label(&self, current_scope: u64) -> &'static str {
+    fn scope_label(&self, current_scope: u64, locale: crate::settings::Locale) -> &'static str {
         if self.scope_id == current_scope {
-            "Current workspace"
+            translations::text(locale, "Current workspace")
         } else {
-            "Previous workspace"
+            translations::text(locale, "Previous workspace")
         }
     }
 
-    fn matches_context(&self, state: &State, current_scope: u64) -> bool {
+    fn matches_context(
+        &self,
+        state: &State,
+        current_scope: u64,
+        locale: crate::settings::Locale,
+    ) -> bool {
         if state.current_only && self.scope_id != current_scope {
             return false;
         }
@@ -185,8 +193,8 @@ impl Entry {
             "{} {} {} {}",
             self.label,
             self.summary.as_deref().unwrap_or_default(),
-            self.outcome.label(),
-            self.scope_label(current_scope),
+            self.outcome.label(locale),
+            self.scope_label(current_scope, locale),
         )
         .to_lowercase();
         state
@@ -211,6 +219,7 @@ fn dismiss_completed(completed: &mut BTreeMap<u64, Completed>, request_ids: &[u6
 }
 
 fn render_entries(
+    locale: crate::settings::Locale,
     ui: &mut egui::Ui,
     state: &mut State,
     operations: &[RunningOperation],
@@ -220,26 +229,37 @@ fn render_entries(
     let entries: Vec<_> = operations
         .iter()
         .rev()
-        .map(Entry::running)
-        .chain(completed.values().rev().map(Entry::completed))
+        .map(|operation| Entry::running(operation, locale))
+        .chain(
+            completed
+                .values()
+                .rev()
+                .map(|result| Entry::completed(result, locale)),
+        )
         .collect();
     let total = entries.len();
-    ui.label("Review work that continues while you move around the Hub.");
-    ui.small("This session keeps up to 32 background results. Dismissing a result only removes it from this list.");
+    ui.label(translations::text(
+        locale,
+        "Review work that continues while you move around the Hub.",
+    ));
+    ui.small(translations::text(locale, "This session keeps up to 32 background results. Dismissing a result only removes it from this list."));
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
-        let label = ui.label("Search activity");
+        let label = ui.label(translations::text(locale, "Search activity"));
         ui.add(
             egui::TextEdit::singleline(&mut state.query)
-                .hint_text("Operation, outcome or message…")
+                .hint_text(translations::text(locale, "Operation, outcome or message…"))
                 .desired_width((ui.available_width() - 8.0).clamp(160.0, 380.0)),
         )
         .labelled_by(label.id);
-        ui.checkbox(&mut state.current_only, "Current workspace only");
+        ui.checkbox(
+            &mut state.current_only,
+            translations::text(locale, "Current workspace only"),
+        );
     });
     let context: Vec<_> = entries
         .iter()
-        .filter(|entry| entry.matches_context(state, current_scope))
+        .filter(|entry| entry.matches_context(state, current_scope, locale))
         .collect();
     ui.horizontal_wrapped(|ui| {
         for filter in Filter::ALL {
@@ -250,7 +270,7 @@ fn render_entries(
             ui.selectable_value(
                 &mut state.filter,
                 filter,
-                format!("{} ({count})", filter.label()),
+                format!("{} ({count})", filter.label(locale)),
             );
         }
     });
@@ -265,22 +285,31 @@ fn render_entries(
         .collect();
     let mut clear_completed = false;
     ui.horizontal_wrapped(|ui| {
-        ui.small(format!(
-            "Showing {} of {total} session activities",
-            shown.len()
-        ));
+        ui.small(if locale == crate::settings::Locale::Czech {
+            format!("Zobrazeno {} z {} aktivit relace", shown.len(), total)
+        } else {
+            format!("Showing {} of {} session activities", shown.len(), total)
+        });
         if !shown_completed.is_empty()
             && ui
-                .small_button(format!(
-                    "Dismiss shown completed ({})",
-                    shown_completed.len()
+                .small_button(if locale == crate::settings::Locale::Czech {
+                    format!("Skrýt zobrazené dokončené ({})", shown_completed.len())
+                } else {
+                    format!("Dismiss shown completed ({})", shown_completed.len())
+                })
+                .on_hover_text(translations::text(
+                    locale,
+                    "Remove only these successful results from this session list.",
                 ))
-                .on_hover_text("Remove only these successful results from this session list.")
                 .clicked()
         {
             clear_completed = true;
         }
-        if state.is_filtered() && ui.small_button("Clear filters").clicked() {
+        if state.is_filtered()
+            && ui
+                .small_button(translations::text(locale, "Clear filters"))
+                .clicked()
+        {
             state.clear();
         }
     });
@@ -297,12 +326,12 @@ fn render_entries(
                 theme::card(ui).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     if total == 0 {
-                        ui.strong("No background activity yet");
-                        ui.label("You can leave a view while an operation runs. Its result will be kept here.");
+                        ui.strong(translations::text(locale, "No background activity yet"));
+                        ui.label(translations::text(locale, "You can leave a view while an operation runs. Its result will be kept here."));
                     } else {
-                        ui.strong("No activity matches these filters");
-                        ui.label("Change the outcome filter or search, or include previous workspaces.");
-                        if ui.button("Show all activity").clicked() {
+                        ui.strong(translations::text(locale, "No activity matches these filters"));
+                        ui.label(translations::text(locale, "Change the outcome filter or search, or include previous workspaces."));
+                        if ui.button(translations::text(locale, "Show all activity")).clicked() {
                             state.clear();
                         }
                     }
@@ -315,7 +344,7 @@ fn render_entries(
                     if previous_group.is_some() {
                         ui.add_space(6.0);
                     }
-                    theme::section(ui, if running { "IN PROGRESS" } else { "RETAINED RESULTS" });
+                    theme::section(ui, translations::text(locale, if running { "IN PROGRESS" } else { "RETAINED RESULTS" }));
                     previous_group = Some(running);
                 }
                 ui.push_id(("activity_result", running, entry.request_id), |ui| {
@@ -325,8 +354,8 @@ fn render_entries(
                             if running {
                                 ui.spinner();
                             }
-                            ui.colored_label(entry.outcome.color(ui), egui::RichText::new(entry.outcome.label()).strong());
-                            ui.small(entry.scope_label(current_scope));
+                            ui.colored_label(entry.outcome.color(ui), egui::RichText::new(entry.outcome.label(locale)).strong());
+                            ui.small(entry.scope_label(current_scope, locale));
                         });
                         ui.add(egui::Label::new(egui::RichText::new(&entry.label).strong()).wrap());
                         if let Some(summary) = &entry.summary {
@@ -334,30 +363,30 @@ fn render_entries(
                         }
                         match entry.outcome {
                             Outcome::Running => {
-                                ui.small("Waiting for this operation to return. You can keep working in another view.");
+                                ui.small(translations::text(locale, "Waiting for this operation to return. You can keep working in another view."));
                             }
                             Outcome::Unknown => {
-                                ui.small("Check the current state before repeating this operation; its effect is not confirmed.");
+                                ui.small(translations::text(locale, "Check the current state before repeating this operation; its effect is not confirmed."));
                             }
                             Outcome::Unreported => {
-                                ui.small("A response arrived without an explicit success or failure outcome.");
+                                ui.small(translations::text(locale, "A response arrived without an explicit success or failure outcome."));
                             }
                             Outcome::Completed if entry.summary.is_none() => {
-                                ui.small("The operation reported success.");
+                                ui.small(translations::text(locale, "The operation reported success."));
                             }
                             Outcome::Failed if entry.summary.is_none() => {
-                                ui.small("The operation reported a failure. Inspect its details for the reason.");
+                                ui.small(translations::text(locale, "The operation reported a failure. Inspect its details for the reason."));
                             }
                             _ => {}
                         }
                         if let Some(result) = completed.get(&entry.request_id).filter(|_| !running) {
-                            egui::CollapsingHeader::new("Result details")
+                            egui::CollapsingHeader::new(translations::text(locale, "Result details"))
                                 .id_salt("activity_result_details")
                                 .show(ui, |ui| match &result.result {
-                                    Ok(value) => inspector::render_record(ui, &entry.label, value),
-                                    Err(error) => inspector::render_record(ui, &entry.label, &json!({"error":error})),
+                                    Ok(value) => inspector::render_record(ui, locale, &entry.label, value),
+                                    Err(error) => inspector::render_record(ui, locale, &entry.label, &json!({"error":error})),
                                 });
-                            if ui.small_button("Dismiss result").on_hover_text("Remove this retained result from the session list.").clicked() {
+                            if ui.small_button(translations::text(locale, "Dismiss result")).on_hover_text(translations::text(locale, "Remove this retained result from the session list.")).clicked() {
                                 dismiss.insert(entry.request_id);
                             }
                         }
@@ -375,6 +404,7 @@ fn render_entries(
 }
 
 pub(super) fn render(
+    locale: crate::settings::Locale,
     ctx: &egui::Context,
     open: &mut bool,
     operations: &[RunningOperation],
@@ -389,7 +419,7 @@ pub(super) fn render(
     let state_id = egui::Id::unique("activity_center_preferences");
     let mut state = ctx.data_mut(|data| data.get_temp::<State>(state_id).unwrap_or_default());
     let available = ctx.input(|input| input.content_rect());
-    egui::Window::new("Operations")
+    egui::Window::new(translations::text(locale, "Operations"))
         .open(open)
         .collapsible(false)
         .resizable(true)
@@ -398,7 +428,7 @@ pub(super) fn render(
         .max_width((available.width() - 32.0).max(280.0))
         .max_height((available.height() - 32.0).max(260.0))
         .show(ctx, |ui| {
-            render_entries(ui, &mut state, operations, completed, current_scope)
+            render_entries(locale, ui, &mut state, operations, completed, current_scope)
         });
     ctx.data_mut(|data| data.insert_temp(state_id, state));
 }
@@ -429,6 +459,7 @@ mod tests {
             conflict_scope: "workspace".into(),
             label: "Save settings".into(),
             mutating: true,
+            lifecycle_restart: false,
             receiver,
         }
     }
@@ -486,7 +517,7 @@ mod tests {
                 "arbitrary":"hidden-arbitrary-marker"
             })),
         );
-        let entry = Entry::completed(&done);
+        let entry = Entry::completed(&done, crate::settings::Locale::English);
         assert!(!entry
             .summary
             .as_ref()
@@ -502,7 +533,8 @@ mod tests {
                     query: query.into(),
                     ..State::default()
                 },
-                4
+                4,
+                crate::settings::Locale::English
             ));
         }
         assert!(entry.matches_context(
@@ -510,14 +542,17 @@ mod tests {
                 query: "SAVE failed".into(),
                 ..State::default()
             },
-            4
+            4,
+            crate::settings::Locale::English
         ));
         let encoded = result(
             2,
             4,
             Err("{\"token\":\"encoded-secret\",\"message\":\"failure\"}".into()),
         );
-        assert!(Entry::completed(&encoded).summary.is_none());
+        assert!(Entry::completed(&encoded, crate::settings::Locale::English)
+            .summary
+            .is_none());
     }
 
     #[test]
@@ -528,23 +563,27 @@ mod tests {
             Ok(json!({"success":true,"message":"PŘÍPRAVA complete"})),
         );
         done.label = "Prepare release".into();
-        let entry = Entry::completed(&done);
+        let entry = Entry::completed(&done, crate::settings::Locale::English);
         let state = State {
             query: "příprava RELEASE".into(),
             current_only: true,
             ..State::default()
         };
-        assert!(entry.matches_context(&state, 12));
-        assert!(!entry.matches_context(&state, 13));
+        assert!(entry.matches_context(&state, 12, crate::settings::Locale::English));
+        assert!(!entry.matches_context(&state, 13, crate::settings::Locale::English));
         assert!(entry.matches_context(
             &State {
                 current_only: false,
                 ..state
             },
-            13
+            13,
+            crate::settings::Locale::English
         ));
-        assert_eq!(entry.scope_label(13), "Previous workspace");
-        let active = Entry::running(&running(9, 12));
+        assert_eq!(
+            entry.scope_label(13, crate::settings::Locale::English),
+            "Previous workspace"
+        );
+        let active = Entry::running(&running(9, 12), crate::settings::Locale::English);
         assert_eq!(active.outcome, Outcome::Running);
         assert!(Filter::Running.matches(active.outcome));
     }
@@ -595,7 +634,14 @@ mod tests {
             ..State::default()
         };
         let output = crate::run_ui_frame(&ctx, egui::RawInput::default(), |ui| {
-            render_entries(ui, &mut state, &operations, &mut completed, 2);
+            render_entries(
+                crate::settings::Locale::English,
+                ui,
+                &mut state,
+                &operations,
+                &mut completed,
+                2,
+            );
         });
         let tree = output.platform_output.accesskit_update.unwrap();
         let bounds = tree
@@ -630,7 +676,14 @@ mod tests {
             ..Default::default()
         };
         let _ = crate::run_ui_frame(&ctx, input, |ui| {
-            render_entries(ui, &mut state, &operations, &mut completed, 2);
+            render_entries(
+                crate::settings::Locale::English,
+                ui,
+                &mut state,
+                &operations,
+                &mut completed,
+                2,
+            );
         });
         assert_eq!(completed.keys().copied().collect::<Vec<_>>(), vec![2, 3]);
         assert_eq!(operations.len(), 1);
@@ -672,10 +725,24 @@ mod tests {
         };
         // Native windows settle their initial size after the first layout pass.
         let _ = crate::run_ui_frame(&ctx, input(), |_| {
-            render(&ctx, &mut open, &operations, &mut completed, 2);
+            render(
+                crate::settings::Locale::English,
+                &ctx,
+                &mut open,
+                &operations,
+                &mut completed,
+                2,
+            );
         });
         let output = crate::run_ui_frame(&ctx, input(), |_| {
-            render(&ctx, &mut open, &operations, &mut completed, 2);
+            render(
+                crate::settings::Locale::English,
+                &ctx,
+                &mut open,
+                &operations,
+                &mut completed,
+                2,
+            );
         });
         let tree = output.platform_output.accesskit_update.unwrap();
         for expected in [

@@ -23,8 +23,19 @@ import threading
 import time
 from urllib.request import urlopen
 
+from local_ai_hub.process_utils import popen_managed, safe_unlink, terminate_tree
+
 
 PROJECTS_REFRESH_PATH = "/api/preprocess/projects"
+
+
+def _peek_returncode(process):
+    if os.name == "nt" or getattr(process, "_waitpid_lock", None) is None:
+        return process.poll()
+    status = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+    if status is None or status.si_pid == 0:
+        return None
+    return status.si_status if status.si_code == os.CLD_EXITED else -status.si_status
 
 
 @contextmanager
@@ -264,7 +275,7 @@ def _sample_resources(process, monitored, seconds, activity=None):
     activity_count = 0
     next_activity = started
     while time.monotonic() - started < seconds:
-        if process.poll() is not None:
+        if _peek_returncode(process) is not None:
             raise RuntimeError("Desktop exited during resource measurement")
         now = time.monotonic()
         if activity is not None and now >= next_activity:
@@ -307,9 +318,10 @@ def _sample_resources(process, monitored, seconds, activity=None):
 def wait_for_window(process, errors, started):
     tree = ""
     while time.monotonic() - started < 30:
-        if process.poll() is not None:
+        returncode = _peek_returncode(process)
+        if returncode is not None:
             errors.seek(0)
-            raise RuntimeError(f"Desktop exited before first window: {process.returncode}; "
+            raise RuntimeError(f"Desktop exited before first window: {returncode}; "
                                + errors.read(4000).decode(errors="replace"))
         if sys.platform == "win32":
             candidate = _windows_window(process.pid)
@@ -337,7 +349,7 @@ def focus_window(process, window_id):
     deadline = time.monotonic() + 10
     last_state = "foreground not observed"
     while time.monotonic() < deadline:
-        if process.poll() is not None:
+        if _peek_returncode(process) is not None:
             raise RuntimeError("Desktop exited before focus")
         if sys.platform == "win32":
             import ctypes
@@ -390,7 +402,7 @@ def _minimize_window(process, window_id, timeout=5):
         user32.IsIconic.restype = wintypes.BOOL
         user32.ShowWindow(window_id, 6)  # SW_MINIMIZE
         while time.monotonic() < deadline:
-            if process.poll() is not None:
+            if _peek_returncode(process) is not None:
                 break
             if user32.IsIconic(window_id):
                 return "Win32 SW_MINIMIZE"
@@ -405,7 +417,7 @@ def _minimize_window(process, window_id, timeout=5):
             Quartz.CGEventSetFlags(event, Quartz.kCGEventFlagMaskCommand)
             Quartz.CGEventPostToPid(process.pid, event)
         while time.monotonic() < deadline:
-            if process.poll() is not None:
+            if _peek_returncode(process) is not None:
                 break
             if _mac_window(process.pid) is None:
                 return "macOS Command+M; window left on-screen list"
@@ -413,7 +425,7 @@ def _minimize_window(process, window_id, timeout=5):
     else:
         subprocess.run(["xdotool", "windowminimize", str(window_id)], check=True, timeout=3)
         while time.monotonic() < deadline:
-            if process.poll() is not None:
+            if _peek_returncode(process) is not None:
                 break
             info = subprocess.run(["xwininfo", "-id", str(window_id)],
                                   capture_output=True, text=True, timeout=3)
@@ -429,8 +441,9 @@ def measure(binary: Path, temp: Path, env: dict[str, str], sample_seconds: float
 
     started = time.monotonic()
     with (temp / "desktop-stderr.log").open("w+b") as errors:
-        process = subprocess.Popen([str(binary)], env=env, cwd=temp,
-                                   stdout=subprocess.DEVNULL, stderr=errors)
+        process = popen_managed([str(binary)], env=env, cwd=temp,
+                                stdout=subprocess.DEVNULL, stderr=errors)
+        primary_error = None
         try:
             window_id = wait_for_window(process, errors, started)
             startup = time.monotonic() - started
@@ -475,14 +488,35 @@ def measure(binary: Path, temp: Path, env: dict[str, str], sample_seconds: float
                 "minimized_window_verified": True,
                 **{f"minimized_{name}": value for name, value in minimized.items()},
             }
+        except BaseException as error:
+            primary_error = error
+            raise
         finally:
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=5)
+            cleanup_error = None
+            try:
+                if not terminate_tree(process.pid, process_handle=process, grace_seconds=5):
+                    cleanup_error = RuntimeError("Unable to confirm native desktop process-tree cleanup")
+            except Exception as error:
+                cleanup_error = error
+            try:
+                process.wait(timeout=5)
+            except Exception as error:
+                if cleanup_error is None:
+                    cleanup_error = error
+                else:
+                    cleanup_error.add_note(f"Waiting for the desktop leader also failed: {error}")
+            try:
+                errors.close()
+                safe_unlink(Path(errors.name))
+            except Exception as error:
+                if cleanup_error is None:
+                    cleanup_error = error
+                else:
+                    cleanup_error.add_note(f"Removing the desktop stderr log also failed: {error}")
+            if cleanup_error is not None:
+                if primary_error is None:
+                    raise cleanup_error
+                primary_error.add_note(f"Native desktop cleanup also failed: {cleanup_error}")
         if online is not None:
             with urlopen(online[2], timeout=5) as response:
                 if response.status != 200:

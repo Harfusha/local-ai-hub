@@ -196,6 +196,7 @@ def _activate_prepared(source: Path, install: Path, state: Path, wheel: Path, wh
 
     # Validate before creating a recovery transaction or doing runtime work.
     verify_generated_assets()
+    backup_enabled = bool(load_config(config_source, probe_hardware=False).get("setup", {}).get("backup_existing_configs", True))
     venv = install / ".venv"
     previous_venv = recovery / ".venv"
     python = venv_python(venv)
@@ -243,12 +244,16 @@ def _activate_prepared(source: Path, install: Path, state: Path, wheel: Path, wh
         return stopped, detail
 
     def activate() -> tuple[bool, str]:
-        nonlocal migration, migration_error, start_attempted, embedding_reset_backup
+        nonlocal migration, migration_error, start_attempted, embedding_reset_backup, python
         nonlocal projection_migration_attempted
         if configured_state(install) != state:
             raise ValueError("release defaults change the configured state path")
         os.replace(venv, previous_venv)
-        shutil.copytree(previous_venv, venv, symlinks=True)
+        if backup_enabled:
+            shutil.copytree(previous_venv, venv, symlinks=True)
+        else:
+            run([sys._base_executable, "-m", "venv", str(venv)], timeout=120)
+            python = venv_python(venv)
         install_runtime(python, install / "requirements-core.txt", wheel, wheelhouse, version)
         project_migration = None
         project_manifest = install / ".local-ai-hub" / "project.json"
@@ -262,7 +267,7 @@ def _activate_prepared(source: Path, install: Path, state: Path, wheel: Path, wh
             project_migration = migrate_project_state_on_update(staged_state, install, allow_partial=True)
         try:
             migration = run_state_migrations(
-                state, backup_current=True,
+                state, create_backup=backup_enabled, backup_current=backup_enabled,
                 before_migrate=migrate_project if has_project else None,
             )
             if project_migration is not None:
@@ -284,6 +289,7 @@ def _activate_prepared(source: Path, install: Path, state: Path, wheel: Path, wh
                 active_config = load_config(install / "config.toml", probe_hardware=False)
                 reset = apply_embedding_reset(
                     state, index_fingerprint=rag_index_fingerprint(active_config),
+                    create_backup=backup_enabled,
                 )
                 embedding_reset_backup = reset.get("backup")
                 migration["embedding_reset"] = reset["status"]

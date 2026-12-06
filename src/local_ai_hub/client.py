@@ -94,11 +94,12 @@ def _retain_detached_child(process: subprocess.Popen[Any]) -> None:
         _DETACHED_CHILDREN.append(process)
 
 
-def _write_start_lock_owner(handle: Any) -> None:
+def _write_start_lock_owner(handle: Any, owner_pid: int | None = None) -> None:
     handle.seek(0)
     handle.truncate()
-    fields = [str(os.getpid()), str(time.time())]
-    identity = process_identity(os.getpid())
+    owner_pid = os.getpid() if owner_pid is None else owner_pid
+    fields = [str(owner_pid), str(time.time())]
+    identity = process_identity(owner_pid)
     if identity is not None:
         identity_type = str(identity.get("creation_identity_type", ""))
         creation_identity = str(identity.get("creation_identity", ""))
@@ -584,7 +585,9 @@ class HubClient:
             return False
 
     def ensure_server(self, timeout: float | None = None) -> bool:
-        budget = self.startup_wait if timeout is None else min(self.startup_wait, max(0.0, float(timeout)))
+        caller_budget = None if timeout is None else max(0.0, float(timeout))
+        request_limited = caller_budget is not None and caller_budget < self.startup_wait
+        budget = self.startup_wait if caller_budget is None else min(self.startup_wait, caller_budget)
         deadline = time.monotonic() + budget
 
         def remaining() -> float:
@@ -757,6 +760,8 @@ class HubClient:
                     process = starter(
                         cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **popen_kwargs
                     )
+                    # Keep the startup marker alive if this short-lived client exits first.
+                    _write_start_lock_owner(owner_lock, owner_pid=process.pid)
                     if sys.platform == "win32" and not retain_process_job_in_child(process):
                         terminate_tree(process.pid, process_handle=process, grace_seconds=1.0)
                         try:
@@ -782,6 +787,7 @@ class HubClient:
                 and process is not None
                 and process.poll() is None
                 and not find_listening_pid(port)
+                and not request_limited
             ):
                 # Reap only the child created by this attempt. A listener may
                 # belong to a Hub that is still warming, so never kill then.
@@ -802,6 +808,8 @@ class HubClient:
                 except (OSError, subprocess.TimeoutExpired):
                     pass
             keep_lock = not ready
+            if keep_lock and process is not None and process.poll() is not None:
+                _write_start_lock_owner(owner_lock)
             return ready
         finally:
             if owner_lock is not None:

@@ -104,6 +104,68 @@ def test_portable_provider_launchers_stay_identical():
     assert all(b'provider = "generic_mcp"' in launcher for launcher in launchers)
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows process ownership uses Job Objects")
+def test_launcher_terminates_mcp_child_when_client_closes(tmp_path):
+    import ctypes
+    from ctypes import wintypes
+    import time
+
+    install = tmp_path / "hub-install"
+    package = install / "src" / "local_ai_hub"
+    package.mkdir(parents=True)
+    (install / "config.toml").write_text("[local_ai_hub]\nconfig_schema_version = 1\n", encoding="utf-8")
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    pid_file = tmp_path / "mcp-child.pid"
+    (package / "mcp_server.py").write_text(
+        "import os, time\n"
+        "from pathlib import Path\n"
+        "Path(os.environ['LOCAL_AI_TEST_PID_FILE']).write_text(str(os.getpid()))\n"
+        "while True: time.sleep(1)\n",
+        encoding="utf-8",
+    )
+    runner = ROOT / "plugins" / "codex" / "local-ai-hub" / "scripts" / "run_hub.py"
+    env = os.environ.copy()
+    env["LOCAL_AI_HUB_DIR"] = str(install)
+    env["LOCAL_AI_TEST_PID_FILE"] = str(pid_file)
+    env.pop("LOCAL_AI_CONFIG", None)
+    env.pop("PYTHONPATH", None)
+    launcher = subprocess.Popen(
+        [sys.executable, str(runner), "mcp_server"], env=env,
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel32.TerminateProcess.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    child_handle = None
+    try:
+        deadline = time.monotonic() + 10
+        while not pid_file.exists() and launcher.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert pid_file.exists(), "child did not start"
+        child_pid = int(pid_file.read_text(encoding="utf-8"))
+        child_handle = kernel32.OpenProcess(0x00100001, False, child_pid)
+        assert child_handle, ctypes.WinError(ctypes.get_last_error())
+        launcher.kill()
+        launcher.wait(timeout=5)
+        assert kernel32.WaitForSingleObject(child_handle, 3000) == 0
+    finally:
+        if launcher.poll() is None:
+            launcher.kill()
+            launcher.wait(timeout=5)
+        if child_handle:
+            if kernel32.WaitForSingleObject(child_handle, 0) != 0:
+                kernel32.TerminateProcess(child_handle, 1)
+                kernel32.WaitForSingleObject(child_handle, 5000)
+            kernel32.CloseHandle(child_handle)
+
+
 @pytest.mark.parametrize(("provider", "host"), [("codex", "codex"), ("claude", "claude"),
     ("copilot", "copilot"), ("cursor", "cursor"), ("gemini", "gemini_cli"), ("devin", "devin")])
 def test_explicit_host_hook_identity_overrides_inherited_provider_env(tmp_path, monkeypatch, provider, host):
@@ -115,15 +177,16 @@ def test_explicit_host_hook_identity_overrides_inherited_provider_env(tmp_path, 
 
     install = tmp_path / "hub-install"
     installed = {}
-    monkeypatch.setattr(module, "resolve_hub_install", lambda: install)
-    monkeypatch.setenv("LOCAL_AI_AGENT", "antigravity")
-    monkeypatch.setenv("LOCAL_AI_AGENT_PROFILE", "antigravity")
-    def invoke(args, *, env):
+
+    def invoke(args, env):
         installed.update(env)
         assert args[1:] == ["-m", "local_ai_hub.repo_plan.host_hooks", "--host", host]
         return 0
 
-    monkeypatch.setattr(module.subprocess, "call", invoke)
+    monkeypatch.setattr(module, "resolve_hub_install", lambda: install)
+    monkeypatch.setenv("LOCAL_AI_AGENT", "antigravity")
+    monkeypatch.setenv("LOCAL_AI_AGENT_PROFILE", "antigravity")
+    monkeypatch.setattr(module, "_launch_process", invoke)
 
     assert module.main(["host_hooks", "--host", host]) == 0
     assert installed["LOCAL_AI_AGENT"] == host

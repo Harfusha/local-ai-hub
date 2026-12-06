@@ -40,12 +40,13 @@ separately from the Hub REST API on the configured `server.port` (default `11435
 REST `/health` or `/ready` success does not establish an MCP handshake.
 
 Setup validates MCP initialization, server identity and a session header before
-switching the standalone Codex entry. If the probe fails, it leaves that Codex
-configuration unchanged and reports the failure. The native Codex plugin bundle
-still launches stdio; an enabled plugin route takes precedence over standalone
-configuration. An HTTP entry has no subprocess `cwd`, and repository calls still
-need their explicit absolute `root`. The shipped defaults do not enable this
-optional transport. See [`build_codex_mcp_entries`](../tools/setup.py) and
+selecting HTTP. For an enabled native Codex plugin, setup generates the route in
+its installation-local plugin manifest; for a profile without the plugin, it
+updates the standalone Codex entry. If the probe fails, the plugin keeps its
+stdio route and standalone configuration stays unchanged. Direct plugin installs
+also retain stdio. An HTTP entry has no subprocess `cwd`, and repository calls
+still need their explicit absolute `root`. The shipped defaults do not enable
+this optional transport. See [`build_codex_mcp_entries`](../tools/setup.py) and
 [the Codex bundle](../plugins/codex/local-ai-hub/README.md).
 
 ## The public tool families
@@ -120,6 +121,11 @@ adding work. Durable plan state lives in `.local-ai-hub/plans/`; specifications
 can link requirements but are not a second task board. Use supported plan actions
 with the current `expected_revision`, and bind Agent OS work using `plan_bind_task`.
 Do not edit plan storage by hand.
+
+For `plan_board_view`, when more than eight completed cards exist, the response
+keeps the last eight and marks `partial=true`, `truncated=true`,
+`complete=false`, and `omitted_fields=["columns.done"]`. Narrow the query by
+passing `plan_id` and setting `query` to the exact task ID to retrieve an omitted card.
 
 New Agent OS tasks require concrete acceptance criteria and a typed verified
 execution graph. The following is the `contract` object for `task_create`:
@@ -210,6 +216,12 @@ The output envelope and context-content budgets are separate. The active
 the final response. Use bounded artifact slices for details; a smaller requested
 budget must not silently grow. Claim cloud-token savings only with the explicit
 measured baseline; see [token economy](TOKEN_ECONOMY.md).
+
+Ordinary MCP and HTTP responses omit the `response_budget` accounting object,
+including when a request sets `max_response_tokens` or lists that name in
+`extra_fields`. Explicit debug diagnostics may include it. Hard-quota and retry
+state remain in top-level error fields; same-named data nested in user documents
+is preserved.
 
 - Reuse `cache_hit` and `coalesced` results; do not submit duplicate work.
 - `in_progress`, a timed-out wait or acknowledged cancellation is not a terminal

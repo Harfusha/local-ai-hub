@@ -371,6 +371,10 @@ class HttpGetMixin:
                         "retryable": False,
                     }); return
                 include_stale = str((query.get("include_stale") or ["false"])[0]).lower() in ("true", "1", "yes")
+                include_counts = (
+                    str((query.get("include_counts") or ["true"])[0]).lower()
+                    not in ("false", "0", "no")
+                )
                 current_snapshot = query.get("history") != ["true"]
                 task_query = (query.get("query") or [""])[0]
                 from .agent_task_models import TaskScopeSnapshot
@@ -394,7 +398,9 @@ class HttpGetMixin:
                         # History reads recorded attempts. Importing the current
                         # checkout is the responsibility of the Tasks view.
                         kwargs["refresh_projection"] = False
-                    return services_module.APP.agent_tasks.list_tasks(**kwargs, include_counts=True)
+                    return services_module.APP.agent_tasks.list_tasks(
+                        **kwargs, include_counts=include_counts
+                    )
 
                 page = page_scoped_tasks(
                     scoped_task_list,
@@ -409,11 +415,6 @@ class HttpGetMixin:
                 response = {
                     "success": True,
                     "tasks": [task.to_dict() for task in page["tasks"]],
-                    "total_count": page["total_count"],
-                    "active_count": page["active_count"],
-                    "global_total_count": services_module.APP.agent_tasks.count(),
-                    "global_active_count": services_module.APP.agent_tasks.count(services_module.TaskStatus.ACTIVE),
-                    "count_scope": "repository",
                     "root": request_root,
                     "offset": offset,
                     "limit": limit,
@@ -421,6 +422,17 @@ class HttpGetMixin:
                     "has_more": page["has_more"],
                     "query_truncated": page["incomplete"],
                 }
+                if include_counts:
+                    global_total_count, global_active_count = (
+                        services_module.APP.agent_tasks.count_summary()
+                    )
+                    response.update({
+                        "total_count": page["total_count"],
+                        "active_count": page["active_count"],
+                        "global_total_count": global_total_count,
+                        "global_active_count": global_active_count,
+                        "count_scope": "repository",
+                    })
                 # Recheck authorization and project identity immediately before sending.
                 # Current tasks also require unchanged source contents.
                 # No per-record Git launch and no cross-request scope cache.
@@ -586,6 +598,10 @@ class HttpGetMixin:
                 if store is None:
                     self._send(200, {"success": True, "available": False}); return
                 self._send(200, {"success": True, "available": True, "adoption": store.report(days=7)}); return
+            if path == "/api/desktop/resources":
+                from .desktop_resources import resource_snapshot
+
+                self._send(200, resource_snapshot()); return
             if path == "/api/metrics":
                 try:
                     days = int((query.get("days") or [30])[0])

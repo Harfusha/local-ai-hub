@@ -1,4 +1,6 @@
 use super::super::*;
+#[path = "i18n/transfers.rs"]
+mod translations;
 
 #[derive(Debug, PartialEq)]
 enum ExportIndexState {
@@ -90,11 +92,11 @@ fn export_index<'a>(root: &str, snapshot: Option<&'a Value>) -> ExportIndex<'a> 
     }
 }
 
-fn export_count(project: &Value, key: &str) -> String {
+fn export_count(project: &Value, key: &str, locale: crate::settings::Locale) -> String {
     project[key]
         .as_u64()
         .map(|count| count.to_string())
-        .unwrap_or_else(|| "Not reported".into())
+        .unwrap_or_else(|| translations::text(locale, "Not reported").into())
 }
 
 fn export_progress(project: &Value) -> Option<f32> {
@@ -105,7 +107,12 @@ fn export_progress(project: &Value) -> Option<f32> {
         .map(|value| value as f32)
 }
 
-fn render_export_index(ui: &mut egui::Ui, index: &ExportIndex<'_>, snapshot: Option<&Value>) {
+fn render_export_index(
+    ui: &mut egui::Ui,
+    index: &ExportIndex<'_>,
+    snapshot: Option<&Value>,
+    locale: crate::settings::Locale,
+) {
     let (label, detail) = match index.state {
         ExportIndexState::NoProject => (
             "Choose a project",
@@ -149,17 +156,25 @@ fn render_export_index(ui: &mut egui::Ui, index: &ExportIndex<'_>, snapshot: Opt
         _ => theme::muted(ui),
     };
     ui.horizontal_wrapped(|ui| {
-        theme::badge(ui, label, color);
+        theme::badge(ui, translations::text(locale, label), color);
         if snapshot.is_some_and(|value| value["enabled"] == false) {
-            theme::badge(ui, "Indexing disabled", theme::muted(ui));
+            theme::badge(
+                ui,
+                translations::text(locale, "Indexing disabled"),
+                theme::muted(ui),
+            );
         } else if snapshot.is_some_and(|value| value["paused"] == true) {
-            theme::badge(ui, "Indexing paused", ui.visuals().warn_fg_color);
+            theme::badge(
+                ui,
+                translations::text(locale, "Indexing paused"),
+                ui.visuals().warn_fg_color,
+            );
         } else if let Some(project) = index.project {
             let state = match project["status"].as_str() {
-                Some("paused") => Some("Indexing paused"),
-                Some("waiting") => Some("Waiting to index"),
-                Some("queued") => Some("Queued to index"),
-                Some("running") => Some("Indexing in progress"),
+                Some("paused") => Some(translations::text(locale, "Indexing paused")),
+                Some("waiting") => Some(translations::text(locale, "Waiting to index")),
+                Some("queued") => Some(translations::text(locale, "Queued to index")),
+                Some("running") => Some(translations::text(locale, "Indexing in progress")),
                 _ => None,
             };
             if let Some(state) = state {
@@ -169,7 +184,7 @@ fn render_export_index(ui: &mut egui::Ui, index: &ExportIndex<'_>, snapshot: Opt
     });
     ui.add(
         egui::Label::new(
-            egui::RichText::new(detail)
+            egui::RichText::new(translations::text(locale, detail))
                 .size(12.0)
                 .color(theme::muted(ui)),
         )
@@ -179,24 +194,24 @@ fn render_export_index(ui: &mut egui::Ui, index: &ExportIndex<'_>, snapshot: Opt
     ui.add_space(6.0);
     let metrics = [
         (
-            "File references",
+            translations::text(locale, "File references"),
             "files",
-            "Files recorded for this project.",
+            translations::text(locale, "Files recorded for this project."),
         ),
         (
-            "File cards",
+            translations::text(locale, "File cards"),
             "file_cards",
-            "Files with a stored content card.",
+            translations::text(locale, "Files with a stored content card."),
         ),
         (
-            "Processed search files",
+            translations::text(locale, "Processed search files"),
             "rag_files",
-            "Project files recorded as processed for search.",
+            translations::text(locale, "Project files recorded as processed for search."),
         ),
         (
-            "Search chunks",
+            translations::text(locale, "Search chunks"),
             "rag_chunks",
-            "Stored chunks in this project's search workspace.",
+            translations::text(locale, "Stored chunks in this project's search workspace."),
         ),
     ];
     let columns = if ui.available_width() >= 580.0 { 4 } else { 2 };
@@ -211,14 +226,19 @@ fn render_export_index(ui: &mut egui::Ui, index: &ExportIndex<'_>, snapshot: Opt
                     )
                     .wrap(),
                 )
-                .on_hover_text(*description);
-                ui.add(egui::Label::new(theme::title(export_count(project, key), 18.0)).wrap());
+                .on_hover_text(translations::text(locale, description));
+                ui.add(
+                    egui::Label::new(theme::title(export_count(project, key, locale), 18.0)).wrap(),
+                );
             }
         });
     }
     if let Some(progress) = export_progress(project) {
         ui.add_space(4.0);
-        ui.small(format!("Last observed index progress · {progress:.0}%"));
+        ui.small(format!(
+            "{} · {progress:.0}%",
+            translations::text(locale, "Last observed index progress")
+        ));
         ui.add(
             egui::ProgressBar::new(progress / 100.0)
                 .desired_width(ui.available_width())
@@ -243,14 +263,25 @@ impl Desktop {
         let project_selected = !self.repo.trim().is_empty();
         ui.horizontal_wrapped(|ui| {
             if project_selected {
-                ui.label(format!("Project: {}", shell::repository_name(&self.repo)))
-                    .on_hover_text(&self.repo);
-                if theme::quiet_button(ui, "Change project…").clicked() {
+                ui.label(format!(
+                    "{}: {}",
+                    translations::text(self.locale, "Project"),
+                    shell::repository_name(&self.repo)
+                ))
+                .on_hover_text(&self.repo);
+                if theme::quiet_button(ui, translations::text(self.locale, "Change project…"))
+                    .clicked()
+                {
                     self.choose_repository();
                 }
             } else {
-                ui.label("Choose a project to import or export its data.");
-                if theme::quiet_button(ui, "Choose project…").clicked() {
+                ui.label(translations::text(
+                    self.locale,
+                    "Choose a project to import or export its data.",
+                ));
+                if theme::quiet_button(ui, translations::text(self.locale, "Choose project…"))
+                    .clicked()
+                {
                     self.choose_repository();
                 }
             }
@@ -259,28 +290,28 @@ impl Desktop {
             ui.set_width(ui.available_width());
             theme::section_heading(
                 ui,
-                "Choose an archive and action",
-                "Export to a new ZIP path, or import from an existing ZIP file.",
+                translations::text(self.locale, "Choose an archive and action"),
+                translations::text(self.locale, "Export to a new ZIP path, or import from an existing ZIP file."),
             );
-            let label = ui.label("ZIP path");
+            let label = ui.label(translations::text(self.locale, "ZIP path"));
             ui.add(
                 egui::TextEdit::singleline(&mut self.archive_path)
-                    .hint_text("Choose a ZIP file or destination…")
+                    .hint_text(translations::text(self.locale, "Choose a ZIP file or destination…"))
                     .desired_width(f32::INFINITY),
             )
             .labelled_by(label.id);
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Choose ZIP to import…").clicked() {
+                if ui.button(translations::text(self.locale, "Choose ZIP to import…")).clicked() {
                     if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("ZIP archive", &["zip"])
+                        .add_filter(translations::text(self.locale, "ZIP archive"), &["zip"])
                         .pick_file()
                     {
                         self.archive_path = path.to_string_lossy().into_owned();
                     }
                 }
-                if ui.button("Choose export destination…").clicked() {
+                if ui.button(translations::text(self.locale, "Choose export destination…")).clicked() {
                     if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("ZIP archive", &["zip"])
+                        .add_filter(translations::text(self.locale, "ZIP archive"), &["zip"])
                         .save_file()
                     {
                         self.archive_path = path.to_string_lossy().into_owned();
@@ -291,9 +322,9 @@ impl Desktop {
             let file_selected = !self.archive_path.trim().is_empty();
             ui.horizontal_wrapped(|ui| {
                 for (title, description, op) in [
-                    ("Export project", "Save the selected project's indexes and cards. Requires a project and a new ZIP destination; existing files are never overwritten.", "bundle_export"),
-                    ("Import project", "Restore indexed data into the selected project. Requires a project and an existing ZIP file.", "bundle_import"),
-                    ("Export encrypted diagnostics", "Save an encrypted support archive to a new ZIP path. No project is required; the password is shown in the result.", "diagnostics_export"),
+                    (translations::text(self.locale, "Export project"), translations::text(self.locale, "Save the selected project's indexes and cards. Requires a project and a new ZIP destination; existing files are never overwritten."), "bundle_export"),
+                    (translations::text(self.locale, "Import project"), translations::text(self.locale, "Restore indexed data into the selected project. Requires a project and an existing ZIP file."), "bundle_import"),
+                    (translations::text(self.locale, "Export encrypted diagnostics"), translations::text(self.locale, "Save an encrypted support archive to a new ZIP path. No project is required; the password is shown in the result."), "diagnostics_export"),
                 ] {
                     let enabled = file_selected && (project_selected || op == "diagnostics_export");
                     let button = ui.add_enabled_ui(enabled, |ui| {
@@ -309,30 +340,33 @@ impl Desktop {
                 }
             });
             ui.add(egui::Label::new(egui::RichText::new(match (project_selected, file_selected) {
-                (false, false) => "Choose a ZIP path. Project export and import also require a selected project.",
-                (false, true) => "Choose a project to export or import its data. Diagnostics can be exported without a project.",
-                (true, false) => "Choose a ZIP path to enable these actions. Use a new filename when exporting.",
-                (true, true) => "Each action opens a review of the exact file and project before the transfer starts.",
+                (false, false) => translations::text(self.locale, "Choose a ZIP path. Project export and import also require a selected project."),
+                (false, true) => translations::text(self.locale, "Choose a project to export or import its data. Diagnostics can be exported without a project."),
+                (true, false) => translations::text(self.locale, "Choose a ZIP path to enable these actions. Use a new filename when exporting."),
+                (true, true) => translations::text(self.locale, "Each action opens a review of the exact file and project before the transfer starts."),
             }).size(12.0).color(theme::muted(ui))).wrap());
         });
         theme::card(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             theme::section_heading(
                 ui,
-                "Project export readiness",
-                "Observed indexed data for the selected project.",
+                translations::text(self.locale, "Project export readiness"),
+                translations::text(
+                    self.locale,
+                    "Observed indexed data for the selected project.",
+                ),
             );
             let snapshot = (self.snapshot_view == "Project and diagnostics archives")
                 .then_some(self.snapshot.as_ref())
                 .flatten();
             let index = export_index(&self.repo, snapshot);
-            render_export_index(ui, &index, snapshot);
+            render_export_index(ui, &index, snapshot, self.locale);
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .add_enabled(
                         project_selected && !self.current_read_is_pending(),
-                        egui::Button::new("Refresh index status"),
+                        egui::Button::new(translations::text(self.locale, "Refresh index status")),
                     )
                     .clicked()
                 {
@@ -341,7 +375,7 @@ impl Desktop {
                 if ui
                     .add_enabled(
                         project_selected && self.can_navigate(),
-                        egui::Button::new("View project indexing"),
+                        egui::Button::new(translations::text(self.locale, "View project indexing")),
                     )
                     .clicked()
                 {

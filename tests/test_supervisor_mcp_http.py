@@ -134,15 +134,103 @@ def test_codex_entries_select_http_only_when_enabled(monkeypatch, tmp_path):
         setup.build_codex_mcp_entries(*args, {"mcp_http": {"enabled": True, "port": 0}})
 
 
+def test_codex_plugin_transport_variant_tracks_and_restores_manifest(tmp_path, monkeypatch):
+    import hashlib
+    import json
+    from tools import setup
+    from tools.verify_agent_handshake import verified_plugin_generation
+
+    source_root = tmp_path / "source"
+    install_dir = tmp_path / "install"
+    source_plugin = source_root / "plugins" / "codex" / "local-ai-hub"
+    installed_plugin = install_dir / "plugins" / "codex" / "local-ai-hub"
+    canonical = {
+        "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+        "mcpServers": {"local-ai": {"type": "stdio", "command": "python"}},
+    }
+    for plugin in (source_plugin, installed_plugin):
+        plugin.mkdir(parents=True)
+        (plugin / "plugin.json").write_text('{"name":"local-ai-hub","version":"1.0.0"}\n', encoding="utf-8")
+        (plugin / "mcp.json").write_text(json.dumps(canonical, indent=2) + "\n", encoding="utf-8")
+        (plugin / "README.md").write_text("owned source\n", encoding="utf-8")
+        setup._write_installed_provider_capability_marker(plugin, "test-generation", {
+            "plugin.json": hashlib.sha256((plugin / "plugin.json").read_bytes()).hexdigest(),
+            "README.md": hashlib.sha256((plugin / "README.md").read_bytes()).hexdigest(),
+        }, False)
+    monkeypatch.setattr(setup, "SOURCE_ROOT", source_root)
+
+    ok, _detail = setup._configure_codex_plugin_mcp_transport(
+        install_dir, "http://127.0.0.1:11437/mcp", False,
+    )
+    assert ok is True
+    generated = json.loads((installed_plugin / "mcp.json").read_text(encoding="utf-8"))
+    assert generated["mcpServers"]["local-ai"] == {
+        "type": "streamable-http", "url": "http://127.0.0.1:11437/mcp",
+    }
+    marker, _error = verified_plugin_generation(installed_plugin)
+    assert marker is not None and "mcp.json" in marker["files"]
+
+    ok, _detail = setup._configure_codex_plugin_mcp_transport(install_dir, None, False)
+    assert ok is True
+    assert (installed_plugin / "mcp.json").read_bytes() == (source_plugin / "mcp.json").read_bytes()
+    marker, _error = verified_plugin_generation(installed_plugin)
+    assert marker is not None and "mcp.json" not in marker["files"]
+
+
+def test_codex_plugin_transport_variant_preserves_unowned_manifest(tmp_path, monkeypatch):
+    import hashlib
+    import json
+    from tools import setup
+
+    source_root = tmp_path / "source"
+    install_dir = tmp_path / "install"
+    source_plugin = source_root / "plugins" / "codex" / "local-ai-hub"
+    installed_plugin = install_dir / "plugins" / "codex" / "local-ai-hub"
+    canonical = '{"mcpServers":{"local-ai":{"type":"stdio","command":"python"}}}\n'
+    for plugin in (source_plugin, installed_plugin):
+        plugin.mkdir(parents=True)
+        (plugin / "plugin.json").write_text('{"name":"local-ai-hub","version":"1.0.0"}\n', encoding="utf-8")
+        (plugin / "mcp.json").write_text(canonical, encoding="utf-8")
+        (plugin / "README.md").write_text("owned source\n", encoding="utf-8")
+        setup._write_installed_provider_capability_marker(plugin, "test-generation", {
+            "plugin.json": hashlib.sha256((plugin / "plugin.json").read_bytes()).hexdigest(),
+            "README.md": hashlib.sha256((plugin / "README.md").read_bytes()).hexdigest(),
+        }, False)
+    monkeypatch.setattr(setup, "SOURCE_ROOT", source_root)
+    user_manifest = '{"mcpServers":{"local-ai":{"command":"custom"}}}\n'
+    (installed_plugin / "mcp.json").write_text(user_manifest, encoding="utf-8")
+
+    ok, detail = setup._configure_codex_plugin_mcp_transport(
+        install_dir, "http://127.0.0.1:11436/mcp", False,
+    )
+    assert ok is False and "locally edited" in detail
+    assert (installed_plugin / "mcp.json").read_text(encoding="utf-8") == user_manifest
+
+    (installed_plugin / "mcp.json").write_text(canonical, encoding="utf-8")
+    (installed_plugin / "capability-generation.json").write_text("{}\n", encoding="utf-8")
+    ok, detail = setup._configure_codex_plugin_mcp_transport(
+        install_dir, "http://127.0.0.1:11436/mcp", False,
+    )
+    assert ok is False and "unverifiable" in detail
+    assert (installed_plugin / "mcp.json").read_text(encoding="utf-8") == canonical
+
+
 def test_configure_agents_fails_before_writes_when_http_mcp_unavailable(monkeypatch, tmp_path):
     from tools import setup
 
     monkeypatch.setattr(setup, "_http_mcp_ready", lambda _url: False, raising=False)
-    monkeypatch.setattr(setup, "build_mcp_entries", lambda *_args: {"local-ai": {"command": "python"}})
+    monkeypatch.setattr(
+        setup, "build_mcp_entries",
+        lambda *_args: {"local-ai": {"command": "python", "url": "http://127.0.0.1:11436/mcp"}},
+    )
     writes = []
     monkeypatch.setattr(setup, "write_all_generated", lambda *_args: writes.append(True))
     monkeypatch.setattr(setup, "install_agent_skills", lambda *_args, **_kwargs: writes.append(True))
-    cfg = {"mcp_http": {"enabled": True, "port": 11436}, "agents": {"codex": True}}
+    cfg = {
+        "mcp_http": {"enabled": True, "port": 11436},
+        "agents": {"codex": True},
+        "agent_paths": {"codex": str(tmp_path / "codex-home")},
+    }
     with pytest.raises(RuntimeError, match="not ready"):
         setup.configure_agents(tmp_path, tmp_path / "python", None, cfg)
     assert not writes
