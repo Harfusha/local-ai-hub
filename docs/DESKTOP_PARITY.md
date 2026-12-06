@@ -427,8 +427,9 @@ workload. It does not show that the reported delay is resolved.
 
 A follow-up source change limits each task card's redaction pass to the fields
 the card displays, instead of recursively sanitizing the complete task record
-on every frame. No post-change frame timing or live history measurement has
-been run, so this optimization does not establish that the user's 8.7-second
+on every frame. The task-page endpoint also obtains its two global count values
+with one aggregate query. Neither change has a post-change frame or live history
+measurement, so these optimizations do not establish that the user's 8.7-second
 delay is resolved.
 
 #### Live run history benchmark

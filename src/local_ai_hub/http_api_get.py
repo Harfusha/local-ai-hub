@@ -406,13 +406,14 @@ class HttpGetMixin:
                     query=task_query,
                     repo_root=request_root,
                 )
+                global_total_count, global_active_count = services_module.APP.agent_tasks.count_summary()
                 response = {
                     "success": True,
                     "tasks": [task.to_dict() for task in page["tasks"]],
                     "total_count": page["total_count"],
                     "active_count": page["active_count"],
-                    "global_total_count": services_module.APP.agent_tasks.count(),
-                    "global_active_count": services_module.APP.agent_tasks.count(services_module.TaskStatus.ACTIVE),
+                    "global_total_count": global_total_count,
+                    "global_active_count": global_active_count,
                     "count_scope": "repository",
                     "root": request_root,
                     "offset": offset,

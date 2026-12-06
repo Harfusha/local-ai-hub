@@ -1608,7 +1608,7 @@ def test_task_list_accepts_loopback_and_explicit_root(tmp_path, monkeypatch):
     root = tmp_path / "allowed"
     root.mkdir()
     list_calls = []
-    count_calls = []
+    count_summary_calls = []
 
     def list_tasks(*, status, limit, offset, include_stale, query, repo_root, include_counts, observed_scope):
         assert observed_scope.root == canonical_root
@@ -1620,9 +1620,9 @@ def test_task_list_accepts_loopback_and_explicit_root(tmp_path, monkeypatch):
         })
         return http_server.TaskPage(total_count=0, active_count=0)
 
-    def count_tasks(status=None, **kwargs):
-        count_calls.append(status)
-        return 0
+    def count_summary():
+        count_summary_calls.append(True)
+        return 0, 0
 
     app = SimpleNamespace(
         config={"security": {
@@ -1631,7 +1631,7 @@ def test_task_list_accepts_loopback_and_explicit_root(tmp_path, monkeypatch):
         agent_tasks=SimpleNamespace(
             state_store=SimpleNamespace(enabled=True),
             list_tasks=list_tasks,
-            count=count_tasks,
+            count_summary=count_summary,
         ),
     )
     canonical_root = str(root.resolve())
@@ -1654,10 +1654,7 @@ def test_task_list_accepts_loopback_and_explicit_root(tmp_path, monkeypatch):
         "repo_root": canonical_root, "include_counts": True,
         "observed_scope": TaskScopeSnapshot.capture(canonical_root), "scope_root": canonical_root,
     }]
-    assert count_calls == [
-        None,
-        http_server.TaskStatus.ACTIVE,
-    ]
+    assert count_summary_calls == [True]
     assert responses[0][1]["total_count"] == 0
     assert responses[0][1]["active_count"] == 0
     assert responses[0][1]["global_total_count"] == 0
