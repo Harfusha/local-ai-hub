@@ -455,6 +455,10 @@ when no repository is selected. This only changes warm-up order and has no
 post-change frame or live history measurement, so these optimizations do not
 establish that the user's 8.7-second delay is resolved.
 
+Run history opens with 25 rows per page to bound its initial response and card
+rendering work. The existing page-size control still offers 50, 100 and 250
+rows. This does not establish that the reported 8.7-second delay is resolved.
+
 Repository-scoped task pages now have an expression index on the checkpoint's
 project identity, ordered by update time and task ID. Existing state databases
 build it during schema initialization. Its first-build cost, storage/write

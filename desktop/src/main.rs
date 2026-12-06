@@ -866,7 +866,7 @@ impl Desktop {
             trace_content_offset: 0,
             task_offset: 0,
             task_back: Vec::new(),
-            task_limit: 100,
+            task_limit: 25,
             task_status: String::new(),
             task_query: String::new(),
             task_target: "active".into(),
@@ -1202,7 +1202,7 @@ impl Desktop {
         if matches!(target, "Tasks" | "Run history") {
             self.task_offset = 0;
             self.task_back.clear();
-            self.task_limit = 100;
+            self.task_limit = if target == "Run history" { 25 } else { 100 };
             self.task_status.clear();
             self.task_query.clear();
             self.history_cursor = 0;
