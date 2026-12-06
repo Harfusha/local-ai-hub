@@ -370,7 +370,7 @@ fn project_cards(
                     for ((status, state), count) in &status_counts {
                         theme::badge(
                             ui,
-                            &format!("{count} {}", translations::text(locale, status)),
+                            &translations::status_count(locale, status, *count),
                             theme::state_color(ui, state),
                         );
                     }

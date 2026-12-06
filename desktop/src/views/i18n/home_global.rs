@@ -75,3 +75,29 @@ const CATALOG: &[(&str, &str)] = &[
 pub(super) fn text(locale: crate::settings::Locale, english: &'static str) -> &'static str {
     crate::i18n::text(locale, english, CATALOG)
 }
+
+pub(super) fn status_count(
+    locale: crate::settings::Locale,
+    status: &'static str,
+    count: usize,
+) -> String {
+    format!("{}: {count}", text(locale, status))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::status_count;
+    use crate::settings::Locale;
+
+    #[test]
+    fn grouped_status_count_keeps_count_after_status_in_both_locales() {
+        assert_eq!(
+            status_count(Locale::English, "Folder unavailable", 2),
+            "Folder unavailable: 2"
+        );
+        assert_eq!(
+            status_count(Locale::Czech, "Folder unavailable", 2),
+            "Složka není dostupná: 2"
+        );
+    }
+}
