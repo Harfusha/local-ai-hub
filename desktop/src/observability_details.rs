@@ -218,6 +218,26 @@ const DETAIL_TITLES: &[(&str, &str, &str)] = &[
     ("goal", "Goal", "Cíl"),
     ("next_step", "Next step", "Další krok"),
     ("status", "Status", "Stav"),
+    ("repo", "Repository", "Repozitář"),
+    ("tasks", "Tasks", "Úlohy"),
+    ("rag", "RAG", "RAG"),
+    ("commands", "Commands", "Příkazy"),
+    ("coord", "Coordination", "Koordinace"),
+    ("artifacts", "Artifacts", "Artefakty"),
+    (
+        "code_intelligence",
+        "Code intelligence",
+        "Inteligence nad kódem",
+    ),
+    ("preprocessing", "Preprocessing", "Předzpracování"),
+    ("subagents", "Subagents", "Subagenti"),
+    ("agent_os", "Agent OS", "Agent OS"),
+    (
+        "work_orchestrator",
+        "Work orchestrator",
+        "Orchestrace práce",
+    ),
+    ("vision", "Vision", "Vizuální analýza"),
     ("receipt_id", "Receipt ID", "ID potvrzení"),
     ("model_digest", "Model digest", "Kontrolní součet modelu"),
     ("author", "Author", "Autor"),
@@ -1266,7 +1286,7 @@ impl Desktop {
                     for (ui, (key, value)) in columns.iter_mut().zip(row) {
                         theme::card(ui).show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
-                            ui.strong(title(self.locale, key));
+                            ui.strong(title(self.locale, key)).on_hover_text(key);
                             let label = match value.as_bool() {
                                 Some(true) => translations::text(self.locale, "Configured on"),
                                 Some(false) => translations::text(self.locale, "Configured off"),
@@ -2801,6 +2821,30 @@ mod tests {
         for (field, english, czech) in DETAIL_TITLES {
             assert_eq!(title(crate::settings::Locale::English, field), *english);
             assert_eq!(title(crate::settings::Locale::Czech, field), *czech);
+        }
+    }
+
+    #[test]
+    fn configured_feature_flags_have_localized_labels() {
+        for field in [
+            "status",
+            "repo",
+            "tasks",
+            "rag",
+            "commands",
+            "coord",
+            "artifacts",
+            "code_intelligence",
+            "preprocessing",
+            "subagents",
+            "agent_os",
+            "work_orchestrator",
+            "vision",
+        ] {
+            assert!(
+                DETAIL_TITLES.iter().any(|(key, _, _)| *key == field),
+                "missing localized feature label: {field}"
+            );
         }
     }
 
