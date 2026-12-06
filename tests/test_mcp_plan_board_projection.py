@@ -75,6 +75,53 @@ def test_plan_board_view_keeps_all_cards_below_response_budget(monkeypatch, tmp_
     }) <= 8192
 
 
+def test_plan_board_view_marks_omitted_completed_cards(monkeypatch, tmp_path):
+    cards = [{"task_id": f"done_{index}", "title": f"Completed {index}"} for index in range(10)]
+    columns = {
+        "planned": [],
+        "ready": [],
+        "in_progress": [],
+        "blocked": [],
+        "source_ready": [],
+        "done": cards,
+    }
+    monkeypatch.setattr(mcp_server.FEATURES, "coord", True)
+    monkeypatch.setattr(mcp_server, "CLIENT", CoordBackend({
+        "success": True,
+        "project_root": str(tmp_path),
+        "git_branch": "master",
+        "git_head": "abc123",
+        "plan_filter": "plan_x",
+        "columns": columns,
+        "counts": {name: len(items) for name, items in columns.items()},
+        "total_items": len(cards),
+    }))
+    monkeypatch.setattr(
+        mcp_server,
+        "load_operational_mode",
+        lambda *_args, **_kwargs: SimpleNamespace(mode="active", revision=1, degraded=False),
+    )
+
+    raw = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
+        "action": "plan_board_view",
+        "root": str(tmp_path),
+        "plan_id": "plan_x",
+        "max_response_tokens": 8192,
+        "response_profile": "compact",
+    }))
+    content = raw[0][0] if isinstance(raw, tuple) else raw[0]
+    result = json.loads(content.text)
+
+    assert result["success"] is True, result
+    assert result["total_items"] == 10
+    assert len(result["columns"]["done"]) == 8
+    assert result["partial"] is True
+    assert result["truncated"] is True
+    assert result["complete"] is False
+    assert result["omitted_fields"] == ["columns.done"]
+    assert "exact task ID query" in result["next_action"]
+
+
 def test_plan_list_does_not_report_omitted_fields_for_a_continuation_page(monkeypatch, tmp_path):
     monkeypatch.setattr(mcp_server.FEATURES, "coord", True)
     monkeypatch.setattr(mcp_server, "CLIENT", CoordBackend({
