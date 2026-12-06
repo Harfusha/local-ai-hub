@@ -47,6 +47,7 @@ pub(super) struct TraySnapshot {
     pub(super) hub_online: bool,
     pub(super) hub_available: bool,
     pub(super) preprocessing_paused: Option<bool>,
+    pub(super) restarting: bool,
 }
 
 impl TraySnapshot {
@@ -54,9 +55,10 @@ impl TraySnapshot {
         self.status = localized(self.locale, "Restarting", "Restartuje se").into();
         self.hub_available = false;
         self.idle = false;
+        self.restarting = true;
     }
 
-    pub(super) fn action_enablement(&self) -> [bool; 7] {
+    pub(super) fn action_enablement(&self) -> [bool; 8] {
         [
             self.hub_available,
             self.hub_available,
@@ -64,6 +66,7 @@ impl TraySnapshot {
             self.hub_available,
             self.hub_available && self.preprocessing_paused == Some(false),
             self.hub_available && self.preprocessing_paused == Some(true),
+            !self.restarting,
             self.hub_available,
         ]
     }
@@ -359,6 +362,7 @@ fn initial_snapshot(locale: crate::settings::Locale) -> TraySnapshot {
         hub_online: false,
         hub_available: false,
         preprocessing_paused: None,
+        restarting: false,
     }
 }
 
@@ -388,7 +392,7 @@ fn build_menu(
     );
     let tasks = menu_item("tasks", localized(locale, "Open tasks", "Otevřít úlohy"));
     let logs = menu_item("logs", localized(locale, "Open logs", "Otevřít logy"));
-    let mut action_items = Vec::with_capacity(7);
+    let mut action_items = Vec::with_capacity(8);
     menu.append(&PredefinedMenuItem::separator())
         .map_err(|error| error.to_string())?;
     for (id, label) in [
@@ -432,9 +436,10 @@ fn build_menu(
     action_items.extend([pause, resume]);
     menu.append(&PredefinedMenuItem::separator())
         .map_err(|error| error.to_string())?;
-    let restart = menu_item(
+    let restart = menu_item_enabled(
         "hub-restart",
         localized(locale, "Restart Hub…", "Restartovat Hub…"),
+        !initial.restarting,
     );
     let stop = menu_item_enabled(
         "hub-stop",
@@ -442,6 +447,7 @@ fn build_menu(
         false,
     );
     menu.append(&restart).map_err(|error| error.to_string())?;
+    action_items.push(restart);
     menu.append(&stop).map_err(|error| error.to_string())?;
     action_items.push(stop);
     menu.append(&PredefinedMenuItem::separator())
@@ -689,6 +695,7 @@ pub(super) fn snapshot_from_value(
         hub_online: online,
         hub_available: healthy,
         preprocessing_paused,
+        restarting: false,
     }
 }
 
@@ -707,6 +714,7 @@ fn unavailable_snapshot(locale: crate::settings::Locale) -> TraySnapshot {
         hub_online: false,
         hub_available: false,
         preprocessing_paused: None,
+        restarting: false,
     }
 }
 
@@ -732,6 +740,7 @@ pub(super) fn stale_snapshot(snapshot: &TraySnapshot, age: Duration) -> TraySnap
         hub_online: false,
         hub_available: false,
         preprocessing_paused: None,
+        restarting: false,
     }
 }
 

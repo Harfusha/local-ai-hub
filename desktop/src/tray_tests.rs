@@ -64,6 +64,7 @@ fn tray_status_and_resources_keep_truthful_details_when_tooltip_is_shortened() {
         hub_online: true,
         hub_available: false,
         preprocessing_paused: None,
+        restarting: false,
     };
 
     assert!(snapshot.tooltip().chars().count() <= 120);
@@ -90,6 +91,7 @@ fn tray_marks_last_resource_reading_stale_after_a_poll_failure() {
         hub_online: true,
         hub_available: true,
         preprocessing_paused: Some(false),
+        restarting: false,
     };
 
     let stale = stale_snapshot(&snapshot, Duration::from_secs(31));
@@ -286,13 +288,16 @@ fn tray_menu_disables_backend_actions_when_unavailable() {
 
     assert_eq!(
         active.action_enablement(),
-        [true, true, true, true, true, false, true]
+        [true, true, true, true, true, false, true, true]
     );
     assert_eq!(
         paused.action_enablement(),
-        [true, true, true, true, false, true, true]
+        [true, true, true, true, false, true, true, true]
     );
-    assert_eq!(offline.action_enablement(), [false; 7]);
+    assert_eq!(
+        offline.action_enablement(),
+        [false, false, false, false, false, false, true, false]
+    );
 }
 
 #[test]
@@ -343,7 +348,10 @@ fn tray_distinguishes_offline_from_degraded_in_czech() {
         .unwrap()
         .contains("Projekty: 1 · aktivní"));
     assert_eq!(offline.status, "Offline");
-    assert_eq!(degraded.action_enablement(), [false; 7]);
+    assert_eq!(
+        degraded.action_enablement(),
+        [false, false, false, false, false, false, true, false]
+    );
 }
 
 #[test]
@@ -356,6 +364,6 @@ fn tray_marks_a_confirmed_restart_in_progress_and_disables_backend_actions() {
     snapshot.mark_restarting();
 
     assert_eq!(snapshot.status, "Restartuje se");
-    assert_eq!(snapshot.action_enablement(), [false; 7]);
+    assert_eq!(snapshot.action_enablement(), [false; 8]);
     assert!(!snapshot.idle);
 }
