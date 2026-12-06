@@ -134,8 +134,28 @@ const CATALOG: &[(&str, &str)] = &[
         "cohort total not reported",
         "celkový počet ve skupině není uveden",
     ),
+    (
+        "Pass rates use only tasks with a recorded quality or test outcome. Unevaluated tasks are excluded from that rate, and the measured counts are shown for each cohort.",
+        "Míra úspěšnosti vychází jen z úloh se zaznamenaným výsledkem kvality nebo testu. Nevyhodnocené úlohy se do ní nezapočítávají; počet úloh s výsledkem je uveden u každé skupiny.",
+    ),
 ];
 
 pub(super) fn text(locale: Locale, english: &'static str) -> &'static str {
     crate::i18n::text(locale, english, CATALOG)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pass_rate_explanation_is_translated() {
+        assert_eq!(
+            text(
+                Locale::Czech,
+                "Pass rates use only tasks with a recorded quality or test outcome. Unevaluated tasks are excluded from that rate, and the measured counts are shown for each cohort."
+            ),
+            "Míra úspěšnosti vychází jen z úloh se zaznamenaným výsledkem kvality nebo testu. Nevyhodnocené úlohy se do ní nezapočítávají; počet úloh s výsledkem je uveden u každé skupiny."
+        );
+    }
 }

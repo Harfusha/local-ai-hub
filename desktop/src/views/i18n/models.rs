@@ -161,8 +161,36 @@ const CATALOG: &[(&str, &str)] = &[
     ("Variable names must contain 1–128 characters.", "Názvy proměnných musí mít 1–128 znaků."),
     ("Variable values must be text, numbers or booleans; nested objects, arrays and null are unsupported.", "Hodnoty proměnných musí být text, čísla nebo logické hodnoty; vnořené objekty, pole a null nejsou podporovány."),
     ("Each text value must contain at most 2,048 characters.", "Každá textová hodnota může obsahovat nejvýše 2 048 znaků."),
+    ("Installed models", "Nainstalované modely"),
+    ("Installed-model inventory is unknown. Refresh to retrieve model data.", "Seznam nainstalovaných modelů není znám. Obnovte údaje o modelech."),
+    ("Installed-model inventory loaded. Configured routes do not confirm availability.", "Seznam nainstalovaných modelů je načten. Nastavené trasy nepotvrzují dostupnost."),
+    ("Model inventory has not been loaded. Refresh to check installed models.", "Seznam modelů nebyl načten. Obnovte jej a ověřte nainstalované modely."),
+    ("Model inventory is unavailable. Check the Hub and Ollama connection, then refresh.", "Seznam modelů není dostupný. Zkontrolujte připojení k Hubu a službě Ollama, potom seznam obnovte."),
+    ("No models are installed in Ollama.", "V Ollamě není nainstalovaný žádný model."),
+    ("Ollama inventory needs a refresh. The last observation is out of date.", "Seznam modelů Ollama je zastaralý. Obnovte jej."),
 ];
 
 pub(super) fn text(locale: Locale, english: &'static str) -> &'static str {
     crate::i18n::text(locale, english, CATALOG)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::text;
+    use crate::settings::Locale;
+
+    #[test]
+    fn czech_model_inventory_text_is_translated() {
+        for (english, czech) in [
+            ("Installed models", "Nainstalované modely"),
+            ("Installed-model inventory is unknown. Refresh to retrieve model data.", "Seznam nainstalovaných modelů není znám. Obnovte údaje o modelech."),
+            ("Installed-model inventory loaded. Configured routes do not confirm availability.", "Seznam nainstalovaných modelů je načten. Nastavené trasy nepotvrzují dostupnost."),
+            ("Model inventory has not been loaded. Refresh to check installed models.", "Seznam modelů nebyl načten. Obnovte jej a ověřte nainstalované modely."),
+            ("Model inventory is unavailable. Check the Hub and Ollama connection, then refresh.", "Seznam modelů není dostupný. Zkontrolujte připojení k Hubu a službě Ollama, potom seznam obnovte."),
+            ("No models are installed in Ollama.", "V Ollamě není nainstalovaný žádný model."),
+            ("Ollama inventory needs a refresh. The last observation is out of date.", "Seznam modelů Ollama je zastaralý. Obnovte jej."),
+        ] {
+            assert_eq!(text(Locale::Czech, english), czech);
+        }
+    }
 }

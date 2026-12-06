@@ -16,6 +16,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("first", "prvních"),
     ("latest", "nejnovějších"),
     ("retained payload", "uchovaný obsah"),
+    ("Retained content", "Uchovaný obsah"),
     ("Retry", "Opakování"),
     ("No captured text", "Není zachycen žádný text"),
     ("Recorded error", "Zaznamenaná chyba"),
@@ -253,4 +254,15 @@ const CATALOG: &[(&str, &str)] = &[
 
 pub(super) fn text(locale: crate::settings::Locale, english: &'static str) -> &'static str {
     crate::i18n::text(locale, english, CATALOG)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::text;
+    use crate::settings::Locale;
+
+    #[test]
+    fn trace_workspace_catalog_translates_retained_content() {
+        assert_eq!(text(Locale::Czech, "Retained content"), "Uchovaný obsah");
+    }
 }

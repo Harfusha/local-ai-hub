@@ -29,6 +29,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Trace response retained because the selected trace changed or its identity could not be matched.", "Odpověď stopy zůstala zachována, protože se vybraná stopa změnila nebo její totožnost nelze ověřit."),
     ("Trace refresh failed. Live updates are paused; the last recorded content is still available.", "Obnovení stopy selhalo. Živé aktualizace jsou pozastavené; poslední zaznamenaný obsah je stále dostupný."),
     ("Hub connection checked.", "Připojení k Hubu ověřeno."),
+    ("Startup preference updated.", "Předvolba spuštění byla aktualizována."),
     ("Status check: ", "Kontrola stavu: "),
     ("Plan details loaded. Select Edit details to change the reviewed fields.", "Podrobnosti plánu načteny. Ověřená pole změníte volbou Upravit podrobnosti."),
     ("Plan changed while paging. Refresh to restart at the first page.", "Plán se během stránkování změnil. Obnovením začnete znovu od první stránky."),
@@ -73,6 +74,10 @@ mod tests {
         assert_eq!(
             text(Locale::Czech, "Hub connection checked."),
             "Připojení k Hubu ověřeno."
+        );
+        assert_eq!(
+            text(Locale::Czech, "Startup preference updated."),
+            "Předvolba spuštění byla aktualizována."
         );
     }
 }

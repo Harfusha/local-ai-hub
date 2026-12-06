@@ -227,7 +227,11 @@ const DETAIL_TITLES: &[(&str, &str, &str)] = &[
     ("daemon_id", "Daemon ID", "ID démona"),
     ("owner_id", "Owner ID", "ID vlastníka"),
     ("uptime_seconds", "Uptime", "Doba běhu"),
-    ("ttl_remaining_seconds", "Remaining TTL", "Zbývající doba platnosti"),
+    (
+        "ttl_remaining_seconds",
+        "Remaining TTL",
+        "Zbývající doba platnosti",
+    ),
     ("exit_code", "Exit code", "Návratový kód"),
     (
         "tree_control_capability",
@@ -240,9 +244,21 @@ const DETAIL_TITLES: &[(&str, &str, &str)] = &[
         "Strom procesů zastaven",
     ),
     ("generated_at", "Generated", "Vytvořeno"),
-    ("endpoint_error_rate", "Endpoint error rate", "Míra chyb endpointu"),
-    ("error_groups_total", "Total error groups", "Celkový počet skupin chyb"),
-    ("max_audio_seconds", "Maximum audio duration", "Maximální délka zvuku"),
+    (
+        "endpoint_error_rate",
+        "Endpoint error rate",
+        "Míra chyb endpointu",
+    ),
+    (
+        "error_groups_total",
+        "Total error groups",
+        "Celkový počet skupin chyb",
+    ),
+    (
+        "max_audio_seconds",
+        "Maximum audio duration",
+        "Maximální délka zvuku",
+    ),
     (
         "max_context_tokens",
         "Maximum context tokens",
@@ -2778,6 +2794,14 @@ mod tests {
             title(crate::settings::Locale::Czech, "future_metric_name"),
             "Future metric name"
         );
+    }
+
+    #[test]
+    fn every_known_detail_title_is_defined_in_both_locales() {
+        for (field, english, czech) in DETAIL_TITLES {
+            assert_eq!(title(crate::settings::Locale::English, field), *english);
+            assert_eq!(title(crate::settings::Locale::Czech, field), *czech);
+        }
     }
 
     #[test]

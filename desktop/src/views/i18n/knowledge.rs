@@ -314,8 +314,51 @@ const CATALOG: &[(&str, &str)] = &[
     ("lines {start}–{end}", "řádky {start}–{end}"),
     ("{count} loaded · {mode}", "Načteno {count} · {mode}"),
     ("{id} · revision {revision}", "{id} · revize {revision}"),
+    ("{count} loaded", "Načteno {count}"),
+    ("{count} tasks loaded · page {page}", "Načtené úlohy: {count} · stránka {page}"),
+    ("{dependencies} source dependencies will be checked when this handoff is resumed.", "Při obnovení tohoto předání se ověří {dependencies} závislostí na zdrojích."),
+    ("{title} / 160 title characters · {statement} / 2,000 statement characters", "Název: {title}/160 znaků · tvrzení: {statement}/2 000 znaků"),
 ];
 
 pub(super) fn text(locale: crate::settings::Locale, english: &'static str) -> &'static str {
     crate::i18n::text(locale, english, CATALOG)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn translated_progress_labels_preserve_placeholders() {
+        for (english, czech) in [
+            ("{count} loaded", "Načteno {count}"),
+            (
+                "{count} tasks loaded · page {page}",
+                "Načtené úlohy: {count} · stránka {page}",
+            ),
+            (
+                "{dependencies} source dependencies will be checked when this handoff is resumed.",
+                "Při obnovení tohoto předání se ověří {dependencies} závislostí na zdrojích.",
+            ),
+            (
+                "{title} / 160 title characters · {statement} / 2,000 statement characters",
+                "Název: {title}/160 znaků · tvrzení: {statement}/2 000 znaků",
+            ),
+        ] {
+            assert_eq!(text(crate::settings::Locale::Czech, english), czech);
+            for placeholder in [
+                "{count}",
+                "{page}",
+                "{dependencies}",
+                "{title}",
+                "{statement}",
+            ] {
+                assert_eq!(
+                    english.contains(placeholder),
+                    czech.contains(placeholder),
+                    "{english}"
+                );
+            }
+        }
+    }
 }
