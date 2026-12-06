@@ -97,6 +97,27 @@ def test_macos_versioned_install_refreshes_only_an_owned_login_item(tmp_path, mo
     assert plistlib.loads(entry.read_bytes())["ProgramArguments"] == [str(target.resolve())]
 
 
+def test_macos_malformed_program_argument_is_preserved(tmp_path, monkeypatch):
+    root = tmp_path / "install"
+    target = root / "versions" / "8.2.2" / "Local AI Hub.app"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"new app")
+    monkeypatch.setattr(desktop_autostart.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path))
+    entry = tmp_path / "Library" / "LaunchAgents" / f"{desktop_autostart.NAME}.plist"
+    entry.parent.mkdir(parents=True)
+    original = plistlib.dumps({
+        "Label": desktop_autostart.NAME,
+        "ProgramArguments": [42],
+        "RunAtLoad": True,
+    })
+    entry.write_bytes(original)
+
+    assert not desktop_autostart.refresh_autostart_for_install(root, target)
+    desktop_autostart.remove_autostart_for_root(root)
+    assert entry.read_bytes() == original
+
+
 def test_windows_versioned_install_refreshes_only_an_owned_login_item(tmp_path, monkeypatch):
     root = tmp_path / "install"
     target = root / "versions" / "8.2.2" / "local-ai-hub-desktop.exe"
