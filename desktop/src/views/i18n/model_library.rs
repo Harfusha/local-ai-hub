@@ -58,6 +58,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("No models are installed in Ollama.", "V Ollama nejsou nainstalované žádné modely."),
     ("Installed-model inventory loaded. Configured routes do not confirm availability.", "Seznam nainstalovaných modelů je načten. Nastavené trasy nepotvrzují dostupnost."),
     ("Installed-model inventory is unknown. Refresh to retrieve model data.", "Seznam nainstalovaných modelů není znám. Obnovte údaje o modelech."),
+    ("Not reported", "Není nahlášeno"),
     ("Reported in library", "Nahlášeno v knihovně"),
     ("Memory", "Paměť"),
     ("Context", "Kontext"),
@@ -78,4 +79,15 @@ const CATALOG: &[(&str, &str)] = &[
 
 pub(super) fn text(locale: Locale, english: &'static str) -> &'static str {
     crate::i18n::text(locale, english, CATALOG)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::text;
+    use crate::settings::Locale;
+
+    #[test]
+    fn czech_model_library_text_is_translated() {
+        assert_eq!(text(Locale::Czech, "Not reported"), "Není nahlášeno");
+    }
 }
