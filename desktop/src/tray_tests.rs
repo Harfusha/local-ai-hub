@@ -1,6 +1,6 @@
 use crate::tray::{
-    close_behavior, format_metric, snapshot_from_value, stale_snapshot, CloseBehavior, Metric,
-    TrayCommand, TraySnapshot,
+    close_behavior, format_metric, snapshot_for_display, snapshot_from_value, stale_snapshot,
+    CloseBehavior, Metric, TrayCommand, TraySnapshot,
 };
 use std::time::Duration;
 
@@ -356,14 +356,19 @@ fn tray_distinguishes_offline_from_degraded_in_czech() {
 
 #[test]
 fn tray_marks_a_confirmed_restart_in_progress_and_disables_backend_actions() {
-    let mut snapshot = snapshot_from_value(
+    let snapshot = snapshot_from_value(
         &serde_json::json!({"status": {"success": true, "degraded": false}}),
         crate::settings::Locale::Czech,
     );
 
-    snapshot.mark_restarting();
+    let restarting = snapshot_for_display(&snapshot, true);
 
-    assert_eq!(snapshot.status, "Restartuje se");
-    assert_eq!(snapshot.action_enablement(), [false; 8]);
-    assert!(!snapshot.idle);
+    assert_eq!(restarting.status, "Restartuje se");
+    assert_eq!(restarting.action_enablement(), [false; 8]);
+    assert!(!restarting.idle);
+    assert!(snapshot.hub_available);
+
+    let restored = snapshot_for_display(&snapshot, false);
+    assert_eq!(restored.status, "Připojeno");
+    assert!(restored.action_enablement()[6]);
 }

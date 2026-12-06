@@ -192,6 +192,8 @@ impl TrayCommand {
 }
 
 pub(super) struct Runtime {
+    latest_snapshot: TraySnapshot,
+    restarting: bool,
     #[cfg(not(target_os = "linux"))]
     _icon: TrayIcon,
     commands: Receiver<TrayCommand>,
@@ -317,6 +319,8 @@ impl Runtime {
         });
 
         Ok(Self {
+            latest_snapshot: initial_snapshot(locale),
+            restarting: false,
             #[cfg(not(target_os = "linux"))]
             _icon: icon,
             commands,
@@ -337,11 +341,25 @@ impl Runtime {
         self.snapshots.try_iter()
     }
 
-    pub(super) fn update(&self, snapshot: &TraySnapshot) {
+    pub(super) fn update(&mut self, snapshot: &TraySnapshot) {
+        self.latest_snapshot = snapshot.clone();
+        self.render_snapshot();
+    }
+
+    pub(super) fn set_restarting(&mut self, restarting: bool) {
+        if self.restarting == restarting {
+            return;
+        }
+        self.restarting = restarting;
+        self.render_snapshot();
+    }
+
+    fn render_snapshot(&self) {
+        let snapshot = snapshot_for_display(&self.latest_snapshot, self.restarting);
         #[cfg(target_os = "linux")]
-        let _ = self.status_updates.send(snapshot.clone());
+        let _ = self.status_updates.send(snapshot);
         #[cfg(not(target_os = "linux"))]
-        update_status_items(&self.status_items, &self.action_items, snapshot);
+        update_status_items(&self.status_items, &self.action_items, &snapshot);
         #[cfg(not(target_os = "linux"))]
         let _ = self._icon.set_tooltip(Some(snapshot.tooltip()));
     }
@@ -364,6 +382,14 @@ fn initial_snapshot(locale: crate::settings::Locale) -> TraySnapshot {
         preprocessing_paused: None,
         restarting: false,
     }
+}
+
+pub(super) fn snapshot_for_display(snapshot: &TraySnapshot, restarting: bool) -> TraySnapshot {
+    let mut visible = snapshot.clone();
+    if restarting {
+        visible.mark_restarting();
+    }
+    visible
 }
 
 fn build_menu(
@@ -746,15 +772,13 @@ pub(super) fn stale_snapshot(snapshot: &TraySnapshot, age: Duration) -> TraySnap
 
 impl Desktop {
     pub(super) fn handle_tray_commands(&mut self, ctx: &egui::Context) {
-        let restarting = self
-            .operations
-            .iter()
-            .any(|operation| operation.lifecycle_restart);
-        if let Some(tray) = &self.tray {
-            for mut snapshot in tray.drain_snapshots() {
-                if restarting {
-                    snapshot.mark_restarting();
-                }
+        let snapshots = self
+            .tray
+            .as_ref()
+            .map(|tray| tray.drain_snapshots().collect::<Vec<_>>())
+            .unwrap_or_default();
+        if let Some(tray) = &mut self.tray {
+            for snapshot in snapshots {
                 tray.update(&snapshot);
             }
         }
@@ -800,6 +824,13 @@ impl Desktop {
                 TrayCommand::RestartHub => self.lifecycle(ctx, "restart"),
                 TrayCommand::StopHub => self.lifecycle(ctx, "stop"),
             }
+        }
+        let restarting = self
+            .operations
+            .iter()
+            .any(|operation| operation.lifecycle_restart);
+        if let Some(tray) = &mut self.tray {
+            tray.set_restarting(restarting);
         }
     }
 }
