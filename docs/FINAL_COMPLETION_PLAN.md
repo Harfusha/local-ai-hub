@@ -59,6 +59,20 @@ These are acceptance gaps or externally limited checks, not an independent task 
 - **Model/router evidence:** qualify installed model identity and exact source revisions for each claimed tier/capability, bilingual retrieval on a gold set, FP4/Q4 only under matched provenance/conditions, actual GPU admission/inference/unload/OOM recovery and paired token/latency measurement. Laya shadow data needs consent, provenance, separation of human labels from model proposals, scope deletion and split-safe export. Do not infer qualification from configuration or synthetic data.
 - **Authorization and release:** preserve current consent, scope, privacy, fencing, command and data boundaries. No unapproved downloads, training, inference, external provider APIs, live browser actions, client restart, real user data migration or GPU lease release; historical consent is not new permission. Run targeted local checks; reuse valid exact-revision results and expand checks when justified by the changed scope. Required CI checks and release provenance for the exact integrated candidate remain necessary. Mark externally unavailable evidence honestly as blocked/unverified.
 
+### Signing prerequisite snapshot (2026-12-06)
+
+The tagged Windows signing workflows reference GitHub secrets
+`WINDOWS_SIGNING_CERTIFICATE_PFX` and
+`WINDOWS_SIGNING_CERTIFICATE_PASSWORD`; macOS signing and notarization
+reference `APPLE_SIGNING_CERTIFICATE_P12`,
+`APPLE_SIGNING_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`,
+`APPLE_APP_SPECIFIC_PASSWORD`, and `APPLE_TEAM_ID`. Workflow source also
+requires Windows SDK `signtool.exe` and Apple signing/notarization tools.
+Only secret names and workflow requirements were inspected; secret values and
+availability were not inspected and remain **NOT VERIFIED**. Owner confirmation
+and candidate-bound signing/notarization receipts remain required before any
+signed release claim.
+
 The obsolete November branch/worktree directives and December status inventory remain available at the exact revision where they were consolidated:
 - [DASHBOARD_NEXT_DECISION.md](https://github.com/Harfusha/local-ai-hub/blob/01e34e7b2fd1542b9a7d5e94b7b44c2143deeebe/docs/DASHBOARD_NEXT_DECISION.md)
 - [VEE_REMAINING_WORK.md](https://github.com/Harfusha/local-ai-hub/blob/01e34e7b2fd1542b9a7d5e94b7b44c2143deeebe/docs/VEE_REMAINING_WORK.md)
