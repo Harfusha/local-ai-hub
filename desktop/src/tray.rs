@@ -1,5 +1,4 @@
 use std::{
-    collections::HashSet,
     sync::mpsc::{self, Receiver},
     thread,
     time::Duration,
@@ -11,36 +10,6 @@ use tray_icon::{
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
     Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
 };
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct ProcessSample {
-    pub pid: u32,
-    pub cpu_percent: f64,
-    pub memory_bytes: u64,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct ProcessUsage {
-    pub process_count: usize,
-    pub cpu_percent: f64,
-    pub memory_bytes: u64,
-}
-
-pub(super) fn aggregate_managed_process_usage(
-    samples: impl IntoIterator<Item = ProcessSample>,
-    managed_pids: &HashSet<u32>,
-) -> ProcessUsage {
-    let mut seen = HashSet::new();
-    let mut total = ProcessUsage::default();
-    for sample in samples {
-        if managed_pids.contains(&sample.pid) && seen.insert(sample.pid) {
-            total.process_count += 1;
-            total.cpu_percent += sample.cpu_percent;
-            total.memory_bytes = total.memory_bytes.saturating_add(sample.memory_bytes);
-        }
-    }
-    total
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Metric<T> {
@@ -67,7 +36,7 @@ pub(super) struct TraySnapshot {
     pub ram: Metric<String>,
     pub gpu: Metric<String>,
     pub vram: Metric<String>,
-    pub running_tasks: Option<usize>,
+    pub active_tasks: Option<usize>,
     pub preprocessing: Option<String>,
 }
 
@@ -81,17 +50,18 @@ impl TraySnapshot {
             format!("GPU: {}", format_metric(self.gpu.clone())),
             format!("VRAM: {}", format_metric(self.vram.clone())),
             format!(
-                "Running tasks: {}",
-                self.running_tasks
+                "Active tasks: {}",
+                self.active_tasks
                     .map_or_else(|| "N/A".into(), |count| count.to_string())
             ),
             format!(
                 "Preprocessing: {}",
-                self.preprocessing.as_deref().unwrap_or("not running")
+                self.preprocessing.as_deref().unwrap_or("N/A")
             ),
         ]
     }
 
+    #[cfg(any(not(target_os = "linux"), test))]
     pub(super) fn tooltip(&self) -> String {
         let full = format!(
             "{} · {} · CPU {} · RAM {} · GPU {} · VRAM {} · tasks {} · prep {}",
@@ -101,9 +71,9 @@ impl TraySnapshot {
             format_metric(self.ram.clone()),
             format_metric(self.gpu.clone()),
             format_metric(self.vram.clone()),
-            self.running_tasks
+            self.active_tasks
                 .map_or_else(|| "N/A".into(), |count| count.to_string()),
-            self.preprocessing.as_deref().unwrap_or("none")
+            self.preprocessing.as_deref().unwrap_or("N/A")
         );
         if full.chars().count() <= 120 {
             full
@@ -192,8 +162,8 @@ impl Runtime {
             ram: Metric::Unavailable,
             gpu: Metric::Unavailable,
             vram: Metric::Unavailable,
-            running_tasks: None,
-            preprocessing: None,
+            active_tasks: None,
+            preprocessing: Some("N/A".into()),
         };
         let status_items: Vec<_> = initial
             .menu_lines()
@@ -332,15 +302,15 @@ impl Runtime {
         }));
         let tray_ctx = ctx.clone();
         TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
-            let open = match event {
-                TrayIconEvent::DoubleClick { .. } => true,
-                TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    button_state: MouseButtonState::Up,
-                    ..
-                } => true,
-                _ => false,
-            };
+            let open = matches!(
+                event,
+                TrayIconEvent::DoubleClick { .. }
+                    | TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    }
+            );
             if open {
                 let _ = sender.send(TrayCommand::Open);
                 tray_ctx.request_repaint();
@@ -372,13 +342,37 @@ impl Runtime {
     }
 }
 
-fn snapshot_from_value(value: &serde_json::Value) -> TraySnapshot {
+pub(super) fn snapshot_from_value(value: &serde_json::Value) -> TraySnapshot {
     let status = &value["status"];
     let resources = &value["resources"];
     let current = status["success"] == true && status["degraded"] != true;
     let cpu = resources["cpu_percent"].as_f64();
     let memory = resources["memory_bytes"].as_u64();
-    let running = status["running_tasks"].as_u64().map(|value| value as usize);
+    let active_tasks = if current {
+        status["active_tasks_count"]
+            .as_u64()
+            .map(|value| value as usize)
+    } else {
+        None
+    };
+    let preprocessing = if current {
+        status["preprocessing"]["projects"]
+            .as_array()
+            .map(|projects| {
+                format!(
+                    "{} registered{}",
+                    projects.len(),
+                    if status["preprocessing"]["paused"] == true {
+                        " · paused"
+                    } else {
+                        " · active"
+                    }
+                )
+            })
+            .unwrap_or_else(|| "N/A".into())
+    } else {
+        "N/A".into()
+    };
     TraySnapshot {
         status: if current { "Connected" } else { "Unavailable" }.into(),
         mode: if current {
@@ -395,8 +389,8 @@ fn snapshot_from_value(value: &serde_json::Value) -> TraySnapshot {
             .unwrap_or(Metric::Unavailable),
         gpu: Metric::Unavailable,
         vram: Metric::Unavailable,
-        running_tasks: running,
-        preprocessing: Some("status not reported".into()),
+        active_tasks,
+        preprocessing: Some(preprocessing),
     }
 }
 
@@ -408,8 +402,8 @@ fn unavailable_snapshot() -> TraySnapshot {
         ram: Metric::Unavailable,
         gpu: Metric::Unavailable,
         vram: Metric::Unavailable,
-        running_tasks: None,
-        preprocessing: Some("status unavailable".into()),
+        active_tasks: None,
+        preprocessing: Some("N/A".into()),
     }
 }
 
@@ -428,7 +422,7 @@ pub(super) fn stale_snapshot(snapshot: &TraySnapshot, age: Duration) -> TraySnap
         ram: stale(&snapshot.ram),
         gpu: stale(&snapshot.gpu),
         vram: stale(&snapshot.vram),
-        running_tasks: snapshot.running_tasks,
+        active_tasks: snapshot.active_tasks,
         preprocessing: snapshot.preprocessing.clone(),
     }
 }

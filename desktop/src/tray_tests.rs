@@ -1,42 +1,8 @@
 use crate::tray::{
-    aggregate_managed_process_usage, close_behavior, format_metric, stale_snapshot, CloseBehavior,
-    Metric, ProcessSample, TrayCommand, TraySnapshot,
+    close_behavior, format_metric, snapshot_from_value, stale_snapshot, CloseBehavior, Metric,
+    TrayCommand, TraySnapshot,
 };
-use std::{collections::HashSet, time::Duration};
-
-#[test]
-fn tray_resource_totals_deduplicate_and_exclude_shared_backend_processes() {
-    let managed = HashSet::from([10, 11]);
-    let usage = aggregate_managed_process_usage(
-        [
-            ProcessSample {
-                pid: 10,
-                cpu_percent: 8.0,
-                memory_bytes: 200,
-            },
-            ProcessSample {
-                pid: 11,
-                cpu_percent: 3.0,
-                memory_bytes: 300,
-            },
-            ProcessSample {
-                pid: 10,
-                cpu_percent: 8.0,
-                memory_bytes: 200,
-            },
-            ProcessSample {
-                pid: 99,
-                cpu_percent: 90.0,
-                memory_bytes: 900,
-            },
-        ],
-        &managed,
-    );
-
-    assert_eq!(usage.process_count, 2);
-    assert_eq!(usage.cpu_percent, 11.0);
-    assert_eq!(usage.memory_bytes, 500);
-}
+use std::time::Duration;
 
 #[test]
 fn tray_metrics_label_missing_and_time_stamped_stale_values() {
@@ -87,7 +53,7 @@ fn tray_status_and_resources_keep_truthful_details_when_tooltip_is_shortened() {
         },
         gpu: Metric::Unavailable,
         vram: Metric::Unavailable,
-        running_tasks: Some(3),
+        active_tasks: Some(3),
         preprocessing: Some("12 of 20 files".into()),
     };
 
@@ -108,8 +74,8 @@ fn tray_marks_last_resource_reading_stale_after_a_poll_failure() {
         ram: Metric::Unavailable,
         gpu: Metric::Unavailable,
         vram: Metric::Unavailable,
-        running_tasks: None,
-        preprocessing: Some("status not reported".into()),
+        active_tasks: None,
+        preprocessing: Some("N/A".into()),
     };
 
     let stale = stale_snapshot(&snapshot, Duration::from_secs(31));
@@ -122,4 +88,29 @@ fn tray_marks_last_resource_reading_stale_after_a_poll_failure() {
         }
     );
     assert_eq!(stale.ram, Metric::Unavailable);
+}
+
+#[test]
+fn tray_reads_canonical_task_preprocessing_and_hub_resource_fields() {
+    let snapshot = snapshot_from_value(&serde_json::json!({
+        "status": {
+            "success": true,
+            "degraded": false,
+            "mode": "gaming",
+            "active_tasks_count": 2,
+            "preprocessing": {"paused": true, "projects": [{"status":"running"}]}
+        },
+        "resources": {"cpu_percent": 12.5, "memory_bytes": 1048576}
+    }));
+
+    assert_eq!(snapshot.status, "Connected");
+    assert_eq!(snapshot.mode, "gaming");
+    assert_eq!(snapshot.active_tasks, Some(2));
+    assert_eq!(
+        snapshot.preprocessing.as_deref(),
+        Some("1 registered · paused")
+    );
+    assert_eq!(snapshot.cpu, Metric::Current("12.5%".into()));
+    assert_eq!(snapshot.ram, Metric::Current("1 MiB".into()));
+    assert_eq!(snapshot.gpu, Metric::Unavailable);
 }
