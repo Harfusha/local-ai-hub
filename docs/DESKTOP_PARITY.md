@@ -758,9 +758,10 @@ unverified.
 
 ## Latest continuation checkpoint (2026-12-06)
 
-The current clean local `master` and `origin/master` are both
-`581519eb60609d72b0c0492af27f0a2c56092888`; `git ls-remote` confirmed the
-same remote SHA. GitHub PR search returned no open PRs. Current remote heads
+Immediately before this documentation update, clean local `master` and
+`origin/master` both pointed to `581519eb60609d72b0c0492af27f0a2c56092888`;
+`git ls-remote` confirmed that source baseline. GitHub PR search returned no
+open PRs. Remote heads at that checkpoint
 are `codex/adaptive-local-ai-hub` (`484bf545`),
 `codex/desktop-native-navigation-guidance` (`8c2d6a20`),
 `codex/local-master-polish-integration` (`26e02a07`),
