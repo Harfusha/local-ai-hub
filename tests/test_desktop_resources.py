@@ -26,6 +26,31 @@ def test_resource_sampler_deduplicates_processes_and_waits_for_a_real_cpu_delta(
     assert second["cpu_state"] == "current"
 
 
+def test_resource_sampler_marks_cpu_incomplete_when_a_process_exits_between_samples() -> None:
+    sampler = ResourceSampler()
+    sampler.summarize(
+        [
+            ProcessReading(10, 1000.0, 1.0, 200, "proportional"),
+            ProcessReading(11, 1100.0, 1.0, 100, "proportional"),
+        ],
+        sampled_at=10.0,
+    )
+
+    after_child_exit = sampler.summarize(
+        [ProcessReading(10, 1000.0, 2.0, 200, "proportional")],
+        sampled_at=15.0,
+    )
+    assert after_child_exit["cpu_percent"] is None
+    assert after_child_exit["cpu_state"] == "warming"
+
+    next_sample = sampler.summarize(
+        [ProcessReading(10, 1000.0, 3.0, 200, "proportional")],
+        sampled_at=20.0,
+    )
+    assert next_sample["cpu_percent"] == 20.0
+    assert next_sample["cpu_state"] == "current"
+
+
 def test_process_tree_reports_only_hub_and_descendant_pids(monkeypatch) -> None:
     from local_ai_hub import desktop_resources
 

@@ -50,7 +50,7 @@ class ResourceSampler:
         memory_basis = next(iter(memory_bases)) if memory_available else "unavailable"
         with self._lock:
             cpu_delta = 0.0
-            cpu_complete = bool(current)
+            cpu_complete = bool(current) and current.keys() == self._previous.keys()
             for identity, (cpu_seconds, now) in current.items():
                 previous = self._previous.get(identity)
                 if previous is None:
