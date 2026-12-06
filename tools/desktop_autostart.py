@@ -38,10 +38,23 @@ def _linux_entry(executable: Path) -> bytes:
 
     return "\n".join((
         "[Desktop Entry]", "Type=Application", "Name=Local AI Hub",
-        f"Exec={_desktop_exec_argument(executable)}", "Terminal=false",
+        f"Exec={_desktop_exec_argument(executable)} --tray", "Terminal=false",
         "X-LocalAIHub-Managed=true",
         f"X-LocalAIHub-Executable={_desktop_entry_string(executable)}", "",
     )).encode("utf-8")
+
+
+def _windows_executable(command: str) -> str | None:
+    value = command.strip()
+    if value.startswith('"'):
+        end = value.find('"', 1)
+        if end < 0:
+            return None
+        executable, arguments = value[1:end], value[end + 1 :].strip()
+    else:
+        executable, _, arguments = value.partition(" ")
+        arguments = arguments.strip()
+    return executable if executable and arguments in ("", "--tray") else None
 
 
 def set_autostart(enabled: bool, executable: str | os.PathLike[str]) -> dict[str, object]:
@@ -54,23 +67,28 @@ def set_autostart(enabled: bool, executable: str | os.PathLike[str]) -> dict[str
     if system == "Windows":
         import winreg
 
-        command = subprocess.list2cmdline([str(target)])
+        commands = (
+            subprocess.list2cmdline([str(target)]),
+            subprocess.list2cmdline([str(target), "--tray"]),
+        )
+        command = commands[-1]
         with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, WINDOWS_KEY, 0, winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE) as key:
             try:
                 current, _ = winreg.QueryValueEx(key, "Local AI Hub")
             except FileNotFoundError:
                 current = None
             if enabled:
-                if current not in (None, command):
+                if current is not None and current not in commands:
                     raise ValueError("An unrelated startup command already uses the Local AI Hub value")
                 winreg.SetValueEx(key, "Local AI Hub", 0, winreg.REG_SZ, command)
-            elif current == command:
+            elif current in commands:
                 winreg.DeleteValue(key, "Local AI Hub")
             elif current is not None:
                 raise ValueError("Refusing to remove an unrelated startup command")
     elif system == "Darwin":
         path = Path.home() / "Library" / "LaunchAgents" / f"{NAME}.plist"
-        value = {"Label": NAME, "ProgramArguments": [str(target)], "RunAtLoad": True}
+        commands = ([str(target)], [str(target), "--tray"])
+        value = {"Label": NAME, "ProgramArguments": list(commands[-1]), "RunAtLoad": True}
         if path.exists():
             try:
                 current = plistlib.loads(path.read_bytes())
@@ -78,7 +96,7 @@ def set_autostart(enabled: bool, executable: str | os.PathLike[str]) -> dict[str
                 raise ValueError("Existing login item cannot be safely inspected") from exc
             if not isinstance(current, dict):
                 raise ValueError("Existing login item has an invalid structure")
-            owned = current.get("Label") == NAME and current.get("ProgramArguments") == [str(target)]
+            owned = current.get("Label") == NAME and current.get("ProgramArguments") in commands
             if not owned:
                 raise ValueError("Refusing to replace an unrelated login item")
             if not enabled:
@@ -167,7 +185,9 @@ def remove_autostart_for_root(install_root: str | os.PathLike[str]) -> None:
                 command, _ = winreg.QueryValueEx(key, "Local AI Hub")
                 if not isinstance(command, str):
                     return
-                executable = command[1:-1] if command.startswith('"') and command.endswith('"') else command
+                executable = _windows_executable(command)
+                if executable is None:
+                    return
                 target = Path(executable).resolve(strict=False)
                 if target == root or root in target.parents:
                     winreg.DeleteValue(key, "Local AI Hub")
@@ -226,7 +246,7 @@ def refresh_autostart_for_install(
         previous = Path(arguments[0]).resolve(strict=False)
         if previous != root and root not in previous.parents:
             return False
-        value["ProgramArguments"] = [str(target)]
+        value["ProgramArguments"] = [str(target), "--tray"]
         _atomic_write(path, plistlib.dumps(value))
         return True
     if system == "Windows":
@@ -237,11 +257,13 @@ def refresh_autostart_for_install(
                 command, _ = winreg.QueryValueEx(key, "Local AI Hub")
                 if not isinstance(command, str):
                     return False
-                value = command[1:-1] if command.startswith('"') and command.endswith('"') else command
-                previous = Path(value).resolve(strict=False)
+                executable = _windows_executable(command)
+                if executable is None:
+                    return False
+                previous = Path(executable).resolve(strict=False)
                 if previous != root and root not in previous.parents:
                     return False
-                winreg.SetValueEx(key, "Local AI Hub", 0, winreg.REG_SZ, subprocess.list2cmdline([str(target)]))
+                winreg.SetValueEx(key, "Local AI Hub", 0, winreg.REG_SZ, subprocess.list2cmdline([str(target), "--tray"]))
                 return True
         except FileNotFoundError:
             return False

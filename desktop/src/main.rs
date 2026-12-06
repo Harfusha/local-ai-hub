@@ -2834,7 +2834,7 @@ fn install_native_window_shortcuts(ctx: &egui::Context) {
     );
 }
 
-fn native_options() -> eframe::NativeOptions {
+fn native_options(window_visible: bool) -> eframe::NativeOptions {
     let persistence_path = std::env::var_os("LOCAL_AI_DESKTOP_STORAGE_PATH").map(|path| {
         let path = PathBuf::from(path);
         if !path.is_absolute() {
@@ -2845,6 +2845,7 @@ fn native_options() -> eframe::NativeOptions {
     });
     eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_visible(window_visible)
             .with_inner_size([1200.0, 760.0])
             .with_min_inner_size([800.0, 500.0]),
         renderer: eframe::Renderer::Glow,
@@ -2859,12 +2860,31 @@ fn main() -> eframe::Result<()> {
     else {
         return Ok(());
     };
-    let options = native_options();
+    let window_visible = initial_window_visible(std::env::args_os().skip(1));
+    let options = native_options(window_visible);
     eframe::run_native(
         "Local AI Hub",
         options,
         Box::new(|cc| Ok(Box::new(Desktop::from_creation_context(cc)))),
     )
+}
+
+fn initial_window_visible(args: impl IntoIterator<Item = std::ffi::OsString>) -> bool {
+    !args
+        .into_iter()
+        .any(|arg| arg == std::ffi::OsStr::new("--tray"))
+}
+
+#[cfg(test)]
+mod tray_startup_tests {
+    use super::initial_window_visible;
+    use std::ffi::OsString;
+
+    #[test]
+    fn autostart_tray_argument_keeps_the_initial_window_hidden() {
+        assert!(!initial_window_visible([OsString::from("--tray")]));
+        assert!(initial_window_visible([OsString::from("--window")]));
+    }
 }
 
 #[cfg(test)]

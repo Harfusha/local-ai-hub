@@ -21,9 +21,10 @@ def test_linux_login_entry_is_owned_by_the_exact_executable_and_removable(tmp_pa
     entry = config / "autostart" / f"{desktop_autostart.NAME}.desktop"
     content = entry.read_text(encoding="utf-8")
     assert "X-LocalAIHub-Managed=true" in content
-    from tools.install_desktop import _desktop_entry_string
+    from tools.install_desktop import _desktop_entry_string, _desktop_exec_argument
 
     assert f"X-LocalAIHub-Executable={_desktop_entry_string(executable)}" in content
+    assert f"Exec={_desktop_exec_argument(executable)} --tray" in content
     assert desktop_autostart.set_autostart(False, executable)["enabled"] is False
     assert not entry.exists()
 
@@ -40,6 +41,58 @@ def test_linux_login_entry_refuses_to_replace_unowned_content(tmp_path, monkeypa
     with pytest.raises(ValueError, match="unrelated"):
         desktop_autostart.set_autostart(True, executable)
     assert "Other app" in entry.read_text(encoding="utf-8")
+
+
+def test_macos_login_entry_starts_the_tray_without_opening_the_window(tmp_path, monkeypatch):
+    executable = tmp_path / "Local AI Hub.app"
+    executable.write_bytes(b"binary")
+    monkeypatch.setattr(desktop_autostart.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path))
+
+    assert desktop_autostart.set_autostart(True, executable)["enabled"] is True
+    entry = tmp_path / "Library" / "LaunchAgents" / f"{desktop_autostart.NAME}.plist"
+    assert plistlib.loads(entry.read_bytes())["ProgramArguments"] == [str(executable.resolve()), "--tray"]
+
+
+def test_windows_login_entry_starts_the_tray_without_opening_the_window(tmp_path, monkeypatch):
+    executable = tmp_path / "Local AI Hub.exe"
+    executable.write_bytes(b"binary")
+    current = {"command": None}
+
+    class Key:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+    def query_value(_key, _name):
+        if current["command"] is None:
+            raise FileNotFoundError
+        return current["command"], "REG_SZ"
+
+    def set_value(_key, _name, _reserved, _kind, value):
+        current["command"] = value
+
+    def delete_value(_key, _name):
+        current["command"] = None
+
+    monkeypatch.setattr(desktop_autostart.platform, "system", lambda: "Windows")
+    monkeypatch.setitem(sys.modules, "winreg", SimpleNamespace(
+        HKEY_CURRENT_USER=1,
+        KEY_QUERY_VALUE=2,
+        KEY_SET_VALUE=4,
+        REG_SZ=1,
+        CreateKeyEx=lambda *_args: Key(),
+        QueryValueEx=query_value,
+        SetValueEx=set_value,
+        DeleteValue=delete_value,
+    ))
+
+    assert desktop_autostart.set_autostart(True, executable)["enabled"] is True
+    assert current["command"] == subprocess.list2cmdline([str(executable.resolve()), "--tray"])
+    assert desktop_autostart.set_autostart(False, executable)["enabled"] is False
+    assert current["command"] is None
 
 
 def test_desktop_startup_operation_requires_a_boolean_and_uses_the_adapter(monkeypatch, tmp_path):
@@ -94,7 +147,7 @@ def test_macos_versioned_install_refreshes_only_an_owned_login_item(tmp_path, mo
     }))
 
     assert desktop_autostart.refresh_autostart_for_install(root, target)
-    assert plistlib.loads(entry.read_bytes())["ProgramArguments"] == [str(target.resolve())]
+    assert plistlib.loads(entry.read_bytes())["ProgramArguments"] == [str(target.resolve()), "--tray"]
 
 
 def test_macos_malformed_program_argument_is_preserved(tmp_path, monkeypatch):
@@ -150,7 +203,7 @@ def test_windows_versioned_install_refreshes_only_an_owned_login_item(tmp_path, 
     ))
 
     assert desktop_autostart.refresh_autostart_for_install(root, target)
-    assert current["command"] == subprocess.list2cmdline([str(target.resolve())])
+    assert current["command"] == subprocess.list2cmdline([str(target.resolve()), "--tray"])
 
 
 def test_linux_install_refresh_ignores_a_relative_config_home(tmp_path, monkeypatch):
