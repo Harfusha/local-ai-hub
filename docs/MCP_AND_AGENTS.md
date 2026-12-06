@@ -121,6 +121,11 @@ can link requirements but are not a second task board. Use supported plan action
 with the current `expected_revision`, and bind Agent OS work using `plan_bind_task`.
 Do not edit plan storage by hand.
 
+For `plan_board_view`, when more than eight completed cards exist, the response
+keeps the last eight and marks `partial=true`, `truncated=true`,
+`complete=false`, and `omitted_fields=["columns.done"]`. Narrow the query by
+passing `plan_id` and setting `query` to the exact task ID to retrieve an omitted card.
+
 New Agent OS tasks require concrete acceptance criteria and a typed verified
 execution graph. The following is the `contract` object for `task_create`:
 
