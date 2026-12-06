@@ -174,7 +174,11 @@ def agent_diagnostics_enabled(config: dict[str, Any], arguments: dict[str, Any] 
         if is_debug_profile and detailed_diagnostics_enabled(config):
             return True
         telemetry_cfg = config.get("telemetry", {})
-        if isinstance(telemetry_cfg, dict) and telemetry_cfg.get("agent_diagnostics") is True:
+        if (
+            isinstance(telemetry_cfg, dict)
+            and telemetry_cfg.get("agent_diagnostics") is True
+            and detailed_diagnostics_enabled(config)
+        ):
             return True
         agent_cfg = config.get("agent_output", {})
         if isinstance(agent_cfg, dict) and agent_cfg.get("detailed_diagnostics") is True:
