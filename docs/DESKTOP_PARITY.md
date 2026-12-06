@@ -685,39 +685,50 @@ action-time user confirmation.
 
 ## Current upstream and branch checkpoint (2026-12-06)
 
-The source and branch inventory was checked against `master` at
-`5da637eeb9814a8853998adb5ddac3190c635639`; the following commits only refresh
-API provenance and this documentation checkpoint. At the GitHub check, no
-pull requests were open. PR #28 was merged at
-`372fd76f8ae69d32776f692ea483e7f5aa8f377e`; PR #27 was closed without merge.
-The old PR/CI rows above are dated evidence, not the current disposition.
+Verified remote and local `master` are clean and match at
+`05d97f4ac6679fa170e391b23d9e9a3ae94ed7a0`. No PRs are open; #28 is merged,
+#27 closed unmerged. The current master contains the response-budget, native
+Desktop, history, and runtime work recorded above.
 
-Every remote branch tip except `origin/codex/response-budget-profile-tests`
-is an ancestor of current master. That branch has three unique commits by
-ancestry, but its profile coverage, Windows job-membership fixture and isolated
-Llama inventory clock fixture are already present in current master. The same
-is true of the non-archived divergent local branches:
-`codex/desktop-history-fed5-bench`, `codex/fix-capability-fixture-receipts`,
-`codex/fix-pr27-dispatcher-thread`,
-`codex/master-bounded-deadline-coldstart`, and
-`codex/response-budget-profile-tests`. The current tree contains the synthetic
-history-frame benchmark and its bounded results above, the standard/delta MCP
-profile cases, both split-module test fixes, and the bounded-startup/deadline
-fixes. No additional source cherry-pick is needed. Three divergent archived
-snapshots remain preserved and are not merge candidates because their trees
-remove substantial current implementation.
+Remote branch heads `codex/adaptive-local-ai-hub`,
+`codex/desktop-native-navigation-guidance`,
+`codex/local-master-polish-integration`, `codex/pr9-v4-snapshot`, and
+`codex/response-budget-output` have no commits ahead of master. Remote
+`codex/response-budget-profile-tests` is two commits ahead by ancestry, but its
+three changed test files are byte-identical to master:
+`tests/test_daemon_lifecycle_hardening.py`,
+`tests/test_mcp_response_budget.py`, and
+`tests/test_t12_llama_model_inventory.py`.
+
+The local-only `codex/desktop-history-fed5-bench` branch has three commits; its
+synthetic benchmark and recorded measurements are already in master. The
+response-budget and dispatcher fixture branches also have no distinct touched
+file content. `codex/master-bounded-deadline-coldstart` has source and test
+content already present except for one test-only platform change: it patches
+`popen_managed` unconditionally while the current client uses that launcher on
+Windows and `subprocess.Popen` elsewhere. That hunk was not copied. Archived
+snapshot branches remain preserved and are not merge candidates because their
+trees discard substantial current implementation.
 
 The response-budget projection fix is in commits `72ecef0c` and `5da637ee`:
 normal profiles, explicit token caps and `extra_fields` no longer expose the
 top-level accounting object; only an explicitly selected debug profile with
 diagnostics enabled can expose it. Retry fields remain available for actual
-truncation/rejection, and nested user data is left intact. `git diff --check`
-passed before each push. Per the operator's instruction, tests, builds and
-formatters were not run on these commits; their behavior is not yet verified by
-a regression run.
+truncation or rejection, and nested user data is left intact. Its regression
+behavior remains unverified because tests were skipped as requested.
+The Codex MCP process-count fix is source-backed in commits `032830a5`,
+`aad2d80a`, and `05d97f4a`: Codex defaults to one loopback Streamable HTTP
+route after handshake, with stdio fallback on listener bind failure. The repo
+and packaged config defaults are now synchronized. `aad2d80a` adds regression
+test source. `git diff --check` passed; tests were not run per the operator
+instruction. No live Hub, install, or Codex session was touched, so
+process-count reduction remains **NOT VERIFIED**.
 
-The shared Hub/runtime remains frozen. Installed Windows journeys, the
-reported 8.7-second history workload, native GUI/accessibility, physical
-GPU/model/Laya behavior, package contents, signing and cross-platform
-acceptance remain unverified. Dirty worktrees and their active plan/task files
-were left untouched; no cleanup or runtime restart was performed.
+The 14-worktree inventory found four protected dirty worktrees outside the
+clean master: `C:\Users\Adam\.local-ai-hub` (plan JSON, `preprocess_cards.py`,
+and task record), `completion-ci-fix` (`.pytest-tmp/`), `pr21-budget-lineage`
+(task record), and `runtime-pr18-integration` (`.tmp-test-profile/`,
+`.tmp-test/`). They were left untouched. Live Hub and runtime acceptance, the
+reported 8.7-second history workload, installed desktop, GPU/model/Laya,
+packaging, signing, cross-platform tests, and exact-candidate CI remain
+unverified.
