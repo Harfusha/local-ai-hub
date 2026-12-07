@@ -1,6 +1,6 @@
 use crate::tray::{
-    CloseBehavior, Metric, TrayCommand, TraySnapshot, close_behavior, format_metric,
-    snapshot_for_display, snapshot_from_value, stale_snapshot,
+    close_behavior, format_metric, snapshot_for_display, snapshot_from_value, stale_snapshot,
+    CloseBehavior, Metric, TrayCommand, TraySnapshot,
 };
 use std::time::Duration;
 
@@ -152,16 +152,12 @@ fn tray_status_and_resources_keep_truthful_details_when_tooltip_is_shortened() {
     let details = snapshot.menu_lines();
     assert!(details.iter().any(|line| line.contains("GPU: N/A")));
     assert!(details.iter().any(|line| line.contains("VRAM: N/A")));
-    assert!(
-        details
-            .iter()
-            .any(|line| line.contains("Shared backend: N/A"))
-    );
-    assert!(
-        details
-            .iter()
-            .any(|line| line.contains("GPU reservation (scheduler state; not usage): N/A"))
-    );
+    assert!(details
+        .iter()
+        .any(|line| line.contains("Shared backend: N/A")));
+    assert!(details
+        .iter()
+        .any(|line| line.contains("GPU reservation (scheduler state; not usage): N/A")));
     assert!(details.iter().any(|line| line.contains("last seen 8s ago")));
     assert!(details.iter().any(|line| line.contains("12 of 20 files")));
 }
@@ -260,24 +256,18 @@ fn tray_reads_canonical_task_preprocessing_and_hub_resource_fields() {
         snapshot.shared_backend,
         Metric::Current("CPU 4.0%, RAM 1 MiB (PSS)".into())
     );
-    assert!(
-        snapshot
-            .menu_lines()
-            .iter()
-            .any(|line| line.contains("shared or external backends"))
-    );
-    assert!(
-        snapshot
-            .menu_lines()
-            .iter()
-            .any(|line| line.contains("GPU reservation (scheduler state; not usage): reserved"))
-    );
-    assert!(
-        snapshot
-            .menu_lines()
-            .iter()
-            .any(|line| line.contains("Shared backend: CPU 4.0%, RAM 1 MiB (PSS)"))
-    );
+    assert!(snapshot
+        .menu_lines()
+        .iter()
+        .any(|line| line.contains("shared or external backends")));
+    assert!(snapshot
+        .menu_lines()
+        .iter()
+        .any(|line| line.contains("GPU reservation (scheduler state; not usage): reserved")));
+    assert!(snapshot
+        .menu_lines()
+        .iter()
+        .any(|line| line.contains("Shared backend: CPU 4.0%, RAM 1 MiB (PSS)")));
 }
 
 #[test]
@@ -413,13 +403,11 @@ fn tray_preprocessing_summary_uses_live_project_states_and_progress() {
     }));
 
     assert!(complete.idle);
-    assert!(
-        complete
-            .preprocessing
-            .as_deref()
-            .unwrap()
-            .contains("1 complete")
-    );
+    assert!(complete
+        .preprocessing
+        .as_deref()
+        .unwrap()
+        .contains("1 complete"));
     assert!(!active.idle);
     let active_summary = active.preprocessing.as_deref().unwrap();
     assert!(active_summary.contains("1 active"));
@@ -429,13 +417,11 @@ fn tray_preprocessing_summary_uses_live_project_states_and_progress() {
     assert!(waiting_summary.contains("1 waiting"));
     assert!(waiting_summary.contains("Waiting for preprocessing slot"));
     assert!(!pausing.idle);
-    assert!(
-        pausing
-            .preprocessing
-            .as_deref()
-            .unwrap()
-            .contains("pausing")
-    );
+    assert!(pausing
+        .preprocessing
+        .as_deref()
+        .unwrap()
+        .contains("pausing"));
 }
 
 #[test]
@@ -503,35 +489,27 @@ fn tray_distinguishes_offline_from_degraded_in_czech() {
 
     assert_eq!(connected.status, "Připojeno");
     assert!(connected.hub_online);
-    assert!(
-        connected
-            .menu_lines()
-            .iter()
-            .any(|line| line.starts_with("Stav: Připojeno"))
-    );
-    assert!(
-        connected
-            .menu_lines()
-            .iter()
-            .any(|line| line.contains("CPU (strom procesů Hubu)"))
-    );
-    assert!(
-        connected
-            .tooltip()
-            .starts_with("Stav: Připojeno · Režim: unknown")
-    );
+    assert!(connected
+        .menu_lines()
+        .iter()
+        .any(|line| line.starts_with("Stav: Připojeno")));
+    assert!(connected
+        .menu_lines()
+        .iter()
+        .any(|line| line.contains("CPU (strom procesů Hubu)")));
+    assert!(connected
+        .tooltip()
+        .starts_with("Stav: Připojeno · Režim: unknown"));
     assert_eq!(degraded.status, "Degradovaný");
     assert_eq!(degraded.mode, "gaming");
     assert_eq!(degraded.active_tasks, Some(2));
     assert_eq!(degraded.cpu, Metric::Current("12.0%".into()));
     assert!(degraded.hub_online);
-    assert!(
-        degraded
-            .menu_lines()
-            .last()
-            .unwrap()
-            .contains("Projekty: 1 registrováno · aktivní · 1 aktivní")
-    );
+    assert!(degraded
+        .menu_lines()
+        .last()
+        .unwrap()
+        .contains("Projekty: 1 registrováno · aktivní · 1 aktivní"));
     assert_eq!(offline.status, "Offline");
     assert_eq!(
         degraded.action_enablement(),
@@ -569,14 +547,12 @@ fn tray_command_window_activation_requests_visibility_and_focus() {
         .get(&eframe::egui::ViewportId::ROOT)
         .unwrap();
 
-    assert!(
-        root.commands
-            .iter()
-            .any(|command| matches!(command, eframe::egui::ViewportCommand::Visible(true)))
-    );
-    assert!(
-        root.commands
-            .iter()
-            .any(|command| matches!(command, eframe::egui::ViewportCommand::Focus))
-    );
+    assert!(root
+        .commands
+        .iter()
+        .any(|command| matches!(command, eframe::egui::ViewportCommand::Visible(true))));
+    assert!(root
+        .commands
+        .iter()
+        .any(|command| matches!(command, eframe::egui::ViewportCommand::Focus)));
 }

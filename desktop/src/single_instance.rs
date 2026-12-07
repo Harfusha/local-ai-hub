@@ -60,7 +60,7 @@ impl SingleInstance {
         {
             use std::os::windows::ffi::OsStrExt;
             use windows_sys::Win32::{
-                Foundation::{ERROR_ALREADY_EXISTS, GetLastError},
+                Foundation::{GetLastError, ERROR_ALREADY_EXISTS},
                 System::Threading::CreateMutexW,
             };
             let mutex_name: Vec<u16> = std::ffi::OsStr::new(&format!("Local\\{name}"))
@@ -131,7 +131,7 @@ impl SingleInstance {
             use std::os::windows::ffi::OsStrExt;
             use windows_sys::Win32::{
                 Foundation::{ERROR_FILE_NOT_FOUND, ERROR_INVALID_HANDLE},
-                System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent},
+                System::Threading::{OpenEventW, SetEvent, EVENT_MODIFY_STATE},
             };
             let event_name: Vec<u16> = std::ffi::OsStr::new(&format!("Local\\{name}-restore"))
                 .encode_wide()
