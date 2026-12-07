@@ -1389,7 +1389,7 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
                     contents = [services_module.mcp_types.TextContent(
                         type="text", text=services_module.json_dumps(safe_text),
                     )]
-        if (not detail_enabled
+        if (not budget_enabled
                 and not (name == "local_ai_artifact" and arguments.get("action") == "source")):
             for index, content in enumerate(contents):
                 try:
@@ -1932,7 +1932,7 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
             for key in ("next_action", "task_context_artifact_id"):
                 if isinstance(structured.get(key), str):
                     safe[key] = structured[key]
-    if (not detail_enabled
+    if (not budget_enabled
             and not (name == "local_ai_artifact" and arguments.get("action") == "source")):
         for index, content in enumerate(contents):
             try:
