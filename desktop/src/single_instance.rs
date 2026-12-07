@@ -204,11 +204,23 @@ mod tests {
     use super::SingleInstance;
 
     #[test]
-    fn a_second_launch_cannot_acquire_the_same_instance_lock() {
-        let name = format!("local-ai-hub-test-{}", std::process::id());
-        let first = SingleInstance::acquire(&name).unwrap();
-        if first.is_some() {
-            assert!(SingleInstance::acquire(&name).unwrap().is_none());
-        }
+    fn a_second_launch_signals_restore_without_acquiring_instance_lock() {
+        let name = format!("local-ai-hub-test-restore-{}", std::process::id());
+        let first = SingleInstance::acquire(&name).unwrap().unwrap();
+        assert!(SingleInstance::acquire(&name).unwrap().is_none());
+
+        #[cfg(unix)]
+        assert_eq!(std::fs::read(&first.signal_path).unwrap(), [1]);
+
+        #[cfg(windows)]
+        assert_eq!(
+            unsafe {
+                windows_sys::Win32::System::Threading::WaitForSingleObject(
+                    first.restore_event,
+                    0,
+                )
+            },
+            windows_sys::Win32::Foundation::WAIT_OBJECT_0
+        );
     }
 }
