@@ -430,6 +430,33 @@ def test_desktop_catalog_has_no_legacy_migration_preview_actions():
     assert not any(name.startswith("Legacy ") for name in names)
 
 
+def test_desktop_resources_route_passes_configured_ollama_url(monkeypatch):
+    from types import SimpleNamespace
+
+    from local_ai_hub import http_api_get
+    from local_ai_hub.http_api_get import HttpGetMixin
+
+    backend_url = "http://127.0.0.1:11435"
+    monkeypatch.setattr(
+        http_api_get.services_module,
+        "APP",
+        SimpleNamespace(config={"ollama": {"url": backend_url}}),
+    )
+    handler = MagicMock()
+    handler.path = "/api/desktop/resources"
+    handler._reject_identity_fields.return_value = True
+    handler._require_authorized.return_value = True
+
+    with patch(
+        "local_ai_hub.desktop_resources.resource_snapshot",
+        return_value={"success": True},
+    ) as snapshot:
+        HttpGetMixin.do_GET(handler)
+
+    snapshot.assert_called_once_with(backend_url)
+    handler._send.assert_called_once_with(200, {"success": True})
+
+
 @pytest.mark.parametrize("path", ["/", "/dashboard", "/dashboard/", "/favicon.ico"])
 def test_http_web_ui_route_is_retired(path):
     from local_ai_hub.http_api_get import HttpGetMixin

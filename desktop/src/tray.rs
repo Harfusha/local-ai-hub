@@ -42,6 +42,7 @@ pub(super) struct TraySnapshot {
     pub gpu: Metric<String>,
     pub vram: Metric<String>,
     pub gpu_reservation: Metric<String>,
+    pub shared_backend: Metric<String>,
     pub active_tasks: Option<usize>,
     pub preprocessing: Option<String>,
     pub(super) idle: bool,
@@ -88,6 +89,11 @@ impl TraySnapshot {
             ),
             format!("GPU: {}", format_metric(self.gpu.clone())),
             format!("VRAM: {}", format_metric(self.vram.clone())),
+            format!(
+                "{}: {}",
+                localized(self.locale, "Shared backend", "Sdílený backend"),
+                format_metric(self.shared_backend.clone())
+            ),
             format!(
                 "{}: {}",
                 localized(
@@ -385,6 +391,7 @@ fn initial_snapshot(locale: crate::settings::Locale) -> TraySnapshot {
         gpu: Metric::Unavailable,
         vram: Metric::Unavailable,
         gpu_reservation: Metric::Unavailable,
+        shared_backend: Metric::Unavailable,
         active_tasks: None,
         preprocessing: Some("N/A".into()),
         idle: false,
@@ -703,6 +710,30 @@ pub(super) fn snapshot_from_value(
     } else {
         Metric::Unavailable
     };
+    let shared_backend = match resources["shared_backend_state"].as_str() {
+        Some("included") => Metric::Current(
+            localized(locale, "included in Hub totals", "zahrnuto v součtu Hubu").into(),
+        ),
+        Some("separate") => {
+            let cpu = resources["shared_backend_cpu_percent"]
+                .as_f64()
+                .filter(|value| *value >= 0.0)
+                .map_or_else(|| "CPU N/A".into(), |value| format!("CPU {value:.1}%"));
+            let memory_basis = match resources["shared_backend_memory_basis"].as_str() {
+                Some("proportional") => "PSS",
+                Some("unique") => "USS",
+                _ => "N/A",
+            };
+            let memory = resources["shared_backend_memory_bytes"]
+                .as_u64()
+                .map_or_else(
+                    || "RAM N/A".into(),
+                    |value| format!("RAM {:.0} MiB ({memory_basis})", value as f64 / 1_048_576.0),
+                );
+            Metric::Current(format!("{cpu}, {memory}"))
+        }
+        _ => Metric::Unavailable,
+    };
     let active_tasks = if online {
         status["active_tasks_count"]
             .as_u64()
@@ -746,6 +777,7 @@ pub(super) fn snapshot_from_value(
         gpu,
         vram,
         gpu_reservation,
+        shared_backend,
         active_tasks,
         preprocessing: Some(preprocessing),
         idle,
@@ -766,6 +798,7 @@ fn unavailable_snapshot(locale: crate::settings::Locale) -> TraySnapshot {
         gpu: Metric::Unavailable,
         vram: Metric::Unavailable,
         gpu_reservation: Metric::Unavailable,
+        shared_backend: Metric::Unavailable,
         active_tasks: None,
         preprocessing: Some("N/A".into()),
         idle: false,
@@ -793,6 +826,7 @@ pub(super) fn stale_snapshot(snapshot: &TraySnapshot, age: Duration) -> TraySnap
         gpu: stale(&snapshot.gpu),
         vram: stale(&snapshot.vram),
         gpu_reservation: stale(&snapshot.gpu_reservation),
+        shared_backend: stale(&snapshot.shared_backend),
         active_tasks: snapshot.active_tasks,
         preprocessing: snapshot.preprocessing.clone(),
         idle: false,

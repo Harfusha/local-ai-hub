@@ -59,6 +59,7 @@ fn tray_status_and_resources_keep_truthful_details_when_tooltip_is_shortened() {
         gpu: Metric::Unavailable,
         vram: Metric::Unavailable,
         gpu_reservation: Metric::Unavailable,
+        shared_backend: Metric::Unavailable,
         active_tasks: Some(3),
         preprocessing: Some("12 of 20 files".into()),
         idle: false,
@@ -72,6 +73,9 @@ fn tray_status_and_resources_keep_truthful_details_when_tooltip_is_shortened() {
     let details = snapshot.menu_lines();
     assert!(details.iter().any(|line| line.contains("GPU: N/A")));
     assert!(details.iter().any(|line| line.contains("VRAM: N/A")));
+    assert!(details
+        .iter()
+        .any(|line| line.contains("Shared backend: N/A")));
     assert!(details
         .iter()
         .any(|line| line.contains("GPU reservation (scheduler state; not usage): N/A")));
@@ -90,6 +94,7 @@ fn tray_marks_last_resource_reading_stale_after_a_poll_failure() {
         gpu: Metric::Unavailable,
         vram: Metric::Unavailable,
         gpu_reservation: Metric::Current("reserved".into()),
+        shared_backend: Metric::Current("CPU 5.0%, RAM 3 MiB (PSS)".into()),
         active_tasks: None,
         preprocessing: Some("N/A".into()),
         idle: false,
@@ -101,6 +106,13 @@ fn tray_marks_last_resource_reading_stale_after_a_poll_failure() {
 
     let stale = stale_snapshot(&snapshot, Duration::from_secs(31));
     assert_eq!(stale.status, "Offline · stale");
+    assert_eq!(
+        stale.shared_backend,
+        Metric::Stale {
+            value: "CPU 5.0%, RAM 3 MiB (PSS)".into(),
+            age: Duration::from_secs(31)
+        }
+    );
     assert_eq!(
         stale.cpu,
         Metric::Stale {
@@ -128,7 +140,15 @@ fn tray_reads_canonical_task_preprocessing_and_hub_resource_fields() {
             "active_tasks_count": 2,
             "preprocessing": {"paused": true, "projects": [{"status":"running"}]}
         },
-        "resources": {"cpu_percent": 12.5, "memory_bytes": 1048576, "memory_basis": "proportional"},
+        "resources": {
+            "cpu_percent": 12.5,
+            "memory_bytes": 1048576,
+            "memory_basis": "proportional",
+            "shared_backend_state": "separate",
+            "shared_backend_cpu_percent": 4.0,
+            "shared_backend_memory_bytes": 1048576,
+            "shared_backend_memory_basis": "proportional"
+        },
         "gpu": {
             "available": true,
             "gpu_utilization_pct": 31.5,
@@ -153,6 +173,10 @@ fn tray_reads_canonical_task_preprocessing_and_hub_resource_fields() {
         Metric::Current("512/4096 MiB system-wide".into())
     );
     assert_eq!(snapshot.gpu_reservation, Metric::Current("reserved".into()));
+    assert_eq!(
+        snapshot.shared_backend,
+        Metric::Current("CPU 4.0%, RAM 1 MiB (PSS)".into())
+    );
     assert!(snapshot
         .menu_lines()
         .iter()
@@ -161,6 +185,22 @@ fn tray_reads_canonical_task_preprocessing_and_hub_resource_fields() {
         .menu_lines()
         .iter()
         .any(|line| line.contains("GPU reservation (scheduler state; not usage): reserved")));
+    assert!(snapshot
+        .menu_lines()
+        .iter()
+        .any(|line| line.contains("Shared backend: CPU 4.0%, RAM 1 MiB (PSS)")));
+}
+
+#[test]
+fn tray_labels_a_backend_inside_hub_totals_without_adding_a_second_usage_value() {
+    let snapshot = snapshot(&serde_json::json!({
+        "resources": {"shared_backend_state": "included"}
+    }));
+
+    assert_eq!(
+        snapshot.shared_backend,
+        Metric::Current("included in Hub totals".into())
+    );
 }
 
 #[test]

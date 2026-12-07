@@ -601,7 +601,13 @@ class HttpGetMixin:
             if path == "/api/desktop/resources":
                 from .desktop_resources import resource_snapshot
 
-                self._send(200, resource_snapshot()); return
+                ollama = services_module.APP.config.get("ollama", {})
+                backend_url = (
+                    ollama.get("url", "http://localhost:11434")
+                    if isinstance(ollama, dict)
+                    else None
+                )
+                self._send(200, resource_snapshot(backend_url)); return
             if path == "/api/metrics":
                 try:
                     days = int((query.get("days") or [30])[0])

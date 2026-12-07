@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import os
 import threading
 import time
+from urllib.parse import urlsplit
 
 import psutil
 
@@ -115,9 +116,79 @@ def collect_process_tree(root_pid: int) -> list[ProcessReading]:
 
 
 _SAMPLER = ResourceSampler()
+_SHARED_BACKEND_SAMPLER = ResourceSampler()
 
 
-def resource_snapshot() -> dict[str, object]:
+def _shared_backend_snapshot(
+    base_url: str | None,
+    managed_readings: list[ProcessReading],
+) -> dict[str, object]:
+    unavailable: dict[str, object] = {
+        "shared_backend_state": "unavailable",
+        "shared_backend_cpu_percent": None,
+        "shared_backend_memory_bytes": None,
+        "shared_backend_memory_basis": "unavailable",
+        "shared_backend_process_count": None,
+    }
+    if not isinstance(base_url, str):
+        return unavailable
+    try:
+        url = urlsplit(base_url)
+        port = url.port or (80 if url.scheme == "http" else None)
+    except ValueError:
+        return unavailable
+    if (
+        url.scheme != "http"
+        or url.hostname not in {"localhost", "127.0.0.1", "::1"}
+        or port is None
+    ):
+        return unavailable
+
+    try:
+        owners = {
+            connection.pid
+            for connection in psutil.net_connections(kind="tcp")
+            if connection.status == "LISTEN"
+            and connection.pid is not None
+            and connection.laddr
+            and connection.laddr.port == port
+            and connection.laddr.ip in {"localhost", "127.0.0.1", "::1", "0.0.0.0", "::"}
+        }
+        if len(owners) != 1:
+            return unavailable
+        backend_pid = next(iter(owners))
+        backend_created_at = psutil.Process(backend_pid).create_time()
+    except (psutil.Error, OSError, ValueError):
+        return unavailable
+
+    managed_identities = {(reading.pid, reading.created_at) for reading in managed_readings}
+    if (backend_pid, backend_created_at) in managed_identities:
+        return {**unavailable, "shared_backend_state": "included"}
+    try:
+        backend_readings = collect_process_tree(backend_pid)
+    except psutil.Error:
+        return unavailable
+    if not backend_readings or (backend_pid, backend_created_at) not in {
+        (reading.pid, reading.created_at) for reading in backend_readings
+    }:
+        return unavailable
+    backend_identities = {(reading.pid, reading.created_at) for reading in backend_readings}
+    if managed_identities.intersection(backend_identities):
+        return unavailable
+
+    result = _SHARED_BACKEND_SAMPLER.summarize(backend_readings, sampled_at=time.monotonic())
+    if not result["available"]:
+        return unavailable
+    return {
+        "shared_backend_state": "separate",
+        "shared_backend_cpu_percent": result["cpu_percent"],
+        "shared_backend_memory_bytes": result["memory_bytes"],
+        "shared_backend_memory_basis": result["memory_basis"],
+        "shared_backend_process_count": result["process_count"],
+    }
+
+
+def resource_snapshot(backend_url: str | None = None) -> dict[str, object]:
     sampled_at = time.time()
     try:
         readings = collect_process_tree(os.getpid())
@@ -132,14 +203,20 @@ def resource_snapshot() -> dict[str, object]:
             "memory_basis": "unavailable",
             "gpu_percent": None,
             "vram_bytes": None,
-            "shared_backend_included": False,
+            **_shared_backend_snapshot(None, []),
+            "shared_backend_included": None,
         }
+    shared_backend = _shared_backend_snapshot(backend_url, readings)
     result = _SAMPLER.summarize(readings, sampled_at=time.monotonic())
     return {
         "success": True,
         **result,
+        **shared_backend,
         "sampled_at": sampled_at,
         "gpu_percent": None,
         "vram_bytes": None,
-        "shared_backend_included": False,
+        "shared_backend_included": {
+            "included": True,
+            "separate": False,
+        }.get(shared_backend["shared_backend_state"]),
     }

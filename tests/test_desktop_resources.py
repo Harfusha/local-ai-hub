@@ -134,3 +134,97 @@ def test_process_tree_does_not_substitute_rss_when_unique_memory_is_unavailable(
     summary = ResourceSampler().summarize([reading], sampled_at=10.0)
     assert summary["memory_bytes"] is None
     assert summary["memory_basis"] == "unavailable"
+
+
+def test_shared_backend_reports_only_a_disjoint_local_process_tree(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from local_ai_hub import desktop_resources
+
+    monkeypatch.setattr(
+        desktop_resources.psutil,
+        "net_connections",
+        lambda kind: [
+            SimpleNamespace(
+                pid=20,
+                status="LISTEN",
+                laddr=SimpleNamespace(ip="127.0.0.1", port=11434),
+            )
+        ],
+    )
+
+    class Process:
+        def create_time(self) -> float:
+            return 200.0
+
+    monkeypatch.setattr(desktop_resources.psutil, "Process", lambda _pid: Process())
+    monkeypatch.setattr(
+        desktop_resources,
+        "collect_process_tree",
+        lambda _pid: [ProcessReading(20, 200.0, 2.0, 400, "unique")],
+    )
+    monkeypatch.setattr(desktop_resources, "_SHARED_BACKEND_SAMPLER", ResourceSampler())
+
+    result = desktop_resources._shared_backend_snapshot(
+        "http://localhost:11434",
+        [ProcessReading(10, 100.0, 1.0, 200, "unique")],
+    )
+
+    assert result["shared_backend_state"] == "separate"
+    assert result["shared_backend_process_count"] == 1
+    assert result["shared_backend_memory_bytes"] == 400
+    assert result["shared_backend_cpu_percent"] is None
+
+
+def test_shared_backend_is_marked_included_without_counting_its_process_twice(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from local_ai_hub import desktop_resources
+
+    monkeypatch.setattr(
+        desktop_resources.psutil,
+        "net_connections",
+        lambda kind: [
+            SimpleNamespace(
+                pid=20,
+                status="LISTEN",
+                laddr=SimpleNamespace(ip="127.0.0.1", port=11434),
+            )
+        ],
+    )
+
+    class Process:
+        def create_time(self) -> float:
+            return 200.0
+
+    monkeypatch.setattr(desktop_resources.psutil, "Process", lambda _pid: Process())
+    monkeypatch.setattr(
+        desktop_resources,
+        "collect_process_tree",
+        lambda _pid: (_ for _ in ()).throw(AssertionError("included backend recollected")),
+    )
+
+    result = desktop_resources._shared_backend_snapshot(
+        "http://localhost:11434",
+        [ProcessReading(20, 200.0, 1.0, 400, "unique")],
+    )
+
+    assert result["shared_backend_state"] == "included"
+    assert result["shared_backend_process_count"] is None
+    assert result["shared_backend_memory_bytes"] is None
+
+
+def test_shared_backend_does_not_inspect_or_attribute_remote_urls(monkeypatch) -> None:
+    from local_ai_hub import desktop_resources
+
+    monkeypatch.setattr(
+        desktop_resources.psutil,
+        "net_connections",
+        lambda **_kwargs: (_ for _ in ()).throw(AssertionError("remote backend inspected")),
+    )
+
+    result = desktop_resources._shared_backend_snapshot("https://backend.example:11434", [])
+
+    assert result["shared_backend_state"] == "unavailable"
+    assert result["shared_backend_cpu_percent"] is None
+    assert result["shared_backend_memory_bytes"] is None
