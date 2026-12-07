@@ -454,7 +454,8 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
         self._gpu_wakeup = threading.Event()
         self._paused = threading.Event()
         self.pause_marker = self.state_dir / "preprocess.paused"
-        if self.pause_marker.exists():
+        self.battery_pause_marker = self.state_dir / "preprocess.battery.paused"
+        if self.pause_marker.exists() or self.battery_pause_marker.exists():
             self._paused.set()
         self.install_root = Path(__file__).resolve().parents[2]
         self.max_preprocessing_projects = max(1, _safe_int(self.cfg.get("max_preprocessing_projects"), 3))

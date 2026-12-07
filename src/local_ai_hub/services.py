@@ -894,6 +894,12 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
             return status.get("vram_available_mb")
         return None
 
+    def _battery_context_budget_factor(self) -> float:
+        balancer = getattr(self, "vram_balancer", None)
+        if balancer is None:
+            return 1.0
+        return 0.5 if balancer.status().get("battery_saver") is True else 1.0
+
     def _observe_tuner_safely(self, model: str, result: dict[str, Any], elapsed_ms: float) -> None:
         try:
             self.tuner.observe(model, result, elapsed_ms)

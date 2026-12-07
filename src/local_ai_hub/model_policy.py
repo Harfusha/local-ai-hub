@@ -174,6 +174,7 @@ class ModelExecutionPolicy:
         background: bool = False,
         force_think: bool | None = None,
         vram_free_mb: int | None = None,
+        context_budget_factor: float = 1.0,
     ) -> ExecutionProfile:
         role_l = _clean_str(role).strip().lower()
         if background or role_l in {"background", "background_code"}:
@@ -251,7 +252,13 @@ class ModelExecutionPolicy:
             # Keep a bounded 16K fallback until fresh device telemetry is available.
             target = min(target, 16384)
 
-        target = min(max_ctx, max(4096, target))
+        try:
+            context_factor = float(context_budget_factor)
+            if not math.isfinite(context_factor):
+                context_factor = 1.0
+        except (TypeError, ValueError, OverflowError):
+            context_factor = 1.0
+        target = max(4096, int(min(max_ctx, max(4096, target)) * max(0.0, min(1.0, context_factor))))
         if max(256, safe_out) + reserve + 1024 > target:
             raise ValueError("context cannot fit requested output, reserve and minimum prompt budget")
 
@@ -306,6 +313,7 @@ class ModelExecutionPolicy:
         background: bool = False,
         preserve_explicit_think: bool = True,
         vram_free_mb: int | None = None,
+        context_budget_factor: float = 1.0,
     ) -> tuple[dict[str, Any], ExecutionProfile]:
         clean = dict(payload) if isinstance(payload, Mapping) else {}
         raw_options = clean.get("options")
@@ -322,6 +330,7 @@ class ModelExecutionPolicy:
             background=background,
             force_think=(explicit_think if preserve_explicit_think and isinstance(explicit_think, bool) else None),
             vram_free_mb=safe_vram,
+            context_budget_factor=context_budget_factor,
         )
         if safe_vram is not None:
             if safe_vram < 2048 or (safe_vram < 8192 and not self._is_small_model(model)):

@@ -198,6 +198,12 @@ case met quality criteria. Check per-case status, model identity, provider,
 context, actual token count, repetitions and task-specific scoring. A configured
 vision-only role cannot be qualified by an unrelated text request.
 
+When the operating system reports battery power below 80%, the Hub pauses
+background preprocessing, rejects new background inference and limits
+foreground model context to half of its normal budget. Preprocessing resumes on
+AC power or at 80% charge only when the battery policy owns the pause; manual
+pauses remain in effect. Unknown power status does not activate battery saver.
+
 Dated model inventories and RTX measurements are preserved in the
 [historical capability snapshot](history/2026-12-01-model-capabilities.md) and
 [historical host inventory](history/2026-12-01-local-model-capability-inventory.md).

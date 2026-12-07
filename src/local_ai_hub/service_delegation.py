@@ -1040,6 +1040,7 @@ class ServiceDelegationMixin:
             repo_tools=self.repo_tools,
             max_output_tokens=self._VISION_MAX_OUTPUT_TOKENS,
             scheduler=getattr(self, "scheduler", None),
+            context_budget_factor=self._battery_context_budget_factor(),
         ).run(args, cancel_event=cancel_event)
 
     def transcribe(
@@ -1083,6 +1084,7 @@ class ServiceDelegationMixin:
                 payload, _profile = self.model_policy.apply_payload(
                     m, {"model":m,"prompt":"Reply exactly: OK","stream":False,"keep_alive":self.config.get("ollama",{}).get("keep_alive","-1"),"options":{"num_predict":8,"temperature":0}},
                     role="benchmark", input_tokens=4, output_tokens=8, preserve_explicit_think=False,
+                    context_budget_factor=self._battery_context_budget_factor(),
                 )
                 return self.runtime.request("/api/generate", payload)
             try:

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 _LOGGER = logging.getLogger(__name__)
 from typing import Any
@@ -627,4 +628,96 @@ def get_host_resource_telemetry() -> dict[str, Any]:
                 "host_cpu_utilization_pct": cpu,
                 "host_cpu_sample_timestamp": time.time(),
             })
+    result.update(get_system_power_status())
     return result
+
+
+def is_battery_saver_active(power: Any) -> bool:
+    return (
+        isinstance(power, dict)
+        and power.get("on_battery") is True
+        and type(power.get("battery_percent")) is int
+        and 0 <= power["battery_percent"]
+        and power["battery_percent"] < 80
+    )
+
+
+def get_system_power_status() -> dict[str, Any]:
+    """Return AC/battery state on Windows, Linux, and macOS when known."""
+    if os.name == "nt":
+        class _PowerStatus(ctypes.Structure):
+            _fields_ = [
+                ("ac_line_status", ctypes.c_ubyte), ("battery_flag", ctypes.c_ubyte),
+                ("battery_life_percent", ctypes.c_ubyte), ("reserved", ctypes.c_ubyte),
+                ("battery_life_time", ctypes.c_ulong), ("battery_full_life_time", ctypes.c_ulong),
+            ]
+
+        status = _PowerStatus()
+        try:
+            if not ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(status)):
+                return {}
+        except (AttributeError, OSError):
+            return {}
+        result: dict[str, Any] = {}
+        if status.ac_line_status in (0, 1):
+            result["on_battery"] = status.ac_line_status == 0
+        if status.battery_life_percent <= 100:
+            result["battery_percent"] = int(status.battery_life_percent)
+        return result
+
+    if sys.platform.startswith("linux"):
+        supplies = Path("/sys/class/power_supply")
+        try:
+            entries = tuple(supplies.iterdir())
+        except OSError:
+            return {}
+        battery_percent = None
+        external_online: list[bool] = []
+        battery_status = ""
+        for entry in entries:
+            try:
+                supply_type = (entry / "type").read_text(encoding="ascii").strip().lower()
+                if supply_type == "battery":
+                    if battery_percent is None:
+                        raw = (entry / "capacity").read_text(encoding="ascii").strip()
+                        if raw.isdecimal() and int(raw) <= 100:
+                            battery_percent = int(raw)
+                    battery_status = (entry / "status").read_text(encoding="ascii").strip().lower()
+                elif (entry / "online").exists():
+                    value = (entry / "online").read_text(encoding="ascii").strip()
+                    if value in {"0", "1"}:
+                        external_online.append(value == "1")
+            except OSError:
+                continue
+        if external_online:
+            on_battery = not any(external_online)
+        elif battery_status == "discharging":
+            on_battery = True
+        elif battery_status == "charging":
+            on_battery = False
+        else:
+            return {}
+        return {"on_battery": on_battery, **(
+            {"battery_percent": battery_percent} if battery_percent is not None else {}
+        )}
+
+    if sys.platform == "darwin":
+        try:
+            result = subprocess.run(
+                ["/usr/bin/pmset", "-g", "batt"], capture_output=True, text=True,
+                timeout=2.0, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return {}
+        if result.returncode != 0:
+            return {}
+        output = result.stdout
+        on_battery = "Battery Power" in output
+        if not on_battery and "AC Power" not in output:
+            return {}
+        percent = re.search(r"\b(\d{1,3})%", output)
+        status = {"on_battery": on_battery}
+        if percent and int(percent.group(1)) <= 100:
+            status["battery_percent"] = int(percent.group(1))
+        return status
+    return {}

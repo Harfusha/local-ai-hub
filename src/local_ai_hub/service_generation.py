@@ -174,7 +174,13 @@ class ServiceGenerationMixin:
         role = source.rsplit(":", 1)[-1].lower()
         if source == "second-opinion":
             role = "second-opinion"
-        vram_free = self._available_vram_mb()
+        resource_status = self.vram_balancer.status() if getattr(self, "vram_balancer", None) else {}
+        vram_free = (
+            resource_status.get("vram_available_mb")
+            if resource_status.get("available", "vram_available_mb" in resource_status)
+            else None
+        )
+        context_budget_factor = 0.5 if resource_status.get("battery_saver") is True else 1.0
         fixed_input_tokens = estimate_tokens(system)
         if format is not None:
             fixed_input_tokens += estimate_tokens(json_dumps(format, ensure_ascii=False))
@@ -182,6 +188,7 @@ class ServiceGenerationMixin:
             hint = self.model_policy.profile(
                 candidate, role=role, input_tokens=estimate_tokens(prompt) + fixed_input_tokens,
                 output_tokens=max_tokens, background=source.startswith("preprocess:"), vram_free_mb=vram_free,
+                context_budget_factor=context_budget_factor,
             )
             candidate_limit = min(int(saving.get("max_local_input_tokens", 56000)),
                                   hint.prompt_budget_tokens) - fixed_input_tokens
@@ -198,6 +205,7 @@ class ServiceGenerationMixin:
                 role=role, input_tokens=candidate_prepared.estimated_tokens + fixed_input_tokens,
                 output_tokens=max_tokens, background=source.startswith("preprocess:"),
                 preserve_explicit_think=raw_mode, vram_free_mb=vram_free,
+                context_budget_factor=context_budget_factor,
             )
             if candidate_prepared.estimated_tokens + fixed_input_tokens > candidate_profile.prompt_budget_tokens:
                 raise ValueError("selected context cannot fit the prepared prompt and system input")
@@ -536,6 +544,7 @@ class ServiceGenerationMixin:
                         input_tokens=prepared.estimated_tokens + fixed_input_tokens, output_tokens=max_tokens,
                         background=source.startswith("preprocess:"),
                         vram_free_mb=vram_free,
+                        context_budget_factor=context_budget_factor,
                     )
                     candidate_prompt_budget = min(
                         int(saving.get("max_local_input_tokens", 56000)),
@@ -579,6 +588,7 @@ class ServiceGenerationMixin:
                         output_tokens=max_tokens,
                         background=source.startswith("preprocess:"), preserve_explicit_think=raw_mode,
                         vram_free_mb=vram_free,
+                        context_budget_factor=context_budget_factor,
                     )
                     if format:
                         payload["format"] = format

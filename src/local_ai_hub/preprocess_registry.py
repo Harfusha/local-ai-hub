@@ -879,11 +879,34 @@ class PreprocessRegistryMixin:
     def refresh(self, root: str) -> dict[str, Any]:
         return self.register(root, force=True, source="agent")
 
-    def pause(self, root: str | None = None) -> dict[str, Any]:
+    def apply_battery_power_policy(self, power_status: dict[str, Any]) -> None:
+        from .gpu_monitor import is_battery_saver_active
+
+        if not isinstance(power_status, dict):
+            return
+        if is_battery_saver_active(power_status):
+            if not self.is_paused():
+                self.pause(source="battery")
+            return
+        recovered = (
+            power_status.get("on_battery") is False
+            or power_status.get("on_battery") is True
+            and type(power_status.get("battery_percent")) is int
+            and power_status["battery_percent"] >= 80
+        )
+        if recovered and self.battery_pause_marker.exists():
+            self.resume(source="battery")
+
+    def pause(self, root: str | None = None, *, source: str = "manual") -> dict[str, Any]:
         from . import preprocess as services_module
+        if source not in {"manual", "battery"}:
+            raise ValueError("unsupported preprocessing pause source")
         if root is None:
             self._paused.set()
-            try: self.pause_marker.write_text(f"paused {services_module.time.time()}\n", encoding="utf-8")
+            try:
+                marker = self.battery_pause_marker if source == "battery" else self.pause_marker
+                marker.write_text(f"paused {services_module.time.time()}\n", encoding="utf-8")
+                if source == "manual": self.battery_pause_marker.unlink(missing_ok=True)
             except OSError: pass
             def _pause_all(con: sqlite3.Connection) -> None:
                 con.execute("UPDATE projects SET paused=1, status=CASE WHEN status='running' THEN 'paused' ELSE status END, updated_at=?", (services_module.time.time(),))
@@ -897,11 +920,23 @@ class PreprocessRegistryMixin:
         )
         self._wake_all(); return self.status(resolved)
 
-    def resume(self, root: str | None = None) -> dict[str, Any]:
+    def resume(self, root: str | None = None, *, source: str = "manual") -> dict[str, Any]:
         from . import preprocess as services_module
+        if source not in {"manual", "battery"}:
+            raise ValueError("unsupported preprocessing resume source")
         if root is None:
+            if source == "battery":
+                try:
+                    self.battery_pause_marker.unlink(missing_ok=True)
+                except OSError:
+                    return {"success": False, "error": "battery pause marker could not be removed"}
+                if self.pause_marker.exists():
+                    self._paused.set()
+                    return self.status()
             self._paused.clear()
-            try: self.pause_marker.unlink(missing_ok=True)
+            try:
+                self.pause_marker.unlink(missing_ok=True)
+                self.battery_pause_marker.unlink(missing_ok=True)
             except OSError: pass
             def _resume_all(con: sqlite3.Connection) -> None:
                 con.execute("UPDATE projects SET paused=0, status=CASE WHEN status='paused' THEN 'queued' ELSE status END, retry_after=0, next_check_at=?, updated_at=?", (services_module.time.time(), services_module.time.time()))

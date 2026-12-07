@@ -165,9 +165,11 @@ class PreprocessCardsMixin:
             from .budget import estimate_tokens, fit_text
 
             fixed_input_tokens = estimate_tokens(system) + estimate_tokens(services_module.json_dumps(schema, ensure_ascii=False))
+            context_budget_factor = self.services._battery_context_budget_factor()
             profile_hint = self.services.model_policy.profile(
                 model, role="background", input_tokens=estimate_tokens(prompt) + fixed_input_tokens,
                 output_tokens=int(max_tokens), background=True,
+                context_budget_factor=context_budget_factor,
             )
             prompt_budget = profile_hint.prompt_budget_tokens - fixed_input_tokens
             if prompt_budget < 64:
@@ -182,6 +184,7 @@ class PreprocessCardsMixin:
                 },
                 role="background", input_tokens=prepared.estimated_tokens + fixed_input_tokens,
                 output_tokens=int(max_tokens), background=True, preserve_explicit_think=False,
+                context_budget_factor=context_budget_factor,
             )
             if prepared.estimated_tokens + fixed_input_tokens > getattr(profile, 'prompt_budget_tokens', getattr(profile_hint, 'prompt_budget_tokens', 8192)):
                 return {"success": False, "error": "selected context cannot fit the prepared prompt and system input"}
@@ -198,6 +201,8 @@ class PreprocessCardsMixin:
                         "preempted": True,
                         "error_code": "operational_mode_paused",
                     }
+            if self.is_paused():
+                return {"success": False, "preempted": True, "error": "preprocessing paused"}
             response = self.runtime.request_interruptible(
                 "/api/generate", payload, self.scheduler.foreground_busy,
                 timeout=float(self.cfg.get("background_request_timeout_seconds", 300)),

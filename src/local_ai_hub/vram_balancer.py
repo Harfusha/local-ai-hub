@@ -7,7 +7,10 @@ import numbers
 import re
 from typing import Any
 
-from .gpu_monitor import get_gpu_telemetry, get_gpu_telemetry_for_hardware, get_host_resource_telemetry
+from .gpu_monitor import (
+    get_gpu_telemetry, get_gpu_telemetry_for_hardware, get_host_resource_telemetry,
+    is_battery_saver_active,
+)
 
 
 _MODEL_SIZE_B_RE = re.compile(r"(?<![a-z0-9])(\d+(?:\.\d+)?)b(?![a-z0-9])", re.IGNORECASE)
@@ -230,6 +233,7 @@ class VRAMBalancer:
                 host_telemetry = get_host_resource_telemetry()
             except Exception:
                 host_telemetry = {}
+            telemetry.update(host_telemetry)
             telemetry.update(self._apply_host_cpu_warmup(host_telemetry))
             self._status_from_telemetry(telemetry, sampling_generation=token)
         except Exception:
@@ -396,8 +400,10 @@ class VRAMBalancer:
             host_keys = (
                 "host_ram_total_bytes", "host_ram_available_bytes", "host_ram_sample_timestamp",
                 "host_cpu_utilization_pct", "host_cpu_sample_timestamp", "host_cpu_sample_state",
+                "on_battery", "battery_percent",
             )
             host_fields = {key: gpu[key] for key in host_keys if key in gpu} if isinstance(gpu, dict) else {}
+            battery_saver = is_battery_saver_active(host_fields)
             def unknown_sample(reason: str) -> dict[str, Any]:
                 result = self._sampling_timeout_fallback_locked()
                 result["telemetry_sampling"] = False
@@ -406,6 +412,10 @@ class VRAMBalancer:
                 result["telemetry_error"] = reason
                 result["sample_timestamp"] = None
                 result["sample_age_seconds"] = None
+                result["battery_saver"] = battery_saver
+                if battery_saver:
+                    result["context_budget_factor"] = min(0.5, float(result.get("context_budget_factor", 1.0)))
+                    result["throttle_background"] = True
                 result.update(host_fields)
                 self._last_status = result
                 self._last_check_time = now
@@ -581,6 +591,10 @@ class VRAMBalancer:
                 strategy = "full_capacity"
                 throttle = False
 
+            if battery_saver:
+                factor = min(factor, 0.5)
+                throttle = True
+
             base_context = int(self.config.get("token_budget", {}).get("default_context", 32768))
             dynamic_context = max(4096, int(base_context * factor))
 
@@ -639,6 +653,7 @@ class VRAMBalancer:
                 "context_budget_factor": factor,
                 "dynamic_context_tokens": dynamic_context,
                 "throttle_background": throttle,
+                "battery_saver": battery_saver,
                 "speculative_inference": {
                     "draft_model": draft_model,
                     "target_model": target_model,

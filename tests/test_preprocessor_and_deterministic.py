@@ -308,6 +308,33 @@ def test_preprocessor_pause_resume_status_regressions(tmp_path: Path):
         pre.close()
 
 
+def test_battery_preprocess_pause_resumes_only_when_battery_policy_owns_pause(tmp_path: Path):
+    cfg = _cfg(tmp_path)
+    repo_tools = RepositoryTools(cfg)
+    pre = ProjectPreprocessor(cfg, _Noop(), _Rag(), _Noop(), _Noop(), repo_tools)
+    try:
+        pre.apply_battery_power_policy({"on_battery": True, "battery_percent": 79})
+        assert pre.is_paused()
+        assert pre.battery_pause_marker.exists()
+
+        pre.apply_battery_power_policy({})
+        assert pre.is_paused()
+
+        pre.apply_battery_power_policy({"on_battery": False})
+        assert not pre.is_paused()
+        assert not pre.battery_pause_marker.exists()
+
+        pre.pause(source="battery")
+        pre.pause(source="manual")
+        assert not pre.battery_pause_marker.exists()
+        pre.apply_battery_power_policy({"on_battery": False})
+        assert pre.is_paused()
+        assert pre.pause_marker.exists()
+    finally:
+        pre.resume()
+        pre.close()
+
+
 @pytest.mark.parametrize(("worker_enabled", "expected_waiting"), [(True, True), (False, False)])
 def test_preprocess_status_reports_resource_wait_for_pending_file_cards(
     tmp_path: Path, worker_enabled: bool, expected_waiting: bool,

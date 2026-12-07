@@ -90,6 +90,7 @@ def build_vision_request(
     max_output_tokens: int,
     default_schema: dict[str, Any] | None = None,
     image_size: tuple[int, int] | None = None,
+    context_budget_factor: float = 1.0,
 ) -> VisionRequestPlan | dict[str, Any]:
     try:
         requested_max_tokens = int(args.get("max_tokens", 1200))
@@ -172,6 +173,7 @@ def build_vision_request(
         payload,
         role="vision",
         output_tokens=max_tokens,
+        context_budget_factor=context_budget_factor,
     )
     return VisionRequestPlan(model=model, schema=schema if isinstance(schema, dict) else None, prompt_context=prompt_context, payload=payload)
 

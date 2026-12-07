@@ -548,6 +548,7 @@ class ServiceCommandMixin:
                 model, clean, role=proxy_role, input_tokens=input_tokens, output_tokens=output_tokens,
                 preserve_explicit_think=True,
                 vram_free_mb=vram_free,
+                context_budget_factor=self._battery_context_budget_factor(),
             )
             if installed_policy(self.config):
                 return self._qualified_proxy_request(endpoint, clean, source=source,

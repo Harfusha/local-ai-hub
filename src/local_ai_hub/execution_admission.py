@@ -61,7 +61,13 @@ def _pure_model_load(endpoint: str, payload: Mapping[str, Any]) -> bool:
             and type(options.get("num_predict")) is int and options["num_predict"] == 0)
 
 
-def explicit_evaluation_request(runtime: Any, payload: Mapping[str, Any], *, on_delta: Any = None) -> dict[str, Any]:
+def explicit_evaluation_request(
+    runtime: Any,
+    payload: Mapping[str, Any],
+    *,
+    on_delta: Any = None,
+    context_budget_factor: float = 1.0,
+) -> dict[str, Any]:
     """Execute one opted-in benchmark attempt under its existing request ledger.
 
     Ordinary generation never calls this helper. Hardware/suite measurements do
@@ -78,7 +84,8 @@ def explicit_evaluation_request(runtime: Any, payload: Mapping[str, Any], *, on_
         raise ValueError("evaluation requires an explicit model and finite positive output limit")
     applied, profile = runtime.model_policy.apply_payload(
         model, dict(payload), role="benchmark", input_tokens=model_input_tokens(payload),
-        output_tokens=output, preserve_explicit_think=True)
+        output_tokens=output, preserve_explicit_think=True,
+        context_budget_factor=context_budget_factor)
     if model_input_tokens(applied) > profile.prompt_budget_tokens:
         return capability_rejection("The complete evaluation input exceeds the active context.")
     ticket = budget.reserve(model, model_input_tokens(applied), output)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ctypes
 import subprocess
 import sys
 import time
@@ -9,7 +10,9 @@ import pytest
 
 from local_ai_hub.async_jobs import AsyncJobManager
 import local_ai_hub.async_jobs as async_jobs
+from local_ai_hub import gpu_monitor
 from local_ai_hub.inference_route import required_inference_device
+from local_ai_hub.model_policy import ModelExecutionPolicy
 from local_ai_hub.scheduler import AffinityScheduler, QueueFullError, _host_resource_pressure_level
 from tests.scheduler_fixture_support import fresh_gpu_resource
 
@@ -64,6 +67,106 @@ def test_foreground_admission_is_degraded_under_resource_pressure(tmp_path) -> N
         assert result["admission"]["retryable"] is False
     finally:
         scheduler.close()
+
+
+@pytest.mark.parametrize(("percent", "battery_saver"), [(79, True), (80, False)])
+def test_battery_saver_blocks_background_but_keeps_foreground_admission(tmp_path, percent, battery_saver) -> None:
+    resource = {
+        **fresh_gpu_resource(),
+        "on_battery": True,
+        "battery_percent": percent,
+    }
+    scheduler = _scheduler(tmp_path, resource, max_parallel=3)
+    try:
+        assert scheduler._active_parallel_limit() == (1 if battery_saver else 3)
+        if battery_saver:
+            with pytest.raises(QueueFullError) as exc_info:
+                scheduler.submit("fast", source="test", execute=lambda: {}, background=True)
+            assert exc_info.value.admission["reason"] == "battery_saver"
+        else:
+            background = scheduler.submit("fast", source="test", execute=lambda: {}, background=True)
+            assert background["admission"]["state"] == "accepted"
+
+        result = scheduler.submit("fast", source="test", execute=lambda: {}, background=False)
+        assert result["admission"]["state"] == ("degraded" if battery_saver else "accepted")
+        assert result["admission"]["context_budget_factor"] == (0.5 if battery_saver else 1.0)
+    finally:
+        scheduler.close()
+
+
+def test_battery_saver_caps_context_in_model_policy_payload() -> None:
+    policy = ModelExecutionPolicy({
+        "models": {"fast_code": "qwen2.5-coder:7b"},
+        "model_execution": {"fast": {
+            "context_tokens": 32768, "large_context_tokens": 32768,
+            "max_context_tokens": 65536,
+        }},
+    })
+    normal = policy.profile("qwen2.5-coder:7b", role="fast", input_tokens=1, output_tokens=128, vram_free_mb=16384)
+    payload, battery = policy.apply_payload(
+        "qwen2.5-coder:7b", {"options": {"num_predict": 128}}, role="fast",
+        input_tokens=1, output_tokens=128, vram_free_mb=16384, context_budget_factor=0.5,
+    )
+
+    assert battery.num_ctx == normal.num_ctx // 2
+    assert payload["options"]["num_ctx"] == battery.num_ctx
+
+
+@pytest.mark.parametrize("power, expected", [
+    ({"on_battery": True, "battery_percent": 79}, True),
+    ({"on_battery": True, "battery_percent": 80}, False),
+    ({"on_battery": False, "battery_percent": 20}, False),
+    ({"on_battery": True}, False),
+    ({"on_battery": 1, "battery_percent": 79}, False),
+])
+def test_battery_saver_requires_known_battery_state_and_charge(power, expected) -> None:
+    assert gpu_monitor.is_battery_saver_active(power) is expected
+
+
+def test_linux_power_status_reads_battery_and_external_power(tmp_path, monkeypatch) -> None:
+    supplies = tmp_path / "power_supply"
+    battery = supplies / "BAT0"
+    external = supplies / "AC"
+    battery.mkdir(parents=True)
+    external.mkdir()
+    (battery / "type").write_text("Battery\n", encoding="ascii")
+    (battery / "capacity").write_text("79\n", encoding="ascii")
+    (battery / "status").write_text("Discharging\n", encoding="ascii")
+    (external / "type").write_text("Mains\n", encoding="ascii")
+    (external / "online").write_text("0\n", encoding="ascii")
+    monkeypatch.setattr(gpu_monitor.os, "name", "posix")
+    monkeypatch.setattr(gpu_monitor.sys, "platform", "linux")
+    monkeypatch.setattr(gpu_monitor, "Path", lambda _path: supplies)
+
+    assert gpu_monitor.get_system_power_status() == {"on_battery": True, "battery_percent": 79}
+
+
+def test_windows_power_status_reads_system_power_fields(monkeypatch) -> None:
+    def get_power_status(pointer):
+        fields = ctypes.cast(pointer, ctypes.POINTER(ctypes.c_ubyte))
+        fields[0] = 0
+        fields[2] = 79
+        return 1
+
+    monkeypatch.setattr(gpu_monitor.os, "name", "nt")
+    monkeypatch.setattr(
+        gpu_monitor.ctypes, "windll",
+        SimpleNamespace(kernel32=SimpleNamespace(GetSystemPowerStatus=get_power_status)),
+        raising=False,
+    )
+
+    assert gpu_monitor.get_system_power_status() == {"on_battery": True, "battery_percent": 79}
+
+
+def test_macos_power_status_reads_pmset_output(monkeypatch) -> None:
+    monkeypatch.setattr(gpu_monitor.os, "name", "posix")
+    monkeypatch.setattr(gpu_monitor.sys, "platform", "darwin")
+    monkeypatch.setattr(
+        gpu_monitor.subprocess, "run",
+        lambda *_args, **_kwargs: SimpleNamespace(returncode=0, stdout="Now drawing from 'Battery Power'\n 79%; discharging\n"),
+    )
+
+    assert gpu_monitor.get_system_power_status() == {"on_battery": True, "battery_percent": 79}
 
 
 def test_foreground_vram_rejection_is_not_mislabeled_as_background():

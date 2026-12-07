@@ -272,6 +272,7 @@ class ServiceReviewMixin:
             input_tokens=estimate_tokens(instructions + det_hint + diff_text),
             output_tokens=max_output_tokens,
             vram_free_mb=vram_free_mb,
+            context_budget_factor=self._battery_context_budget_factor(),
         )
         configured_input_budget = max(
             _REVIEW_DIFF_MIN_CHUNK_TOKENS,

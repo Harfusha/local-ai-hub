@@ -26,6 +26,26 @@ def test_vram_balancer_nominal_pressure():
         assert st["speculative_inference"]["strategy"] == "full_capacity"
 
 
+def test_vram_balancer_throttles_context_and_background_on_low_battery():
+    balancer = VRAMBalancer({"models": {"fast_code": "qwen2.5-coder:7b"}})
+    mock_gpu = {
+        "available": True,
+        "vendor": "nvidia",
+        "gpu_name": "NVIDIA GeForce RTX 4090",
+        "vram_total_mb": 24576.0,
+        "vram_used_mb": 6144.0,
+        "vram_used_pct": 25.0,
+    }
+    with patch("local_ai_hub.vram_balancer.get_gpu_telemetry", return_value=mock_gpu), \
+            patch("local_ai_hub.vram_balancer.get_host_resource_telemetry", return_value={"on_battery": True, "battery_percent": 79}):
+        status = balancer.status(force=True)
+
+    assert status["battery_saver"] is True
+    assert status["context_budget_factor"] == 0.5
+    assert status["dynamic_context_tokens"] == 16384
+    assert status["throttle_background"] is True
+
+
 def test_sample_vram_forces_fresh_snapshot():
     balancer = VRAMBalancer()
     first = {"available": True, "gpu_name": "GPU", "vram_total_mb": 1000.0, "vram_used_mb": 100.0}

@@ -982,7 +982,14 @@ class HardwareBenchmarkRunner:
                             "options": generation_options,
                         }
                     if installed_policy(self.config):
-                        result = explicit_evaluation_request(self.runtime, request_payload, on_delta=record_stream_chunk)
+                        try:
+                            battery_saver = self.vram_balancer.status().get("battery_saver") is True if self.vram_balancer else False
+                        except Exception:
+                            battery_saver = False
+                        result = explicit_evaluation_request(
+                            self.runtime, request_payload, on_delta=record_stream_chunk,
+                            context_budget_factor=0.5 if battery_saver else 1.0,
+                        )
                     else:
                         result = self.runtime.request_stream("/api/generate", request_payload, record_stream_chunk)
                     if not isinstance(result, dict):

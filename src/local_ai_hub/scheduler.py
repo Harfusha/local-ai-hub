@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .external_gpu_reservation import ExternalGpuReservationStore
+from .gpu_monitor import is_battery_saver_active
 from .inference_route import scoped_required_inference_device
 from .model_policy import ModelExecutionPolicy
 from .state_paths import configured_state_dir
@@ -1029,10 +1030,15 @@ class AffinityScheduler:
             factor = max(0.0, min(1.0, float(factor)))
         except (TypeError, ValueError, OverflowError):
             factor = 1.0
+        battery_saver = resource.get("battery_saver") is True or is_battery_saver_active(resource)
+        if battery_saver:
+            factor = min(factor, 0.5)
         throttled = (
             resource.get("throttle_background", False) is True
             or host_pressure in {"high", "critical"}
+            or battery_saver
         )
+        battery_rejected = background and battery_saver
         pressure_rejected = background and throttled and pressure in {"high", "critical"}
         budget_rejected = bool(vram_fields) and (
             vram_admission_state == "rejected"
@@ -1042,16 +1048,16 @@ class AffinityScheduler:
                 and not can_defer_switch
             )
         )
-        if pressure_rejected or budget_rejected:
+        if battery_rejected or pressure_rejected or budget_rejected:
             result = {
-                "state": "rejected", "reason": "resource_pressure", "pressure_level": pressure,
+                "state": "rejected", "reason": "battery_saver" if battery_rejected else "resource_pressure", "pressure_level": pressure,
                 "context_budget_factor": factor, "queue_age_ms": 0, "retryable": True,
                 **vram_fields,
             }
-            if vram_fields:
+            if vram_fields and not battery_rejected:
                 result["vram_admission"] = "rejected"
             result["vram_estimate_source"] = vram_estimate_source
-            if budget_rejected:
+            if budget_rejected and not battery_rejected:
                 result["reason"] = "vram_budget"
             return result
         if vram_admission_state == "deferred":
@@ -2667,10 +2673,12 @@ class AffinityScheduler:
         else:
             limit = max(1, min(self.max_parallel, self.model_policy.parallel_limit(self._active_model)))
         try:
-            host_pressure = _host_resource_pressure_level(self._resource_status())
+            resource = self._resource_status()
+            host_pressure = _host_resource_pressure_level(resource)
         except Exception:
+            resource = {}
             host_pressure = None
-        if host_pressure in {"high", "critical"}:
+        if host_pressure in {"high", "critical"} or is_battery_saver_active(resource) or resource.get("battery_saver") is True:
             return min(limit, 1)
         return limit
 

@@ -482,6 +482,8 @@ class AppRuntimeMixin:
                 self.async_jobs.tick()
                 self.debug_traces.cleanup()
                 self.scheduler.ensure_dispatcher()
+                from .gpu_monitor import get_system_power_status
+                self.preprocessor.apply_battery_power_policy(get_system_power_status())
                 self.preprocessor.ensure_running()
                 if getattr(self, "agent_state", None) is not None and getattr(self.agent_state, "enabled", False):
                     try:

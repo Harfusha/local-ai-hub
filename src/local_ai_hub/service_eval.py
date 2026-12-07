@@ -211,7 +211,11 @@ def eval_suite(services: Any, payload: dict[str, Any]) -> dict[str, Any]:
 
             def execute_case() -> dict[str, Any]:
                 if installed_policy(services.config):
-                    return explicit_evaluation_request(services.runtime, request_payload)
+                    battery_budget = getattr(services, "_battery_context_budget_factor", None)
+                    return explicit_evaluation_request(
+                        services.runtime, request_payload,
+                        context_budget_factor=battery_budget() if callable(battery_budget) else 1.0,
+                    )
                 return services.runtime.request("/api/generate", request_payload)
 
             scheduler = getattr(services, "scheduler", None)

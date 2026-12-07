@@ -38,6 +38,7 @@ class VisionService:
         repo_tools: Any,
         max_output_tokens: int,
         scheduler: Any = None,
+        context_budget_factor: float = 1.0,
     ) -> None:
         self.config = config if isinstance(config, dict) else {}
         self.runtime = runtime
@@ -45,6 +46,7 @@ class VisionService:
         self.model_policy = model_policy
         self.repo_tools = repo_tools
         self.scheduler = scheduler
+        self.context_budget_factor = context_budget_factor
         if isinstance(max_output_tokens, bool) or not isinstance(max_output_tokens, (int, float)):
             tokens = 1200
         else:
@@ -294,6 +296,7 @@ class VisionService:
             max_output_tokens=self.max_output_tokens,
             default_schema=(self.default_schema() if bool(self.config.get("ollama", {}).get("enabled", False)) else None),
             image_size=image_size,
+            context_budget_factor=self.context_budget_factor,
         )
         if isinstance(request_plan, dict):
             return request_plan
