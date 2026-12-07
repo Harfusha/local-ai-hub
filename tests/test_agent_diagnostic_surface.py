@@ -256,7 +256,7 @@ def test_detailed_wire_accounting_uses_the_final_sanitized_response(monkeypatch)
     from local_ai_hub.token_accounting import json_tokens, tool_request_tokens
 
     monkeypatch.setattr(mcp_server, "CFG", {"telemetry": {"mode": "full", "agent_diagnostics": True}})
-    arguments = {"action": "code_index", "max_response_tokens": 2400}
+    arguments = {"action": "code_index", "response_profile": "debug", "max_response_tokens": 2400}
     contents, structured = mcp_server._mcp_budget_payload("local_ai_repo", arguments, {
         "success": True, "root": "C:/repo", "query": "thing",
         "symbols": [{"name": "thing", "path": "a.py", "line": 3}],
@@ -303,6 +303,7 @@ def test_http_filters_wire_only_and_keeps_full_local_trace(monkeypatch, enabled)
     handler = http_server.Handler.__new__(http_server.Handler)
     handler.path = "/api/repo/context"
     handler.headers = {}
+    handler._agent_response_profile = "debug"
     handler._telemetry_finished = True
     handler._debug_trace_finished = True
     handler.wfile = io.BytesIO()
