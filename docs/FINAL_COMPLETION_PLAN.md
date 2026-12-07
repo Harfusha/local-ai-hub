@@ -40,6 +40,8 @@ Staré formáty se převádějí pouze explicitní jednorázovou migrací. Runti
 
 **Balíčky a izolovaný runtime k 7. prosinci 2026:** Přesný zdroj `9211bd97a3d9803f5876a04725a5dc81cd455e73` byl exportován přes `git archive HEAD`. `setuptools.build_meta` 84.2.1 vytvořil sdist `dist/local_ai_hub-8.2.1.tar.gz` (8 853 978 B, SHA-256 `be7d05cdbc501ae1a073941024d4daf8f6c5101f2cc0addd03b146ffbf326e09`) a wheel `dist/local_ai_hub-8.2.1-py3-none-any.whl` (3 135 526 B, SHA-256 `925e731267121fedfd7bcf06f402e3cd150d6ee1fa167354b4ae780868ee6b0f`). Oba artefakty se nainstalovaly bez závislostí a jejich CLI vrátilo `Local AI Hub 8.2.1`. Sdist instalace spustila izolovaný supervisor na loopbacku s dočasným stavem; Ollama, Laya, MCP HTTP a code intelligence byly vypnuté. `/health` vrátil 200 a hlásil `hub_online=true`; `/` a `/favicon.ico` vrátily 404. Supervisor i jeho Hub child korektně skončily po Ctrl+C a odstranily PID soubory. Sdist obsahoval 3 113 položek a wheel 604; wheel neobsahuje `ui_static` ani `dashboard`. Testy, závislostmi vybavená instalace, migrace, rollback, GUI, GPU, model a Laya zůstávají neověřené.
 
+**Git integrace k 7. prosinci 2026:** GitHub PR search pro otevřené pull requesty vrátil prázdný seznam. Předchozí `master` `2726ee4c` sloučil `codex/response-budget-profile-tests` merge commitem `92fbe08b`; tři připojené testové commity mají stejné soubory jako strom masteru, takže merge nezměnil obsah. Po ověření ancestry a absence aktivního worktree byly odstraněny remote refy `codex/response-budget-profile-tests` a `codex/desktop-native-navigation-guidance`. Zbývající remote heads `codex/adaptive-local-ai-hub`, `codex/local-master-polish-integration`, `codex/pr9-v4-snapshot` a `codex/response-budget-output` jsou předky masteru, ale jejich lokální worktrees jsou stále vycheckoutované; refs proto zůstávají zachované.
+
 ## Hranice, které nelze nahradit jednotkovým testem
 
 Fyzická GPU inference, unload, OOM recovery a výkon závisejí na skutečném hardwaru, modelech a backendu. Simulovaná čerstvá VRAM v testu ověřuje rozhodnutí scheduleru, nikoli kapacitu cílového počítače. Stejně tak lokální Linux build nepotvrzuje interaktivní desktopové chování Windows a macOS.
@@ -65,7 +67,7 @@ These are acceptance gaps or externally limited checks, not an independent task 
 - **Model/router evidence:** qualify installed model identity and exact source revisions for each claimed tier/capability, bilingual retrieval on a gold set, FP4/Q4 only under matched provenance/conditions, actual GPU admission/inference/unload/OOM recovery and paired token/latency measurement. Laya shadow data needs consent, provenance, separation of human labels from model proposals, scope deletion and split-safe export. Do not infer qualification from configuration or synthetic data.
 - **Authorization and release:** preserve current consent, scope, privacy, fencing, command and data boundaries. No unapproved downloads, training, inference, external provider APIs, live browser actions, client restart, real user data migration or GPU lease release; historical consent is not new permission. Run targeted local checks; reuse valid exact-revision results and expand checks when justified by the changed scope. Required CI checks and release provenance for the exact integrated candidate remain necessary. Mark externally unavailable evidence honestly as blocked/unverified.
 
-### Signing prerequisite snapshot (2026-12-06)
+### Signing prerequisite snapshot (2026-12-07)
 
 The tagged Windows signing workflows reference GitHub secrets
 `WINDOWS_SIGNING_CERTIFICATE_PFX` and
@@ -77,7 +79,8 @@ requires Windows SDK `signtool.exe` and Apple signing/notarization tools.
 Only secret names and workflow requirements were inspected; secret values and
 availability were not inspected and remain **NOT VERIFIED**. Owner confirmation
 and candidate-bound signing/notarization receipts remain required before any
-signed release claim.
+signed release claim. `gh secret list` could not run because GitHub CLI has no
+authenticated session; no secret values were accessed.
 
 The obsolete November branch/worktree directives and December status inventory remain available at the exact revision where they were consolidated:
 - [DASHBOARD_NEXT_DECISION.md](https://github.com/Harfusha/local-ai-hub/blob/01e34e7b2fd1542b9a7d5e94b7b44c2143deeebe/docs/DASHBOARD_NEXT_DECISION.md)
