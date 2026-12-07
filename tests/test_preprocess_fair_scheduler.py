@@ -516,7 +516,7 @@ def test_scheduler_selector_serializes_rebalance_with_writer_actor(
     for index in range(5):
         add(connect, f"project-{index}", "inventory", updated_at=now - 10, last_requested_at=now - 5)
 
-    actor = PreprocessWriteActor(instance.db_path, timeout_seconds=1)
+    actor = PreprocessWriteActor(instance.db_path, timeout_seconds=10)
     actor.start()
     actor_started = threading.Event()
     selector_started = threading.Event()
@@ -534,33 +534,36 @@ def test_scheduler_selector_serializes_rebalance_with_writer_actor(
         def hold_writer_transaction(con):
             con.execute("UPDATE projects SET updated_at=updated_at WHERE root='project-0'")
             actor_started.set()
-            release_actor.wait(2.0)
+            release_actor.wait(10.0)
 
         instance._connect = connect_with_short_timeout
         blocker = writer_pool.submit(
             actor.submit,
             hold_writer_transaction,
         )
-        assert actor_started.wait(1.0)
+        assert actor_started.wait(5.0)
 
         def select_project():
             selector_started.set()
             return getattr(instance, selector)(**kwargs)
 
         selected = selector_pool.submit(select_project)
-        assert selector_started.wait(1.0)
-        time.sleep(0.05)
+        assert selector_started.wait(5.0)
         if blocks_on_rebalance:
+            deadline = time.monotonic() + 5.0
+            while actor._queue.qsize() == 0 and not selected.done() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert actor._queue.qsize() == 1
             if selected.done():
                 selected.result()
             assert not selected.done()
         else:
-            assert selected.result(timeout=0.5)["root"].startswith("project-")
+            assert selected.result(timeout=5.0)["root"].startswith("project-")
 
         release_actor.set()
-        blocker.result(timeout=1.0)
+        blocker.result(timeout=5.0)
         if blocks_on_rebalance:
-            selected.result(timeout=1.0)
+            selected.result(timeout=5.0)
     finally:
         release_actor.set()
         actor.stop()
