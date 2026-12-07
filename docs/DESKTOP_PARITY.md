@@ -860,4 +860,6 @@ The archived native-parity snapshot `14d5e12` changed 13 desktop paths and obser
 
 ## Current checkpoint — 2026-12-07
 
-Local `master`, `origin/master`, and remote `refs/heads/master` resolve to `31fb6f8a31b6e66177c3b4c4b2f7e4f11ad0484f`. The branch and CI snapshot above is historical; current PR and CI state was not checked for this checkpoint. Run history desktop-frame latency remains **NOT VERIFIED**: the available live bridge timings measure API requests, not egui frame rendering.
+Local `master`, `origin/master`, and remote `refs/heads/master` resolve to `c52b2650fee0636a0fe2c5fddaad08d48bc815f0`. The checkout has uncommitted work; current PR and CI state was not refreshed in this checkpoint.
+
+On 2026-12-07, the ignored `measure_live_run_history_in_desktop_frames` probe ran on Windows against the live Local AI Hub 8.2.1 and the registered master project: 11 rows, 1,315 ms launch-to-prefetch, 1,238 ms first display, 3 ms cached display, 70.3247 ms maximum render frame while waiting, 296.875 ms test-process CPU time, 21,233,664-byte sampled peak RSS, one background inventory request, and zero first-navigation or warm-navigation requests. This used a working tree at master `c52b2650` with `desktop/src/inventory_prefetch.rs` blob `45427ffb732ae7d6ad9243e2491c42c9da2f78f0`; the tracked file at HEAD is `e79fd00ad70ab23a5be1e90f514d97c3882a414f`. Treat the result as WIP evidence, not a commit-bound receipt. It does not reproduce the reported 8.7-second workload or establish a controlled speedup.
