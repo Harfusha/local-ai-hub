@@ -50,6 +50,32 @@ def test_root_is_filtered_before_pagination_and_offset():
     assert a["total_count"] == 13 and a["active_count"] == 0
 
 
+def test_scope_filter_advances_cursor_by_scanned_rows_not_visible_rows():
+    tasks = [Task("other", str(i)) for i in range(6)] + [
+        Task("target", str(i)) for i in range(4)
+    ]
+
+    def list_unscoped(*, status, limit, offset, include_stale, query, repo_root):
+        # Model rows admitted by SQL identity filters but rejected by root revalidation.
+        return TaskPage(tuple(tasks[offset:offset + limit]), total_count=len(tasks), active_count=0)
+
+    first = page_scoped_tasks(
+        list_unscoped, lambda task: task.root == "target", status=None,
+        limit=5, offset=0, include_stale=False, query="", repo_root="target",
+    )
+    second = page_scoped_tasks(
+        list_unscoped, lambda task: task.root == "target", status=None,
+        limit=5, offset=first["next_offset"], include_stale=False, query="", repo_root="target",
+    )
+
+    assert first["tasks"] == []
+    assert first["has_more"] is True
+    assert first["next_offset"] == 5
+    assert [task.name for task in second["tasks"]] == ["0", "1", "2", "3"]
+    assert second["has_more"] is False
+    assert second["next_offset"] == 10
+
+
 def test_unavailable_root_can_finish_with_complete_empty_page():
     store = Store([Task("other", "one")])
     result = page(store, "target", 5, 0)

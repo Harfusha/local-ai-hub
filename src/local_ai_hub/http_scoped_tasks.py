@@ -23,11 +23,11 @@ def page_scoped_tasks(
         query=query,
         repo_root=repo_root,
     )
-    tasks = [task for task in batch.tasks if matches(task)]
-    result = tasks[:limit]
+    scanned = batch.tasks[:limit]
+    result = [task for task in scanned if matches(task)]
     return {
         "tasks": result,
-        "next_offset": offset + len(result),
+        "next_offset": offset + len(scanned),
         "has_more": len(batch.tasks) > limit,
         "incomplete": batch.query_truncated,
         "total_count": batch.total_count,
