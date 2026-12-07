@@ -12,6 +12,9 @@ def test_generated_policy_contains_codex_prioritization_directive() -> None:
     assert "local_ai_repo" in policy
     assert "local_ai_coord" in policy
     assert "Single-owner and repository scope contract" in policy
+    assert "SHA-256" in policy and "immutable official release/artifact storage" in policy
+    assert "over 5 MiB" in policy and "over 10 MiB" in policy
+    assert "preserve rollback paths and licenses" in policy
     assert len(policy.encode("utf-8")) < 23_900
 
 

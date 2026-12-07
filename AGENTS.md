@@ -24,6 +24,24 @@ current agent host.
    view; preserve authentic receipts and plan history. Avoid duplicate plans,
    audits and handoffs.
 
+## Repository hygiene
+
+- Keep source, necessary configuration and lockfiles, and essential small
+  fixtures in Git. Keep build/install/release outputs, compiled binaries,
+  downloaded dependencies, model weights, caches, logs, coverage, generated
+  reports, backups and dataset dumps outside Git. Preserve intentionally
+  versioned source assets and generated frontend files required by the build
+  contract. Add output locations to `.gitignore`.
+- Put release artifacts in immutable official release/artifact storage. Fetch
+  them lazily, pin the version and SHA-256, and verify integrity before use;
+  preserve rollback paths and licenses.
+- Before every commit, inspect staged paths and sizes. Reject generated outputs;
+  investigate any new file over 5 MiB or cumulative binary/generated data over
+  10 MiB. Keep large source assets or fixtures only with documented necessity;
+  unusually large additions need explicit operator approval. Preserve existing
+  work; never rewrite history, force-push, or delete an unverified branch,
+  worktree or sole copy of an artifact.
+
 ## When a Hub is connected
 
 Load the installed `local-ai-orchestrator` skill when available for complete
