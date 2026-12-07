@@ -144,8 +144,18 @@ is outside the supported workflow; use the explicit download command.
 ## Desktop and Windows Sandbox
 
 Install Microsoft [winapp](https://github.com/microsoft/winappCli/blob/main/docs/ui-automation.md)
-separately. Configure its absolute `.exe` path and exact application executable
-paths, for example `allowed_applications = { editor = "C:/Windows/System32/notepad.exe" }`.
+only when using Windows UI automation. Download the matching official v0.8.0
+archive from [GitHub Releases](https://github.com/microsoft/WinAppCli/releases/tag/v0.8.0),
+verify it with `Get-FileHash <archive> -Algorithm SHA256`, then extract it:
+
+| Windows architecture | Official archive | SHA-256 |
+| --- | --- | --- |
+| x64 | [winappcli-x64.zip](https://github.com/microsoft/WinAppCli/releases/download/v0.8.0/winappcli-x64.zip) | `67a8e1d39421a5ef5309c7017327c6a70ea6215a0e56e47ec22a7e9ec3b914e6` |
+| ARM64 | [winappcli-arm64.zip](https://github.com/microsoft/WinAppCli/releases/download/v0.8.0/winappcli-arm64.zip) | `fbbb2f83228b5130978c17051a9a18e72ea169426cc547de1a17f6cde707561f` |
+
+The Hub does not download or install winapp at startup. Configure the extracted
+`winapp.exe` absolute path and exact application executable paths, for example
+`allowed_applications = { editor = "C:/Windows/System32/notepad.exe" }`.
 Open with `{"op":"open","mode":"desktop","application":"editor","window_id":12345}`.
 Get the actual HWND through the operator's winapp window inventory; the Hub never
 guesses a window or launches an arbitrary executable supplied by an agent.
