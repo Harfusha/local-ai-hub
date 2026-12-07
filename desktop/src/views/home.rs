@@ -292,6 +292,134 @@ fn home_latency_chart(
 }
 
 impl Desktop {
+    fn home_projects_summary(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> bool {
+        let inventory = self.home_projects_inventory();
+        let pending = self.home_projects_pending();
+        let mut browse = false;
+        theme::card(ui).inner_margin(12).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            theme::section_heading(
+                ui,
+                translations::text(self.locale, "Project overview"),
+                translations::text(
+                    self.locale,
+                    "Repositories and registered folders, including worktrees.",
+                ),
+            );
+            let rows = inventory.and_then(|(value, _)| value["projects"].as_array());
+            let Some(rows) = rows else {
+                if pending {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(translations::text(
+                            self.locale,
+                            "Loading project inventory…",
+                        ));
+                    });
+                } else {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(translations::text(
+                                self.locale,
+                                "Project inventory unavailable. Browse projects to load it.",
+                            ))
+                            .color(theme::muted(ui)),
+                        )
+                        .wrap(),
+                    );
+                }
+                browse = ui
+                    .add_enabled(
+                        self.can_navigate(),
+                        egui::Button::new(translations::text(self.locale, "Browse projects")),
+                    )
+                    .clicked();
+                return;
+            };
+            if inventory.is_some_and(|(_, age)| age >= std::time::Duration::from_secs(30)) {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    translations::text(
+                        self.locale,
+                        "Cached project data. Refresh the Projects page to update it.",
+                    ),
+                );
+            }
+            if rows.is_empty() {
+                ui.add_space(6.0);
+                ui.label(translations::text(
+                    self.locale,
+                    "No project folders are registered yet.",
+                ));
+                ui.small(translations::text(
+                    self.locale,
+                    "Choose a folder in Projects to register it and begin indexing.",
+                ));
+                browse = ui
+                    .add_enabled(
+                        self.can_navigate(),
+                        egui::Button::new(translations::text(self.locale, "Browse projects")),
+                    )
+                    .clicked();
+                return;
+            }
+            let groups = records::group_project_rows(rows.clone(), true);
+            let active = groups
+                .iter()
+                .filter(|group| {
+                    group.iter().any(|project| {
+                        matches!(
+                            records::project_state(project),
+                            "running" | "queued" | "waiting"
+                        )
+                    })
+                })
+                .count();
+            let attention = groups
+                .iter()
+                .filter(|group| {
+                    group.iter().any(|project| {
+                        matches!(
+                            records::project_state(project),
+                            "missing" | "error" | "degraded" | "unavailable" | "paused" | "unknown"
+                        )
+                    })
+                })
+                .count();
+            let worktrees = rows
+                .iter()
+                .filter(|project| project["is_worktree"] == true)
+                .count();
+            ui.horizontal_wrapped(|ui| {
+                for (label, value) in [
+                    ("Project groups", groups.len()),
+                    ("Registered folders", rows.len()),
+                    ("Worktrees", worktrees),
+                    ("Active groups", active),
+                    ("Groups needing attention", attention),
+                ] {
+                    ui.group(|ui| {
+                        ui.set_min_width(90.0);
+                        ui.small(translations::text(self.locale, label));
+                        ui.label(theme::title(value.to_string(), 18.0));
+                    });
+                }
+            });
+            browse = ui
+                .add_enabled(
+                    self.can_navigate(),
+                    egui::Button::new(translations::text(self.locale, "Browse projects")),
+                )
+                .clicked();
+        });
+        if browse {
+            if let Some((page, view)) = view_destination("Projects") {
+                self.open_destination(ctx, page, view);
+            }
+        }
+        browse
+    }
+
     fn continue_working(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> bool {
         let entries = self.draft_inventory();
         if entries.is_empty() {
@@ -508,6 +636,10 @@ impl Desktop {
             return;
         }
         if self.repo.is_empty() {
+            if self.home_projects_summary(ui, ctx) {
+                return;
+            }
+            ui.add_space(10.0);
             self.home_global_overview(ui, ctx, connection, insight_id);
             return;
         }
@@ -1475,5 +1607,139 @@ mod tests {
             .collect();
         assert!(labels.iter().any(|text| text == "Check failed"));
         assert!(!labels.iter().any(|text| text == "Online"));
+    }
+
+    #[test]
+    fn empty_project_inventory_explains_how_to_add_the_first_folder() {
+        for (locale, title, detail) in [
+            (
+                crate::settings::Locale::English,
+                "No project folders are registered yet.",
+                "Choose a folder in Projects to register it and begin indexing.",
+            ),
+            (
+                crate::settings::Locale::Czech,
+                "Zatím nejsou zaregistrované žádné složky projektu.",
+                "Vyberte složku v Projektech, zaregistrujte ji a spusťte indexování.",
+            ),
+        ] {
+            let mut app = Desktop::new();
+            app.auto_probe = false;
+            app.locale = locale;
+            app.snapshot_view = "Projects".into();
+            app.snapshot = Some(json!({"success":true,"projects":[]}));
+            app.inventory_loaded_at = Some(std::time::Instant::now());
+            let context = egui::Context::default();
+            theme::install(&context);
+            context.enable_accesskit();
+            let output = crate::run_ui_frame(
+                &context,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 500.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    assert!(!app.home_projects_summary(ui, &context));
+                },
+            );
+            let update = output.platform_output.accesskit_update.unwrap();
+            let labels: Vec<_> = update
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+                .collect();
+            assert!(labels.contains(&title));
+            assert!(labels.contains(&detail));
+            assert!(labels.contains(&translations::text(locale, "Browse projects")));
+        }
+    }
+
+    #[test]
+    fn project_overview_summarizes_repository_groups_and_worktrees() {
+        for (locale, expected_labels) in [
+            (
+                crate::settings::Locale::English,
+                [
+                    "Project groups",
+                    "Registered folders",
+                    "Worktrees",
+                    "Active groups",
+                    "Groups needing attention",
+                ],
+            ),
+            (
+                crate::settings::Locale::Czech,
+                [
+                    "Skupiny projektů",
+                    "Registrované složky",
+                    "Pracovní stromy",
+                    "Aktivní skupiny",
+                    "Skupiny vyžadující pozornost",
+                ],
+            ),
+        ] {
+            let mut app = Desktop::new();
+            app.auto_probe = false;
+            app.locale = locale;
+            app.snapshot_view = "Projects".into();
+            app.snapshot = Some(json!({
+                "success": true,
+                "projects": [
+                    {
+                        "name": "repo",
+                        "canonical_root": "C:/repo/.git",
+                        "root": "C:/repo",
+                        "status": "ready",
+                        "is_worktree": false
+                    },
+                    {
+                        "name": "repo-worktree",
+                        "canonical_root": "C:/repo/.git",
+                        "root": "C:/repo/.worktrees/a",
+                        "status": "running",
+                        "is_worktree": true
+                    },
+                    {
+                        "name": "other",
+                        "canonical_root": "C:/other/.git",
+                        "root": "C:/other",
+                        "status": "unavailable",
+                        "is_worktree": false
+                    }
+                ]
+            }));
+            app.inventory_loaded_at = Some(std::time::Instant::now());
+            let context = egui::Context::default();
+            theme::install(&context);
+            context.enable_accesskit();
+            let output = crate::run_ui_frame(
+                &context,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 500.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| assert!(!app.home_projects_summary(ui, &context)),
+            );
+            let labels: Vec<_> = output
+                .platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+                .collect();
+            for label in expected_labels {
+                assert!(labels.contains(&label));
+            }
+            for count in ["2", "3", "1"] {
+                assert!(labels.contains(&count), "overview should expose count {count}");
+            }
+        }
     }
 }

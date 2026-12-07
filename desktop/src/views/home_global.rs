@@ -163,6 +163,8 @@ fn project_status(project: &Value) -> (&'static str, &'static str) {
         return ("Indexing waiting", "warning");
     }
     match project["status"].as_str() {
+        Some("degraded") => ("Indexing degraded", "warning"),
+        Some("unavailable") => ("Indexing unavailable", "warning"),
         Some("running" | "indexing") => ("Indexing", "running"),
         Some("ready" | "complete" | "completed") => ("Indexed", "ready"),
         Some("queued" | "pending") => ("Indexing queued", "queued"),

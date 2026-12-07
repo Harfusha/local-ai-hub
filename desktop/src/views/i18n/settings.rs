@@ -26,6 +26,11 @@ const CATALOG: &[(&str, &str)] = &[
         "Načíst akce integrace klientů",
     ),
     ("Client status", "Stav klienta"),
+    (
+        "This action is not available in the loaded operator catalog.",
+        "Tato akce není dostupná v načteném katalogu operací.",
+    ),
+    ("Not in the loaded Hub catalog", "Není v načteném katalogu Hubu"),
     ("Detect clients", "Vyhledat klienty"),
     ("Preview instruction install", "Náhled instalace pokynů"),
     ("Install client instructions", "Nainstalovat pokyny klienta"),

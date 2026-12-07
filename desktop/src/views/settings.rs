@@ -193,15 +193,25 @@ impl Desktop {
             .operator_catalog
             .iter()
             .any(|operation| operation["name"] == name);
-        if ui
-            .add_enabled(root_ready && registered, egui::Button::new(label))
-            .clicked()
-        {
+        let unavailable = root_ready && !registered;
+        let response = ui.add_enabled(root_ready && registered, egui::Button::new(label));
+        let response = if unavailable {
+            response.on_disabled_hover_text(translations::text(
+                self.locale,
+                "This action is not available in the loaded operator catalog.",
+            ))
+        } else {
+            response
+        };
+        if response.clicked() {
             let fields = match name {
                 "Detect client" | "Apply VS Code config" => json!({}),
                 _ => json!({"client":self.client_name}),
             };
             self.run_operator_operation(ctx, name, fields);
+        }
+        if unavailable {
+            ui.small(translations::text(self.locale, "Not in the loaded Hub catalog"));
         }
     }
 
@@ -918,6 +928,56 @@ mod activity_mode_tests {
     }
 
     #[test]
+    fn unavailable_client_operation_reason_is_accessible_in_both_locales() {
+        for (locale, button_label, reason_label) in [
+            (
+                settings::Locale::English,
+                "Detect clients",
+                "Not in the loaded Hub catalog",
+            ),
+            (
+                settings::Locale::Czech,
+                "Vyhledat klienty",
+                "Není v načteném katalogu Hubu",
+            ),
+        ] {
+            let mut app = Desktop::new();
+            app.auto_probe = false;
+            app.locale = locale;
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let output = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 500.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    let (label, name) = CLIENT_OPERATIONS[1];
+                    app.client_operation_button(
+                        ui,
+                        &ctx,
+                        true,
+                        translations::text(locale, label),
+                        name,
+                    );
+                },
+            );
+            let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+            assert!(nodes.iter().any(|(_, node)| {
+                node.role() == egui::accesskit::Role::Button
+                    && node.label() == Some(button_label)
+            }));
+            assert!(nodes.iter().any(|(_, node)| {
+                node.label().or_else(|| node.value()) == Some(reason_label)
+            }));
+        }
+    }
+
+    #[test]
     fn client_operation_labels_are_localized_without_changing_operation_names() {
         let expected = [
             ("Client status", "Stav klienta"),
@@ -941,5 +1001,33 @@ mod activity_mode_tests {
                 translated
             );
         }
+        assert_eq!(
+            translations::text(
+                settings::Locale::English,
+                "This action is not available in the loaded operator catalog."
+            ),
+            "This action is not available in the loaded operator catalog."
+        );
+        assert_eq!(
+            translations::text(
+                settings::Locale::Czech,
+                "This action is not available in the loaded operator catalog."
+            ),
+            "Tato akce není dostupná v načteném katalogu operací."
+        );
+        assert_eq!(
+            translations::text(
+                settings::Locale::English,
+                "Not in the loaded Hub catalog"
+            ),
+            "Not in the loaded Hub catalog"
+        );
+        assert_eq!(
+            translations::text(
+                settings::Locale::Czech,
+                "Not in the loaded Hub catalog"
+            ),
+            "Není v načteném katalogu Hubu"
+        );
     }
 }

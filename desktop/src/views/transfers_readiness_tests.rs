@@ -135,6 +135,14 @@ fn export_readiness_preserves_partial_failed_missing_and_stale_states() {
             ExportIndexState::Partial,
         ),
         (
+            json!({"root":"/repo", "status":"degraded"}),
+            ExportIndexState::Partial,
+        ),
+        (
+            json!({"root":"/repo", "status":"unavailable"}),
+            ExportIndexState::Unknown,
+        ),
+        (
             json!({"root":"/repo", "status":"waiting"}),
             ExportIndexState::Partial,
         ),

@@ -3,6 +3,8 @@ const CATALOG: &[(&str, &str)] = &[
     ("Indexing needs attention", "Indexování vyžaduje pozornost"),
     ("Indexing paused", "Indexování pozastaveno"),
     ("Indexing waiting", "Indexování čeká"),
+    ("Indexing degraded", "Indexování je omezené"),
+    ("Indexing unavailable", "Indexování není dostupné"),
     ("Indexing", "Indexuje se"),
     ("Indexed", "Zaindexováno"),
     ("Indexing queued", "Indexování zařazeno do fronty"),

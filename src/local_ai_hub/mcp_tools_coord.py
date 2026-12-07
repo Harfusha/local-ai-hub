@@ -378,10 +378,19 @@ def local_ai_coord(
             "offset", "limit", "returned_count", "has_more", "next_offset",
             "partial", "complete",
         ]
-        projected = services_module._compact(
-            result,
-            "coord" if action.startswith("plan_") or action == "plan_bind_task" else "status",
-            plan_extra if action.startswith("plan_") else None,
+        plan_get_fits = False
+        if action == "plan_get" and isinstance(result, dict) and result.get("success") is True:
+            requested, _, _, budget_enabled = services_module._response_budget(action, options)
+            plan_get_fits = (
+                budget_enabled
+                and services_module.json_tokens(services_module._mcp_wire_view(result, structured=True)) <= requested
+            )
+        projected = (
+            result if plan_get_fits else services_module._compact(
+                result,
+                "coord" if action.startswith("plan_") or action == "plan_bind_task" else "status",
+                plan_extra if action.startswith("plan_") else None,
+            )
         )
         if (
             action == "plan_board_view"
@@ -393,9 +402,6 @@ def local_ai_coord(
                 "columns", "counts", "total_items", "project_root", "offset", "limit",
                 "returned_count", "has_more", "next_offset", "partial", "complete",
             ):
-                if key in result:
-                    projected[key] = services_module.copy.deepcopy(result[key])
-            for key in ("truncated", "omitted_fields", "next_action"):
                 if key in result:
                     projected[key] = services_module.copy.deepcopy(result[key])
         if action == "plan_get" and isinstance(result, dict) and result.get("success") is True:
@@ -418,6 +424,13 @@ def local_ai_coord(
                     isinstance(revision, str) and revision and isinstance(rel_path, str) and rel_path):
                     incomplete.update(plan_id=resolved_plan_id, file_revision=revision, rel_path=rel_path)
                 return services_module._compact(incomplete, "coord", ["plan_id", "file_revision", "rel_path"])
+            for key in ("truncated", "omitted_fields", "next_action"):
+                if key in result:
+                    projected[key] = services_module.copy.deepcopy(result[key])
+        else:
+            for key in ("truncated", "omitted_fields", "next_action"):
+                if key in result:
+                    projected[key] = services_module.copy.deepcopy(result[key])
         if action in {"plan_list", "plan_board_view"} and isinstance(result, dict) and result.get("success") is True:
             if action == "plan_list":
                 has_plans = "plans" in result

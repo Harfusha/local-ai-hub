@@ -454,6 +454,47 @@ impl Desktop {
         })
     }
 
+    pub(super) fn home_projects_inventory(&self) -> Option<(&Value, Duration)> {
+        if self.snapshot_view == "Projects" {
+            if let (Some(value), Some(read_at)) = (&self.snapshot, self.inventory_loaded_at) {
+                if valid_inventory("Projects", value) {
+                    return Some((value, read_at.elapsed()));
+                }
+            }
+        }
+        if let Some((_, _, cached)) = self.view_cache.iter().find(|(scope, view, cached)| {
+            *scope == self.scope_id
+                && view == "Projects"
+                && cached.snapshot_view == "Projects"
+                && cached
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|value| valid_inventory("Projects", value))
+                && cached.inventory_loaded_at.is_some()
+        }) {
+            let read_at = cached.inventory_loaded_at?;
+            return Some((cached.snapshot.as_ref()?, read_at.elapsed()));
+        }
+        let request = self.inventory_request("Projects", true);
+        self.inventory_prefetch
+            .ready
+            .iter()
+            .find(|(key, value, read_at, _)| {
+                key == &request
+                    && read_at.elapsed() < FRESH_FOR
+                    && valid_inventory("Projects", value)
+            })
+            .map(|(_, value, read_at, _)| (value, read_at.elapsed()))
+    }
+
+    pub(super) fn home_projects_pending(&self) -> bool {
+        let state = &self.inventory_prefetch;
+        state.running.as_ref().is_some_and(|running| {
+            running.generation == state.generation
+                && running.request == self.inventory_request("Projects", true)
+        })
+    }
+
     fn show_prefetched_inventory(&mut self, view: &str, value: Value, read_at: Instant) {
         self.rows.clear();
         self.detail = None;
@@ -478,7 +519,7 @@ impl Desktop {
         {
             return;
         }
-        let Some(view) = PREFETCH_VIEWS.iter().copied().find(|view| {
+        let eligible = |view: &&str| {
             *view != self.current()
                 && !state.attempted.contains(view)
                 && (!needs_repository(view) || !self.repo.is_empty())
@@ -489,7 +530,15 @@ impl Desktop {
                             .inventory_loaded_at
                             .is_some_and(|time| time.elapsed() < FRESH_FOR)
                 })
-        }) else {
+        };
+        let home_projects =
+            self.current() == "Overview" && self.repo.is_empty() && eligible(&&"Projects");
+        let candidate = if home_projects {
+            Some("Projects")
+        } else {
+            PREFETCH_VIEWS.iter().copied().find(eligible)
+        };
+        let Some(view) = candidate else {
             return;
         };
         let request = self.inventory_request(view, true);

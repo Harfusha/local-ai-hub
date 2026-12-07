@@ -534,6 +534,26 @@ fn global_home_labels_missing_status_without_root_availability() {
 }
 
 #[test]
+fn global_home_localizes_degraded_and_unavailable_project_states() {
+    assert_eq!(
+        project_status(&json!({"status":"degraded"})),
+        ("Indexing degraded", "warning")
+    );
+    assert_eq!(
+        project_status(&json!({"status":"unavailable"})),
+        ("Indexing unavailable", "warning")
+    );
+    assert_eq!(
+        translations::text(crate::settings::Locale::Czech, "Indexing degraded"),
+        "Indexování je omezené"
+    );
+    assert_eq!(
+        translations::text(crate::settings::Locale::Czech, "Indexing unavailable"),
+        "Indexování není dostupné"
+    );
+}
+
+#[test]
 fn global_home_shows_distinguishing_project_path_tails() {
     let mut snapshot = observed();
     let projects = snapshot["preprocessing"]["projects"]

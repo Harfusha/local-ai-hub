@@ -499,7 +499,7 @@ fn tray_distinguishes_offline_from_degraded_in_czech() {
         .any(|line| line.contains("CPU (strom procesů Hubu)")));
     assert!(connected
         .tooltip()
-        .starts_with("Stav: Připojeno · Režim: unknown"));
+        .starts_with("Stav: Připojeno · Režim: neznámý"));
     assert_eq!(degraded.status, "Degradovaný");
     assert_eq!(degraded.mode, "gaming");
     assert_eq!(degraded.active_tasks, Some(2));
