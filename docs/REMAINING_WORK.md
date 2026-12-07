@@ -2,28 +2,34 @@
 
 ## Current checkpoint
 
-This checkpoint was prepared from local `master` at `f5ec8e58ec4bb5473313d862ceb1b7af73247065`; `origin/master` pointed to the same revision before consolidation. The master worktree contained desktop, plan, and audit changes. The separate `desktop-pr20` worktree was detached at `8abe0dc64852debcfabb8c136ac401a0fb3bc206` with a dirty `desktop/src/records.rs`. Its degraded/unavailable state change is already present in this master baseline, so it is duplicate work and must not be cherry-picked over newer source.
+This checkpoint is at local `master` `873845da` on top of `98af4e55`; `origin/master` was at `98af4e55` before the final documentation commit and still needs the two follow-ups pushed. It includes desktop accessibility/tray commit `609d2752`, the benchmark branch merged at `05f9ed68`, and the generated Git-policy correction in `873845da`. The separate `desktop-pr20` worktree remains detached at `8abe0dc64852debcfabb8c136ac401a0fb3bc206` with a dirty `desktop/src/records.rs`. Its degraded/unavailable priority behavior is already present in master; preserve the worktree and do not cherry-pick its duplicate change over newer source.
 
 The current source diff adds aggregate-scope restoration and draft protection, accessible names for numeric controls, expanded offline view coverage across locales/themes/layouts, tray-thread error handling and localized lifecycle prompts, and Czech copy for a runtime-unavailable state. Source review and whitespace checks are not runtime or test receipts. Prior agent-reported focused results target earlier revisions and do not prove this candidate.
 
-The battery context-limit implementation is already in the baseline commit. The untracked battery task checkpoint still says to port that work; reconcile that stale task state through the supported task interface. Keep task records and plan state intact until the owner confirms the supported synchronization path.
+The battery context-limit implementation is already in the baseline. The battery task record was committed with `609d2752` and still describes porting that work; reconcile its stale state through the supported task interface. Do not edit task JSON directly.
 
 ## Branch and PR inventory after code push
 
 GitHub REST was checked after pushing `609d2752`: there are 0 open PRs and 28 total. PRs #1, #4–#9, #11–#26 except #27, and #28 are merged. PRs #2, #3, #10, and #27 are closed unmerged. PR #10 and #27 heads have zero commits ahead of current master. PR #2 and #3 are old divergent snapshots (269 and 283 commits ahead, 5,139 behind; the compare API returned at most 250 commits), so do not merge them wholesale. Review still-relevant runtime-recovery or dashboard behavior by exact path before closing those two dispositions.
 
-Four non-master remote branches were listed; each is behind current master with zero commits ahead. Six local refs are not ancestors of master:
+Four non-master `origin/*` branches were listed; each is behind current master with zero commits ahead. Five local refs are not ancestors of master:
 
 | Local ref | Observed delta | Disposition |
 | --- | --- | --- |
 | `codex/master-bounded-deadline-coldstart` | 2 branch commits; four-file diff | Current master has the timeout behavior and named regression tests. No cherry-pick needed. |
-| `codex/desktop-history-fed5-bench` | 3 branch commits; two-file diff | Current source has the benchmark symbol and docs have the recorded timing. The duplicate timing section was removed in the follow-up cleanup. |
 | `codex/adaptive-local-ai-hub` | 1 branch commit; nine-file battery overlay | Current master contains battery sensing, scheduler/context limits, preprocessor pause ownership, and platform fixtures. No overlay cherry-pick needed. |
 | `archived/codex/preserve-original-history-20261201` | 75 branch commits; 485-file diff | Old divergent snapshot. Its `7a12f2e9` response-reconciliation patch was intentionally removed by `58e6e54a`; current tests require interrupted rows to remain unknown. Do not merge wholesale or restore that patch. |
 | `archived/codex/pr9-v4-completion` | 27 branch commits; 237-file diff | PR #9 is merged, but the archived completion snapshot remains divergent. Review only specific missing acceptance behavior. |
 | `archived/codex/pr10-preserve-history-fde90376` | 48 branch commits; 544-file diff | PR #10 is closed and its native-desktop snapshot is stale. Review only specific missing acceptance behavior. |
 
-The remote master matched local master at code commit `609d2752f76091b71a1b9ae2dc5cf11d768e3981`. Its Documentation run `47887392855` was in progress and CI run `47887393405` was pending when queried. The documentation-only follow-up changes the exact SHA; check workflows again for that final SHA.
+`codex/desktop-history-fed5-bench` and its three commits are integrated through merge `05f9ed68`. `origin/master` matched `98af4e55` before local policy/documentation follow-ups. Documentation run `47887392855` and CI run `47887393405` were for `609d2752`; the documentation run was in progress and CI pending when queried. Neither validates `873845da` or this final documentation commit; check workflows for the pushed final SHA.
+
+## Preserved stashes and worktree overlays
+
+- `stash@{0}` (`643a60c3018e1070393f31de7042f357b264fdf3`, WIP `a509c040`) remains in the stash list. Its snapshot-once optimization is already in `repo_agent_state.py`. The `repo_knowledge.py` duplicate Git identity helper and older `repo_plan/storage.py` resolver are superseded by the shared, stricter checkout-generation resolver. Its one-subprocess test conflicts with the current exact branch/tag and checkout-fencing coverage. No stash data was dropped.
+- `stash@{1}` (`c8f09da9cb91d697072cf1a7eff6f7ec37b5b8d2`, WIP `e2c7f9db`) remains preserved. Its HTTP repair-priority implementation is superseded by the current `http_admin.py` route and its docs are already newer. The useful generated-policy clarification is integrated in `src/local_ai_hub/generator.py` by `873845da`; keep the original stash until the final push is confirmed.
+- Local battery overlay `codex/adaptive-local-ai-hub` still points at `9d3259c7`. The telemetry, scheduler and preprocessor battery policy are already in master. Its extra draft-card generation hunk in `preprocess_cards.py` conflicts with the current qualified-primary-pass path and has no current acceptance evidence; preserve the branch and defer that hunk for review. The attempted integration conflicted; no source from that branch was dropped.
+- Preserve the other dirty worktree content: `completion-ci-fix/.pytest-tmp/`, `pr21-budget-lineage/.local-ai-hub/agent-os/tasks/task_ad8fd0763084.json`, and `runtime-pr18-integration/.tmp-test-profile/` plus `.tmp-test/`. The first and last are generated temporary outputs; the task JSON is private task state. Do not commit or delete them. The detached `desktop-pr20` source change is duplicate as described above.
 
 ## Open work and acceptance
 
@@ -39,4 +45,4 @@ The remote master matched local master at code commit `609d2752f76091b71a1b9ae2d
 
 ## Not verified at this checkpoint
 
-No tests, builds, installer runs, live Hub actions, physical GPU/model/Laya runs, or current native GUI journeys were performed for this candidate. PR/branch inventory is refreshed above; final exact-SHA CI remains outstanding. The detailed historical controls and platform acceptance matrix remain in [Desktop parity](DESKTOP_PARITY.md) and [the completion plan](FINAL_COMPLETION_PLAN.md); dated evidence in those files must be revalidated against the final revision.
+No tests, builds, formatter, installer runs, live Hub actions, Hub restart, physical GPU/model/Laya runs, or current native GUI journeys were performed for this candidate. PR/branch inventory is refreshed above; final exact-SHA CI remains outstanding. The detailed historical controls and platform acceptance matrix remain in [Desktop parity](DESKTOP_PARITY.md) and [the completion plan](FINAL_COMPLETION_PLAN.md); dated evidence in those files must be revalidated against the final revision.
