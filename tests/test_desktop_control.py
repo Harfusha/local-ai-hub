@@ -375,6 +375,33 @@ def test_plan_board_dispatch_pages_to_api_window_and_keeps_scope(tmp_path):
     assert requests[-1]["limit"] == 49
 
 
+def test_plan_board_dispatch_accepts_empty_filter_from_unfiltered_api_page(tmp_path):
+    from tools.desktop_dispatch_coordination import dispatch_coordination
+
+    root = str(tmp_path.resolve())
+    card = {"plan_id": "plan_1", "task_id": "task_1", "plan_file_revision": "revision"}
+
+    class Bridge:
+        def explicit_root(self, value):
+            return root
+
+        def checked_post(self, control, route, payload):
+            assert route == "/api/coord/plan_board_view"
+            assert "plan_id" not in payload
+            return {
+                "success": True, "project_root": root, "plan_filter": "",
+                "columns": {"planned": [card]}, "counts": {"planned": 1},
+                "total_items": 1, "offset": 0, "limit": 100, "returned_count": 1,
+                "has_more": False, "next_offset": None, "partial": False, "complete": True,
+            }
+
+    result = dispatch_coordination(Bridge(), object(), "plan_board", {"root": root})
+
+    assert result["success"] is True
+    assert result["complete"] is True
+    assert result["columns"]["planned"] == [card]
+
+
 @pytest.mark.parametrize("field,value", [("project_root", "other-root"), ("plan_filter", "other-plan")])
 def test_plan_board_dispatch_rejects_pages_for_a_different_scope(tmp_path, field, value):
     from tools.desktop_dispatch_coordination import dispatch_coordination

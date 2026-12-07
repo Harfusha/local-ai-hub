@@ -213,7 +213,7 @@ def dispatch_coordination(bridge: Any, control: Any, op: str, args: dict[str, An
                 if (not isinstance(page_columns, dict) or not page_columns
                         or any(not isinstance(items, list) for items in page_columns.values())
                         or page.get("project_root") != root
-                        or page.get("plan_filter") != payload.get("plan_id")
+                        or page.get("plan_filter") != payload.get("plan_id", "")
                         or not isinstance(page_counts, dict) or set(page_counts) != set(page_columns)
                         or any(type(count) is not int or count < 0 for count in page_counts.values())
                         or type(page_total) is not int or page_total < 0
