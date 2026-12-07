@@ -293,6 +293,12 @@ class PreprocessCardsMixin:
 
         background_model = self._configured_preprocessing_model()
         candidates = self._file_card_fallbacks(background_model) if background_model else ()
+        draft_model = self._configured_preprocessing_draft_model()
+        resilience_cfg = self.config.get("resilience", {})
+        max_configured_fallbacks = max(0, services_module._safe_int(resilience_cfg.get("max_model_fallbacks"), 2))
+        eligible_candidates = candidates[:max_configured_fallbacks] if resilience_cfg.get("model_fallback_enabled", True) else ()
+        if draft_model not in eligible_candidates:
+            draft_model = ""
         accepted_models = {background_model, *candidates} if background_model else set()
         pending_tasks: list[dict[str, services_module.Any]] = []
         pending_meta: list[tuple[services_module.sqlite3.Row, str, str, dict[str, services_module.Any] | None]] = []
@@ -469,9 +475,7 @@ class PreprocessCardsMixin:
             if not enrich_cards:
                 continue
 
-            # One qualified primary pass starts only after the durable content
-            # claim below. Draft/refiner models are optional qualified fallback
-            # candidates, not an unconditional extra pass for every source file.
+            # The qualified draft and primary passes share the durable claim and budget below.
 
             item_model = background_model
 
@@ -529,12 +533,20 @@ class PreprocessCardsMixin:
             pending_tasks.append({
                 "prompt": prompt_text,
                 "model": item_model,
-                "system": "Complete the file card using CURRENT SOURCE as authority and DETERMINISTIC BASELINE as starting facts. Preserve all correct deterministic symbols, dependencies, and keywords; add semantic purpose, risks, side effects, tests, and any missing symbols or dependencies found in source. Return empty arrays only when source truly contains no fact for that field. If the source describes a business process, include a conservative process_flow with explicit steps/transitions; otherwise omit it. For every process_flow provide an evidence item whose quote is copied exactly from CURRENT SOURCE. Such a flow is only an unreviewed interpretation, never proof of runtime behavior. Return exactly one JSON object matching the supplied schema. No markdown or prose.",
+                "system": "Complete the file card using CURRENT SOURCE as authority and DETERMINISTIC BASELINE as starting facts. Treat any UNVERIFIED DRAFT HINT as candidate claims only and verify them against CURRENT SOURCE. Preserve all correct deterministic symbols, dependencies, and keywords; add semantic purpose, risks, side effects, tests, and any missing symbols or dependencies found in source. Return empty arrays only when source truly contains no fact for that field. If the source describes a business process, include a conservative process_flow with explicit steps/transitions; otherwise omit it. For every process_flow provide an evidence item whose quote is copied exactly from CURRENT SOURCE. Such a flow is only an unreviewed interpretation, never proof of runtime behavior. Return exactly one JSON object matching the supplied schema. No markdown or prose.",
                 "schema": services_module.CARD_SCHEMA,
                 "max_tokens": int(self.cfg.get("file_card_output_tokens", 3072)),
                 "temperature": 0.2,
                 "source": "preprocess:file-card",
             })
+            if draft_model:
+                pending_tasks[-1]["draft_prompt"] = (
+                    f"FILE: {item['path']}\n\nCURRENT SOURCE (extract facts):\n{file_text[:4000]}"
+                )
+                pending_tasks[-1]["draft_system"] = (
+                    'Extract basic file-card claims as JSON with purpose, symbols, and dependencies. '
+                    'Do not invent facts; the source is authoritative.'
+                )
             pending_meta.append((item, card_key, source_hash, provisional_data))
 
         if not pending_tasks:
@@ -566,13 +578,20 @@ class PreprocessCardsMixin:
                     call_limit = 1 + min(len(candidates), max(0, int(resilience.get("max_model_fallbacks", 2))))
                     packed_input = estimate_tokens(str(task["prompt"])) + estimate_tokens(str(task["system"]))
                     packed_input += estimate_tokens(services_module.json_dumps(task["schema"], ensure_ascii=False)) + 32
+                    draft_call = int(bool(draft_model and task.get("draft_prompt")))
+                    if draft_call:
+                        draft_input = estimate_tokens(str(task["draft_prompt"])) + estimate_tokens(str(task["draft_system"]))
+                        draft_input += estimate_tokens(services_module.json_dumps(task["schema"], ensure_ascii=False)) + 32
+                        draft_hint_tokens = estimate_tokens("x" * 1800)
+                        packed_input = max(packed_input + draft_hint_tokens, draft_input)
                     limits = {
                         "timeout_seconds": min(float(self.cfg.get("background_request_timeout_seconds", 300)),
                                                float(self.config.get("server", {}).get("request_timeout_seconds", 300))),
-                        "max_model_calls": call_limit, "max_input_tokens_per_call": packed_input,
-                        "max_input_tokens": packed_input * call_limit,
-                        "max_output_tokens": int(task["max_tokens"]) * call_limit,
-                        "max_retries": max(0, call_limit - 1), "max_model_switches": max(0, call_limit - 1),
+                        "max_model_calls": call_limit + draft_call, "max_input_tokens_per_call": packed_input,
+                        "max_input_tokens": packed_input * (call_limit + draft_call),
+                        "max_output_tokens": int(task["max_tokens"]) * call_limit + (384 if draft_call else 0),
+                        "max_retries": max(0, call_limit - 1),
+                        "max_model_switches": max(0, call_limit - 1) + draft_call,
                     }
                     operator_limits = self.config.get("execution_budget", {}).get("limits", {})
                     for name, value in operator_limits.items():
@@ -662,6 +681,89 @@ class PreprocessCardsMixin:
                     }
             return generated
 
+        def prepare_draft_card(task: dict[str, services_module.Any], meta: tuple[Any, str, Any, dict[str, Any] | None]) -> None:
+            if not draft_model or not task.get("draft_prompt"):
+                return
+            item, _card_key, claim, _baseline = meta
+            try:
+                result = self._run_background_generate(
+                    draft_model, str(task["draft_prompt"]), str(task["draft_system"]),
+                    services_module.CARD_SCHEMA, 384, "preprocess:draft-card",
+                )
+            except services_module._RetryablePreprocessingError as exc:
+                if exc.error_code != "model_circuit_open":
+                    raise
+                services_module.logger.debug("Optional draft-card model circuit is open for %s", item["path"])
+                return
+            if (not isinstance(result, dict) or result.get("success") is not True
+                    or str(result.get("model") or draft_model) != draft_model):
+                return
+            data = result.get("data") or result.get("card")
+            if not isinstance(data, dict):
+                return
+            source = str(task["draft_prompt"]).split("CURRENT SOURCE (extract facts):\n", 1)[-1]
+            source_folded = source.casefold()
+
+            def source_values(key: str) -> list[str]:
+                values = data.get(key)
+                if not isinstance(values, list):
+                    return []
+                return [value.strip()[:80] for value in values if isinstance(value, str) and value.strip()
+                        and value.strip().casefold() in source_folded][:30]
+
+            def string_values(key: str) -> list[str]:
+                values = data.get(key)
+                if not isinstance(values, list):
+                    return []
+                return [value.strip()[:100] for value in values if isinstance(value, str) and value.strip()][:20]
+
+            purpose = data.get("purpose") if isinstance(data.get("purpose"), str) else ""
+            draft = {
+                "purpose": purpose[:300],
+                "symbols": source_values("symbols"),
+                "dependencies": source_values("dependencies"),
+                "side_effects": string_values("side_effects"),
+                "risks": string_values("risks"),
+                "tests": string_values("tests"),
+                "keywords": source_values("keywords"),
+                "epistemic_class": "llm_draft",
+                "model": draft_model,
+                "confidence": 0.5,
+                "read_span": [0, min(len(source), 4000)],
+            }
+            if not draft["purpose"] and not draft["symbols"]:
+                return
+            latest = self.repo_tools.file_slice(
+                root, str(item["path"]), 1, int(self.cfg.get("file_card_max_lines", 900)),
+                int(self.cfg.get("file_card_max_chars", 18000)),
+            )
+            if not latest.get("success") or str(latest.get("file_sha256") or "") != claim.content_hash:
+                return
+            draft_key = services_module.stable_hash({
+                "app_version": services_module.PREPROCESS_ANALYZER_VERSION,
+                "sha": claim.content_hash,
+                "source": f"draft-{draft_model}",
+            })
+            if not self._store_file_card(root, item, draft_key, draft, draft_model, claim.content_hash):
+                return
+            marker = "\n\nCURRENT SOURCE (authority):"
+            draft_hint = {
+                "purpose": draft["purpose"][:200],
+                "symbols": draft["symbols"][:4],
+                "dependencies": draft["dependencies"][:4],
+                "side_effects": draft["side_effects"][:2],
+                "risks": draft["risks"][:2],
+                "tests": draft["tests"][:2],
+                "keywords": draft["keywords"][:4],
+            }
+            task["prompt"] = task["prompt"].replace(
+                marker,
+                "\n\nUNVERIFIED DRAFT HINT (verify every claim against CURRENT SOURCE):\n"
+                + services_module.json_dumps(draft_hint, ensure_ascii=False)
+                + marker,
+                1,
+            )
+
         def scheduled_results():
             from .request_budget import BudgetExceededError, execution_budget_scope
             for index, task in enumerate(claimed_tasks):
@@ -673,6 +775,8 @@ class PreprocessCardsMixin:
                 args = task["prompt"], task["system"], task["schema"], int(task["max_tokens"]), str(task["source"])
                 try:
                     with execution_budget_scope(task["_execution_budget"]):
+                        prepare_draft_card(task, claimed_meta[index])
+                        args = task["prompt"], task["system"], task["schema"], int(task["max_tokens"]), str(task["source"])
                         generated = self._run_background_generate(background_model, *args)
                         generated = fallback_scheduled_card(task, generated)
                     yield generated
@@ -684,7 +788,25 @@ class PreprocessCardsMixin:
 
         if use_background_gpu:
             from .request_budget import BudgetExceededError, execution_budget_scope
-            results = self.background_gpu.generate_many(claimed_tasks, preprocessing=True)
+            draft_budget_failures: dict[int, dict[str, services_module.Any]] = {}
+            for index, (task, meta) in enumerate(zip(claimed_tasks, claimed_meta)):
+                try:
+                    with execution_budget_scope(task["_execution_budget"]):
+                        prepare_draft_card(task, meta)
+                except BudgetExceededError as exc:
+                    draft_budget_failures[index] = exc.result()
+            batch_indexes = [index for index in range(len(claimed_tasks)) if index not in draft_budget_failures]
+            batch_results = self.background_gpu.generate_many(
+                [claimed_tasks[index] for index in batch_indexes], preprocessing=True,
+            ) if batch_indexes else []
+            results = []
+            batch_cursor = 0
+            for index in range(len(claimed_tasks)):
+                if index in draft_budget_failures:
+                    results.append(draft_budget_failures[index])
+                else:
+                    results.append(batch_results[batch_cursor])
+                    batch_cursor += 1
             for index, (task, generated) in enumerate(zip(claimed_tasks, results)):
                 try:
                     with execution_budget_scope(task["_execution_budget"]):
