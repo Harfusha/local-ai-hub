@@ -20,7 +20,9 @@ fn project_status_color(ui: &egui::Ui, state: &str) -> egui::Color32 {
         "error" | "failed" | "missing" => ui.visuals().error_fg_color,
         "running" | "indexing" => theme::accent(ui),
         "ready" | "complete" | "completed" | "idle" => theme::status_color(ui, Some(true)),
-        "waiting" | "paused" | "degraded" | "unavailable" => ui.visuals().warn_fg_color,
+        "waiting" | "queued" | "paused" | "degraded" | "unavailable" => {
+            ui.visuals().warn_fg_color
+        }
         _ => theme::muted(ui),
     }
 }
@@ -287,12 +289,14 @@ impl Desktop {
                         ("all", translations::text(locale, "All states")),
                         ("running", translations::text(locale, "Indexing")),
                         ("waiting", translations::text(locale, "Waiting")),
+                        ("queued", translations::text(locale, "Queued")),
                         ("error", translations::text(locale, "Needs attention")),
                         ("missing", translations::text(locale, "Folder missing")),
                         ("paused", translations::text(locale, "Paused")),
                         ("degraded", translations::text(locale, "Degraded")),
                         ("unavailable", translations::text(locale, "Unavailable")),
                         ("ready", translations::text(locale, "Ready")),
+                        ("unknown", translations::text(locale, "State unknown")),
                     ] {
                         ui.selectable_value(
                             &mut self.project_status_filter,
@@ -1121,6 +1125,8 @@ fn project_filter_label(locale: crate::settings::Locale, value: &str) -> &'stati
         "degraded" => translations::text(locale, "Degraded"),
         "unavailable" => translations::text(locale, "Unavailable"),
         "ready" => translations::text(locale, "Ready"),
+        "queued" => translations::text(locale, "Queued"),
+        "unknown" => translations::text(locale, "State unknown"),
         _ => translations::text(locale, "All states"),
     }
 }
@@ -1176,6 +1182,22 @@ mod project_context_tests {
         assert_eq!(
             project_filter_label(crate::settings::Locale::Czech, "degraded"),
             "Degradováno"
+        );
+        assert_eq!(
+            project_filter_label(crate::settings::Locale::English, "queued"),
+            "Queued"
+        );
+        assert_eq!(
+            project_filter_label(crate::settings::Locale::Czech, "queued"),
+            "Ve frontě"
+        );
+        assert_eq!(
+            project_filter_label(crate::settings::Locale::English, "unknown"),
+            "State unknown"
+        );
+        assert_eq!(
+            project_filter_label(crate::settings::Locale::Czech, "unknown"),
+            "Neznámý stav"
         );
         assert_eq!(
             project_status_display(crate::settings::Locale::Czech, "future_state"),
