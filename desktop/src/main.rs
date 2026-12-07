@@ -2878,6 +2878,7 @@ fn main() {
         let message = format!(
             "Local AI Hub could not start / Local AI Hub se nepodařilo spustit.\n\n{error}"
         );
+        eprintln!("{message}");
         let _ = rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
             .set_title("Local AI Hub")
