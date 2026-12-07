@@ -8,7 +8,7 @@
     {
       "path": "docs/FINAL_COMPLETION_PLAN.md",
       "revision": {
-        "content_sha256": "3ff9ec67f35a11f695700c272ec8855fdcab83ed75af92192fadc954ee4dc0fa",
+        "content_sha256": "71bc19184be41dd58f9bdc72ddf84c77e34f9f35cac13c00ab2206bd8f937965",
         "kind": "working"
       }
     }
@@ -32,7 +32,7 @@
         "Other active scoped plans are reconciled, then archived after verified transfer; retain active plans only for distinct, owner-confirmed scope and link them from this canonical plan.",
         "Do not repeat archive work for plan_a543955bee5d: current plan interface already reports archived; preserve its historical record."
       ],
-      "blocker": "The final candidate does not yet have terminal CI and audit receipts bound to its exact SHA; installed-runtime and cross-platform acceptance remain unverified.",
+      "blocker": "Exact-head CI run 47839055057 is pending; final audit, package, installed-runtime and cross-platform evidence remain unverified.",
       "clarifications": [],
       "depends_on": [
         {
@@ -42,7 +42,7 @@
       ],
       "description": "Reconcile overlapping HUB-001–030 and 031–048 plans, later HUB-049–075, audit HUB-076–112, HUB-113–140, rounds 3–6, and prompt coverage. Carry forward only current items. plan_a543955bee5d is already archived; preserve its historical record and verify its open criteria were transferred before considering its content superseded. Preserve plan_8a8d211b8ccc as current HUB-001–030 audit detail, including HUB-002 blocked. Reconcile all other scoped plans and handoffs into this canonical plan; archive or supersede only after confirming current acceptance, ownership, and evidence.",
       "kind": "code",
-      "next_action": "Reconcile remaining findings against current source and receipts; transfer only still-open items into this canonical plan and update affected docs. Current master 093bb253 has CI run 47827104502 pending; final audit, package, runtime and cross-platform evidence remain unverified.",
+      "next_action": "Wait for CI run 47839055057 on master d9b23e86 to finish; address any exact-head failures, then close remaining audit and package/runtime/cross-platform gates. Local tests were skipped by user instruction.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
