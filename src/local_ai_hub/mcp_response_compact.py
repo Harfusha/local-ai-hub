@@ -150,10 +150,10 @@ def _compact(
         task_kind == "coord"
         and options.get("action") == "plan_board_view"
         and isinstance(raw_value, dict)
-        and type(raw_value.get("total_items")) is int
-        and raw_value["total_items"] >= 0
+        and type(raw_value.get("limit")) is int
+        and 1 <= raw_value["limit"] <= 100
     ):
-        compact_max_items = max(compact_max_items, raw_value["total_items"])
+        compact_max_items = raw_value["limit"]
     if (
         task_kind == "coord"
         and options.get("action") == "plan_list"
@@ -167,7 +167,8 @@ def _compact(
         max_evidence=services_module.MAX_EVIDENCE,
         max_items=(
             max(1, min(raw_value["limit"], services_module.MAX_PAGE_SIZE))
-            if (task_kind in {"search", "code_index"} or page_key in {"callers", "callees", "implementations"}) and isinstance(raw_value, dict)
+            if (task_kind in {"search", "code_index"} or page_key in {"callers", "callees", "implementations"}
+                or task_kind == "coord" and options.get("action") == "plan_board_view") and isinstance(raw_value, dict)
             and isinstance(raw_value.get("limit"), int)
             and not isinstance(raw_value.get("limit"), bool)
             else compact_max_items

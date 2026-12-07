@@ -332,23 +332,35 @@ def local_ai_coord(
         if action == "plan_board_view" and isinstance(result, dict) and result.get("success") is True:
             raw_columns = result.get("columns", {})
             compact_columns = {}
-            omitted_done = 0
             for col_name, items in raw_columns.items():
                 if not isinstance(items, list):
                     compact_columns[col_name] = items
                     continue
-                if col_name == "done" and len(items) > 8:
-                    omitted_done = len(items) - 8
-                col_items = items[-8:] if col_name == "done" and len(items) > 8 else items
                 compact_items = []
-                for it in col_items:
+                for it in items:
                     if isinstance(it, dict):
                         card = {
                             "id": it.get("id") or it.get("task_id"),
+                            "task_id": it.get("task_id") or it.get("id"),
+                            "plan_id": it.get("plan_id"),
+                            "plan_file_revision": it.get("plan_file_revision"),
                             "title": (it.get("title") or it.get("name") or "")[:120],
-                            "status": it.get("status"),
+                            "work_status": it.get("work_status", it.get("status")),
+                            "status": it.get("work_status", it.get("status")),
                             "priority": it.get("priority", "medium"),
                         }
+                        for key in ("plan_title", "kind", "accountable_role", "work_phase"):
+                            if it.get(key):
+                                value = it[key]
+                                card[key] = (
+                                    value[:120]
+                                    if key == "plan_title" and isinstance(value, str)
+                                    else value
+                                )
+                        for key in ("next_action", "blocker"):
+                            value = it.get(key)
+                            if isinstance(value, str) and value:
+                                card[key] = value[:240]
                         if it.get("assignee"):
                             card["assignee"] = it["assignee"]
                         if it.get("blocked_by"):
@@ -358,24 +370,13 @@ def local_ai_coord(
                         compact_items.append(it)
                 compact_columns[col_name] = compact_items
             result["columns"] = compact_columns
-            if omitted_done:
-                result["partial"] = True
-                result["truncated"] = True
-                result["complete"] = False
-                omitted_fields = result.get("omitted_fields")
-                result["omitted_fields"] = list(dict.fromkeys([
-                    *(omitted_fields if isinstance(omitted_fields, list) else []),
-                    "columns.done",
-                ]))
-                result["next_action"] = (
-                    "Narrow plan_board_view with plan_id and an exact task ID query "
-                    "to retrieve omitted completed cards."
-                )
 
         plan_extra = [
             "plan", "plans", "file_revision", "plan_id", "rel_path", "git_branch", "git_head",
             "board", "columns", "items", "tasks",
             "project_root", "counts", "total_items", "plan_filter", "plan_task_id",
+            "offset", "limit", "returned_count", "has_more", "next_offset",
+            "partial", "complete",
         ]
         projected = services_module._compact(
             result,
@@ -388,10 +389,13 @@ def local_ai_coord(
             and result.get("success") is True
             and isinstance(projected, dict)
         ):
-            for key in ("columns", "counts", "total_items", "project_root"):
+            for key in (
+                "columns", "counts", "total_items", "project_root", "offset", "limit",
+                "returned_count", "has_more", "next_offset", "partial", "complete",
+            ):
                 if key in result:
                     projected[key] = services_module.copy.deepcopy(result[key])
-            for key in ("partial", "truncated", "complete", "omitted_fields", "next_action"):
+            for key in ("truncated", "omitted_fields", "next_action"):
                 if key in result:
                     projected[key] = services_module.copy.deepcopy(result[key])
         if action == "plan_get" and isinstance(result, dict) and result.get("success") is True:
@@ -420,7 +424,10 @@ def local_ai_coord(
                 required_fields = ("plans",) if has_plans else ()
                 complete_source = isinstance(result.get("plans"), list) if has_plans else True
             else:
-                required_fields = ("project_root", "counts", "total_items")
+                required_fields = (
+                    "project_root", "counts", "total_items", "offset", "limit",
+                    "returned_count", "has_more", "next_offset", "partial", "complete",
+                )
                 complete_source = (
                     isinstance(result.get("project_root"), str) and bool(result.get("project_root"))
                     and isinstance(result.get("columns"), dict)

@@ -133,10 +133,14 @@ Do not edit plan storage by hand.
 `plan_get` returns the complete available plan in both the structured result and
 the JSON text content; budget-limited results keep their partial status explicit.
 
-For `plan_board_view`, when more than eight completed cards exist, the response
-keeps the last eight and marks `partial=true`, `truncated=true`,
-`complete=false`, and `omitted_fields=["columns.done"]`. Narrow the query by
-passing `plan_id` and setting `query` to the exact task ID to retrieve an omitted card.
+To retrieve every card with `plan_board_view`, request pages with the same
+`plan_id` and `query`, advancing `offset` with each response's `next_offset`.
+`limit` defaults to 50 and is capped at 100. Use `total_items` and per-column
+counts to track the board totals; `returned_count` is only the current page.
+Continue while `has_more=true`, and do not treat `partial=true` or
+`complete=false` as a complete board. An exact task ID in `query` remains the
+narrow lookup for one card. Each card includes `plan_id`, `task_id`, and
+`plan_file_revision`; pass them to `plan_task_edit` as `expected_revision`.
 
 New Agent OS tasks require concrete acceptance criteria and a typed verified
 execution graph. The following is the `contract` object for `task_create`:

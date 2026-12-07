@@ -1836,9 +1836,11 @@ class HubClient:
                           expected_revision=expected_revision, idempotency_key=idempotency_key, owner=owner)
 
     def get_plan_board_view(self, root: str, plan_id: str = "", query: str = "",
-                            worktree_id: str = "") -> dict[str, Any]:
+                            worktree_id: str = "", limit: int = 50,
+                            offset: int = 0) -> dict[str, Any]:
         return self.coord(action="plan_board_view", root=root, plan_id=plan_id,
-                          query=query, worktree_id=worktree_id)
+                          query=query, worktree_id=worktree_id, limit=limit,
+                          offset=offset)
 
     def bind_plan_task(self, task_id: str, plan_id: str, plan_task_id: str, *, root: str,
                        expected_revision: str | None = None, session_id: str = "") -> dict[str, Any]:

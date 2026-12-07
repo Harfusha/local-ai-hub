@@ -598,8 +598,8 @@ _ACTION_SCOPED_FIELDS = {
         "budget": frozenset({"task_budget_increase"}),
         "stream_id": frozenset({"task_sync"}),
         "events": frozenset({"task_sync"}),
-        "limit": frozenset({"task_sync", "task_list", "pubsub_poll", "negative_knowledge_find", "plan_list", "memory_find"}),
-        "offset": frozenset({"task_list", "plan_list"}),
+        "limit": frozenset({"task_sync", "task_list", "pubsub_poll", "negative_knowledge_find", "plan_list", "plan_board_view", "memory_find"}),
+        "offset": frozenset({"task_list", "plan_list", "plan_board_view"}),
         "task_offset": frozenset({"plan_validate"}),
         "task_limit": frozenset({"plan_validate"}),
         "after_seq": frozenset({"task_sync", "pubsub_poll"}),
@@ -1193,7 +1193,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "plan_task_delete": ("root", "plan_id", "expected_revision", "task_id", "idempotency_key", "owner"),
             "plan_validate": ("root", "plan_id", "include", "task_offset", "task_limit"),
             "plan_archive": ("root", "plan_id", "expected_revision", "idempotency_key", "owner"),
-            "plan_board_view": ("root", "plan_id", "query", "worktree_id"),
+            "plan_board_view": ("root", "plan_id", "query", "worktree_id", "limit", "offset"),
             "plan_bind_task": ("root", "task_id", "plan_id", "plan_task_id", "expected_revision", "session_id"),
             "plan_reconcile_steering": ("root", "task_id", "steering_id", "spec_rel_path", "spec_content", "acceptance_criteria", "expected_revision", "expected_spec_revision", "summary", "execution_patch"),
         },
@@ -1444,6 +1444,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "stream_id": {"type": "string", "default": ""},
             "events": {"type": "array", "items": {"type": "object"}},
             "limit": {"type": "integer", "minimum": 1, "maximum": 1000, "default": 1000},
+            "offset": {"type": "integer", "minimum": 0, "maximum": MAX_PAGE_WINDOW - 1, "default": 0},
             "contract": {"type": "object"},
             "checkpoint": {
                 "type": "object",
@@ -1896,6 +1897,13 @@ def operation_input_schema(tool: str, action: str, features: Any = None) -> dict
         schema["properties"]["limit"]["default"] = 20
     if tool == "local_ai_coord" and action == "plan_list":
         schema["properties"]["limit"]["default"] = 50
+    if tool == "local_ai_coord" and action == "plan_board_view":
+        schema["properties"]["limit"] = {
+            "type": "integer", "minimum": 1, "maximum": 100, "default": 50,
+        }
+        schema["properties"]["offset"] = {
+            "type": "integer", "minimum": 0, "maximum": MAX_PAGE_WINDOW - 1, "default": 0,
+        }
     if tool == "local_ai_repo" and action == "knowledge_query":
         schema["properties"]["limit"] = {
             "type": "integer", "minimum": 1, "maximum": 8, "default": 4,
@@ -2100,6 +2108,13 @@ def operation_tool_input_schema(
         if tool == "local_ai_coord" and action == "task_list":
             then.setdefault("properties", {})["limit"] = {
                 "type": "integer", "minimum": 1, "maximum": MAX_PAGE_SIZE, "default": 20,
+            }
+        if tool == "local_ai_coord" and action == "plan_board_view":
+            then.setdefault("properties", {})["limit"] = {
+                "type": "integer", "minimum": 1, "maximum": 100, "default": 50,
+            }
+            then["properties"]["offset"] = {
+                "type": "integer", "minimum": 0, "maximum": MAX_PAGE_WINDOW - 1, "default": 0,
             }
         if tool == "local_ai_artifact" and action == "list" and "artifact_id" in disallowed:
             then["not"] = {"required": ["artifact_id"]}

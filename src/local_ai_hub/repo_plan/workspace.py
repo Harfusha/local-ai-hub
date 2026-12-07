@@ -738,8 +738,14 @@ class RepoPlanWorkspace:
         plan_id: str | None = None,
         query: str | None = None,
         worktree_id: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
     ) -> dict[str, Any]:
         """Project repository plan files into a scoped Kanban board view."""
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
+            raise RepoPlanValidationError("limit must be an integer from 1 to 100")
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0 or offset + limit > MAX_PAGE_WINDOW + 1:
+            raise RepoPlanValidationError(f"offset + limit must not exceed {MAX_PAGE_WINDOW}")
         branch, head = get_git_context(self.repo_root)
 
         columns: dict[str, list[dict[str, Any]]] = {
@@ -774,6 +780,7 @@ class RepoPlanWorkspace:
 
         query_clean = (query or "").strip().lower()
         counts: dict[str, int] = {k: 0 for k in columns}
+        matched = 0
 
         for pid, rel, pdata, prev in plans_to_inspect:
             plan_title = pdata.get("title", "")
@@ -790,45 +797,47 @@ class RepoPlanWorkspace:
                 work_status = tdata.get("work_status", "planned").lower()
                 target_col = "done" if work_status in {"completed", "done"} else (work_status if work_status in columns else "planned")
 
-                deliveries = tdata.get("deliveries", {})
-                has_open_deliveries = any(
-                    isinstance(d, dict) and d.get("disposition") == "pending"
-                    for d in deliveries.values()
-                )
-                # File declarations and result references are not current verifier receipts.
-                verified = False
-                description_truncated = len(desc) > _BOARD_DESCRIPTION_MAX_CHARS
-
-                board_card = {
-                    "task_id": tid,
-                    "plan_id": pid,
-                    "plan_title": plan_title,
-                    "title": title,
-                    "description": desc[:_BOARD_DESCRIPTION_MAX_CHARS] if description_truncated else desc,
-                    "description_truncated": description_truncated,
-                    "kind": tdata.get("kind", "code"),
-                    "accountable_role": tdata.get("accountable_role"),
-                    "work_status": work_status,
-                    "work_phase": tdata.get("work_phase"),
-                    "order": tdata.get("order"),
-                    "next_action": tdata.get("next_action", ""),
-                    "blocker": tdata.get("blocker"),
-                    "depends_on": tdata.get("depends_on", []),
-                    "acceptance_criteria": tdata.get("acceptance_criteria", []),
-                    "clarifications": tdata.get("clarifications", []),
-                    "deliveries": deliveries,
-                    "has_open_deliveries": has_open_deliveries,
-                    "saved_to_file": True,
-                    "verified": verified,
-                    "verification_status": "unverified",
-                    "plan_file_revision": prev,
-                    "plan_rel_path": rel,
-                }
-
-                columns[target_col].append(board_card)
                 counts[target_col] += 1
+                if offset <= matched < offset + limit:
+                    deliveries = tdata.get("deliveries", {})
+                    has_open_deliveries = any(
+                        isinstance(d, dict) and d.get("disposition") == "pending"
+                        for d in deliveries.values()
+                    )
+                    # File declarations and result references are not current verifier receipts.
+                    verified = False
+                    description_truncated = len(desc) > _BOARD_DESCRIPTION_MAX_CHARS
+                    board_card = {
+                        "task_id": tid,
+                        "plan_id": pid,
+                        "plan_title": plan_title,
+                        "title": title,
+                        "description": desc[:_BOARD_DESCRIPTION_MAX_CHARS] if description_truncated else desc,
+                        "description_truncated": description_truncated,
+                        "kind": tdata.get("kind", "code"),
+                        "accountable_role": tdata.get("accountable_role"),
+                        "work_status": work_status,
+                        "work_phase": tdata.get("work_phase"),
+                        "order": tdata.get("order"),
+                        "next_action": tdata.get("next_action", ""),
+                        "blocker": tdata.get("blocker"),
+                        "depends_on": tdata.get("depends_on", []),
+                        "acceptance_criteria": tdata.get("acceptance_criteria", []),
+                        "clarifications": tdata.get("clarifications", []),
+                        "deliveries": deliveries,
+                        "has_open_deliveries": has_open_deliveries,
+                        "saved_to_file": True,
+                        "verified": verified,
+                        "verification_status": "unverified",
+                        "plan_file_revision": prev,
+                        "plan_rel_path": rel,
+                    }
+                    columns[target_col].append(board_card)
+                matched += 1
 
         total_items = sum(counts.values())
+        returned_count = min(limit, max(0, total_items - offset))
+        has_more = offset + returned_count < total_items
         return {
             "success": True,
             "project_root": str(self.repo_root),
@@ -838,4 +847,11 @@ class RepoPlanWorkspace:
             "columns": columns,
             "counts": counts,
             "total_items": total_items,
+            "offset": offset,
+            "limit": limit,
+            "returned_count": returned_count,
+            "has_more": has_more,
+            "next_offset": offset + returned_count if has_more else None,
+            "partial": has_more,
+            "complete": not has_more,
         }

@@ -252,8 +252,9 @@ class ServiceCoordinationMixin:
         return self._plan_workspace(root, "plan_archive", arguments).archive_plan(**arguments)
 
     def plan_board_view(self, root: str = "", plan_id: str = "", query: str = "",
-                        worktree_id: str = "") -> dict[str, Any]:
-        arguments = dict(plan_id=plan_id, query=query, worktree_id=worktree_id)
+                        worktree_id: str = "", limit: int = 50, offset: int = 0) -> dict[str, Any]:
+        arguments = dict(plan_id=plan_id, query=query, worktree_id=worktree_id,
+                         limit=limit, offset=offset)
         return self._plan_workspace(root, "plan_board_view", arguments).get_board_view(**arguments)
 
     def plan_bind_task(self, root: str = "", task_id: str = "", plan_id: str = "",
