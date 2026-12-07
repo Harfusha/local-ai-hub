@@ -710,6 +710,8 @@ pub fn project_state(project: &Value) -> &'static str {
         "paused"
     } else if project["waiting"] == true || status == "waiting" {
         "waiting"
+    } else if matches!(status, "degraded" | "unavailable") {
+        status
     } else if status == "running" {
         "running"
     } else if project["phase"] == "complete" || matches!(status, "complete" | "completed" | "ready")
@@ -802,12 +804,13 @@ fn project_priority(project: &Value) -> u8 {
     match project_state(project) {
         "missing" => 0,
         "error" => 1,
-        "running" => 2,
-        "waiting" => 3,
-        "queued" => 4,
-        "paused" => 5,
-        "ready" => 6,
-        _ => 7,
+        "degraded" | "unavailable" => 2,
+        "running" => 3,
+        "waiting" => 4,
+        "queued" => 5,
+        "paused" => 6,
+        "ready" => 7,
+        _ => 8,
     }
 }
 
@@ -1438,6 +1441,22 @@ mod tests {
     #[test]
     fn project_state_preserves_preprocessing_status_priority() {
         assert_eq!(project_state(&json!({"status":"running"})), "running");
+        assert_eq!(project_state(&json!({"status":"degraded"})), "degraded");
+        assert_eq!(project_state(&json!({"status":"unavailable"})), "unavailable");
+        assert_eq!(
+            project_state(&json!({"status":"degraded","paused":true})),
+            "paused"
+        );
+        assert_eq!(
+            project_state(&json!({"status":"unavailable","waiting":true})),
+            "waiting"
+        );
+        assert_eq!(project_priority(&json!({"status":"degraded"})), 2);
+        assert_eq!(project_priority(&json!({"status":"unavailable"})), 2);
+        assert!(
+            project_priority(&json!({"status":"degraded"}))
+                < project_priority(&json!({"status":"running"}))
+        );
         assert_eq!(project_state(&json!({"status":"waiting"})), "waiting");
         assert_eq!(
             project_state(&json!({"status":"waiting","last_error":"old error"})),
