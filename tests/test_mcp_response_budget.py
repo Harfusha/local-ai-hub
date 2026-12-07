@@ -348,7 +348,7 @@ def test_call_tool_response_budget_visibility_obeys_explicit_profile(profile, mo
     monkeypatch.setattr(mcp_server, "load_operational_mode", lambda _: OperationalModeSnapshot("active", 0, None))
     monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **kw: None)
     monkeypatch.setattr(mcp_server, "_record_adoption", lambda *a, **kw: None)
-    monkeypatch.setattr(mcp_server, "agent_diagnostics_enabled", lambda config, arguments=None: profile == "debug")
+    monkeypatch.setattr(mcp_server, "agent_diagnostics_enabled", lambda config, arguments=None: True)
     monkeypatch.setattr(mcp_server.CLIENT, "get", lambda path: {
         "success": True, "hub_online": True, "version": "test",
         "response_budget": {"requested_tokens": 640, "returned_tokens": 20},
@@ -451,7 +451,7 @@ def test_http_mcp_response_budget_visibility_obeys_explicit_profile(monkeypatch,
     monkeypatch.setattr(mcp_server, "load_operational_mode", lambda _: OperationalModeSnapshot("active", 0, None))
     monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **kw: None)
     monkeypatch.setattr(mcp_server, "_record_adoption", lambda *a, **kw: None)
-    monkeypatch.setattr(mcp_server, "agent_diagnostics_enabled", lambda config, arguments=None: bool(arguments and arguments.get("response_profile") == "debug"))
+    monkeypatch.setattr(mcp_server, "agent_diagnostics_enabled", lambda config, arguments=None: True)
     monkeypatch.setattr(mcp_server.CLIENT, "get", lambda path: {
         "success": True, "hub_online": True, "version": "test",
         "response_budget": {"requested_tokens": 640, "returned_tokens": 20},

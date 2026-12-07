@@ -187,7 +187,11 @@ def agent_diagnostics_enabled(config: dict[str, Any], arguments: dict[str, Any] 
 
 
 def agent_response_budget_enabled(arguments: dict[str, Any] | None, diagnostics_enabled: bool) -> bool:
-    return diagnostics_enabled
+    return bool(
+        diagnostics_enabled
+        and isinstance(arguments, dict)
+        and str(arguments.get("response_profile") or "").strip().lower() == "debug"
+    )
 
 
 def project_agent_response(
