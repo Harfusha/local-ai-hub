@@ -34,8 +34,20 @@ fn closing_to_available_tray_preserves_even_unsaved_drafts() {
 fn tray_menu_ids_map_only_to_supported_commands() {
     assert_eq!(TrayCommand::from_id("open"), Some(TrayCommand::Open));
     assert_eq!(
+        TrayCommand::from_id("mode-active"),
+        Some(TrayCommand::SetMode("active"))
+    );
+    assert_eq!(
         TrayCommand::from_id("mode-gaming"),
         Some(TrayCommand::SetMode("gaming"))
+    );
+    assert_eq!(
+        TrayCommand::from_id("mode-maintenance"),
+        Some(TrayCommand::SetMode("maintenance"))
+    );
+    assert_eq!(
+        TrayCommand::from_id("mode-preprocessing"),
+        Some(TrayCommand::SetMode("preprocessing"))
     );
     assert_eq!(
         TrayCommand::from_id("preprocessing-pause"),
