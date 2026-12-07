@@ -334,6 +334,107 @@ def test_plan_board_requires_explicit_scope():
         desktop.dispatch(MagicMock(), {"op": "plan_board", "args": {"id": "plan_1"}})
 
 
+def test_plan_board_dispatch_pages_to_api_window_and_keeps_scope(tmp_path):
+    from tools.desktop_dispatch_coordination import dispatch_coordination
+
+    root = str(tmp_path.resolve())
+    cards = [{"plan_id": f"plan_{index}", "plan_file_revision": f"rev_{index}"}
+             for index in range(2001)]
+    requests = []
+
+    class Bridge:
+        def explicit_root(self, value):
+            return root
+
+        def checked_post(self, control, route, payload):
+            assert route == "/api/coord/plan_board_view"
+            requests.append(dict(payload))
+            offset, limit = payload["offset"], payload["limit"]
+            page_cards = cards[offset:offset + limit]
+            has_more = offset + len(page_cards) < len(cards)
+            return {
+                "success": True, "project_root": root, "plan_filter": "plan_filter",
+                "columns": {"planned": page_cards}, "counts": {"planned": len(cards)},
+                "total_items": len(cards), "offset": offset, "limit": limit,
+                "returned_count": len(page_cards), "has_more": has_more,
+                "next_offset": offset + len(page_cards) if has_more else None,
+                "partial": has_more, "complete": not has_more,
+            }
+
+    result = dispatch_coordination(Bridge(), object(), "plan_board", {
+        "root": root, "query": "needle", "id": "plan_filter",
+    })
+
+    assert result["success"] is True
+    assert result["complete"] is True
+    assert result["returned_count"] == len(cards)
+    assert result["columns"]["planned"] == cards
+    assert all(request["root"] == root and request["query"] == "needle"
+               and request["plan_id"] == "plan_filter" for request in requests)
+    assert requests[-1]["offset"] == 2000
+    assert requests[-1]["limit"] == 49
+
+
+@pytest.mark.parametrize("field,value", [("project_root", "other-root"), ("plan_filter", "other-plan")])
+def test_plan_board_dispatch_rejects_pages_for_a_different_scope(tmp_path, field, value):
+    from tools.desktop_dispatch_coordination import dispatch_coordination
+
+    root = str(tmp_path.resolve())
+
+    class Bridge:
+        def explicit_root(self, value):
+            return root
+
+        def checked_post(self, control, route, payload):
+            return {
+                "success": True, "project_root": root, "plan_filter": "plan_filter",
+                field: value, "columns": {"planned": []}, "counts": {"planned": 0},
+                "total_items": 0, "offset": 0, "limit": 100, "returned_count": 0,
+                "has_more": False, "next_offset": None, "partial": False, "complete": True,
+            }
+
+    result = dispatch_coordination(Bridge(), object(), "plan_board", {
+        "root": root, "query": "", "id": "plan_filter",
+    })
+
+    assert result["success"] is False
+    assert result["partial"] is True
+    assert result["complete"] is False
+    assert "columns" not in result
+
+
+def test_plan_board_dispatch_hides_partial_cards_when_a_later_page_fails(tmp_path):
+    from tools.desktop_dispatch_coordination import dispatch_coordination
+
+    root = str(tmp_path.resolve())
+    cards = [{"plan_id": f"plan_{index}", "plan_file_revision": "revision"}
+             for index in range(100)]
+
+    class Bridge:
+        calls = 0
+
+        def explicit_root(self, value):
+            return root
+
+        def checked_post(self, control, route, payload):
+            self.calls += 1
+            if self.calls == 2:
+                raise RuntimeError("bridge failed")
+            return {
+                "success": True, "project_root": root, "plan_filter": None,
+                "columns": {"planned": cards}, "counts": {"planned": 101},
+                "total_items": 101, "offset": 0, "limit": 100, "returned_count": 100,
+                "has_more": True, "next_offset": 100, "partial": True, "complete": False,
+            }
+
+    result = dispatch_coordination(Bridge(), object(), "plan_board", {"root": root})
+
+    assert result["success"] is False
+    assert result["partial"] is True
+    assert result["complete"] is False
+    assert "columns" not in result
+
+
 def test_project_unregister_keeps_data(tmp_path):
     control = MagicMock()
     with patch.object(desktop, "checked_post", return_value={"success": True}) as post:

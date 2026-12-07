@@ -168,7 +168,108 @@ def dispatch_coordination(bridge: Any, control: Any, op: str, args: dict[str, An
                 raise ValueError("Invalid plan ID")
             if plan_id.strip():
                 payload["plan_id"] = plan_id.strip()
-            return bridge.checked_post(control, "/api/coord/plan_board_view", payload)
+            limit, offset = 100, 0
+            columns: dict[str, list[Any]] = {}
+            plan_revisions: dict[str, str] = {}
+            first: dict[str, Any] | None = None
+            total_items: int | None = None
+            counts: dict[str, int] | None = None
+
+            def incomplete(reason: str, next_offset: int | None = None) -> dict[str, Any]:
+                result = dict(first or {})
+                result.update({
+                    "success": False,
+                    "error": reason,
+                    "counts": counts or {},
+                    "total_items": total_items,
+                    "returned_count": sum(map(len, columns.values())),
+                    "has_more": True,
+                    "next_offset": next_offset,
+                    "partial": True,
+                    "complete": False,
+                })
+                result.pop("columns", None)
+                return result
+
+            while True:
+                page_offset = offset
+                if page_offset > MAX_PAGE_WINDOW:
+                    return incomplete("Plan board exceeds the supported page window", page_offset)
+                page_limit = min(limit, MAX_PAGE_WINDOW + 1 - page_offset)
+                try:
+                    page = bridge.checked_post(control, "/api/coord/plan_board_view", {
+                        **payload, "limit": page_limit, "offset": page_offset,
+                    })
+                except Exception:
+                    if first is None:
+                        return incomplete("Could not load the plan board page", page_offset)
+                    return incomplete("Could not load the complete plan board", page_offset)
+
+                if not isinstance(page, dict) or page.get("success") is not True:
+                    return incomplete("Plan board page was unsuccessful", page_offset)
+                page_columns, page_counts = page.get("columns"), page.get("counts")
+                page_total, returned = page.get("total_items"), page.get("returned_count")
+                has_more, page_next = page.get("has_more"), page.get("next_offset")
+                if (not isinstance(page_columns, dict) or not page_columns
+                        or any(not isinstance(items, list) for items in page_columns.values())
+                        or page.get("project_root") != root
+                        or page.get("plan_filter") != payload.get("plan_id")
+                        or not isinstance(page_counts, dict) or set(page_counts) != set(page_columns)
+                        or any(type(count) is not int or count < 0 for count in page_counts.values())
+                        or type(page_total) is not int or page_total < 0
+                        or sum(page_counts.values()) != page_total
+                        or type(returned) is not int or returned != sum(map(len, page_columns.values()))
+                        or type(page.get("offset")) is not int or page["offset"] != page_offset
+                        or type(page.get("limit")) is not int or page["limit"] != page_limit
+                        or type(has_more) is not bool
+                        or has_more != (page_offset + returned < page_total)
+                        or page.get("partial") is not has_more
+                        or page.get("complete") is not (not has_more)
+                        or (has_more and (returned != page_limit or type(page_next) is not int
+                                          or page_next != page_offset + returned))
+                        or (not has_more and page_next is not None)):
+                    return incomplete("Plan board page metadata was inconsistent", page_offset)
+                if (total_items is not None and (page_total != total_items or page_counts != counts)):
+                    return incomplete("Plan board changed while pages were loading", page_offset)
+                if total_items is None:
+                    total_items, counts = page_total, dict(page_counts)
+                    columns = {name: [] for name in page_columns}
+                elif set(page_columns) != set(columns):
+                    return incomplete("Plan board columns changed while pages were loading", page_offset)
+
+                for name, cards in page_columns.items():
+                    for card in cards:
+                        if not isinstance(card, dict):
+                            return incomplete("Plan board card shape was invalid", page_offset)
+                        card_plan, revision = card.get("plan_id"), card.get("plan_file_revision")
+                        if not isinstance(card_plan, str) or not card_plan or not isinstance(revision, str) or not revision:
+                            return incomplete("Plan board card revision was missing", page_offset)
+                        previous = plan_revisions.setdefault(card_plan, revision)
+                        if previous != revision:
+                            return incomplete("A plan changed while its cards were loading", page_offset)
+                    columns[name].extend(cards)
+
+                first = page if first is None else first
+                if not has_more:
+                    if sum(map(len, columns.values())) != total_items:
+                        return incomplete("Plan board page sequence did not cover all cards", page_offset)
+                    result = dict(first)
+                    result.update({
+                        "columns": columns,
+                        "counts": counts,
+                        "total_items": total_items,
+                        "offset": 0,
+                        "limit": limit,
+                        "returned_count": sum(map(len, columns.values())),
+                        "has_more": False,
+                        "next_offset": None,
+                        "partial": False,
+                        "complete": True,
+                    })
+                    return result
+                offset = page_next
+                if offset > MAX_PAGE_WINDOW:
+                    return incomplete("Plan board exceeds the supported page window", offset)
         if op in {"plan_detail", "plan_validate"}:
             return bridge.checked_post(control, "/api/coord/" + ("plan_get" if op == "plan_detail" else "plan_validate"),
                                 {"root": root, "plan_id": bridge.text_field(args, "id", 85)})
