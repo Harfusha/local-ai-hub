@@ -2,7 +2,7 @@
 
 ## Current checkpoint
 
-Inventory was captured after source commit `5dbaee471745`, with `origin/master` still at `dc22aa361a53`. This update records the verified worktree/stash state and the safe battery draft-card integration. The 12 registered worktrees are listed below: 9 non-root worktrees are clean; `completion-ci-fix` and `runtime-pr18-integration` contain only untracked temporary output. Two previously known paths (`desktop-pr20` and `pr21-budget-lineage`) still exist as empty directories without a Git marker; neither is a registered worktree. No additional worktree or stash was deleted during this update.
+After cleanup, `master` and `origin/master` were both at `eba61c94ad7a`. The root is clean. Two untracked-output worktrees remain and were preserved. This run removed the two clean detached worktrees that were still registered; the seven other entries from the prior 12-worktree snapshot were already absent from the registry before cleanup began. No branches were deleted.
 
 The consolidated tree at `4d74069f` contains aggregate-scope restoration and draft protection, accessible names for numeric controls, expanded offline view coverage across locales/themes/layouts, tray-thread error handling and localized lifecycle prompts, and Czech copy for a runtime-unavailable state. The later `535f0b44` commit changes plan status only. No tests, builds, formatter, install, or GUI acceptance were performed in this documentation follow-up; required CI for the consolidated changes remains unverified.
 
@@ -12,24 +12,15 @@ The battery context-limit implementation is already in the baseline. The battery
 
 The public [GitHub pull-request page](https://github.com/Harfusha/local-ai-hub/pulls) was refreshed during this inventory and reports 0 open and 28 closed PRs. `gh pr list` and `gh run list` still fail without host authentication, so individual PR state and exact-SHA checks are not authenticated. The last authenticated REST snapshot listed PRs #1, #4–#9, #11–#26 except #27, and #28 as merged; #2, #3, #10, and #27 as closed unmerged; and #10/#27 at zero commits ahead. PRs #2/#3 are divergent historical snapshots (269/283 ahead, 5,139 behind; compare API capped at 250 commits). Preserve #2/#3 and review any current behavior by exact path; do not merge either wholesale.
 
-At source commit `5dbaee471745`, the local repository had 60 local refs and 7 remote refs. All 7 remote refs were behind master by ancestry; the local master was one commit ahead of `origin/master`. Five local refs remain non-ancestral: `archived/codex/pr10-preserve-history-fde90376`, `archived/codex/pr9-v4-completion`, `archived/codex/preserve-original-history-20261201`, `codex/adaptive-local-ai-hub`, and `codex/master-bounded-deadline-coldstart`; their dispositions are below. Individual PR status is still based on the last authenticated snapshot. No refs or worktrees were removed.
+The local repository had 60 local refs and 7 remote refs. `master` matches `origin/master`; six other remote refs are behind master by ancestry. Five local refs remain non-ancestral: `archived/codex/pr10-preserve-history-fde90376`, `archived/codex/pr9-v4-completion`, `archived/codex/preserve-original-history-20261201`, `codex/adaptive-local-ai-hub`, and `codex/master-bounded-deadline-coldstart`; their dispositions are below. Individual PR status is still based on the last authenticated snapshot. No branch refs were deleted.
 
-| Registered worktree | Branch / HEAD | Current state vs master |
+| Registered worktree | Branch / HEAD | Current state |
 | --- | --- | --- |
-| `C:\Users\Adam\.local-ai-hub` | `master` / `5dbaee471745` | Backlog doc modified for this checkpoint. |
-| `checkout-id-probe-7dcaa` | detached / `1942b8b174a6` | Clean; its reranker fixture initialization is already present in master. |
+| `C:\Users\Adam\.local-ai-hub` | `master` / `eba61c94ad7a` | Clean canonical checkout. |
 | `completion-ci-fix` | `codex/ci-completion-qualification-fix` / `aeafbb4eeb60` | Only untracked `.pytest-tmp/`; preserved. |
-| `desktop-history-fed5-bench` | `codex/desktop-history-fed5-bench` / `bb2744e6db9e` | Clean; all worktree commits are in master. |
-| `desktop-master-polish` | detached / `b4d6ea50d2ed` | Clean; its commits are in master. |
-| `macos-setup-7dcaa` | detached / `95ee333cbc66` | Clean; its subprocess-mock isolation changes are already present in master. |
-| `pr21-batch-fixture-fix` | `codex/pr21-batch-fixture-postmerge` / `284af54f445e` | Clean; its fixture behavior is already present in master. |
-| `pr9-v4-publish` | `codex/pr9-v4-clean-publish` / `2ba9fd4f0ee2` | Clean; no unique commit content beyond master. |
-| `pr9-v4-snapshot` | `codex/pr9-v4-snapshot` / `07c626fada23` | Clean; no unique commit content beyond master. |
-| `runtime-capability-review` | `codex/pr17-on-desktop-combined` / `b3984cd1032c` | Clean; no unique commit content beyond master. |
-| `runtime-combined-candidate` | `codex/package-verify-f082922` / `f082922d0436` | Clean; no unique commit content beyond master. |
 | `runtime-pr18-integration` | `codex/response-budget-output` / `b2668faceeaf` | Only untracked `.tmp-test-profile/` and `.tmp-test/`; preserved. |
 
-The two detached fixture commits above are not ancestors of master, but their actual fixture changes are already present in the current master tree, so no cherry-pick is needed. The two empty unregistered directories are not Git worktrees and were left untouched.
+Removed by this cleanup: clean detached worktrees `checkout-id-probe-7dcaa` (`1942b8b174a6`) and `macos-setup-7dcaa` (`95ee333cbc66`). Their fixture changes were already present in master. Before this cleanup began, seven paths from the prior inventory had already disappeared from registration; six were absent on disk, while `desktop-history-fed5-bench/.local-ai-hub` remained empty and locked. `pr21-budget-lineage/.local-ai-hub` was also empty and locked; both remain untouched. The empty `desktop-pr20/.local-ai-hub` leaf was removed. Dirty temp outputs were not cleaned.
 
 | Local ref | Observed delta | Disposition |
 | --- | --- | --- |
@@ -41,12 +32,12 @@ The two detached fixture commits above are not ancestors of master, but their ac
 
 `codex/desktop-history-fed5-bench` and its three commits are integrated through merge `05f9ed68`; its synthetic benchmark code matches master, and its historical timing note is retained. Documentation run `47887392855` and CI run `47887393405` were for `609d2752`; they do not validate the current code tree. At the last exact-head check for `4d74069f`, Documentation was in progress and CI was pending; inspect current workflows before claiming validation.
 
-## Preserved stashes and worktree overlays
+## Stash cleanup and worktree overlays
 
-- `stash@{0}` (`643a60c3018e1070393f31de7042f357b264fdf3`, WIP `a509c040`) remains preserved: 4 paths, 65 insertions/42 deletions. It changes `repo_agent_state.py` (snapshot once), `repo_knowledge.py` (combine Git identity probes), `repo_plan/storage.py` (one branch/HEAD probe plus explicit unborn-branch handling), and adds a one-subprocess checkout test. Snapshot-once is already in master. The identity-probe changes are superseded by the shared stricter checkout-generation resolver; the old test is not a drop-in replacement for current checkout fencing. No stash data was dropped.
-- `stash@{1}` (`c8f09da9cb91d697072cf1a7eff6f7ec37b5b8d2`, WIP `e2c7f9db`) remains preserved: 3 paths, 85 insertions/82 deletions. It contains an older `/api/repair-priorities` HTTP implementation and docs in `http_server.py`/`HTTP_API.md`, plus a generated-policy clarification in `generator.py`. Current `http_admin.py` and `HTTP_API.md` contain the newer route contract; the useful generator clarification is in master at `873845da`. Neither stash was applied or dropped.
+- At the user's request, both stashes were dropped; `git stash list` is empty. `stash@{0}` (`643a60c3018e1070393f31de7042f357b264fdf3`, WIP `a509c040`) held 4 paths, 65 insertions/42 deletions: `repo_agent_state.py` snapshot-once, Git identity probes in `repo_knowledge.py` and `repo_plan/storage.py`, and a one-subprocess checkout test. Snapshot-once is in master; the identity resolver is superseded by the shared checkout-generation resolver; the test does not replace current checkout fencing.
+- Dropped `stash@{1}` (`c8f09da9cb91d697072cf1a7eff6f7ec37b5b8d2`, WIP `e2c7f9db`) held 3 paths, 85 insertions/82 deletions: older `/api/repair-priorities` code/docs in `http_server.py` and `HTTP_API.md`, plus a generated-policy clarification in `generator.py`. The route/docs are superseded by current `http_admin.py` and `HTTP_API.md`; the generator clarification is in master at `873845da`.
 - Local battery overlay `codex/adaptive-local-ai-hub` still points at `9d3259c7`. Its telemetry, scheduler and battery policy are already in master. The requested draft-card behavior is integrated at `5dbaee471745` as a qualified, budgeted pass after the durable claim. Draft output stays `llm_draft`, source-checked, and explicitly unverified in the primary prompt. Other battery-branch changes that remove epistemic labels or present generated project cards as facts remain excluded; the branch remains preserved.
-- Preserve the remaining dirty worktree output: `completion-ci-fix/.pytest-tmp/`, and `runtime-pr18-integration/.tmp-test-profile/` plus `.tmp-test/`. They are untracked temporary outputs; do not commit or delete them. The old `desktop-pr20` checkout is no longer registered and its directory is empty.
+- Preserve the remaining dirty worktree output: `completion-ci-fix/.pytest-tmp/`, and `runtime-pr18-integration/.tmp-test-profile/` plus `.tmp-test/`. They are untracked temporary outputs; do not commit or delete them.
 
 ## Open work and acceptance
 
