@@ -860,6 +860,12 @@ The archived native-parity snapshot `14d5e12` changed 13 desktop paths and obser
 
 ## Current checkpoint — 2026-12-07
 
-Local `master`, `origin/master`, and remote `refs/heads/master` resolve to `c52b2650fee0636a0fe2c5fddaad08d48bc815f0`. The checkout has uncommitted work; current PR and CI state was not refreshed in this checkpoint.
+The earlier WIP measurement below used local `master` at `c52b2650fee0636a0fe2c5fddaad08d48bc815f0` and had uncommitted work; that status is historical. The live rerun below used source and registered project at current `master` `b4d6ea50d2edd0d9efbfb661197e6ded6f19bb5a`. PR and CI state were not refreshed for this checkpoint.
 
 On 2026-12-07, the ignored `measure_live_run_history_in_desktop_frames` probe ran on Windows against the live Local AI Hub 8.2.1 and the registered master project: 11 rows, 1,315 ms launch-to-prefetch, 1,238 ms first display, 3 ms cached display, 70.3247 ms maximum render frame while waiting, 296.875 ms test-process CPU time, 21,233,664-byte sampled peak RSS, one background inventory request, and zero first-navigation or warm-navigation requests. This used a working tree at master `c52b2650` with `desktop/src/inventory_prefetch.rs` blob `45427ffb732ae7d6ad9243e2491c42c9da2f78f0`; the tracked file at HEAD is `e79fd00ad70ab23a5be1e90f514d97c3882a414f`. Treat the result as WIP evidence, not a commit-bound receipt. It does not reproduce the reported 8.7-second workload or establish a controlled speedup.
+
+## Live history benchmark rerun (2026-12-07)
+
+Reran the ignored `measure_live_run_history_in_desktop_frames` probe three times on Windows against Local AI Hub 8.2.1 and the registered master project. Source and registered project were both at master `b4d6ea50d2edd0d9efbfb661197e6ded6f19bb5a`; each run returned 12 rows and issued one background inventory request with zero first-navigation or warm-navigation requests. Launch-to-prefetch times were 891, 838 and 3,542 ms; first-display times were 786, 738 and 3,447 ms; cached-display times were 5, 6 and 5 ms. Median launch-to-prefetch was 891 ms and median first display was 786 ms. Sampled peak RSS was 20,877,312–21,049,344 bytes, process CPU during prefetch/first display was 203.125–812.5 ms, and maximum render-frame duration was 87.9808–102.4412 ms.
+
+These runs do not reproduce the user-reported 8.7-second workload. The third sample was materially slower than the first two, so this does not establish a controlled speedup or that the reported delay is resolved. The probe exercises egui frames and the live Hub through a test binary; it does not verify the installed desktop application or a real GUI navigation session.
