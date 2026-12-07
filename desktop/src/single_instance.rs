@@ -60,7 +60,7 @@ impl SingleInstance {
         {
             use std::os::windows::ffi::OsStrExt;
             use windows_sys::Win32::{
-                Foundation::{GetLastError, ERROR_ALREADY_EXISTS},
+                Foundation::{ERROR_ALREADY_EXISTS, GetLastError},
                 System::Threading::CreateMutexW,
             };
             let mutex_name: Vec<u16> = std::ffi::OsStr::new(&format!("Local\\{name}"))
@@ -92,7 +92,10 @@ impl SingleInstance {
                     unsafe { windows_sys::Win32::Foundation::CloseHandle(handle) };
                     return Err(io::Error::last_os_error());
                 }
-                Ok(Some(Self { handle, restore_event }))
+                Ok(Some(Self {
+                    handle,
+                    restore_event,
+                }))
             }
         }
     }
@@ -105,9 +108,8 @@ impl SingleInstance {
                 io::{Seek, SeekFrom, Write},
                 os::unix::{fs::MetadataExt, fs::OpenOptionsExt},
             };
-            let path = std::env::temp_dir().join(format!("{name}-{}.lock", unsafe {
-                libc::geteuid()
-            }));
+            let path =
+                std::env::temp_dir().join(format!("{name}-{}.lock", unsafe { libc::geteuid() }));
             let file = OpenOptions::new()
                 .write(true)
                 .custom_flags(libc::O_NOFOLLOW)
@@ -129,7 +131,7 @@ impl SingleInstance {
             use std::os::windows::ffi::OsStrExt;
             use windows_sys::Win32::{
                 Foundation::{ERROR_FILE_NOT_FOUND, ERROR_INVALID_HANDLE},
-                System::Threading::{OpenEventW, SetEvent, EVENT_MODIFY_STATE},
+                System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent},
             };
             let event_name: Vec<u16> = std::ffi::OsStr::new(&format!("Local\\{name}-restore"))
                 .encode_wide()
@@ -225,10 +227,7 @@ mod tests {
         #[cfg(windows)]
         assert_eq!(
             unsafe {
-                windows_sys::Win32::System::Threading::WaitForSingleObject(
-                    first.restore_event,
-                    0,
-                )
+                windows_sys::Win32::System::Threading::WaitForSingleObject(first.restore_event, 0)
             },
             windows_sys::Win32::Foundation::WAIT_OBJECT_0
         );
