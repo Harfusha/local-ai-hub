@@ -239,7 +239,7 @@ fn tray_reads_canonical_task_preprocessing_and_hub_resource_fields() {
     }));
 
     assert_eq!(snapshot.status, "Connected");
-    assert_eq!(snapshot.mode, "gaming");
+    assert_eq!(snapshot.mode, "Gaming");
     assert_eq!(snapshot.active_tasks, Some(2));
     let preprocessing = snapshot.preprocessing.as_deref().unwrap();
     assert!(preprocessing.contains("pausing"));
@@ -501,7 +501,7 @@ fn tray_distinguishes_offline_from_degraded_in_czech() {
         .tooltip()
         .starts_with("Stav: Připojeno · Režim: neznámý"));
     assert_eq!(degraded.status, "Degradovaný");
-    assert_eq!(degraded.mode, "gaming");
+    assert_eq!(degraded.mode, "Hraní");
     assert_eq!(degraded.active_tasks, Some(2));
     assert_eq!(degraded.cpu, Metric::Current("12.0%".into()));
     assert!(degraded.hub_online);

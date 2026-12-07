@@ -588,39 +588,6 @@ impl Desktop {
         let indexing_disabled = preprocessing.is_some_and(|value| value["enabled"] == false);
         let mut action = None;
         let can_navigate = self.can_navigate();
-        ui.horizontal_wrapped(|ui| {
-            theme::badge(
-                ui,
-                translations::text(self.locale, connection.status.label()),
-                theme::status_color(ui, connection.online),
-            );
-            if connection.checking {
-                ui.spinner();
-            }
-            if theme::quiet_button(ui, translations::text(self.locale, "Browse projects")).clicked()
-            {
-                action = Some(Action::View("Projects"));
-            }
-            if theme::quiet_button(ui, translations::text(self.locale, "Performance & health"))
-                .clicked()
-            {
-                ctx.data_mut(|data| data.insert_temp(insight_id, true));
-            }
-            if theme::quiet_button(ui, translations::text(self.locale, "Explore models")).clicked()
-            {
-                action = Some(Action::View("Models & search"));
-            }
-        });
-        let note = match snapshot {
-            None => "Overview not loaded · Refresh to load registered projects and Hub activity.",
-            Some(_) if connection.online != Some(true) => "Last reported · Showing cached observations. Refresh after the Hub reconnects.",
-            Some(value) if value["snapshot_warming"] == true => "Overview warming · Counts have not been reported yet.",
-            Some(value) if value["snapshot_stale"] == true || value["dependency_status"].as_object().is_some_and(|sources| sources.values().any(|source| source["stale"] == true)) => "Last reported · Some observations are stale. Refresh before acting on them.",
-            Some(value) if value["degraded"] == true || value["success"] == false => "Partial snapshot · Unavailable sources are shown as —.",
-            Some(_) => "Latest loaded observations · All registered roots; worktrees are counted separately.",
-        };
-        let note = translations::text(self.locale, note);
-        ui.add(egui::Label::new(egui::RichText::new(note).color(theme::muted(ui))).wrap());
         let values = [
             (
                 translations::text(self.locale, "Project groups"),
@@ -669,6 +636,39 @@ impl Desktop {
             ui.small(roots_summary);
             ui.small(translations::text(self.locale, "Active requests: current-process sample, up to 24. Running and queued jobs: scheduler totals. — means not reported."));
         });
+        ui.horizontal_wrapped(|ui| {
+            theme::badge(
+                ui,
+                translations::text(self.locale, connection.status.label()),
+                theme::status_color(ui, connection.online),
+            );
+            if connection.checking {
+                ui.spinner();
+            }
+            if theme::quiet_button(ui, translations::text(self.locale, "Browse projects")).clicked()
+            {
+                action = Some(Action::View("Projects"));
+            }
+            if theme::quiet_button(ui, translations::text(self.locale, "Performance & health"))
+                .clicked()
+            {
+                ctx.data_mut(|data| data.insert_temp(insight_id, true));
+            }
+            if theme::quiet_button(ui, translations::text(self.locale, "Explore models")).clicked()
+            {
+                action = Some(Action::View("Models & search"));
+            }
+        });
+        let note = match snapshot {
+            None => "Overview not loaded · Refresh to load registered projects and Hub activity.",
+            Some(_) if connection.online != Some(true) => "Last reported · Showing cached observations. Refresh after the Hub reconnects.",
+            Some(value) if value["snapshot_warming"] == true => "Overview warming · Counts have not been reported yet.",
+            Some(value) if value["snapshot_stale"] == true || value["dependency_status"].as_object().is_some_and(|sources| sources.values().any(|source| source["stale"] == true)) => "Last reported · Some observations are stale. Refresh before acting on them.",
+            Some(value) if value["degraded"] == true || value["success"] == false => "Partial snapshot · Unavailable sources are shown as —.",
+            Some(_) => "Latest loaded observations · All registered roots; worktrees are counted separately.",
+        };
+        let note = translations::text(self.locale, note);
+        ui.add(egui::Label::new(egui::RichText::new(note).color(theme::muted(ui))).wrap());
         ui.add_space(14.0);
         if ui.available_width() >= 800.0 {
             ui.columns(2, |uis| {

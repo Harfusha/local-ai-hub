@@ -1726,10 +1726,8 @@ mod tests {
                 },
                 |ui| assert!(!app.home_projects_summary(ui, &context)),
             );
-            let labels: Vec<_> = output
-                .platform_output
-                .accesskit_update
-                .unwrap()
+            let update = output.platform_output.accesskit_update.unwrap();
+            let labels: Vec<_> = update
                 .nodes
                 .iter()
                 .filter_map(|(_, node)| node.label().or_else(|| node.value()))
