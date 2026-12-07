@@ -41,7 +41,9 @@ Missing catalog entries fall back to English.
 
 The eframe process owns one native tray icon. Closing the window hides it while
 the explicit tray Exit action follows the normal draft-preservation prompt. A
-per-user instance lock prevents a second desktop process. Settings can register
+per-user instance lock prevents a second desktop process; a duplicate launch
+signals the existing process to show and focus its window. Windows uses a named
+per-session event and Unix uses the per-user lock file. Settings can register
 the current executable for login on Windows, macOS or Linux; uninstall removes
 only a startup record that points into the owned installation.
 

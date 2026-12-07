@@ -2860,7 +2860,7 @@ fn native_options(window_visible: bool) -> eframe::NativeOptions {
 }
 
 fn run_desktop() -> Result<(), Box<dyn std::error::Error>> {
-    let Some(_instance) = single_instance::SingleInstance::acquire("local-ai-hub-desktop")? else {
+    let Some(instance) = single_instance::SingleInstance::acquire("local-ai-hub-desktop")? else {
         return Ok(());
     };
     let start_in_tray = !initial_window_visible(std::env::args_os().skip(1));
@@ -2868,7 +2868,10 @@ fn run_desktop() -> Result<(), Box<dyn std::error::Error>> {
     eframe::run_native(
         "Local AI Hub",
         options,
-        Box::new(move |cc| Ok(Box::new(Desktop::from_creation_context(cc, start_in_tray)))),
+        Box::new(move |cc| {
+            instance.start_restore_listener(cc.egui_ctx.clone());
+            Ok(Box::new(Desktop::from_creation_context(cc, start_in_tray)))
+        }),
     )?;
     Ok(())
 }

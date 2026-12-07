@@ -3,8 +3,12 @@ use std::io;
 pub(crate) struct SingleInstance {
     #[cfg(unix)]
     _lock: std::fs::File,
+    #[cfg(unix)]
+    signal_path: std::path::PathBuf,
     #[cfg(windows)]
     handle: windows_sys::Win32::Foundation::HANDLE,
+    #[cfg(windows)]
+    restore_event: windows_sys::Win32::Foundation::HANDLE,
 }
 
 impl SingleInstance {
@@ -36,8 +40,13 @@ impl SingleInstance {
             }
             let result = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
             if result == 0 {
-                Ok(Some(Self { _lock: lock }))
+                lock.set_len(0)?;
+                Ok(Some(Self {
+                    _lock: lock,
+                    signal_path: path,
+                }))
             } else if io::Error::last_os_error().kind() == io::ErrorKind::WouldBlock {
+                Self::notify_existing(name)?;
                 Ok(None)
             } else {
                 Err(io::Error::last_os_error())
@@ -50,28 +59,143 @@ impl SingleInstance {
                 Foundation::{GetLastError, ERROR_ALREADY_EXISTS},
                 System::Threading::CreateMutexW,
             };
-            let name: Vec<u16> = std::ffi::OsStr::new(&format!("Local\\{name}"))
+            let mutex_name: Vec<u16> = std::ffi::OsStr::new(&format!("Local\\{name}"))
                 .encode_wide()
                 .chain(Some(0))
                 .collect();
-            let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+            let handle = unsafe { CreateMutexW(std::ptr::null(), 0, mutex_name.as_ptr()) };
             if handle.is_null() {
                 return Err(io::Error::last_os_error());
             }
             if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
                 unsafe { windows_sys::Win32::Foundation::CloseHandle(handle) };
+                Self::notify_existing(name)?;
                 Ok(None)
             } else {
-                Ok(Some(Self { handle }))
+                let event_name: Vec<u16> = std::ffi::OsStr::new(&format!("Local\\{name}-restore"))
+                    .encode_wide()
+                    .chain(Some(0))
+                    .collect();
+                let restore_event = unsafe {
+                    windows_sys::Win32::System::Threading::CreateEventW(
+                        std::ptr::null(),
+                        0,
+                        0,
+                        event_name.as_ptr(),
+                    )
+                };
+                if restore_event.is_null() {
+                    unsafe { windows_sys::Win32::Foundation::CloseHandle(handle) };
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(Some(Self { handle, restore_event }))
             }
         }
+    }
+
+    pub(crate) fn notify_existing(name: &str) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::{
+                fs::OpenOptions,
+                io::{Seek, SeekFrom, Write},
+                os::unix::{fs::MetadataExt, fs::OpenOptionsExt},
+            };
+            let path = std::env::temp_dir().join(format!("{name}-{}.lock", unsafe {
+                libc::geteuid()
+            }));
+            let file = OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&path)?;
+            let metadata = file.metadata()?;
+            if !metadata.is_file() || metadata.uid() != unsafe { libc::geteuid() } {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "instance lock is not owned by this user",
+                ));
+            }
+            let mut file = file;
+            file.seek(SeekFrom::Start(0))?;
+            file.write_all(&[1])?;
+            file.flush()
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStrExt;
+            use windows_sys::Win32::{
+                Foundation::{ERROR_FILE_NOT_FOUND, ERROR_INVALID_HANDLE},
+                System::Threading::{OpenEventW, SetEvent, EVENT_MODIFY_STATE},
+            };
+            let event_name: Vec<u16> = std::ffi::OsStr::new(&format!("Local\\{name}-restore"))
+                .encode_wide()
+                .chain(Some(0))
+                .collect();
+            for attempt in 0..5 {
+                let event = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, event_name.as_ptr()) };
+                if !event.is_null() {
+                    let result = unsafe { SetEvent(event) };
+                    unsafe { windows_sys::Win32::Foundation::CloseHandle(event) };
+                    return if result == 0 {
+                        Err(io::Error::last_os_error())
+                    } else {
+                        Ok(())
+                    };
+                }
+                let error = io::Error::last_os_error();
+                if !matches!(
+                    error.raw_os_error(),
+                    Some(code) if code == ERROR_FILE_NOT_FOUND || code == ERROR_INVALID_HANDLE
+                ) {
+                    return Err(error);
+                }
+                if attempt < 4 {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "running desktop instance restore signal unavailable",
+            ))
+        }
+    }
+
+    pub(crate) fn start_restore_listener(self, ctx: eframe::egui::Context) {
+        std::thread::spawn(move || {
+            #[cfg(unix)]
+            loop {
+                if let Ok(mut signal) = std::fs::File::open(&self.signal_path) {
+                    use std::io::Read;
+                    let mut byte = [0; 1];
+                    if signal.read_exact(&mut byte).is_ok() && byte[0] == 1 {
+                        let _ = self._lock.set_len(0);
+                        ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(true));
+                        ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            #[cfg(windows)]
+            loop {
+                if unsafe {
+                    windows_sys::Win32::System::Threading::WaitForSingleObject(self.restore_event, 250)
+                } == windows_sys::Win32::Foundation::WAIT_OBJECT_0
+                {
+                    ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
+                }
+            }
+        });
     }
 }
 
 #[cfg(windows)]
 impl Drop for SingleInstance {
     fn drop(&mut self) {
-        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.handle) };
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.handle);
+            windows_sys::Win32::Foundation::CloseHandle(self.restore_event);
+        };
     }
 }
 

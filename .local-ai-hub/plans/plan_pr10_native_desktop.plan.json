@@ -126,7 +126,7 @@
       "depends_on": [],
       "description": "Deliver every requirement in the supplied goal document, sections 1–35, including branch synchronization, complete native UI and CLI parity, system and workload views, Agent OS and knowledge workflows, project/model/telemetry features, security, performance, cross-platform runtime, installation/updater, documentation, complete validation, independent audit, and actual PR merge/post-merge verification. No runtime backward compatibility or legacy behavior; the only exception is one-time migration during update.",
       "kind": "code",
-      "next_action": "Resolve the missing Windows MSVC linker before rerunning tray and single-instance test binaries. Resume the Agent OS task against the current repository snapshot, then complete Windows GUI tray acceptance. Run full verification only after these gates pass; retain PR draft until exact-head CI is terminal and green.",
+      "next_action": "Source checkpoint adds duplicate-launch notification: Windows uses a named session event and Unix uses the per-user lock-file signal; the existing process receives a request to show and focus its window. Static review only. Tests, builds, formatter, CI and live tray GUI were skipped at the user's direction. Next: run the targeted tray/single-instance verification and authorized Windows GUI scenarios when testing is permitted; keep installed-product, signing and platform acceptance open.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
