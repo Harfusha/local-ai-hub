@@ -2859,10 +2859,8 @@ fn native_options(window_visible: bool) -> eframe::NativeOptions {
     }
 }
 
-fn main() -> eframe::Result<()> {
-    let Some(_instance) = single_instance::SingleInstance::acquire("local-ai-hub-desktop")
-        .expect("desktop instance lock must be available")
-    else {
+fn run_desktop() -> Result<(), Box<dyn std::error::Error>> {
+    let Some(_instance) = single_instance::SingleInstance::acquire("local-ai-hub-desktop")? else {
         return Ok(());
     };
     let start_in_tray = !initial_window_visible(std::env::args_os().skip(1));
@@ -2871,7 +2869,22 @@ fn main() -> eframe::Result<()> {
         "Local AI Hub",
         options,
         Box::new(move |cc| Ok(Box::new(Desktop::from_creation_context(cc, start_in_tray)))),
-    )
+    )?;
+    Ok(())
+}
+
+fn main() {
+    if let Err(error) = run_desktop() {
+        let message = format!(
+            "Local AI Hub could not start / Local AI Hub se nepodařilo spustit.\n\n{error}"
+        );
+        let _ = rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("Local AI Hub")
+            .set_description(&message)
+            .show();
+        std::process::exit(1);
+    }
 }
 
 fn initial_window_visible(args: impl IntoIterator<Item = std::ffi::OsString>) -> bool {
