@@ -46,6 +46,35 @@ fn tray_menu_ids_map_only_to_supported_commands() {
 }
 
 #[test]
+fn tray_keeps_restart_available_offline_but_disables_duplicate_during_restart() {
+    let offline = TraySnapshot {
+        locale: crate::settings::Locale::English,
+        status: "Offline".into(),
+        mode: "active".into(),
+        cpu: Metric::Unavailable,
+        ram: Metric::Unavailable,
+        gpu: Metric::Unavailable,
+        vram: Metric::Unavailable,
+        gpu_reservation: Metric::Unavailable,
+        shared_backend: Metric::Unavailable,
+        active_tasks: None,
+        preprocessing: None,
+        idle: false,
+        hub_online: false,
+        hub_available: false,
+        preprocessing_paused: None,
+        restarting: false,
+    };
+
+    assert!(offline.action_enablement()[6]);
+
+    let restarting = snapshot_for_display(&offline, true);
+    assert_eq!(restarting.status, "Restarting");
+    assert!(restarting.restarting);
+    assert!(!restarting.action_enablement()[6]);
+}
+
+#[test]
 fn tray_status_and_resources_keep_truthful_details_when_tooltip_is_shortened() {
     let snapshot = TraySnapshot {
         locale: crate::settings::Locale::English,
@@ -455,4 +484,25 @@ fn tray_marks_a_confirmed_restart_in_progress_and_disables_backend_actions() {
     let restored = snapshot_for_display(&snapshot, false);
     assert_eq!(restored.status, "Připojeno");
     assert!(restored.action_enablement()[6]);
+}
+
+#[test]
+fn tray_command_window_activation_requests_visibility_and_focus() {
+    let context = eframe::egui::Context::default();
+    let output = crate::run_ui_frame(&context, eframe::egui::RawInput::default(), |_| {
+        crate::tray::show_main_window(&context);
+    });
+    let root = output
+        .viewport_output
+        .get(&eframe::egui::ViewportId::ROOT)
+        .unwrap();
+
+    assert!(root
+        .commands
+        .iter()
+        .any(|command| matches!(command, eframe::egui::ViewportCommand::Visible(true))));
+    assert!(root
+        .commands
+        .iter()
+        .any(|command| matches!(command, eframe::egui::ViewportCommand::Focus)));
 }

@@ -855,11 +855,9 @@ impl Desktop {
             .map(|tray| tray.drain_commands().collect())
             .unwrap_or_default();
         for command in commands {
+            show_main_window(ctx);
             match command {
-                TrayCommand::Open => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                }
+                TrayCommand::Open => {}
                 TrayCommand::Resources => navigate_to(self, ctx, "Hardware"),
                 TrayCommand::Tasks => navigate_to(self, ctx, "Tasks"),
                 TrayCommand::Logs => navigate_to(self, ctx, "Service health"),
@@ -900,6 +898,11 @@ impl Desktop {
             tray.set_restarting(restarting);
         }
     }
+}
+
+pub(super) fn show_main_window(ctx: &egui::Context) {
+    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
 }
 
 fn navigate_to(desktop: &mut Desktop, ctx: &egui::Context, destination: &str) {
