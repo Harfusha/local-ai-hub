@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 from local_ai_hub import mcp_server
 from local_ai_hub.response_budget import _fit_to_tokens, json_tokens
 
@@ -13,6 +15,8 @@ def _assert_plan_rejection(result, *, plan_id, revision):
     assert result["file_revision"] == revision
     assert result["rel_path"] == f".local-ai-hub/plans/{plan_id}.plan.json"
     assert "plan" not in result
+    assert result["truncated"] is True
+    assert result["next_action"]
 
 
 def _assert_wire_bound(content, structured, max_tokens):
@@ -282,9 +286,11 @@ def test_plan_board_view_projection_retains_required_fields() -> None:
 def test_plan_get_wire_budget_error_preserves_identity() -> None:
     rejection = {
         "success": False,
-        "error": "Plan response incomplete; request a larger budget or read the plan source in bounded slices.",
+        "error": "Plan response incomplete.",
         "terminal": True,
         "retryable": False,
+        "truncated": True,
+        "next_action": "Read the plan source in bounded slices.",
         "plan_id": "plan_audit",
         "file_revision": "rev1234567890abcdef",
         "rel_path": ".local-ai-hub/plans/audit.plan.json",
@@ -333,17 +339,10 @@ def test_large_plan_get_default_budget_rejects_incomplete_plan_on_mcp_wire(monke
         "response_profile": "compact",
     })
     try:
-        result = mcp_server.local_ai_coord(
-            action="plan_get",
-            root=str(tmp_path),
-            plan_id="plan_default_wire",
-            response_profile="compact",
-        )
-        _content, structured = mcp_server._build_mcp_budget_payload(
-            "local_ai_coord",
-            {"action": "plan_get", "root": str(tmp_path), "plan_id": "plan_default_wire", "response_profile": "compact"},
-            result,
-        )
+        _content, structured = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
+            "action": "plan_get", "root": str(tmp_path), "plan_id": "plan_default_wire",
+            "response_profile": "compact",
+        }))
     finally:
         mcp_server._CURRENT_RESPONSE_OPTIONS.reset(options_token)
 

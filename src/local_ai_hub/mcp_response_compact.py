@@ -265,6 +265,11 @@ def _compact(
         protected_keys = tuple(dict.fromkeys((
             *services_module._RELIABILITY_PROTECTED_KEYS,
             *(services_module._COORD_PROTECTED_KEYS if task_kind in {"task_memory", "coord", "verify"} else ()),
+            *(
+                ("truncated", "next_action")
+                if task_kind == "coord" and options.get("action") in {"plan_get", "plan_list", "plan_board_view"}
+                else ()
+            ),
             *(services_module._SECURITY_PROTECTED_KEYS if task_kind == "security" else ()),
             *(services_module._COMPLEXITY_PROTECTED_KEYS if task_kind == "complexity" else ()),
             *(services_module._TOPOLOGY_PROTECTED_KEYS if task_kind == "topology" else ()),

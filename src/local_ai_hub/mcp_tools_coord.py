@@ -412,9 +412,11 @@ def local_ai_coord(
                 not isinstance(result.get("file_revision"), str)):
                 incomplete = {
                     "success": False,
-                    "error": "Plan response incomplete; request a larger budget or read the plan source in bounded slices.",
+                    "error": "Plan response incomplete.",
                     "terminal": True,
                     "retryable": False,
+                    "truncated": True,
+                    "next_action": "Read plan source slices.",
                 }
                 plan = result.get("plan")
                 revision = result.get("file_revision")
@@ -423,7 +425,9 @@ def local_ai_coord(
                 if (
                     isinstance(revision, str) and revision and isinstance(rel_path, str) and rel_path):
                     incomplete.update(plan_id=resolved_plan_id, file_revision=revision, rel_path=rel_path)
-                return services_module._compact(incomplete, "coord", ["plan_id", "file_revision", "rel_path"])
+                return services_module._compact(
+                    incomplete, "coord", ["plan_id", "file_revision", "rel_path", "truncated", "next_action"]
+                )
             for key in ("truncated", "omitted_fields", "next_action"):
                 if key in result:
                     projected[key] = services_module.copy.deepcopy(result[key])
@@ -459,15 +463,19 @@ def local_ai_coord(
             ):
                 incomplete_plan = {
                     "success": False,
-                    "error": "Plan response incomplete; request a larger budget or read the plan source in bounded slices.",
+                    "error": "Plan response incomplete.",
                     "terminal": True,
                     "retryable": False,
+                    "truncated": True,
+                    "next_action": "Fetch a smaller page or source slice.",
                 }
                 if plan_id:
                     incomplete_plan["plan_id"] = plan_id
                 if isinstance(result.get("project_root"), str) and result["project_root"]:
                     incomplete_plan["project_root"] = result["project_root"]
-                return services_module._compact(incomplete_plan, "coord", ["plan_id", "project_root"])
+                return services_module._compact(
+                    incomplete_plan, "coord", ["plan_id", "project_root", "truncated", "next_action"]
+                )
         if action == "plan_task_edit" and isinstance(result, dict) and result.get("success") is True:
             identity_fields = ("mutation_applied", "plan_id", "task_id", "file_revision")
             mutation_applied = result.get("mutation_applied")
