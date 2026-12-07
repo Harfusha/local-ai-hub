@@ -101,6 +101,7 @@ impl Desktop {
                 ("Prune stale worktrees", "worktree_prune"),
                 ("Release worktree", "worktree_release"),
             ] {
+                let title = translations::text(self.locale, title);
                 if ui.button(title).clicked() {
                     self.confirm(
                         title,
