@@ -34,7 +34,7 @@ impl SingleInstance {
                 .write(true)
                 .mode(0o600)
                 .custom_flags(libc::O_NOFOLLOW)
-                .open(path)?;
+                .open(&path)?;
             let metadata = lock.metadata()?;
             if !metadata.is_file() || metadata.uid() != unsafe { libc::geteuid() } {
                 return Err(io::Error::new(
