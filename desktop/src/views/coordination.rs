@@ -184,18 +184,21 @@ impl Desktop {
             let label = ui.label(translations::text(self.locale, "Lease ID (release only)"));
             ui.text_edit_singleline(&mut self.entity)
                 .labelled_by(label.id);
-            ui.label(translations::text(self.locale, "Capacity (slots, 1–100)"));
-            ui.add(egui::DragValue::new(&mut self.capacity).range(1..=100));
-            ui.label(translations::text(
+            let label = ui.label(translations::text(self.locale, "Capacity (slots, 1–100)"));
+            ui.add(egui::DragValue::new(&mut self.capacity).range(1..=100))
+                .labelled_by(label.id);
+            let label = ui.label(translations::text(
                 self.locale,
                 "Lease TTL (seconds, 1–3600)",
             ));
-            ui.add(egui::DragValue::new(&mut self.semaphore_ttl_seconds).range(1..=3600));
-            ui.label(translations::text(
+            ui.add(egui::DragValue::new(&mut self.semaphore_ttl_seconds).range(1..=3600))
+                .labelled_by(label.id);
+            let label = ui.label(translations::text(
                 self.locale,
                 "Wait timeout (seconds, 0–600)",
             ));
-            ui.add(egui::DragValue::new(&mut self.semaphore_timeout).range(0..=600));
+            ui.add(egui::DragValue::new(&mut self.semaphore_timeout).range(0..=600))
+                .labelled_by(label.id);
             ui.horizontal(|ui| {
                 for (title, op) in [
                     (

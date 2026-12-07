@@ -303,41 +303,44 @@ impl Runtime {
 
         let snapshot_ctx = ctx.clone();
         let mut previous: Option<(TraySnapshot, std::time::Instant)> = None;
-        thread::spawn(move || loop {
-            let result = install.call(
-                &super::request("tray_snapshot", serde_json::json!({})),
-                |_| {},
-            );
-            let now = std::time::Instant::now();
-            let snapshot = match result {
-                Ok(value) => {
-                    let current = snapshot_from_value(&value, locale);
-                    if current.hub_online {
-                        current
-                    } else {
-                        previous
-                            .as_ref()
-                            .map(|(snapshot, sampled_at)| {
-                                stale_snapshot(snapshot, now.duration_since(*sampled_at))
-                            })
-                            .unwrap_or(current)
+        thread::Builder::new()
+            .name("local-ai-hub-tray-status".into())
+            .spawn(move || loop {
+                let result = install.call(
+                    &super::request("tray_snapshot", serde_json::json!({})),
+                    |_| {},
+                );
+                let now = std::time::Instant::now();
+                let snapshot = match result {
+                    Ok(value) => {
+                        let current = snapshot_from_value(&value, locale);
+                        if current.hub_online {
+                            current
+                        } else {
+                            previous
+                                .as_ref()
+                                .map(|(snapshot, sampled_at)| {
+                                    stale_snapshot(snapshot, now.duration_since(*sampled_at))
+                                })
+                                .unwrap_or(current)
+                        }
                     }
+                    Err(_) => previous
+                        .as_ref()
+                        .map(|(snapshot, sampled_at)| {
+                            stale_snapshot(snapshot, now.duration_since(*sampled_at))
+                        })
+                        .unwrap_or_else(|| unavailable_snapshot(locale)),
+                };
+                if snapshot.hub_online {
+                    previous = Some((snapshot.clone(), now));
                 }
-                Err(_) => previous
-                    .as_ref()
-                    .map(|(snapshot, sampled_at)| {
-                        stale_snapshot(snapshot, now.duration_since(*sampled_at))
-                    })
-                    .unwrap_or_else(|| unavailable_snapshot(locale)),
-            };
-            if snapshot.hub_online {
-                previous = Some((snapshot.clone(), now));
-            }
-            let idle = snapshot.idle;
-            let _ = snapshot_sender.send(snapshot);
-            snapshot_ctx.request_repaint();
-            thread::sleep(Duration::from_secs(if idle { 60 } else { 30 }));
-        });
+                let idle = snapshot.idle;
+                let _ = snapshot_sender.send(snapshot);
+                snapshot_ctx.request_repaint();
+                thread::sleep(Duration::from_secs(if idle { 60 } else { 30 }));
+            })
+            .map_err(|error| error.to_string())?;
 
         Ok(Self {
             latest_snapshot: initial_snapshot(locale),
@@ -871,10 +874,13 @@ impl Desktop {
                 TrayCommand::ExitDesktop => {
                     self.request_workspace_transition(ctx, crate::drafts::Transition::Close)
                 }
-                TrayCommand::SetMode(mode) => self.confirm(
-                    &format!("Set Hub activity mode to {mode}"),
-                    super::request("mode", serde_json::json!({"mode":mode,"confirmed":true})),
-                ),
+                TrayCommand::SetMode(mode) => {
+                    let label = mode_confirmation_label(mode, self.locale);
+                    self.confirm(
+                        &label,
+                        super::request("mode", serde_json::json!({"mode":mode,"confirmed":true})),
+                    )
+                }
                 TrayCommand::PausePreprocessing | TrayCommand::ResumePreprocessing => {
                     let action = if command == TrayCommand::PausePreprocessing {
                         "pause"
@@ -883,9 +889,17 @@ impl Desktop {
                     };
                     self.confirm(
                         if action == "pause" {
-                            "Pause all preprocessing"
+                            localized(
+                                self.locale,
+                                "Pause all preprocessing",
+                                "Pozastavit indexování",
+                            )
                         } else {
-                            "Resume all preprocessing"
+                            localized(
+                                self.locale,
+                                "Resume all preprocessing",
+                                "Pokračovat v indexování",
+                            )
                         },
                         super::request(
                             "global_preprocess",
@@ -947,6 +961,18 @@ fn display_mode(mode: &str, locale: crate::settings::Locale) -> String {
         "unknown" => localized(locale, "unknown", "neznámý").into(),
         other => other.into(),
     }
+}
+
+pub(super) fn mode_confirmation_label(mode: &str, locale: crate::settings::Locale) -> String {
+    format!(
+        "{} {}",
+        localized(
+            locale,
+            "Set Hub activity mode to",
+            "Nastavit režim aktivity Hubu na"
+        ),
+        display_mode(mode, locale)
+    )
 }
 
 fn app_icon() -> Result<Icon, String> {

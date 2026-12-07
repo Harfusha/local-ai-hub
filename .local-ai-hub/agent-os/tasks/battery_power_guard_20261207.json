@@ -1,0 +1,68 @@
+{
+  "evidence": [],
+  "id": "battery_power_guard_20261207",
+  "kind": "task",
+  "payload": {
+    "checkpoint": {
+      "affected_paths": [
+        "src/local_ai_hub/app_runtime.py",
+        "src/local_ai_hub/gpu_monitor.py",
+        "src/local_ai_hub/preprocess.py",
+        "src/local_ai_hub/preprocess_registry.py",
+        "src/local_ai_hub/scheduler.py",
+        "src/local_ai_hub/vram_balancer.py",
+        "tests/test_resource_backpressure.py"
+      ],
+      "blockers": [],
+      "next_action": "Port the battery policy to current master, wire the context cap into actual inference requests, and add tests for Windows detection and preprocessor pause ownership.",
+      "phase": "implementation"
+    },
+    "contract": {
+      "acceptance_criteria": [
+        "Windows battery saver activates only when the OS reports battery power and charge is below 80%.",
+        "Battery saver caps inference context and blocks background model work while preserving foreground inference.",
+        "Preprocessing pauses below the threshold and resumes after recovery only when the battery policy owns the pause."
+      ],
+      "constraints": [],
+      "description": "",
+      "goal": "Battery-aware resource policy",
+      "non_goals": [],
+      "risk_profile": "normal",
+      "slo_profile": {
+        "verified_execution": {
+          "profile": "custom",
+          "required_dimensions": [],
+          "units": {
+            "Battery saver caps inference context and blocks background model work while preserving foreground inference.": {
+              "depends_on": [],
+              "dimension": "general",
+              "evidence_type": "test",
+              "priority": 0
+            },
+            "Preprocessing pauses below the threshold and resumes after recovery only when the battery policy owns the pause.": {
+              "depends_on": [],
+              "dimension": "general",
+              "evidence_type": "test",
+              "priority": 0
+            },
+            "Windows battery saver activates only when the OS reports battery power and charge is below 80%.": {
+              "depends_on": [],
+              "dimension": "general",
+              "evidence_type": "test",
+              "priority": 0
+            }
+          },
+          "version": 1
+        }
+      }
+    },
+    "status": "active",
+    "task_id": "battery_power_guard_20261207"
+  },
+  "project_id": "19dc1999-ce4c-40ba-aa9e-a7fd207faeba",
+  "provenance": {
+    "origin_kind": "model"
+  },
+  "relations": [],
+  "schema_version": 1
+}

@@ -1018,7 +1018,11 @@ impl Desktop {
         match tray::Runtime::new(&cc.egui_ctx, desktop.locale, desktop.install.clone()) {
             Ok(runtime) => desktop.tray = Some(runtime),
             Err(error) => {
-                desktop.status = format!("{} · tray unavailable: {error}", desktop.status);
+                desktop.status = format!(
+                    "{} · {} {error}",
+                    desktop.status,
+                    translations::text(desktop.locale, "Tray unavailable:")
+                );
                 if start_in_tray {
                     cc.egui_ctx
                         .send_viewport_cmd(egui::ViewportCommand::Visible(true));
@@ -2081,11 +2085,20 @@ impl Desktop {
     fn lifecycle(&mut self, ctx: &egui::Context, action: &str) {
         let data = request("lifecycle", json!({"action": action, "confirmed": true}));
         if action == "start" {
-            self.submit(ctx, "Start Hub".into(), data);
+            self.submit(
+                ctx,
+                translations::text(self.locale, "Start Hub").into(),
+                data,
+            );
         } else {
+            let action_label = match action {
+                "restart" => translations::text(self.locale, "Restart Hub"),
+                "stop" => translations::text(self.locale, "Stop Hub"),
+                _ => action,
+            };
             self.confirm(
                 &format!(
-                    "{action} Hub ({})",
+                    "{action_label} ({})",
                     translations::text(self.locale, "may interrupt active work")
                 ),
                 data,
@@ -2869,7 +2882,7 @@ fn run_desktop() -> Result<(), Box<dyn std::error::Error>> {
         "Local AI Hub",
         options,
         Box::new(move |cc| {
-            instance.start_restore_listener(cc.egui_ctx.clone());
+            instance.start_restore_listener(cc.egui_ctx.clone())?;
             Ok(Box::new(Desktop::from_creation_context(cc, start_in_tray)))
         }),
     )?;

@@ -20,9 +20,7 @@ fn project_status_color(ui: &egui::Ui, state: &str) -> egui::Color32 {
         "error" | "failed" | "missing" => ui.visuals().error_fg_color,
         "running" | "indexing" => theme::accent(ui),
         "ready" | "complete" | "completed" | "idle" => theme::status_color(ui, Some(true)),
-        "waiting" | "queued" | "paused" | "degraded" | "unavailable" => {
-            ui.visuals().warn_fg_color
-        }
+        "waiting" | "queued" | "paused" | "degraded" | "unavailable" => ui.visuals().warn_fg_color,
         _ => theme::muted(ui),
     }
 }

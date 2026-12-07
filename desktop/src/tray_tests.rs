@@ -1,6 +1,6 @@
 use crate::tray::{
-    close_behavior, format_metric, snapshot_for_display, snapshot_from_value, stale_snapshot,
-    CloseBehavior, Metric, TrayCommand, TraySnapshot,
+    close_behavior, format_metric, mode_confirmation_label, snapshot_for_display,
+    snapshot_from_value, stale_snapshot, CloseBehavior, Metric, TrayCommand, TraySnapshot,
 };
 use std::time::Duration;
 
@@ -93,6 +93,18 @@ fn current_tray_modes_are_localized_in_english_and_czech() {
             "Czech mode label for {mode}"
         );
     }
+}
+
+#[test]
+fn tray_mode_confirmation_is_localized_with_the_selected_mode() {
+    assert_eq!(
+        mode_confirmation_label("gaming", crate::settings::Locale::English),
+        "Set Hub activity mode to Gaming"
+    );
+    assert_eq!(
+        mode_confirmation_label("gaming", crate::settings::Locale::Czech),
+        "Nastavit režim aktivity Hubu na Hraní"
+    );
 }
 
 #[test]

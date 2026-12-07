@@ -232,10 +232,16 @@ impl Desktop {
         destination: Option<&'static str>,
     ) {
         self.reset_scope();
+        self.trace_kind.clear();
+        self.trace_state.clear();
+        self.trace_action.clear();
+        self.trace_query.clear();
+        self.trace_sort = "newest".into();
+        self.trace_min_ms = 0;
         self.repo = root;
         self.shell.remember_repository(&self.repo);
         self.shell.project_open = false;
-        if let Some(target) = destination.or_else(|| self.repo.is_empty().then_some("Projects")) {
+        if let Some(target) = destination.or_else(|| self.repo.is_empty().then_some("Overview")) {
             let (page, view) = view_destination(target).unwrap();
             self.page = page;
             self.view = view;
@@ -1483,6 +1489,53 @@ mod tests {
         app.select_repository(&ctx, String::new());
         assert_eq!(app.current(), "Projects");
         assert!(!app.shell.project_open);
+    }
+
+    #[test]
+    fn returning_to_all_projects_restores_aggregate_home_and_clears_project_filters() {
+        let ctx = egui::Context::default();
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.repo = "/work/project".into();
+        (app.page, app.view) = view_destination("Trace index").unwrap();
+        app.trace_kind = "project-only-kind".into();
+        app.trace_state = "failed".into();
+        app.trace_action = "project-only-action".into();
+        app.trace_query = "project-only-query".into();
+        app.trace_sort = "oldest".into();
+        app.trace_min_ms = 250;
+
+        app.select_repository(&ctx, String::new());
+
+        assert!(app.repo.is_empty());
+        assert_eq!(app.current(), "Overview");
+        assert!(app.trace_kind.is_empty());
+        assert!(app.trace_state.is_empty());
+        assert!(app.trace_action.is_empty());
+        assert!(app.trace_query.is_empty());
+        assert_eq!(app.trace_sort, "newest");
+        assert_eq!(app.trace_min_ms, 0);
+        assert_eq!(app.operations[0].conflict_scope, "");
+    }
+
+    #[test]
+    fn returning_to_all_projects_keeps_unsaved_drafts_until_explicit_choice() {
+        let ctx = egui::Context::default();
+        let mut app = Desktop::new();
+        app.repo = "/work/project".into();
+        let receipt = json!({"success":true,"file_revision":"revision-1","plan":{"id":"plan-1","title":"Original","description":"","tasks":{}}});
+        let mut draft = PlanDraft::from_response(&receipt, "plan-1", "").unwrap();
+        draft
+            .edited
+            .insert("title".into(), json!("Keep this draft"));
+        app.parked_plan_drafts.push_back(draft);
+
+        app.select_repository(&ctx, String::new());
+
+        assert_eq!(app.repo, "/work/project");
+        assert!(app.drafts.pending.is_some());
+        assert_eq!(app.parked_plan_drafts[0].edited["title"], "Keep this draft");
+        assert!(app.operations.is_empty());
     }
 
     #[test]

@@ -3303,8 +3303,9 @@ impl Desktop {
                 translations::text(self.locale, "Task selected from the list.")
             });
             ui.horizontal_wrapped(|ui| {
-                ui.label(translations::text(self.locale, "After sequence"));
-                ui.add(egui::DragValue::new(&mut self.history_cursor).range(0..=i64::MAX));
+                let label = ui.label(translations::text(self.locale, "After sequence"));
+                ui.add(egui::DragValue::new(&mut self.history_cursor).range(0..=i64::MAX))
+                    .labelled_by(label.id);
                 if ui
                     .add_enabled(
                         !self.repo.trim().is_empty() && !self.entity.trim().is_empty(),

@@ -56,6 +56,20 @@ Rows without channel counters currently contribute to usage totals but make pric
 
 `_run_managed_after_acceptance` is gated and has tests but is not the recorded production launch route. Determine whether it is an intentionally staged feature with a concrete acceptance caller, or obsolete implementation retained by tests. If the feature is not supported, remove its implementation and tests. If it is supported, connect it to the real acceptance route and verify the refusal path, identity/scope checks, and user-visible behavior. Do not call it dead code until dynamic/feature-gate callers are checked.
 
+#### Static disposition (2026-12-07, master `cd1c7991`)
+
+Source review found that `tools/opencode_local.py::main` reports
+`blocked_pending_runtime_acceptance`; `--acceptance-smoke` validates its fixed
+arguments and then always exits with the explicit disabled message. Normal
+launch is routed to `_run_managed`, which also fails closed. The private
+`_run_managed_after_acceptance` implementation has no production caller; only
+tests call it. This is an intentionally staged feature, not evidence that
+runtime acceptance occurred. Keep the implementation and current refusal gate;
+do not connect the runner until real AppContainer, live Hub MCP, process
+cleanup, model-capacity, outbound-denial and user-visible acceptance evidence
+is authorized and recorded. These runtime conditions remain **NOT VERIFIED**.
+No launcher or test was run for this review.
+
 ### 5. Whole-repository reachability and duplication
 
 The prior AST/reference scan was limited to Python files in three directories and direct references. It does not settle dynamic registration, entry-point metadata, imports by string, plugin discovery, generated files, templates, scripts, frontend sources, schemas, fixtures, packaging manifests, or external host contracts. Continue from the existing inventory rather than repeating an unconstrained scan: inspect each remaining candidate with its dynamic callers, exports, tests, generated counterparts, and package inclusion. Separate truly supported current contracts from archived evidence. Remove a candidate only after its full call surface is resolved; record retained dynamic entries with their registration mechanism.

@@ -1,0 +1,115 @@
+{
+  "evidence": [],
+  "id": "task_goal_a7f8e560",
+  "kind": "task",
+  "payload": {
+    "checkpoint": {
+      "affected_paths": [
+        "desktop/src/tray.rs",
+        "desktop/src/tray_tests.rs"
+      ],
+      "blockers": [
+        "Automated tests/builds remain explicitly prohibited; both tray assertions are unexecuted.",
+        "Windows GUI acceptance and live-Hub operations require user coordination/authorization.",
+        "Hosted CI run 47748534185 remains in_progress; cancellation via gh failed because CLI is unauthenticated. Browser foreground approval remains pending. Exact-head CI 47751189362 is pending.",
+        "No publishing or branch/worktree/ref cleanup without approval and verified WIP ownership."
+      ],
+      "next_action": "Continue read-only static review and bounded code fixes in owned master tray files. Preserve all WIP and keep tests/builds stopped. Do not publish or clean refs/worktrees; obtain user approval/ownership checkpoints first.",
+      "phase": "tray_localization"
+    },
+    "contract": {
+      "acceptance_criteria": [
+        "Inventory current local and remote branches, PRs, worktrees, stashes, commits and dirty WIP.",
+        "Preserve every unique WIP; integrate selected content into master only after ancestry and content review.",
+        "Fix confirmed CI failures without weakening checks; validate the exact final commit.",
+        "Implement the requested tray inside the existing Rust desktop app with truthful state/resources, single-instance restoration, supported lifecycle actions, startup settings, and installer/portable/uninstall integration.",
+        "Automated tray tests pass for status, resource aggregation, modes, lifecycle, single-instance, headless startup and malformed responses.",
+        "Complete the requested Windows GUI scenarios only after coordination before any live-Hub change.",
+        "Finish with one clean current master; remove only proven merged inactive refs/worktrees, close merged PRs, and report exact final SHA and counts."
+      ],
+      "constraints": [],
+      "description": "",
+      "goal": "Finish goal objective a7f8e560: consolidate Harfusha/local-ai-hub onto verified master and deliver native Rust system tray control.",
+      "non_goals": [],
+      "risk_profile": "normal",
+      "slo_profile": {
+        "verified_execution": {
+          "profile": "change_review",
+          "required_dimensions": [
+            "inventory",
+            "integration",
+            "ci",
+            "implementation",
+            "regression",
+            "gui",
+            "release"
+          ],
+          "units": {
+            "Automated tray tests pass for status, resource aggregation, modes, lifecycle, single-instance, headless startup and malformed responses.": {
+              "depends_on": [
+                "Implement the requested tray inside the existing Rust desktop app with truthful state/resources, single-instance restoration, supported lifecycle actions, startup settings, and installer/portable/uninstall integration."
+              ],
+              "dimension": "regression",
+              "evidence_type": "test",
+              "priority": 100
+            },
+            "Complete the requested Windows GUI scenarios only after coordination before any live-Hub change.": {
+              "depends_on": [
+                "Automated tray tests pass for status, resource aggregation, modes, lifecycle, single-instance, headless startup and malformed responses."
+              ],
+              "dimension": "gui",
+              "evidence_type": "test",
+              "priority": 100
+            },
+            "Finish with one clean current master; remove only proven merged inactive refs/worktrees, close merged PRs, and report exact final SHA and counts.": {
+              "depends_on": [
+                "Fix confirmed CI failures without weakening checks; validate the exact final commit.",
+                "Complete the requested Windows GUI scenarios only after coordination before any live-Hub change."
+              ],
+              "dimension": "release",
+              "evidence_type": "source_review",
+              "priority": 100
+            },
+            "Fix confirmed CI failures without weakening checks; validate the exact final commit.": {
+              "depends_on": [
+                "Preserve every unique WIP; integrate selected content into master only after ancestry and content review."
+              ],
+              "dimension": "ci",
+              "evidence_type": "test",
+              "priority": 100
+            },
+            "Implement the requested tray inside the existing Rust desktop app with truthful state/resources, single-instance restoration, supported lifecycle actions, startup settings, and installer/portable/uninstall integration.": {
+              "depends_on": [],
+              "dimension": "implementation",
+              "evidence_type": "source_review",
+              "priority": 100
+            },
+            "Inventory current local and remote branches, PRs, worktrees, stashes, commits and dirty WIP.": {
+              "depends_on": [],
+              "dimension": "inventory",
+              "evidence_type": "source_review",
+              "priority": 90
+            },
+            "Preserve every unique WIP; integrate selected content into master only after ancestry and content review.": {
+              "depends_on": [
+                "Inventory current local and remote branches, PRs, worktrees, stashes, commits and dirty WIP."
+              ],
+              "dimension": "integration",
+              "evidence_type": "source_review",
+              "priority": 100
+            }
+          },
+          "version": 1
+        }
+      }
+    },
+    "status": "active",
+    "task_id": "task_goal_a7f8e560"
+  },
+  "project_id": "19dc1999-ce4c-40ba-aa9e-a7fd207faeba",
+  "provenance": {
+    "origin_kind": "model"
+  },
+  "relations": [],
+  "schema_version": 1
+}

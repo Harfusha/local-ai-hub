@@ -1517,8 +1517,8 @@ pub fn render_realtime_watch_status(
             if snapshot["success"] != true {
                 crate::theme::empty_state(
                     ui,
-                    "Live service status unavailable.",
-                    "Refresh to read the latest service state.",
+                    translations::text(locale, "Live service status unavailable."),
+                    translations::text(locale, "Refresh to read the latest service state."),
                 );
                 return;
             }
@@ -3663,6 +3663,27 @@ mod tests {
             .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
             .collect();
         assert!(labels.contains("Observability: Stale; displayed values are last reported"));
+    }
+
+    #[test]
+    fn realtime_watch_unavailable_state_uses_selected_locale() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let snapshot = json!({"success": false});
+        let output = crate::run_ui_frame(&ctx, Default::default(), |ui| {
+            render_realtime_watch_status(ui, &snapshot, crate::settings::Locale::Czech);
+        });
+        let labels: std::collections::HashSet<_> = output
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+            .collect();
+        assert!(labels.contains("Živý stav služby není dostupný."));
+        assert!(labels.contains("Obnovte data pro načtení nejnovějšího stavu služby."));
+        assert!(!labels.contains("Live service status unavailable."));
     }
 
     #[test]

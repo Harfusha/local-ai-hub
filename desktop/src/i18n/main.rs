@@ -54,6 +54,10 @@ const CATALOG: &[(&str, &str)] = &[
     ("Choose a project to inspect its export contents, or export diagnostics below.", "Vyberte projekt a prohlédněte si obsah exportu, nebo níže exportujte diagnostiku."),
     ("Select a staged manifest first.", "Nejprve vyberte připravený manifest."),
     ("may interrupt active work", "může přerušit probíhající práci"),
+    ("Tray unavailable:", "Systémová lišta není dostupná:"),
+    ("Restart Hub", "Restartovat Hub"),
+    ("Stop Hub", "Zastavit Hub"),
+    ("Start Hub", "Spustit Hub"),
 ];
 
 pub(super) fn text(locale: crate::settings::Locale, english: &'static str) -> &'static str {
@@ -79,5 +83,16 @@ mod tests {
             text(Locale::Czech, "Startup preference updated."),
             "Předvolba spuštění byla aktualizována."
         );
+        assert_eq!(
+            text(Locale::English, "Tray unavailable:"),
+            "Tray unavailable:"
+        );
+        assert_eq!(
+            text(Locale::Czech, "Tray unavailable:"),
+            "Systémová lišta není dostupná:"
+        );
+        assert_eq!(text(Locale::Czech, "Restart Hub"), "Restartovat Hub");
+        assert_eq!(text(Locale::Czech, "Stop Hub"), "Zastavit Hub");
+        assert_eq!(text(Locale::Czech, "Start Hub"), "Spustit Hub");
     }
 }

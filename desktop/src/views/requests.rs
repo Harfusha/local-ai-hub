@@ -1349,8 +1349,9 @@ impl Desktop {
                 let label = ui.label(translations::text(self.locale, "Request ID"));
                 ui.text_edit_singleline(&mut self.trace_request_id)
                     .labelled_by(label.id);
-                ui.label(translations::text(self.locale, "Minimum ms"));
-                ui.add(egui::DragValue::new(&mut self.trace_min_ms).range(0..=86400000));
+                let label = ui.label(translations::text(self.locale, "Minimum ms"));
+                ui.add(egui::DragValue::new(&mut self.trace_min_ms).range(0..=86400000))
+                    .labelled_by(label.id);
                 let label = ui.label(translations::text(self.locale, "Search"));
                 ui.add(egui::TextEdit::singleline(&mut self.trace_query).char_limit(160))
                     .labelled_by(label.id);
@@ -1477,10 +1478,13 @@ impl Desktop {
                     self.trace_content_offset = 0;
                     if self.snapshot_view != "Trace index" { self.clear_response(); }
                 }
-                ui.label(translations::text(self.locale, "After sequence"));
-                ui.add(egui::DragValue::new(&mut self.trace_cursor).range(0..=i64::MAX));
-                ui.label(translations::text(self.locale, "Before sequence (0 = unset)"));
-                ui.add(egui::DragValue::new(&mut self.trace_before).range(0..=i64::MAX));
+                let label = ui.label(translations::text(self.locale, "After sequence"));
+                ui.add(egui::DragValue::new(&mut self.trace_cursor).range(0..=i64::MAX))
+                    .labelled_by(label.id);
+                let label =
+                    ui.label(translations::text(self.locale, "Before sequence (0 = unset)"));
+                ui.add(egui::DragValue::new(&mut self.trace_before).range(0..=i64::MAX))
+                    .labelled_by(label.id);
                 if ui.add_enabled(!self.entity.trim().is_empty(), egui::Button::new(translations::text(self.locale, "Load trace events"))).clicked() {
                     self.submit(ctx, "Trace detail".into(), request("trace_detail",
                         json!({"id": self.entity, "after": self.trace_cursor, "before": self.trace_before})));
@@ -1510,8 +1514,9 @@ impl Desktop {
                     }
                 }
                 if self.trace_content_field != previous_field { self.trace_content_offset = 0; }
-                ui.label(translations::text(self.locale, "Offset"));
-                ui.add(egui::DragValue::new(&mut self.trace_content_offset).range(0..=i64::MAX));
+                let label = ui.label(translations::text(self.locale, "Offset"));
+                ui.add(egui::DragValue::new(&mut self.trace_content_offset).range(0..=i64::MAX))
+                    .labelled_by(label.id);
                 if ui.add_enabled(!self.entity.trim().is_empty(), egui::Button::new(translations::text(self.locale, "Read stored content page"))).clicked() {
                     self.confirm(translations::text(self.locale, "Read sensitive locally retained content"), request("trace_content",
                         json!({"id": self.entity, "field": self.trace_content_field, "offset": self.trace_content_offset, "confirmed": true})));

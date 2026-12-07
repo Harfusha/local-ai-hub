@@ -77,7 +77,10 @@ fn export_index<'a>(root: &str, snapshot: Option<&'a Value>) -> ExportIndex<'a> 
         ExportIndexState::MissingFolder
     } else if matches!(status, "error" | "failed") {
         ExportIndexState::NeedsAttention
-    } else if matches!(status, "queued" | "running" | "waiting" | "paused" | "degraded") {
+    } else if matches!(
+        status,
+        "queued" | "running" | "waiting" | "paused" | "degraded"
+    ) {
         ExportIndexState::Partial
     } else if status == "unavailable" {
         ExportIndexState::Unknown

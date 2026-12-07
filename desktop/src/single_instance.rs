@@ -175,29 +175,32 @@ impl SingleInstance {
         }) == windows_sys::Win32::Foundation::WAIT_OBJECT_0
     }
 
-    pub(crate) fn start_restore_listener(self, ctx: eframe::egui::Context) {
-        std::thread::spawn(move || {
-            #[cfg(unix)]
-            loop {
-                if let Ok(mut signal) = std::fs::File::open(&self.signal_path) {
-                    use std::io::Read;
-                    let mut byte = [0; 1];
-                    if signal.read_exact(&mut byte).is_ok() && byte[0] == 1 {
-                        let _ = self._lock.set_len(0);
+    pub(crate) fn start_restore_listener(self, ctx: eframe::egui::Context) -> io::Result<()> {
+        std::thread::Builder::new()
+            .name("local-ai-hub-instance-restore".into())
+            .spawn(move || {
+                #[cfg(unix)]
+                loop {
+                    if let Ok(mut signal) = std::fs::File::open(&self.signal_path) {
+                        use std::io::Read;
+                        let mut byte = [0; 1];
+                        if signal.read_exact(&mut byte).is_ok() && byte[0] == 1 {
+                            let _ = self._lock.set_len(0);
+                            ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(true));
+                            ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                }
+                #[cfg(windows)]
+                loop {
+                    if self.wait_for_restore_event() {
                         ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(true));
                         ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
                     }
                 }
-                std::thread::sleep(std::time::Duration::from_millis(250));
-            }
-            #[cfg(windows)]
-            loop {
-                if self.wait_for_restore_event() {
-                    ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
-                }
-            }
-        });
+            })
+            .map(|_| ())
     }
 }
 

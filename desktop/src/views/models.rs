@@ -680,13 +680,15 @@ impl Desktop {
                 ui.add(egui::TextEdit::multiline(&mut self.benchmark_prompt).char_limit(12000).desired_rows(5).desired_width(f32::INFINITY))
                     .labelled_by(label.id);
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(translations::text(self.locale, "Output token limit"));
-                    ui.add(egui::DragValue::new(&mut self.benchmark_num_tokens).range(1..=1000));
-                    ui.label(translations::text(self.locale, "Requested context tokens"));
+                    let label = ui.label(translations::text(self.locale, "Output token limit"));
+                    ui.add(egui::DragValue::new(&mut self.benchmark_num_tokens).range(1..=1000))
+                        .labelled_by(label.id);
+                    let label = ui.label(translations::text(self.locale, "Requested context tokens"));
                     ui.add(
                         egui::DragValue::new(&mut self.benchmark_context_tokens)
                             .range(4096..=32768),
-                    );
+                    )
+                    .labelled_by(label.id);
                 });
                 ui.small(translations::text(self.locale, "The Hub checks the requested context against its current memory budget."));
                 let enabled = self.can_edit_context() && !self.benchmark_prompt.trim().is_empty();
@@ -805,8 +807,9 @@ impl Desktop {
                 }
             }
             "Evaluation report" => {
-                ui.label(translations::text(self.locale, "Report period (days)"));
-                ui.add(egui::DragValue::new(&mut self.evaluation_days).range(1..=365));
+                let label = ui.label(translations::text(self.locale, "Report period (days)"));
+                ui.add(egui::DragValue::new(&mut self.evaluation_days).range(1..=365))
+                    .labelled_by(label.id);
                 ui.small(translations::text(self.locale, "The Hub applies its configured telemetry-retention cap."));
                 if ui
                     .add_enabled(
@@ -839,10 +842,11 @@ impl Desktop {
                     });
                 evaluation_result_select(ui, self.locale, "Quality result", &mut self.evaluation_quality_pass);
                 evaluation_result_select(ui, self.locale, "Test result", &mut self.evaluation_test_pass);
-                ui.label(translations::text(self.locale, "Measured duration (ms)"));
+                let label = ui.label(translations::text(self.locale, "Measured duration (ms)"));
                 ui.add(
                     egui::DragValue::new(&mut self.evaluation_duration_ms).range(0..=86_400_000),
-                );
+                )
+                .labelled_by(label.id);
                 let enabled = self.can_edit_context() && !self.evaluation_task_id.trim().is_empty();
                 if ui
                     .add_enabled(enabled, egui::Button::new(translations::text(self.locale, "Record evaluation result")))

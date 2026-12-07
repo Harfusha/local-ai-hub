@@ -194,8 +194,15 @@ impl Desktop {
                 "Filter by event kind; open a record for its full detail.",
             ));
             ui.horizontal_wrapped(|ui| {
-                ui.label(translations::text(self.locale, "Resume after sequence"));
-                if ui.add(egui::DragValue::new(&mut self.event_cursor).range(0..=i64::MAX)).changed() { self.auto_live = false; self.live_events.clear(); }
+                let label = ui.label(translations::text(self.locale, "Resume after sequence"));
+                if ui
+                    .add(egui::DragValue::new(&mut self.event_cursor).range(0..=i64::MAX))
+                    .labelled_by(label.id)
+                    .changed()
+                {
+                    self.auto_live = false;
+                    self.live_events.clear();
+                }
                 if ui.button(translations::text(self.locale, "Read history page")).clicked() { self.auto_live = false; self.live_events.clear(); self.refresh(ctx); }
                 if ui.button(translations::text(self.locale, "Collect live SSE (5 seconds)")).clicked() {
                     self.submit(ctx, "Agent event stream".into(), request("event_stream",

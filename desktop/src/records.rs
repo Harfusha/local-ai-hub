@@ -1651,7 +1651,10 @@ mod tests {
     fn project_state_preserves_preprocessing_status_priority() {
         assert_eq!(project_state(&json!({"status":"running"})), "running");
         assert_eq!(project_state(&json!({"status":"degraded"})), "degraded");
-        assert_eq!(project_state(&json!({"status":"unavailable"})), "unavailable");
+        assert_eq!(
+            project_state(&json!({"status":"unavailable"})),
+            "unavailable"
+        );
         assert_eq!(
             project_state(&json!({"status":"degraded","paused":true})),
             "paused"

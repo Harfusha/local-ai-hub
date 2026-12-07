@@ -75,6 +75,7 @@ revision using its [CI checks](https://github.com/Harfusha/local-ai-hub/actions/
 | [Profile-aware execution strategy](superpowers/specs/2026-12-01-profile-aware-execution-policy.md) | Design and acceptance criteria; implementation under review in draft PR #17. Model/task/host qualification and hardware results remain unverified. |
 | [Reports](superpowers/reports/) and [handoffs](handoffs/) | Historical results and next actions; not current agent instructions. |
 | [Completion and acceptance](FINAL_COMPLETION_PLAN.md) | Current acceptance boundaries and immutable historical navigation; the supported plan API remains the task authority. |
+| [Remaining work — 2026-12-07](REMAINING_WORK.md) | Current local-master checkpoint, unfinished acceptance, and exact next actions; no release or runtime claim. |
 | [Tracked project plans](../.local-ai-hub/plans/) | Durable project work state, maintained through the supported planner interface. |
 
 Do not copy a historical install command, model setting, dashboard route or

@@ -8,7 +8,7 @@
     {
       "path": "docs/FINAL_COMPLETION_PLAN.md",
       "revision": {
-        "content_sha256": "71bc19184be41dd58f9bdc72ddf84c77e34f9f35cac13c00ab2206bd8f937965",
+        "content_sha256": "750ec8ba1f0d32a532b79a920aa296243ba60562253c0fb29525a816b869756e",
         "kind": "working"
       }
     }
@@ -32,7 +32,7 @@
         "Other active scoped plans are reconciled, then archived after verified transfer; retain active plans only for distinct, owner-confirmed scope and link them from this canonical plan.",
         "Do not repeat archive work for plan_a543955bee5d: current plan interface already reports archived; preserve its historical record."
       ],
-      "blocker": "Exact-head CI run 47839055057 is pending; final audit, package, installed-runtime and cross-platform evidence remain unverified.",
+      "blocker": "Exact-head CI run 47842817715 is pending; documentation run 47842817663 succeeded. Audit, package, installed-runtime and cross-platform receipts remain unverified. Local tests/builds were skipped in this pass.",
       "clarifications": [],
       "depends_on": [
         {
@@ -42,7 +42,7 @@
       ],
       "description": "Reconcile overlapping HUB-001–030 and 031–048 plans, later HUB-049–075, audit HUB-076–112, HUB-113–140, rounds 3–6, and prompt coverage. Carry forward only current items. plan_a543955bee5d is already archived; preserve its historical record and verify its open criteria were transferred before considering its content superseded. Preserve plan_8a8d211b8ccc as current HUB-001–030 audit detail, including HUB-002 blocked. Reconcile all other scoped plans and handoffs into this canonical plan; archive or supersede only after confirming current acceptance, ownership, and evidence.",
       "kind": "code",
-      "next_action": "Wait for CI run 47839055057 on master d9b23e86 to finish; address any exact-head failures, then close remaining audit and package/runtime/cross-platform gates. Local tests were skipped by user instruction.",
+      "next_action": "Continue remaining audit reconciliation independent of pending CI. Do not close unverified criteria; bind required receipts only after authorized validation completes.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
@@ -270,7 +270,7 @@
         "External platform/model/browser/GPU/host gates pass or name concrete unblock conditions.",
         "Published/release status follows required gates; no false green."
       ],
-      "blocker": "Current master CI run 47827104502 is pending. Integrated suites, exact-SHA receipts, installed runtime, and cross-platform acceptance remain unverified.",
+      "blocker": "Exact-head CI run 47842817715 is pending; documentation run 47842817663 succeeded. Integrated-suite, exact-SHA receipts, installed-runtime, packaging and cross-platform acceptance remain unverified. Local tests/builds were skipped in this pass.",
       "clarifications": [],
       "depends_on": [
         {
@@ -296,7 +296,7 @@
       ],
       "description": "Inspect fresh logs/statuses; validate quarantine database metadata only; keep detailed telemetry Off; use audit APIs for lease status and release nothing without exact new consent. Resolve trusted receipt bridge limitations. After all fixes settle, run targeted fresh tests and required release_check, compileall, critical suite, selftest, platform/CI/package/wheel/sdist provenance gates for exact final SHA.",
       "kind": "code",
-      "next_action": "After source changes settle and checks are authorized, run final-candidate suites and platform/runtime acceptance, then bind receipts to the exact master SHA.",
+      "next_action": "Continue non-test release evidence review. Do not close gates until exact-SHA CI is terminal and required validation is authorized and complete; bind receipts to master cd1c7991.",
       "results": [
         {
           "evidence_id": "44282561286",

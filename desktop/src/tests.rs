@@ -1047,56 +1047,121 @@ fn all_native_views_render_offline_without_spawning_adapter() {
         ("compact", egui::vec2(800.0, 500.0)),
         ("standard", egui::vec2(1200.0, 760.0)),
     ] {
-        let mut app = Desktop::new();
-        app.auto_probe = false;
-        app.repo = "/repo".into();
-        let ctx = egui::Context::default();
-        ctx.enable_accesskit();
-        theme::install(&ctx);
-        for (page, (_, views)) in PAGES.iter().enumerate() {
-            for (view, name) in views.iter().enumerate() {
-                assert!(app.navigate(page, view), "Could not navigate to {name}");
-                assert_eq!(
-                    app.current(),
-                    *name,
-                    "Rendered the wrong destination for {name}"
-                );
-                let input = egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
-                    ..Default::default()
-                };
-                let output = crate::run_ui_frame(&ctx, input, |ui| app.render_ui(ui));
-                assert!(
-                    !output.shapes.is_empty(),
-                    "No {layout} rendering for {name}"
-                );
-                assert!(
-                    output.platform_output.accesskit_update.is_some(),
-                    "No {layout} accessibility tree for {name}"
-                );
-                let tree = output.platform_output.accesskit_update.as_ref().unwrap();
-                assert!(
-                    tree.nodes.iter().any(|(_, node)| {
-                        node.role() == egui::accesskit::Role::Button
-                            && node.label() == Some("Refresh")
-                            && !node.is_disabled()
-                            && node.bounds().is_some_and(|bounds| {
-                                bounds.x0 >= 0.0
-                                    && bounds.y0 >= 0.0
-                                    && bounds.x1 <= size.x as f64
-                                    && bounds.y1 <= size.y as f64
+        for (locale, refresh_label) in [
+            (settings::Locale::English, "Refresh"),
+            (settings::Locale::Czech, "Obnovit"),
+        ] {
+            for appearance in [settings::Appearance::Light, settings::Appearance::Dark] {
+                let mut app = Desktop::new();
+                app.auto_probe = false;
+                app.repo = "/repo".into();
+                app.locale = locale;
+                app.appearance = appearance;
+                let ctx = egui::Context::default();
+                ctx.enable_accesskit();
+                theme::install(&ctx);
+                ctx.set_theme(appearance.preference());
+                for (page, (_, views)) in PAGES.iter().enumerate() {
+                    for (view, name) in views.iter().enumerate() {
+                        assert!(app.navigate(page, view), "Could not navigate to {name}");
+                        assert_eq!(
+                            app.current(),
+                            *name,
+                            "Rendered the wrong destination for {name}"
+                        );
+                        let input = egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                            ..Default::default()
+                        };
+                        let output = crate::run_ui_frame(&ctx, input, |ui| app.render_ui(ui));
+                        assert!(
+                            !output.shapes.is_empty(),
+                            "No {layout} rendering for {name} in {locale:?}/{appearance:?}"
+                        );
+                        assert!(
+                            output.platform_output.accesskit_update.is_some(),
+                            "No {layout} accessibility tree for {name} in {locale:?}/{appearance:?}"
+                        );
+                        let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+                        let unnamed_buttons = tree
+                            .nodes
+                            .iter()
+                            .filter(|(_, node)| {
+                                node.role() == egui::accesskit::Role::Button
+                                    && !node.label().is_some_and(|label| {
+                                        label.trim().chars().any(char::is_alphanumeric)
+                                    })
                             })
-                    }),
-                    "No on-screen Refresh control for {name} in the {layout} layout"
-                );
-                assert!(
-                    app.busy.is_none() && app.operations.is_empty(),
-                    "Unexpected adapter for {name} in the {layout} layout"
-                );
-                assert!(
-                    app.pending.is_none(),
-                    "Unexpected confirmation for {name} in the {layout} layout"
-                );
+                            .map(|(_, node)| format!("{:?} at {:?}", node.label(), node.bounds()))
+                            .collect::<Vec<_>>();
+                        assert!(
+                            unnamed_buttons.is_empty(),
+                            "Unnamed accessible button for {name} in the {layout} layout and {locale:?}/{appearance:?}: {unnamed_buttons:?}"
+                        );
+                        let unnamed_inputs = tree
+                            .nodes
+                            .iter()
+                            .filter(|(_, node)| {
+                                matches!(
+                                    node.role(),
+                                    egui::accesskit::Role::CheckBox
+                                        | egui::accesskit::Role::RadioButton
+                                        | egui::accesskit::Role::TextInput
+                                        | egui::accesskit::Role::MultilineTextInput
+                                        | egui::accesskit::Role::ComboBox
+                                        | egui::accesskit::Role::EditableComboBox
+                                        | egui::accesskit::Role::Slider
+                                        | egui::accesskit::Role::SpinButton
+                                ) && !node.label().is_some_and(|label| {
+                                    label.trim().chars().any(char::is_alphanumeric)
+                                }) && node.labelled_by().is_empty()
+                            })
+                            .map(|(_, node)| format!("{:?} at {:?}", node.role(), node.bounds()))
+                            .collect::<Vec<_>>();
+                        assert!(
+                            unnamed_inputs.is_empty(),
+                            "Unnamed accessible input for {name} in the {layout} layout and {locale:?}/{appearance:?}: {unnamed_inputs:?}"
+                        );
+                        if *name == "Settings" {
+                            let theme_labels = if locale == settings::Locale::Czech {
+                                ["Systém", "Světlý", "Tmavý"]
+                            } else {
+                                ["System", "Light", "Dark"]
+                            };
+                            for label in theme_labels {
+                                assert!(
+                                    tree.nodes.iter().any(|(_, node)| {
+                                        node.role() == egui::accesskit::Role::Button
+                                            && node.label() == Some(label)
+                                    }),
+                                    "Missing accessible theme option {label} in {locale:?}"
+                                );
+                            }
+                        }
+                        assert!(
+                            tree.nodes.iter().any(|(_, node)| {
+                                node.role() == egui::accesskit::Role::Button
+                                    && node.label() == Some(refresh_label)
+                                    && !node.is_disabled()
+                                    && node.bounds().is_some_and(|bounds| {
+                                        bounds.x0 >= 0.0
+                                            && bounds.y0 >= 0.0
+                                            && bounds.x1 <= size.x as f64
+                                            && bounds.y1 <= size.y as f64
+                                    })
+                            }),
+                            "No on-screen {refresh_label} control for {name} in the {layout} layout and {locale:?}/{appearance:?}"
+                        );
+                        assert!(
+                            app.busy.is_none() && app.operations.is_empty(),
+                            "Unexpected adapter for {name} in the {layout} layout"
+                        );
+                        assert!(
+                            app.pending.is_none(),
+                            "Unexpected confirmation for {name} in the {layout} layout"
+                        );
+                    }
+                }
             }
         }
     }

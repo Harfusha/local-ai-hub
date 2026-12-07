@@ -211,7 +211,10 @@ impl Desktop {
             self.run_operator_operation(ctx, name, fields);
         }
         if unavailable {
-            ui.small(translations::text(self.locale, "Not in the loaded Hub catalog"));
+            ui.small(translations::text(
+                self.locale,
+                "Not in the loaded Hub catalog",
+            ));
         }
     }
 
@@ -968,12 +971,11 @@ mod activity_mode_tests {
             );
             let nodes = output.platform_output.accesskit_update.unwrap().nodes;
             assert!(nodes.iter().any(|(_, node)| {
-                node.role() == egui::accesskit::Role::Button
-                    && node.label() == Some(button_label)
+                node.role() == egui::accesskit::Role::Button && node.label() == Some(button_label)
             }));
-            assert!(nodes.iter().any(|(_, node)| {
-                node.label().or_else(|| node.value()) == Some(reason_label)
-            }));
+            assert!(nodes
+                .iter()
+                .any(|(_, node)| { node.label().or_else(|| node.value()) == Some(reason_label) }));
         }
     }
 
@@ -1016,17 +1018,11 @@ mod activity_mode_tests {
             "Tato akce není dostupná v načteném katalogu operací."
         );
         assert_eq!(
-            translations::text(
-                settings::Locale::English,
-                "Not in the loaded Hub catalog"
-            ),
+            translations::text(settings::Locale::English, "Not in the loaded Hub catalog"),
             "Not in the loaded Hub catalog"
         );
         assert_eq!(
-            translations::text(
-                settings::Locale::Czech,
-                "Not in the loaded Hub catalog"
-            ),
+            translations::text(settings::Locale::Czech, "Not in the loaded Hub catalog"),
             "Není v načteném katalogu Hubu"
         );
     }

@@ -1736,7 +1736,10 @@ mod tests {
                 assert!(labels.contains(&label));
             }
             for count in ["2", "3", "1"] {
-                assert!(labels.contains(&count), "overview should expose count {count}");
+                assert!(
+                    labels.contains(&count),
+                    "overview should expose count {count}"
+                );
             }
         }
     }
