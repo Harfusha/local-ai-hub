@@ -342,9 +342,14 @@ class _PreparedRuntime:
         if self.native_identity is not None:
             requested["options"]["native_backend_settings_hash"] = self.native_identity["provider_settings_hash"]
         policy = self.runtime.model_policy
+        try:
+            battery_saver = self.runtime.vram_balancer.status().get("battery_saver") is True if self.runtime.vram_balancer else False
+        except Exception:
+            battery_saver = False
         applied, profile = policy.apply_payload(
             payload["model"], requested, role="fast", input_tokens=estimate_tokens(self.system) + estimate_tokens(self.prompt) + 32,
             output_tokens=self.output_tokens, preserve_explicit_think=True,
+            context_budget_factor=0.5 if battery_saver else 1.0,
         )
         if estimate_tokens(self.system) + estimate_tokens(self.prompt) + 32 > profile.prompt_budget_tokens:
             raise ValueError("qualification prompt exceeds actual policy context")

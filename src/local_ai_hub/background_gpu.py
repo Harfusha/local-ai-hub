@@ -574,6 +574,13 @@ class IdleGPUWorker:
         if prepared.truncated:
             return {"success": False, "incomplete": True, "error": "background input exceeds its admitted context",
                     "error_code": "context_budget_exceeded", "terminal": True, "retryable": False}
+        balancer = getattr(runtime, "vram_balancer", None)
+        context_budget_factor = 1.0
+        if balancer is not None:
+            try:
+                context_budget_factor = 0.5 if balancer.status().get("battery_saver") is True else 1.0
+            except Exception:
+                pass
         payload, profile = policy.apply_payload(
             self.model,
             {
@@ -589,6 +596,7 @@ class IdleGPUWorker:
             input_tokens=prepared.estimated_tokens + fixed_input_tokens,
             output_tokens=max_tokens,
             background=True,
+            context_budget_factor=context_budget_factor,
             preserve_explicit_think=False,
         )
         if prepared.estimated_tokens + fixed_input_tokens > getattr(profile, 'prompt_budget_tokens', getattr(profile_hint, 'prompt_budget_tokens', 8192)):
