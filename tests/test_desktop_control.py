@@ -20,13 +20,21 @@ def test_tray_snapshot_uses_hub_status_resources_and_system_gpu_view():
     control.read.side_effect = [
         {"success": True, "mode": "active"},
         {"success": True, "cpu_percent": 2.5, "memory_bytes": 1024},
-        {"available": True, "gpu_utilization_pct": 12.0},
+        {
+            "available": True,
+            "gpu_utilization_pct": 12.0,
+            "gpu_reservation": {"success": True, "state": "reserved"},
+        },
     ]
 
     assert dispatch(desktop, control, {"op": "tray_snapshot", "args": {}}) == {
         "status": {"success": True, "mode": "active"},
         "resources": {"success": True, "cpu_percent": 2.5, "memory_bytes": 1024},
-        "gpu": {"available": True, "gpu_utilization_pct": 12.0},
+        "gpu": {
+            "available": True,
+            "gpu_utilization_pct": 12.0,
+            "gpu_reservation": {"success": True, "state": "reserved"},
+        },
     }
     assert control.read.call_args_list == [call("Overview"), call("Tray resources"), call("GPU")]
 

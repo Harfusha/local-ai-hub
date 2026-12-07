@@ -25,6 +25,17 @@ const CATALOG: &[(&str, &str)] = &[
         "Load client integration actions",
         "Načíst akce integrace klientů",
     ),
+    ("Client status", "Stav klienta"),
+    ("Detect clients", "Vyhledat klienty"),
+    ("Preview instruction install", "Náhled instalace pokynů"),
+    ("Install client instructions", "Nainstalovat pokyny klienta"),
+    ("Preview instruction removal", "Náhled odebrání pokynů"),
+    ("Remove client instructions", "Odebrat pokyny klienta"),
+    ("Preview client configuration", "Náhled konfigurace klienta"),
+    (
+        "Apply VS Code configuration",
+        "Použít konfiguraci VS Code",
+    ),
     (
         "Client integration choices are unavailable. Reload the catalog.",
         "Možnosti integrace klienta nejsou dostupné. Znovu načtěte katalog.",

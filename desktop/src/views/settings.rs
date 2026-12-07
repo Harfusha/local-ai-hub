@@ -168,7 +168,13 @@ impl Desktop {
                 );
                 ui.horizontal_wrapped(|ui| {
                     for &(label, name) in operations {
-                        self.client_operation_button(ui, ctx, root_ready, label, name);
+                        self.client_operation_button(
+                            ui,
+                            ctx,
+                            root_ready,
+                            translations::text(self.locale, label),
+                            name,
+                        );
                     }
                 });
             });
@@ -909,5 +915,31 @@ mod activity_mode_tests {
             .nodes
             .iter()
             .any(|(_, node)| node.label().or_else(|| node.value()) == Some("Jazyk")));
+    }
+
+    #[test]
+    fn client_operation_labels_are_localized_without_changing_operation_names() {
+        let expected = [
+            ("Client status", "Stav klienta"),
+            ("Detect client", "Vyhledat klienty"),
+            ("Preview client instructions", "Náhled instalace pokynů"),
+            ("Inject client instructions", "Nainstalovat pokyny klienta"),
+            ("Preview instruction removal", "Náhled odebrání pokynů"),
+            ("Remove client instructions", "Odebrat pokyny klienta"),
+            ("Preview client config", "Náhled konfigurace klienta"),
+            ("Apply VS Code config", "Použít konfiguraci VS Code"),
+        ];
+
+        assert_eq!(CLIENT_OPERATIONS.len(), expected.len());
+        for ((label, operation), (expected_operation, translated)) in
+            CLIENT_OPERATIONS.iter().zip(expected)
+        {
+            assert_eq!(*operation, expected_operation);
+            assert_eq!(translations::text(settings::Locale::English, label), *label);
+            assert_eq!(
+                translations::text(settings::Locale::Czech, label),
+                translated
+            );
+        }
     }
 }

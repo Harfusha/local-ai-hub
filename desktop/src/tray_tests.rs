@@ -58,6 +58,7 @@ fn tray_status_and_resources_keep_truthful_details_when_tooltip_is_shortened() {
         },
         gpu: Metric::Unavailable,
         vram: Metric::Unavailable,
+        gpu_reservation: Metric::Unavailable,
         active_tasks: Some(3),
         preprocessing: Some("12 of 20 files".into()),
         idle: false,
@@ -71,6 +72,9 @@ fn tray_status_and_resources_keep_truthful_details_when_tooltip_is_shortened() {
     let details = snapshot.menu_lines();
     assert!(details.iter().any(|line| line.contains("GPU: N/A")));
     assert!(details.iter().any(|line| line.contains("VRAM: N/A")));
+    assert!(details
+        .iter()
+        .any(|line| line.contains("GPU reservation (scheduler state; not usage): N/A")));
     assert!(details.iter().any(|line| line.contains("last seen 8s ago")));
     assert!(details.iter().any(|line| line.contains("12 of 20 files")));
 }
@@ -85,6 +89,7 @@ fn tray_marks_last_resource_reading_stale_after_a_poll_failure() {
         ram: Metric::Unavailable,
         gpu: Metric::Unavailable,
         vram: Metric::Unavailable,
+        gpu_reservation: Metric::Current("reserved".into()),
         active_tasks: None,
         preprocessing: Some("N/A".into()),
         idle: false,
@@ -104,6 +109,13 @@ fn tray_marks_last_resource_reading_stale_after_a_poll_failure() {
         }
     );
     assert_eq!(stale.ram, Metric::Unavailable);
+    assert_eq!(
+        stale.gpu_reservation,
+        Metric::Stale {
+            value: "reserved".into(),
+            age: Duration::from_secs(31)
+        }
+    );
 }
 
 #[test]
@@ -122,7 +134,8 @@ fn tray_reads_canonical_task_preprocessing_and_hub_resource_fields() {
             "gpu_utilization_pct": 31.5,
             "vram_used_mb": 512.0,
             "vram_total_mb": 4096.0,
-            "integrated": false
+            "integrated": false,
+            "gpu_reservation": {"success": true, "state": "reserved"}
         }
     }));
 
@@ -139,10 +152,42 @@ fn tray_reads_canonical_task_preprocessing_and_hub_resource_fields() {
         snapshot.vram,
         Metric::Current("512/4096 MiB system-wide".into())
     );
+    assert_eq!(snapshot.gpu_reservation, Metric::Current("reserved".into()));
     assert!(snapshot
         .menu_lines()
         .iter()
         .any(|line| line.contains("shared or external backends")));
+    assert!(snapshot
+        .menu_lines()
+        .iter()
+        .any(|line| line.contains("GPU reservation (scheduler state; not usage): reserved")));
+}
+
+#[test]
+fn tray_marks_unknown_gpu_reservation_as_needing_manual_intervention() {
+    let manual_snapshot = snapshot_from_value(
+        &serde_json::json!({
+            "gpu": {"gpu_reservation": {
+                "success": true,
+                "state": "unknown",
+                "manual_intervention_required": true
+            }}
+        }),
+        crate::settings::Locale::Czech,
+    );
+
+    assert_eq!(
+        manual_snapshot.gpu_reservation,
+        Metric::Current("unknown · vyžaduje ruční zásah".into())
+    );
+    assert!(manual_snapshot.menu_lines().iter().any(|line| {
+        line.contains("Rezervace GPU (stav plánovače; ne využití): unknown · vyžaduje ruční zásah")
+    }));
+
+    let unavailable = snapshot(&serde_json::json!({
+        "gpu": {"gpu_reservation": {"success": false}}
+    }));
+    assert_eq!(unavailable.gpu_reservation, Metric::Unavailable);
 }
 
 #[test]

@@ -41,6 +41,7 @@ pub(super) struct TraySnapshot {
     pub ram: Metric<String>,
     pub gpu: Metric<String>,
     pub vram: Metric<String>,
+    pub gpu_reservation: Metric<String>,
     pub active_tasks: Option<usize>,
     pub preprocessing: Option<String>,
     pub(super) idle: bool,
@@ -87,6 +88,15 @@ impl TraySnapshot {
             ),
             format!("GPU: {}", format_metric(self.gpu.clone())),
             format!("VRAM: {}", format_metric(self.vram.clone())),
+            format!(
+                "{}: {}",
+                localized(
+                    self.locale,
+                    "GPU reservation (scheduler state; not usage)",
+                    "Rezervace GPU (stav plánovače; ne využití)"
+                ),
+                format_metric(self.gpu_reservation.clone())
+            ),
             localized(
                 self.locale,
                 "CPU/RAM: Hub process tree; GPU/VRAM: system total, may include shared or external backends",
@@ -374,6 +384,7 @@ fn initial_snapshot(locale: crate::settings::Locale) -> TraySnapshot {
         ram: Metric::Unavailable,
         gpu: Metric::Unavailable,
         vram: Metric::Unavailable,
+        gpu_reservation: Metric::Unavailable,
         active_tasks: None,
         preprocessing: Some("N/A".into()),
         idle: false,
@@ -673,6 +684,25 @@ pub(super) fn snapshot_from_value(
     } else {
         Metric::Unavailable
     };
+    let reservation = &gpu_telemetry["gpu_reservation"];
+    let gpu_reservation = if reservation["success"] == true {
+        let state = reservation["state"].as_str().unwrap_or("unknown");
+        let state = if reservation["manual_intervention_required"] == true {
+            format!(
+                "{state} · {}",
+                localized(
+                    locale,
+                    "manual intervention required",
+                    "vyžaduje ruční zásah"
+                )
+            )
+        } else {
+            state.to_owned()
+        };
+        Metric::Current(state)
+    } else {
+        Metric::Unavailable
+    };
     let active_tasks = if online {
         status["active_tasks_count"]
             .as_u64()
@@ -715,6 +745,7 @@ pub(super) fn snapshot_from_value(
             .unwrap_or(Metric::Unavailable),
         gpu,
         vram,
+        gpu_reservation,
         active_tasks,
         preprocessing: Some(preprocessing),
         idle,
@@ -734,6 +765,7 @@ fn unavailable_snapshot(locale: crate::settings::Locale) -> TraySnapshot {
         ram: Metric::Unavailable,
         gpu: Metric::Unavailable,
         vram: Metric::Unavailable,
+        gpu_reservation: Metric::Unavailable,
         active_tasks: None,
         preprocessing: Some("N/A".into()),
         idle: false,
@@ -760,6 +792,7 @@ pub(super) fn stale_snapshot(snapshot: &TraySnapshot, age: Duration) -> TraySnap
         ram: stale(&snapshot.ram),
         gpu: stale(&snapshot.gpu),
         vram: stale(&snapshot.vram),
+        gpu_reservation: stale(&snapshot.gpu_reservation),
         active_tasks: snapshot.active_tasks,
         preprocessing: snapshot.preprocessing.clone(),
         idle: false,
