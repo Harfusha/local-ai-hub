@@ -11,6 +11,10 @@ pub(crate) struct SingleInstance {
     restore_event: windows_sys::Win32::Foundation::HANDLE,
 }
 
+#[cfg(windows)]
+// SAFETY: Win32 kernel handles can be waited on from any thread; this owner moves with the listener.
+unsafe impl Send for SingleInstance {}
+
 impl SingleInstance {
     pub(crate) fn acquire(name: &str) -> io::Result<Option<Self>> {
         #[cfg(unix)]
@@ -145,7 +149,9 @@ impl SingleInstance {
                 let error = io::Error::last_os_error();
                 if !matches!(
                     error.raw_os_error(),
-                    Some(code) if code == ERROR_FILE_NOT_FOUND || code == ERROR_INVALID_HANDLE
+                    Some(code)
+                        if code == ERROR_FILE_NOT_FOUND as i32
+                            || code == ERROR_INVALID_HANDLE as i32
                 ) {
                     return Err(error);
                 }
@@ -158,6 +164,13 @@ impl SingleInstance {
                 "running desktop instance restore signal unavailable",
             ))
         }
+    }
+
+    #[cfg(windows)]
+    fn wait_for_restore_event(&self) -> bool {
+        (unsafe {
+            windows_sys::Win32::System::Threading::WaitForSingleObject(self.restore_event, 250)
+        }) == windows_sys::Win32::Foundation::WAIT_OBJECT_0
     }
 
     pub(crate) fn start_restore_listener(self, ctx: eframe::egui::Context) {
@@ -177,10 +190,7 @@ impl SingleInstance {
             }
             #[cfg(windows)]
             loop {
-                if unsafe {
-                    windows_sys::Win32::System::Threading::WaitForSingleObject(self.restore_event, 250)
-                } == windows_sys::Win32::Foundation::WAIT_OBJECT_0
-                {
+                if self.wait_for_restore_event() {
                     ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
                 }
