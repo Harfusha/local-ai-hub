@@ -22,11 +22,16 @@ pub(super) enum Metric<T> {
     Unavailable,
 }
 
-pub(super) fn format_metric(metric: Metric<String>) -> String {
+pub(super) fn format_metric(metric: Metric<String>, locale: crate::settings::Locale) -> String {
     match metric {
         Metric::Current(value) => value,
         Metric::Stale { value, age } => {
-            format!("{value} · last seen {}s ago", age.as_secs())
+            format!(
+                "{value} · {} {}{}",
+                localized(locale, "last seen", "naposledy před"),
+                age.as_secs(),
+                localized(locale, "s ago", " s")
+            )
         }
         Metric::Unavailable => "N/A".into(),
     }
@@ -80,19 +85,19 @@ impl TraySnapshot {
             format!(
                 "{}: {}",
                 localized(self.locale, "CPU (Hub process tree)", "CPU (strom procesů Hubu)"),
-                format_metric(self.cpu.clone())
+                format_metric(self.cpu.clone(), self.locale)
             ),
             format!(
                 "{}: {}",
                 localized(self.locale, "RAM (Hub process tree)", "RAM (strom procesů Hubu)"),
-                format_metric(self.ram.clone())
+                format_metric(self.ram.clone(), self.locale)
             ),
-            format!("GPU: {}", format_metric(self.gpu.clone())),
-            format!("VRAM: {}", format_metric(self.vram.clone())),
+            format!("GPU: {}", format_metric(self.gpu.clone(), self.locale)),
+            format!("VRAM: {}", format_metric(self.vram.clone(), self.locale)),
             format!(
                 "{}: {}",
                 localized(self.locale, "Shared backend", "Sdílený backend"),
-                format_metric(self.shared_backend.clone())
+                format_metric(self.shared_backend.clone(), self.locale)
             ),
             format!(
                 "{}: {}",
@@ -101,7 +106,7 @@ impl TraySnapshot {
                     "GPU reservation (scheduler state; not usage)",
                     "Rezervace GPU (stav plánovače; ne využití)"
                 ),
-                format_metric(self.gpu_reservation.clone())
+                format_metric(self.gpu_reservation.clone(), self.locale)
             ),
             localized(
                 self.locale,
@@ -131,10 +136,10 @@ impl TraySnapshot {
             self.status,
             localized(self.locale, "Mode", "Režim"),
             self.mode,
-            format_metric(self.cpu.clone()),
-            format_metric(self.ram.clone()),
-            format_metric(self.gpu.clone()),
-            format_metric(self.vram.clone()),
+            format_metric(self.cpu.clone(), self.locale),
+            format_metric(self.ram.clone(), self.locale),
+            format_metric(self.gpu.clone(), self.locale),
+            format_metric(self.vram.clone(), self.locale),
             localized(self.locale, "tasks", "úlohy"),
             self.active_tasks
                 .map_or_else(|| "N/A".into(), |count| count.to_string()),
@@ -757,12 +762,14 @@ pub(super) fn snapshot_from_value(
             localized(locale, "Connected", "Připojeno")
         }
         .into(),
-        mode: if online {
-            status["mode"].as_str().unwrap_or("unknown")
-        } else {
-            "unknown"
-        }
-        .into(),
+        mode: display_mode(
+            if online {
+                status["mode"].as_str().unwrap_or("unknown")
+            } else {
+                "unknown"
+            },
+            locale,
+        ),
         cpu: cpu
             .map(|value| Metric::Current(format!("{value:.1}%")))
             .unwrap_or(Metric::Unavailable),
@@ -928,6 +935,17 @@ fn localized(
         czech
     } else {
         english
+    }
+}
+
+fn display_mode(mode: &str, locale: crate::settings::Locale) -> String {
+    match mode {
+        "active" => localized(locale, "Active", "Aktivní").into(),
+        "gaming" => localized(locale, "Gaming", "Hraní").into(),
+        "maintenance" => localized(locale, "Maintenance", "Údržba").into(),
+        "preprocessing" => localized(locale, "Preprocessing", "Indexování").into(),
+        "unknown" => localized(locale, "unknown", "neznámý").into(),
+        other => other.into(),
     }
 }
 

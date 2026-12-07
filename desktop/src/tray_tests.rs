@@ -10,13 +10,26 @@ fn snapshot(value: &serde_json::Value) -> TraySnapshot {
 
 #[test]
 fn tray_metrics_label_missing_and_time_stamped_stale_values() {
-    assert_eq!(format_metric(Metric::Unavailable), "N/A");
+    assert_eq!(
+        format_metric(Metric::Unavailable, crate::settings::Locale::English),
+        "N/A"
+    );
     assert_eq!(
         format_metric(Metric::Stale {
             value: "1.4 GB".into(),
             age: Duration::from_secs(12),
-        }),
+        }, crate::settings::Locale::English),
         "1.4 GB · last seen 12s ago"
+    );
+    assert_eq!(
+        format_metric(
+            Metric::Stale {
+                value: "1.4 GB".into(),
+                age: Duration::from_secs(12),
+            },
+            crate::settings::Locale::Czech,
+        ),
+        "1.4 GB · naposledy před 12 s"
     );
 }
 
@@ -55,6 +68,28 @@ fn tray_menu_ids_map_only_to_supported_commands() {
     );
     assert_eq!(TrayCommand::from_id("hub-stop"), Some(TrayCommand::StopHub));
     assert_eq!(TrayCommand::from_id("unknown"), None);
+}
+
+#[test]
+fn current_tray_modes_are_localized_in_english_and_czech() {
+    for (mode, english, czech) in [
+        ("active", "Active", "Aktivní"),
+        ("gaming", "Gaming", "Hraní"),
+        ("maintenance", "Maintenance", "Údržba"),
+        ("preprocessing", "Preprocessing", "Indexování"),
+    ] {
+        let value = serde_json::json!({"status": {"success": true, "mode": mode}});
+        assert_eq!(
+            snapshot_from_value(&value, crate::settings::Locale::English).mode,
+            english,
+            "English mode label for {mode}"
+        );
+        assert_eq!(
+            snapshot_from_value(&value, crate::settings::Locale::Czech).mode,
+            czech,
+            "Czech mode label for {mode}"
+        );
+    }
 }
 
 #[test]
