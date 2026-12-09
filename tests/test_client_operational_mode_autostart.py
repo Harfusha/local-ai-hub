@@ -49,6 +49,17 @@ def _install_mode_loader(monkeypatch, mode: str, *, degraded: bool = False):
     return observed
 
 
+def test_default_pytest_config_prevents_accidental_hub_autostart(monkeypatch) -> None:
+    client = HubClient()
+    try:
+        state_dir = Path(client.config["server"]["state_dir"])
+        assert (state_dir / "service.disabled").is_file()
+        monkeypatch.setattr(client, "_online", lambda *_args: False)
+        assert client.ensure_server(timeout=1) is False
+    finally:
+        client.close()
+
+
 @pytest.mark.parametrize(
     ("mode", "degraded"),
     [("gaming", False), ("maintenance", False), ("active", True)],

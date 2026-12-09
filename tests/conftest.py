@@ -148,6 +148,10 @@ def pytest_configure(config):
         guard.bind(("127.0.0.1", 0))
         port = guard.getsockname()[1]
         config_path = root / "config.toml"
+        state_dir = root / "state"
+        state_dir.mkdir()
+        # A detached supervisor could otherwise outlive the reserved test port.
+        (state_dir / "service.disabled").touch()
         config_path.write_text(
             "[local_ai_hub]\n"
             "config_schema_version = 1\n\n"
@@ -155,7 +159,7 @@ def pytest_configure(config):
             'bind = "127.0.0.1"\n'
             f"port = {port}\n"
             "auto_start_ollama = false\n"
-            "state_dir = " + json.dumps((root / "state").as_posix()) + "\n\n"
+            "state_dir = " + json.dumps(state_dir.as_posix()) + "\n\n"
             "[code_intelligence]\nenabled = false\nserena_enabled = false\n\n"
             "[setup]\ninstall_optional_tools = false\n",
             encoding="utf-8",
