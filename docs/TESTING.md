@@ -19,12 +19,21 @@ configuration, models, canonical Git records and runtime data intact.
 ## Select a bounded test cohort
 
 [tests/conftest.py](../tests/conftest.py) rejects an unselected full-suite run.
-Use explicit files, node IDs, `-k`, or registered markers. For example:
+Use explicit files, node IDs, `-k`, or registered markers.
+
+The `[dev]` extra installs `pytest-xdist`; every pytest command uses the project
+default of four workers (`-n 4`), grouped by test file (`--dist=loadfile`), from
+`pyproject.toml`. Keep that default; do not override it with serial execution.
+Keep test-result caching (`--test-result-cache`) disabled so every selected test
+runs on each invocation. Leave pytest's normal cache and invalidation enabled;
+do not use `--no-cache` or disable `cacheprovider`.
+CI collects branch coverage from all four workers with `pytest-cov` and
+exports their combined data through `tools/ci_diagnostics.py`.
 
 ```bash
-python -m pytest --no-cache -q tests/test_git_change_intelligence.py tests/test_change_commit_preflight.py
-python -m pytest --no-cache -q tests/test_generator.py
-python -m pytest --no-cache -q -m "mcp and fast"
+python -m pytest -q tests/test_git_change_intelligence.py tests/test_change_commit_preflight.py
+python -m pytest -q tests/test_generator.py
+python -m pytest -q -m "mcp and fast"
 ```
 
 Markers and their categorization live in `pyproject.toml` and `tests/conftest.py`.
@@ -33,9 +42,10 @@ The categories include domain markers such as `mcp`, `http`, `repo`, `agent`,
 `unit`, `integration` and `acceptance`. Marker labels do not prove that a test uses
 a real model, network service or physical device.
 
-Default execution is fresh. `--test-result-cache` is an explicit local-development
-optimization; it is disabled under CI, coverage and full-suite mode. Use
-`--no-cache` or `NO_TEST_CACHE=1` for authoritative regression evidence.
+Run with the configured four workers. Keep pytest's normal cache and
+invalidation enabled; do not pass `--no-cache`. The separate
+`--test-result-cache` optimization is opt-in and disabled under CI, coverage and
+full-suite mode.
 ## Optional numerical and image tests
 
 The core development extra deliberately excludes PyTorch. Collection of the
@@ -52,7 +62,7 @@ extra:
 TORCH_REQUIREMENT=$(python -c 'import tomllib; print(next(item for item in tomllib.load(open("pyproject.toml", "rb"))["project"]["optional-dependencies"]["ml-tests"] if item.startswith("torch==")))')
 python -m pip install "$TORCH_REQUIREMENT" --index-url https://download.pytorch.org/whl/cpu
 python -m pip install -e ".[dev,ml-tests]"
-python -m pytest --no-cache -q tests/test_distill.py tests/test_dpo_loss.py tests/test_speculative_decoding.py tests/test_visual_diff.py tests/test_visual_diff_integrity.py
+python -m pytest -q tests/test_distill.py tests/test_dpo_loss.py tests/test_speculative_decoding.py tests/test_visual_diff.py tests/test_visual_diff_integrity.py
 ```
 
 The required `optional-ml` CI job runs this cohort on Python 3.11 and 3.13 with
@@ -110,8 +120,8 @@ python tools/sync_provider_docs.py --check
 python tools/sync_prompt_policies.py --check
 python tools/surface_inventory.py --check
 python -m unittest discover -s tests -p test_documentation_checks.py
-python -m pytest --no-cache -q tests/test_provider_documentation_sync.py tests/test_technical_documentation.py tests/unit/test_live_search_benchmark.py
-python -m pytest --no-cache -q \
+python -m pytest -q tests/test_provider_documentation_sync.py tests/test_technical_documentation.py tests/unit/test_live_search_benchmark.py
+python -m pytest -q \
   tests/test_setup.py::test_setup_generation_refreshes_managed_policy_blocks_in_install_prompts \
   tests/test_setup.py::test_setup_generation_rejects_invalid_operator_prompt_blocks \
   tests/test_setup.py::test_instruction_policy_blocks_match_generated_policy_sources \
@@ -164,7 +174,7 @@ A hygiene check does not establish runtime readiness.
 When a full-suite release/integration run is requested, use the explicit opt-in:
 
 ```bash
-python -m pytest --run-all --no-cache -q
+python -m pytest --run-all -q
 python tools/selftest.py
 ```
 
@@ -213,7 +223,7 @@ driver behavior. Those need explicit live evidence.
 
 ## Browser evidence review
 
-`python -m pytest --no-cache -q tests/test_frontend_review_e2e.py` exercises an
+`python -m pytest -q tests/test_frontend_review_e2e.py` exercises an
 offline synthetic page/evidence workflow. It uses a mocked screenshot bundle;
 it does not prove the native Hub UI, current-tab extension or live vision model.
 

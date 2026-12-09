@@ -59,7 +59,7 @@ Select tests for the affected behavior and record the actual command and result.
 For example, changes to Git snapshot/commit handling can use:
 
 ```bash
-python -m pytest --no-cache -q tests/test_git_change_intelligence.py tests/test_change_commit_preflight.py
+python -m pytest -q tests/test_git_change_intelligence.py tests/test_change_commit_preflight.py
 ```
 
 The repository deliberately rejects unselected `pytest` runs. A full run is an

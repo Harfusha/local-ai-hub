@@ -42,7 +42,7 @@ token-economy = ["tiktoken>=0.7", "files-to-prompt>=0.4", "grep-ast>=0.3"]
 performance = ["orjson>=3.10,<4", "msgspec>=0.18,<1", "Cython>=3,<4"]
 profiling = ["py-spy>=0.3,<1", "scalene>=1.5,<2"]
 ml-tests = ["torch==2.15.0", "Pillow==12.3.0"]
-dev = ["pytest>=8.2,<10", "pyflakes>=3.2,<4", "ruff>=0.9,<1", "coverage[toml]>=7,<8", "numpy>=2,<3", "setuptools>=77.0.3", "wheel>=0.45,<1", "mypy>=1.15,<2", "packaging>=24,<27"]
+dev = ["pytest>=8.2,<10", "pytest-xdist>=3.6,<4", "pytest-cov>=6.3,<7", "pyflakes>=3.2,<4", "ruff>=0.9,<1", "coverage[toml]>=7.5,<8", "numpy>=2,<3", "setuptools>=77.0.3", "wheel>=0.45,<1", "mypy>=1.15,<2", "packaging>=24,<27"]
 
 [project.scripts]
 local-ai-hub = "local_ai_hub.__main__:main"
@@ -81,7 +81,7 @@ local_ai_hub = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = [".", "src"]
-addopts = "-ra"
+addopts = "-ra -n 4 --dist=loadfile"
 markers = [
   "slow: marks tests as slow or resource-intensive (deselect with -m not slow)",
   "fast: marks lightweight unit tests without heavy I/O or subprocesses",

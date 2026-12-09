@@ -371,7 +371,7 @@ jobs:
       - run: python -m compileall -q tools/desktop.py tools/desktop_autostart.py src/local_ai_hub/desktop_resources.py tests/test_desktop_control.py tests/test_desktop_resources.py tests/test_desktop_autostart.py
       - name: Native workspace and live trace regressions
         run: >-
-          python -m pytest --no-cache -q
+          python -m pytest -q
           tests/test_desktop_runtime_views.py
           tests/test_desktop_active_request_identity.py
           tests/test_desktop_model_comparison.py

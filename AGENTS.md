@@ -80,9 +80,12 @@ reservation merely because a workload appears idle.
 ## Validation and documentation changes
 
 Use [TESTING.md](docs/TESTING.md) for the current commands and test selection.
-Prefer the smallest relevant test files or markers; unconstrained full-suite
-execution requires explicit opt-in. Test-result caching is opt-in and must not
-stand in for fresh release, coverage, regression or packaging evidence.
+Prefer the smallest relevant test files or markers. Use the project default
+of four `pytest-xdist` workers grouped by test file (`--dist=loadfile`).
+Keep pytest's normal cache and invalidation enabled. Leave
+`--test-result-cache` off so each selected test runs again. Cached results
+cannot serve as fresh release, coverage, regression or packaging evidence.
+For explicitly authorized full-suite runs, use `python -m pytest --run-all -q`.
 
 For changes to this guide, provider instructions, generated skills or API
 examples, follow [documentation maintenance](docs/DOCUMENTATION.md). Edit

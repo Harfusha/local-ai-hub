@@ -107,7 +107,7 @@ jobs:
         run: python tools/validate_ci_selectors.py
       - name: Run numerical and image regression tests without models
         run: >-
-          python -m pytest --no-cache -q -ra
+          python -m pytest -q -ra
           tests/test_distill.py
           tests/test_dpo_loss.py
           tests/test_speculative_decoding.py
@@ -305,7 +305,7 @@ jobs:
       - name: Run platform and interpreter compatibility cohort
         if: ${{ env.RUN_FULL_SUITE != 'true' }}
         run: >-
-          python -m coverage run -m pytest -q -ra -p tools.ci_diagnostics
+          python -m pytest --cov --cov-report= -q -ra -p tools.ci_diagnostics
           --junitxml=${{ runner.temp }}/platform-smoke-junit.xml
           tests/test_process_utils.py
           tests/test_process_utils_timeout_cleanup.py
@@ -458,7 +458,7 @@ jobs:
         run: python tools/setup.py --config config.toml.example --generate-only --skip-agent-config --skip-companion-skills
       - name: Run full integration suite
         if: ${{ env.RUN_FULL_SUITE == 'true' }}
-        run: python -m coverage run -m pytest --run-all -ra -p tools.ci_diagnostics --junitxml=${{ runner.temp }}/integration-junit.xml
+        run: python -m pytest --cov --cov-report= --run-all -ra -p tools.ci_diagnostics --junitxml=${{ runner.temp }}/integration-junit.xml
       - name: Preserve full-integration test outcomes
         if: ${{ always() && env.RUN_FULL_SUITE == 'true' }}
         uses: actions/upload-artifact@v7
@@ -499,7 +499,7 @@ jobs:
       - run: python -m pip install -e ".[dev]"
       - name: Run fixed critical regression cohort
         run: >-
-          python -m coverage run -m pytest -q
+          python -m pytest --cov --cov-report= -q
           --junitxml=${{ runner.temp }}/critical-junit.xml
           tests/test_audit_remediation.py
           tests/test_audit_protocol_remediation.py
