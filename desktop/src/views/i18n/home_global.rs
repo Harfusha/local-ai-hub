@@ -63,7 +63,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Latest loaded observations · All registered roots; worktrees are counted separately.", "Poslední načtená pozorování · Všechny registrované kořenové složky; pracovní stromy se počítají zvlášť."),
     ("All registered projects", "Všechny registrované projekty"),
     ("Active requests", "Aktivní požadavky"),
-    ("Active request sample", "Vzorek aktivních požadavků"),
+    ("Active now", "Právě aktivní"),
     ("Active API requests", "Aktivní požadavky API"),
     ("Queued work", "Práce ve frontě"),
     ("Running work", "Spuštěná práce"),
@@ -71,7 +71,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Running Hub jobs", "Spuštěné úlohy Hubu"),
     ("Queued jobs", "Úlohy ve frontě"),
     ("Queued Hub jobs", "Úlohy Hubu ve frontě"),
-    ("Active requests: current-process sample, up to 24. Running and queued jobs: scheduler totals. — means not reported.", "Aktivní požadavky: vzorek aktuálního procesu, nejvýše 24. Spuštěné úlohy a úlohy ve frontě: součty plánovače. — znamená, že údaj nebyl oznámen."),
+    ("Active requests: total requests currently running in this process. The request list shows up to 24 records. Running and queued jobs: scheduler totals. — means not reported.", "Aktivní požadavky: celkový počet požadavků právě běžících v tomto procesu. Seznam požadavků zobrazuje nejvýše 24 záznamů. Spuštěné úlohy a úlohy ve frontě: součty plánovače. — znamená, že údaj nebyl oznámen."),
 ];
 
 pub(super) fn text(locale: crate::settings::Locale, english: &'static str) -> &'static str {

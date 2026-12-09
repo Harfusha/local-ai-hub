@@ -898,7 +898,7 @@ fn aggregate_primary_action_and_counts_fit_both_native_window_sizes_without_fetc
         for expected in [
             "View all requests",
             "All registered roots",
-            "Active request sample",
+            "Active now",
             "Running Hub jobs",
             "Queued Hub jobs",
         ] {

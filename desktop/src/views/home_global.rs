@@ -601,7 +601,7 @@ impl Desktop {
             (
                 translations::text(self.locale, "Active requests"),
                 count(observability, "active_request_count"),
-                translations::text(self.locale, "Active request sample"),
+                translations::text(self.locale, "Active now"),
                 "Active requests",
             ),
             (
