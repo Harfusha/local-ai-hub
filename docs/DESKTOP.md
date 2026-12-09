@@ -23,7 +23,7 @@ For a local verified binary, `tools/install_desktop.py` requires the binary path
 
 ## Find your work
 
-The desktop has seven sections in one sidebar, which switches to icons in narrow windows. Use the toolbar toggle to show the section names. In an expanded sidebar with enough height, the section's complete list stays visible below the main navigation, grouped by purpose. **Find in this section** narrows that list; selecting a destination elsewhere reveals it and clears a conflicting section filter. Frequently used views also appear as tabs at the top. **More views** retains the complete grouped list in compact windows. When an additional view is active, the menu shows its name.
+The desktop has seven primary sections in one sidebar, which switches to icons in narrow windows. Use the toolbar toggle to show the section names. Selecting a section opens its default view; frequently used destinations appear as quick tabs at the top. **More views** opens the full grouped list for the current section, in both compact and expanded layouts. Use **Find in this section** inside the menu to narrow the list by name or purpose. When an additional view is active, the menu button shows its name.
 
 | Section | Main workflows |
 | --- | --- |
