@@ -55,7 +55,7 @@ def test_finishing_one_shared_prefix_request_keeps_the_other_active(telemetry):
     assert [row["request_id"] for row in active] == [second]
 
 
-def test_active_request_identity_keeps_the_existing_24_record_bound(telemetry):
+def test_active_request_count_is_total_while_records_remain_bounded(telemetry):
     now = time.time()
     for index in range(30):
         telemetry.record_live(
@@ -63,7 +63,28 @@ def test_active_request_identity_keeps_the_existing_24_record_bound(telemetry):
             action="/api/reason", created_at=now - index,
         )
     projected = telemetry.realtime_summary(scope="window")
-    assert projected["active_request_count"] == 24
+    assert projected["active_request_count"] == 30
     assert len(projected["active_requests"]) == 24
     assert projected["active_requests"][0]["request_id"] == "request_000000000000000000000029"
     assert projected["active_requests"][-1]["request_id"] == "request_000000000000000000000006"
+
+
+def test_active_request_count_survives_live_feed_eviction(tmp_path, monkeypatch):
+    store = TelemetryStore(tmp_path / "telemetry", enabled=True, live_buffer_size=100)
+    monkeypatch.setattr(store, "telemetry_report", lambda *args, **kwargs: {"summary": {}})
+    try:
+        request_id = "still-running-request"
+        store.record_live(event_type="request_start", request_id=request_id, action="/api/reason")
+        for index in range(120):
+            store.record_live(event_type="other", request_id=f"unrelated-{index}")
+
+        projected = store.realtime_summary(scope="window")
+        assert projected["active_request_count"] == 1
+        assert [row["request_id"] for row in projected["active_requests"]] == [request_id]
+
+        store.record_live(event_type="http", request_id=request_id, action="/api/reason")
+        projected = store.realtime_summary(scope="window")
+        assert projected["active_request_count"] == 0
+        assert projected["active_requests"] == []
+    finally:
+        store.close()

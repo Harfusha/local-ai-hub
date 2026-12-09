@@ -1052,6 +1052,7 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
         self._live_lock = threading.Lock()
         self._live_seq = 0
         self._live_events: deque[dict[str, Any]] = deque(maxlen=max(100, int(live_buffer_size)))
+        self._active_requests: dict[str, dict[str, Any]] = {}
         self._report_lock = threading.Lock()
         self._report_cache: dict[tuple[int, str], dict[str, Any]] = {}
         self._report_cache_at: dict[tuple[int, str], float] = {}
@@ -1403,6 +1404,7 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
                 }
             with self._live_lock:
                 self._live_events.clear()
+                self._active_requests.clear()
                 self._live_seq = 0
             with self._report_lock:
                 self._report_cache.clear()

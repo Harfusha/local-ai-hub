@@ -120,23 +120,13 @@ class TelemetryAggregateMixin:
         with self._live_lock:
             window_events = len(self._live_events)
             inference_count = 0
-            started: dict[str, dict[str, Any]] = {}
-            finished: set[str] = set()
             for event in self._live_events:
                 if event.get("event_type") == "inference":
                     inference_count += 1
-                request_id = str(event.get("request_id") or "")
-                if not request_id:
-                    continue
-                if event.get("event_type") == "request_start":
-                    started[request_id] = event
-                elif event.get("event_type") == "http":
-                    finished.add(request_id)
+            active = list(self._active_requests.items())
         now_wall = time.time()
         active_requests = []
-        for request_id, event in started.items():
-            if request_id in finished:
-                continue
+        for request_id, event in active:
             active_requests.append({
                 # The desktop uses this identity for an exact trace lookup. A
                 # display prefix cannot distinguish concurrent related requests.
@@ -145,6 +135,7 @@ class TelemetryAggregateMixin:
                 "age_ms": max(0, int((now_wall - float(event.get("created_at", now_wall) or now_wall)) * 1000)),
             })
         active_requests.sort(key=lambda item: int(item.get("age_ms", 0)), reverse=True)
+        active_request_count = len(active_requests)
         active_requests = active_requests[:24]
 
         report = self.cached_event_report(30, scope=scope) if self.enabled else {"summary": {}}
@@ -230,7 +221,7 @@ class TelemetryAggregateMixin:
             "laya_capture_stages": report.get("laya_capture_stages", []) if isinstance(report, dict) else [],
             "laya_capture_reasons": report.get("laya_capture_reasons", []) if isinstance(report, dict) else [],
             "hotspots": report.get("hotspots", []) if isinstance(report, dict) else [],
-            "active_request_count": len(active_requests), "active_requests": active_requests,
+            "active_request_count": active_request_count, "active_requests": active_requests,
             "live_cursor": self._live_seq,
             "recent_http": report.get("recent_http", []) if isinstance(report, dict) else [],
             "window": history.get("window", {"scope": scope}),

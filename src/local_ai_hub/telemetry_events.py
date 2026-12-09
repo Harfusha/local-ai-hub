@@ -154,6 +154,11 @@ class TelemetryEventMixin:
         with self._live_lock:
             self._live_seq += 1
             event["seq"] = self._live_seq
+            request_id = str(event.get("request_id") or "")
+            if request_id and event.get("event_type") == "request_start":
+                self._active_requests[request_id] = event
+            elif request_id and event.get("event_type") == "http":
+                self._active_requests.pop(request_id, None)
             self._live_events.append(event)
 
     def live(self, after: int = 0, limit: int = 200, compact: bool = True,
