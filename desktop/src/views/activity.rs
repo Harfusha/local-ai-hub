@@ -19,7 +19,7 @@ impl Desktop {
                 translations::text(self.locale, "events retained"),
             ))
             .id_salt("activity_stream_controls")
-            .default_open(false)
+            .default_open(true)
             .show(ui, |ui| {
                 ui.small(
                     translations::text(self.locale, "Live updates pause when this window loses focus."),
@@ -211,5 +211,50 @@ impl Desktop {
             });
             ui.small(translations::text(self.locale, "Retention gaps and cursor resets are reported in Raw fields. Live follow is opt-in, pauses when hidden or unfocused, and retains at most 500 records."));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn activity_controls_are_visible_on_open() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.locale = crate::settings::Locale::English;
+        (app.page, app.view) = crate::navigation::view_destination("Activity").unwrap();
+
+        let output = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 800.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.activity(ui, &ctx),
+        );
+        let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+        let header = nodes
+            .iter()
+            .find(|(_, node)| {
+                node.label()
+                    .is_some_and(|label| label.starts_with("Home activity"))
+            })
+            .and_then(|(_, node)| node.is_expanded());
+
+        assert_eq!(
+            header,
+            Some(true),
+            "Activity details should be open immediately"
+        );
+        assert!(nodes
+            .iter()
+            .any(|(_, node)| { node.label() == Some("Follow status and events while focused") }));
     }
 }
