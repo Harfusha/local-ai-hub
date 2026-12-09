@@ -88,3 +88,15 @@ def test_active_request_count_survives_live_feed_eviction(tmp_path, monkeypatch)
         assert projected["active_requests"] == []
     finally:
         store.close()
+
+
+def test_dropped_completion_still_clears_active_request(telemetry, monkeypatch):
+    request_id = "completion-not-persisted"
+    telemetry.record_live(event_type="request_start", request_id=request_id, action="/api/reason")
+    monkeypatch.setattr(telemetry, "_enqueue", lambda *_args, **_kwargs: False)
+
+    telemetry.record_http(request_id=request_id, action="/api/reason")
+
+    projected = telemetry.realtime_summary(scope="window")
+    assert projected["active_request_count"] == 0
+    assert projected["active_requests"] == []

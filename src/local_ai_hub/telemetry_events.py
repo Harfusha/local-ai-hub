@@ -260,7 +260,13 @@ class TelemetryEventMixin:
 
     def record_http(self, **event: Any) -> None:
         event["event_type"] = "http"
-        self.record(**event)
+        request_id = str(event.get("request_id") or current_trace_context().get("request_id") or "")
+        try:
+            self.record(**event)
+        finally:
+            if request_id:
+                with self._live_lock:
+                    self._active_requests.pop(request_id, None)
 
     def record_stage(self, **event: Any) -> None:
         event["event_type"] = "stage"
