@@ -634,7 +634,7 @@ impl Desktop {
                 translations::text(self.locale, "Worktrees: {}").replace("{}", &worktree_count),
             );
             ui.small(roots_summary);
-            ui.small(translations::text(self.locale, "Active requests: current-process sample, up to 24. Running and queued jobs: scheduler totals. — means not reported."));
+            ui.small(translations::text(self.locale, "Active requests: total requests currently running in this process. The request list shows up to 24 records. Running and queued jobs: scheduler totals. — means not reported."));
         });
         ui.horizontal_wrapped(|ui| {
             theme::badge(
