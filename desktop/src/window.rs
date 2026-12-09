@@ -15,9 +15,12 @@ impl Desktop {
     pub(super) fn render_ui(&mut self, ui: &mut egui::Ui) {
         let ctx_handle = ui.ctx().clone();
         let ctx = &ctx_handle;
+        // Eframe shows the root window on first paint, then applies this pass's commands.
+        if std::mem::take(&mut self.hide_on_first_paint) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
         self.receive();
         self.receive_inventory_prefetch();
-        self.handle_tray_commands(ctx);
         self.protect_window_close(ctx);
         self.shell_shortcuts(ctx);
         // Keyboard navigation never confirms a mutation implicitly.
@@ -1053,6 +1056,14 @@ impl Desktop {
 }
 
 impl eframe::App for Desktop {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if single_instance::take_restore_request(ctx) {
+            self.hide_on_first_paint = false;
+            tray::show_main_window(ctx);
+        }
+        self.handle_tray_commands(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.render_ui(ui);
     }
@@ -1068,6 +1079,24 @@ impl eframe::App for Desktop {
 #[cfg(test)]
 mod event_follow_tests {
     use super::*;
+
+    #[test]
+    fn tray_startup_hides_only_on_the_first_ui_pass() {
+        let ctx = egui::Context::default();
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.hide_on_first_paint = true;
+
+        for expected_hide in [true, false] {
+            let output =
+                crate::run_ui_frame(&ctx, egui::RawInput::default(), |ui| app.render_ui(ui));
+            let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
+            assert_eq!(
+                commands.contains(&egui::ViewportCommand::Visible(false)),
+                expected_hide
+            );
+        }
+    }
 
     #[test]
     fn missing_install_probe_uses_one_recovery_prompt_and_clears_stale_results() {

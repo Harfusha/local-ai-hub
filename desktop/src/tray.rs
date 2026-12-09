@@ -865,6 +865,7 @@ impl Desktop {
             .map(|tray| tray.drain_commands().collect())
             .unwrap_or_default();
         for command in commands {
+            self.hide_on_first_paint = false;
             show_main_window(ctx);
             match command {
                 TrayCommand::Open => {}

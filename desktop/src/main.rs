@@ -731,6 +731,7 @@ struct Desktop {
     python_input: String,
     config_input: String,
     tray: Option<tray::Runtime>,
+    hide_on_first_paint: bool,
 }
 impl Desktop {
     fn new() -> Self {
@@ -998,6 +999,7 @@ impl Desktop {
             installation_prompted: installation_open,
             installation_error,
             tray: None,
+            hide_on_first_paint: false,
         }
     }
 
@@ -1016,7 +1018,10 @@ impl Desktop {
         desktop.locale = settings::Locale::load(cc.storage);
         cc.egui_ctx.set_theme(desktop.appearance.preference());
         match tray::Runtime::new(&cc.egui_ctx, desktop.locale, desktop.install.clone()) {
-            Ok(runtime) => desktop.tray = Some(runtime),
+            Ok(runtime) => {
+                desktop.tray = Some(runtime);
+                desktop.hide_on_first_paint = start_in_tray;
+            }
             Err(error) => {
                 desktop.status = format!(
                     "{} · {} {error}",

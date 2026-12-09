@@ -1,5 +1,28 @@
 use std::io;
 
+const RESTORE_REQUEST: &str = "desktop_instance_restore_request";
+
+fn request_restore(ctx: &eframe::egui::Context) {
+    ctx.data_mut(|data| data.insert_temp(eframe::egui::Id::unique(RESTORE_REQUEST), true));
+    ctx.request_repaint();
+}
+
+#[test]
+fn restore_is_delivered_once_to_the_app_logic() {
+    let ctx = eframe::egui::Context::default();
+    assert!(!take_restore_request(&ctx));
+    request_restore(&ctx);
+    assert!(take_restore_request(&ctx));
+    assert!(!take_restore_request(&ctx));
+}
+
+pub(super) fn take_restore_request(ctx: &eframe::egui::Context) -> bool {
+    ctx.data_mut(|data| {
+        data.remove_temp::<bool>(eframe::egui::Id::unique(RESTORE_REQUEST))
+            .unwrap_or(false)
+    })
+}
+
 pub(crate) struct SingleInstance {
     #[cfg(unix)]
     _lock: std::fs::File,
@@ -186,8 +209,7 @@ impl SingleInstance {
                         let mut byte = [0; 1];
                         if signal.read_exact(&mut byte).is_ok() && byte[0] == 1 {
                             let _ = self._lock.set_len(0);
-                            ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(true));
-                            ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
+                            request_restore(&ctx);
                         }
                     }
                     std::thread::sleep(std::time::Duration::from_millis(250));
@@ -195,8 +217,7 @@ impl SingleInstance {
                 #[cfg(windows)]
                 loop {
                     if self.wait_for_restore_event() {
-                        ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(true));
-                        ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
+                        request_restore(&ctx);
                     }
                 }
             })
