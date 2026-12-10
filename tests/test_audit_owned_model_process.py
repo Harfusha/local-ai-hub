@@ -329,12 +329,17 @@ def test_owned_model_reports_worker_exit_code_and_bounded_stderr():
 def test_owned_model_timeout_reports_bounded_worker_stderr():
     from local_ai_hub.owned_model import _ModelProcess
 
-    script = "import sys,time;sys.stdin.readline();sys.stderr.write('predict still running');sys.stderr.flush();time.sleep(5)"
+    script = (
+        "import sys\n"
+        "print('worker ready', file=sys.stderr, flush=True)\n"
+        "sys.stdin.read()\n"
+    )
     process = _ModelProcess([sys.executable, "-u", "-c", script])
     try:
+        assert process._stderr_ready.wait(timeout=5), "worker did not publish its stderr diagnostic"
         with pytest.raises(TimeoutError, match="model operation timed out") as raised:
-            process.request({"operation": "predict"}, timeout=0.1)
-        assert "worker stderr: predict still running" in str(raised.value)
+            process.request({"operation": "predict"}, timeout=1)
+        assert "worker stderr: worker ready" in str(raised.value)
     finally:
         process.close()
 
