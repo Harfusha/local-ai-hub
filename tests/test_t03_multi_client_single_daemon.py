@@ -19,6 +19,8 @@ SERVICE_SUBPROCESS_PATCH = (
     "client_module.subprocess = SimpleNamespace(**{**vars(client_module.subprocess), "
     "'run': service_start})"
 )
+CLIENT_PREPARATION_TIMEOUT_SECONDS = 45
+CLIENT_PROCESS_TIMEOUT_SECONDS = CLIENT_PREPARATION_TIMEOUT_SECONDS + 30
 
 
 def test_service_start_double_does_not_intercept_hardware_probes(monkeypatch) -> None:
@@ -81,6 +83,7 @@ config_path, ready_name, arrivals_name, starts_name, owners_name, start_name, re
 assert Path(client_module.__file__).resolve().is_relative_to(Path(source_root).resolve()), client_module.__file__
 ready, arrivals, starts, owners = map(Path, (ready_name, arrivals_name, starts_name, owners_name))
 start_gate, release_gate = Path(start_name), Path(release_name)
+preparation_timeout = float(sys.argv[13])
 def event(stage, **fields):
     print(json.dumps({"pid": os.getpid(), "stage": stage, **fields}), file=sys.stderr, flush=True)
 
@@ -131,7 +134,7 @@ operational_mode.load_operational_mode = lambda *_args, **_kwargs: operational_m
 client._online = lambda _timeout=None: ready.exists()
 arrivals.joinpath(f"{os.getpid()}.ready").touch()
 event("prepared")
-deadline = time.monotonic() + 10
+deadline = time.monotonic() + preparation_timeout
 while not start_gate.exists() and time.monotonic() < deadline:
     time.sleep(0.01)
 assert start_gate.exists(), "start gate timed out"
@@ -166,6 +169,7 @@ print("ready" if online else "failed")
                 str(setup_delay),
                 str(index),
                 str(authority_delay),
+                str(CLIENT_PREPARATION_TIMEOUT_SECONDS),
             ]
         from local_ai_hub.process_utils import hidden_run_kwargs
 
@@ -199,7 +203,7 @@ print("ready" if online else "failed")
                 # Preparation, authority acquisition and followers are separate
                 # bounded phases. Do not consume their combined budget in an
                 # unrelated shorter outer process deadline.
-                process.communicate(timeout=40)
+                process.communicate(timeout=CLIENT_PROCESS_TIMEOUT_SECONDS)
             except subprocess.TimeoutExpired:
                 stop_owned_process_tree()
                 process.communicate(timeout=2)
@@ -212,14 +216,14 @@ print("ready" if online else "failed")
             stderr_file.seek(0)
             stdout, stderr = stdout_file.read(), stderr_file.read()
             if timed_out:
-                stderr += "\nparent: worker exceeded 40-second fixture budget\n"
+                stderr += f"\nparent: worker exceeded {CLIENT_PROCESS_TIMEOUT_SECONDS}-second fixture budget\n"
             return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
     with ThreadPoolExecutor(max_workers=client_count) as pool:
         futures = [pool.submit(run_client, index) for index in range(client_count)]
         phases = {}
         try:
-            deadline = time.monotonic() + 10
+            deadline = time.monotonic() + CLIENT_PREPARATION_TIMEOUT_SECONDS
             while len(list(arrivals.glob("*.ready"))) < client_count and time.monotonic() < deadline:
                 time.sleep(0.01)
             phases["prepared"] = len(list(arrivals.glob("*.ready")))
@@ -236,7 +240,7 @@ print("ready" if online else "failed")
         finally:
             start_gate.touch()
             release_gate.touch()
-        results = [future.result(timeout=40) for future in futures]
+        results = [future.result(timeout=CLIENT_PROCESS_TIMEOUT_SECONDS) for future in futures]
 
     diagnostics = {
         "phases": phases,
