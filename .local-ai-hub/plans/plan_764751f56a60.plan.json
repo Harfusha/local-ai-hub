@@ -27,12 +27,12 @@
         "Offline legacy migration preview is bounded, read-only, snapshot-bound, and publishes only an explicitly reviewed record.",
         "Projection rebuild CLI works on a clean project; HTTP/MCP acceptance and authorization boundaries pass, including non-critical MCP routing contract checks."
       ],
-      "blocker": "No open PRs returned by the connected GitHub search. Three registered worktrees found; both linked worktrees have clean tracked state and only generated test artifacts. Main root has 274 modified tracked files and 4 new source files; private Agent OS state and generated audit report are excluded from Git. Archived histories contain patch-equivalent commits; direct merges produce 132-248 conflicts.",
+      "blocker": "Published source tree at 3229e43. Local master is 81 commits ahead by historical ancestry; it includes ae16ad0 with downloaded WinApp CLI EXE/PDB/ZIP artifacts, so pushing that ancestry would violate repository hygiene. The 97-file pytest run was interrupted at 98% with failures shown and no final summary. Current focused checks passed; broader acceptance remains open.",
       "clarifications": [],
       "depends_on": [],
       "description": "2026-11-30 user steering: integrate every local and remote branch, worktree change, and open GitHub PR into master, including broken changes. Preserve all content and commit worktree edits on source branches before merging; this supersedes the earlier verified-only PR #9 scope. Also retain the PR #9 v4 goal: stable Git project identity across relocated checkouts and linked worktrees, safe concurrent agents with local runtime state, and one idempotent updater migration followed by removal of legacy runtime behavior. Exercise merged PR #9 through realistic project task, memory, incident, projection, legacy migration, CLI, HTTP, and MCP workflows; repair demonstrated defects and publish verified work.",
       "kind": "code",
-      "next_action": "Commit the curated main-root source changes; integrate unique patches from unmerged branches; run focused validation on the integrated tree; push master and record exact revisions and remaining gates.",
+      "next_action": "Reconcile local master (5576f3d) with published origin/master (3229e43); preserve the local archive merge history and do not push it because its ancestry contains downloaded binaries. Continue the remaining PR #9 acceptance and record exact-head evidence.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-30-integrate-all-branches-and-prs.md",

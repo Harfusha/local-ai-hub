@@ -1,4 +1,41 @@
-# Remaining work — 2026-12-07
+# Remaining work — current checkpoint 2026-12-10
+
+## Current checkpoint (2026-12-10)
+
+Repository: `C:\Users\Adam\.local-ai-hub`, local branch `master` at `5576f3d745f4ab108f7787615cca384a52d2e68d`; published `origin/master` is `3229e43e457d9baf4d8fecdd3b312bc934fc42a2`. The local branch is 81 commits ahead by ancestry because local-only archive merge commits preserve old branch histories. Do not push local `master`: its ancestry contains downloaded WinApp CLI EXE/PDB/ZIP artifacts from `ae16ad0b`. The source tree at `3229e43e` is published. Active plan `plan_764751f56a60`, task `task_pr9_complete`, remains in progress; preserve plan/task state through the supported Agent OS interface and do not edit task JSON directly.
+
+The working tree also contains a modified `docs/REMAINING_WORK.md` checkpoint, modified generated report `docs/agent-surface-audit.json`, untracked `.local-ai-hub/agent-os/memory/`, and these untracked task records. Preserve private Agent OS/runtime state and the generated report outside Git; reconcile task state through Agent OS because stored statuses/checkpoints can be stale:
+
+| Task record | Stored state | Unfinished work / next action |
+| --- | --- | --- |
+| `task_2ff8e54f800e` | planned | Add a focused regression for `models.allow_hf_downloads` propagation in trained preprocessing Ollama provisioning, then fix only if it fails. |
+| `task_58073f449590` | planned | Review project switching (toolbar and Ctrl/Cmd+L), root accuracy, draft/navigation guards, error-state freshness, and affected docs. Its checkpoint is empty. |
+| `task_current_app_errors_preprocessing_20261209` | active | Resolve reported app/API errors and preprocessing state; retrieval qualification is blocked until an operator confirms the corpus is held out. Then run its bounded BGE benchmark/reviewer flow and verify live pages against server routes. |
+| `task_current_errors_20261209_attempt2` | planned | Classify root-scoped endpoint failures against current runtime evidence and fix confirmed preprocessing defects without damaging the existing vector index or bypassing semantic qualification. Its checkpoint is empty. |
+| `task_model_compare_mimo_qwen_20261210` | planned | Reconcile stale checkpoint: it says model pulls and paired MiMo 9B vs Qwen3-VL 4B / Qwen3.5 9B benchmarks are pending, but current session evidence reports those comparisons completed and MiMo routed. Record exact receipts/status through Agent OS; do not repeat pulls or benchmarks until current installed tags and receipts are checked. |
+
+The current session also reports that MiMo-V2.6-Distill-Qwen 9B Q4 is configured in default profiles and the current installation. The live API readback previously showed MiMo on reasoning, general, heavy-code, and vision routes after a supervisor restart. Confirm/reconcile this against current exact config and runtime evidence before treating the rollout as fully accepted. Commit `3229e43e` raised bounded-work exploration allowance. Focused validation passed: native release build `cargo build --manifest-path desktop/Cargo.toml --release --locked`; `tests/test_bounded_tool_qualification.py` (35 passed); and the targeted operational-log, desktop-observability, daemon, swarm-pagination, and resource-backpressure set (436 passed, 1 POSIX FIFO test skipped). A separate 97-file pytest run was interrupted at 98% after failures appeared; it produced no final summary and is not a pass. Do not equate configuration or an API readback with quality/performance acceptance.
+
+### Carry-over acceptance work (last recorded 2026-12-07; revalidate before calling it open)
+
+The following items were explicitly unfinished or unverified in the historical checkpoint below. Their live status is unknown; inspect current evidence and close only what remains:
+
+1. Validate the exact consolidated revision with required formatting, focused desktop tests, and native Rust suite; attach fresh exact-revision CI/test evidence.
+2. Exercise the installed desktop on supported Windows, Linux, and macOS across destinations, locales, themes, window sizes, empty/offline/stale/error states, keyboard and screen-reader access, tray, single-instance, draft protection, and project switching.
+3. Recheck the reported Windows Hub discovery failure, default discovery and retry guidance, diagnostics, and duplicate-error suppression on the installed candidate.
+4. Finish the real-data dashboard parity crosswalk in `DESKTOP_PARITY.md`, including project/task/knowledge/model/request/activity/coordination/transfer/settings/diagnostics loading and error flows, keyboard paths, and current API contracts.
+5. With runtime authorization, verify installed models, load/inference/unload, GPU admission/recovery, Laya routing/evaluation, and tray/desktop bridge on real hardware. Respect the Hub/data freeze until its owner releases it.
+6. Selectively review historical PR #2/#3 for behavior absent from current runtime or intentionally retired. Preserve refs/worktrees; never wholesale merge these divergent snapshots.
+7. Verify clean install, upgrade, interrupted-update recovery/rollback, offline migration with disposable data, launchers, and ownership-safe uninstall on supported platforms; release signing/notarization and signed Windows artifacts remain release-owner evidence.
+8. Reconcile durable task/plan status and receipts through supported Agent OS/planner actions after the final source revision is known.
+9. Inspect required CI and documentation checks for the final pushed SHA and attach only fresh exact-SHA receipts.
+10. Refresh `tests/test_preprocess_draft_cascade.py` regression expectations for qualified post-claim drafting, source grounding, and the `llm_draft` label; run its focused check when validation is authorized.
+
+No installer runs, runtime probes, model pulls, or GPU work were performed for this checkpoint. The local-only archive merge commits were not pushed because they would publish the historical downloaded binary artifacts; no open PRs were found, and both linked worktrees had clean tracked state with only generated test artifacts.
+
+---
+
+## Historical checkpoint — 2026-12-07
 
 ## Current checkpoint
 
