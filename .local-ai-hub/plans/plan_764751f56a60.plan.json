@@ -27,12 +27,12 @@
         "Offline legacy migration preview is bounded, read-only, snapshot-bound, and publishes only an explicitly reviewed record.",
         "Projection rebuild CLI works on a clean project; HTTP/MCP acceptance and authorization boundaries pass, including non-critical MCP routing contract checks."
       ],
-      "blocker": "The projected API artifact schema v2 regenerated and both --check outputs matched across all 680 rows. Decoding preserved every row and ordered contract gap. JSON is 3,991,866 bytes; four-worker registry and artifact tests passed 10/10. Prior master 1233085e had hosted Documentation failure and CI queued. Final hosted checks, package/upgrade, signing, native GUI and broader PR acceptance stay open.",
+      "blocker": "Hosted Documentation run 48437817568 passed on 2434c3a2; CI 48437817819 pending. Selective PR #2 runtime crash-recovery review confirmed supervisor-only startup, child exit/stderr evidence and stale owner fences. The remaining stale service status PID/non-object snapshot defects were corrected in tools/service.py. Exact projected regression cohort passed 54/54 with four workers; surface check matched all 680 rows. Live status retained supervisor PID 2948, owned launcher PID 40872 and its sole listener child PID 56424. Package/upgrade, signing, native GUI and broader PR acceptance stay open.",
       "clarifications": [],
       "depends_on": [],
       "description": "2026-11-30 user steering: integrate every local and remote branch, worktree change, and open GitHub PR into master, including broken changes. Preserve all content and commit worktree edits on source branches before merging; this supersedes the earlier verified-only PR #9 scope. Also retain the PR #9 v4 goal: stable Git project identity across relocated checkouts and linked worktrees, safe concurrent agents with local runtime state, and one idempotent updater migration followed by removal of legacy runtime behavior. Exercise merged PR #9 through realistic project task, memory, incident, projection, legacy migration, CLI, HTTP, and MCP workflows; repair demonstrated defects and publish verified work.",
       "kind": "code",
-      "next_action": "Verify hosted Documentation and CI for the exact published API inventory schema v2 checkpoint. Continue selective PR #2/#3 integration review. Keep battery preprocess_cards draft-card change deferred pending a design preserving epistemic classification.",
+      "next_action": "Verify hosted CI for the exact latest checkpoint. Continue selective PR #3 dashboard review against native trace workflows and cases. Keep battery preprocess_cards draft-card change deferred pending a design preserving epistemic classification.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-30-integrate-all-branches-and-prs.md",

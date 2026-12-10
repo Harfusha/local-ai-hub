@@ -756,13 +756,28 @@ def main() -> int:
         status = json.loads(status_path.read_text(encoding="utf-8")) if status_path.exists() else {"state": "stopped"}
     except (OSError, ValueError):
         status = {"state": "unknown"}
+    if not isinstance(status, dict):
+        status = {"state": "unknown"}
     online = bool(client._online())
     status["hub_online"] = online
     if not online:
         # A supervisor status file can outlive its child after an abrupt stop.
         # Never report that stale state as running and never auto-start from a
         # read-only status command.
-        if status.get("state") in {"running", "starting"}:
+        supervisor = supervisor_pid()
+        hub = hub_pid()
+        if "pid" in status:
+            status["pid"] = supervisor
+        if "hub_pid" in status:
+            status["hub_pid"] = hub
+        state = status.get("state")
+        if (
+            state in ("running", "starting", "degraded", "cooldown")
+            and not supervisor and not hub
+            and _role_stopped("supervisor") and _role_stopped("hub")
+        ):
+            status["state"] = "stopped"
+        elif state in ("running", "starting"):
             status["state"] = "unavailable"
         status["last_error"] = status.get("last_error") or "hub endpoint unavailable"
         status["ollama_online"] = False

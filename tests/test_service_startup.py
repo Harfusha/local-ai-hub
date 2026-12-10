@@ -439,3 +439,45 @@ def test_kill_hub_does_not_signal_unverified_listener_child(tmp_path, monkeypatc
 
     assert service.kill_hub() is False
     assert stopped == []
+
+
+@pytest.mark.parametrize(
+    ("snapshot", "supervisor_alive", "expected"),
+    [
+        ("degraded", False, {"state": "stopped", "pid": 0, "hub_pid": 0}),
+        ("starting", True, {"state": "unavailable", "pid": 101, "hub_pid": 0}),
+        ("cooldown", True, {"state": "cooldown", "pid": 101, "hub_pid": 0}),
+        (None, False, {"state": "unknown"}),
+    ],
+)
+def test_offline_service_status_reports_only_verified_pids(
+    snapshot, supervisor_alive, expected, tmp_path, monkeypatch, capsys,
+):
+    from local_ai_hub import config
+
+    monkeypatch.setattr(config, "load_config", lambda *args, **kwargs: {"server": {"state_dir": str(tmp_path)}})
+    spec = importlib.util.spec_from_file_location(
+        "test_hub_service_offline_status", Path(__file__).parents[1] / "tools" / "service.py",
+    )
+    service = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(service)
+    status = {"state": snapshot, "pid": 101, "hub_pid": 202} if snapshot else []
+    (tmp_path / "supervisor.status.json").write_text(json.dumps(status), encoding="utf-8")
+    for role, pid in (("supervisor", 101), ("hub", 202)):
+        (tmp_path / f"{role}.pid").write_text(str(pid), encoding="utf-8")
+        (tmp_path / f"{role}.owner.json").write_text(json.dumps({"pid": pid}), encoding="utf-8")
+    monkeypatch.setattr(service, "pid_alive", lambda pid: pid == 101 and supervisor_alive)
+    monkeypatch.setattr(
+        service, "process_owner_state",
+        lambda owner, *_args: "owned" if service.pid_alive(owner["pid"]) else "stale",
+    )
+    client = MagicMock(return_value=SimpleNamespace(_online=lambda: False))
+    monkeypatch.setattr(service, "HubClient", client)
+    monkeypatch.setattr(sys, "argv", ["service.py", "status"])
+
+    assert service.main() == 1
+    result = json.loads(capsys.readouterr().out)
+    for key, value in expected.items():
+        assert result[key] == value
+    assert result["hub_online"] is False
+    assert client.call_args.kwargs["auto_start"] is False
