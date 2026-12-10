@@ -297,7 +297,21 @@ class PreprocessCardsMixin:
         resilience_cfg = self.config.get("resilience", {})
         max_configured_fallbacks = max(0, services_module._safe_int(resilience_cfg.get("max_model_fallbacks"), 2))
         eligible_candidates = candidates[:max_configured_fallbacks] if resilience_cfg.get("model_fallback_enabled", True) else ()
-        if draft_model not in eligible_candidates:
+        draft_system = (
+            "Extract basic file-card claims as JSON with purpose, symbols, and dependencies. "
+            "Do not invent facts; the source is authoritative."
+        )
+        if draft_model in eligible_candidates:
+            from .execution_admission import qualified_generation_routes
+
+            if not any(
+                route.get("model") == draft_model
+                for route in qualified_generation_routes(
+                    self.config, system=draft_system, source="preprocess:draft-card",
+                )
+            ):
+                draft_model = ""
+        else:
             draft_model = ""
         accepted_models = {background_model, *candidates} if background_model else set()
         pending_tasks: list[dict[str, services_module.Any]] = []
@@ -543,10 +557,7 @@ class PreprocessCardsMixin:
                 pending_tasks[-1]["draft_prompt"] = (
                     f"FILE: {item['path']}\n\nCURRENT SOURCE (extract facts):\n{file_text[:4000]}"
                 )
-                pending_tasks[-1]["draft_system"] = (
-                    'Extract basic file-card claims as JSON with purpose, symbols, and dependencies. '
-                    'Do not invent facts; the source is authoritative.'
-                )
+                pending_tasks[-1]["draft_system"] = draft_system
             pending_meta.append((item, card_key, source_hash, provisional_data))
 
         if not pending_tasks:

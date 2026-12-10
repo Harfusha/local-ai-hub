@@ -75,6 +75,9 @@ def test_file_card_accepts_only_valid_structured_process_candidates():
 
 
 class _Noop:
+    def _battery_context_budget_factor(self):
+        return 1.0
+
     def __getattr__(self, name):
         return lambda *args, **kwargs: None
 
@@ -526,7 +529,10 @@ def test_disabled_background_gpu_uses_scheduler_for_stub_enrichment(tmp_path, sc
 
         prep._run_background_generate = fallback
         if schema_fallback:
-            prep.services = SimpleNamespace(_fallback_models=lambda _model: ["forbidden-fast", "forbidden-heavy"])
+            prep.services = SimpleNamespace(
+                _battery_context_budget_factor=lambda: 1.0,
+                _fallback_models=lambda _model: ["forbidden-fast", "forbidden-heavy"],
+            )
         if schema_fallback in {"disabled", "outcome-unknown", "truncated", "bounded"}:
             prep._step_file_card({"root": str(root), "phase": "files"})
             expected = ["configured-model", "schema-model"] if schema_fallback == "bounded" else ["configured-model"]
@@ -672,7 +678,7 @@ def test_disabled_background_gpu_generation_uses_foreground_scheduler(tmp_path, 
         enabled=False,
         generate=lambda **_kwargs: (_ for _ in ()).throw(AssertionError("disabled GPU worker used")),
     )
-    services = SimpleNamespace(model_policy=Policy())
+    services = SimpleNamespace(model_policy=Policy(), _battery_context_budget_factor=lambda: 1.0)
     prep = ProjectPreprocessor(cfg, services, _Noop(), Scheduler(), Runtime(), RepositoryTools(cfg), background_gpu=gpu)
     try:
         prep._gpu_yield = lambda: False
