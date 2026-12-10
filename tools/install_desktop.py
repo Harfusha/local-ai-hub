@@ -355,7 +355,7 @@ def read_windows_shortcut_target(path: Path) -> Path:
     return target
 
 
-def _install_windows_launcher(root: Path, target: Path) -> Path:
+def _checked_windows_shortcut(root: Path, target: Path) -> Path:
     from tools.update_transaction import _has_link_component
 
     app_data_value = os.environ.get("APPDATA")
@@ -368,8 +368,7 @@ def _install_windows_launcher(root: Path, target: Path) -> Path:
     shortcut = programs / "Local AI Hub.lnk"
     if _has_link_component(programs):
         raise ValueError("Windows Start Menu path contains a link or junction")
-    programs.mkdir(parents=True, exist_ok=True)
-    if _has_link_component(programs) or _has_link_component(shortcut):
+    if _has_link_component(shortcut):
         raise ValueError("Windows Start Menu shortcut path contains a link or junction")
     if shortcut.exists():
         current_target = read_windows_shortcut_target(shortcut)
@@ -382,6 +381,17 @@ def _install_windows_launcher(root: Path, target: Path) -> Path:
             or not (relative.parts[:2] == ("bin", "desktop") or relative == Path("bin") / target.name)
         ):
             raise ValueError(f"Refusing to replace an unrelated Windows shortcut: {shortcut}")
+    return shortcut
+
+
+def _install_windows_launcher(root: Path, target: Path) -> Path:
+    from tools.update_transaction import _has_link_component
+
+    shortcut = _checked_windows_shortcut(root, target)
+    programs = shortcut.parent
+    programs.mkdir(parents=True, exist_ok=True)
+    if _has_link_component(shortcut):
+        raise ValueError("Windows Start Menu shortcut path contains a link or junction")
     fd, filename = tempfile.mkstemp(prefix=".local-ai-hub-", suffix=".lnk", dir=programs)
     os.close(fd)
     temporary = Path(filename)
@@ -558,6 +568,8 @@ def install(binary: Path, root: Path, expected_sha256: str, *, version: str | No
             digest = hashlib.file_digest(source, "sha256").hexdigest()
         if digest != expected_sha256.lower():
             raise ValueError("Desktop SHA-256 verification failed")
+        if install_launcher and platform.system() == "Windows":
+            _checked_windows_shortcut(root, target)
         if os.name != "nt":
             tmp.chmod(stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH)
         os.replace(tmp, target)

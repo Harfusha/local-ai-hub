@@ -81,7 +81,7 @@
       "depends_on": [],
       "description": "Report installed, skipped and failed components with actionable recovery steps; include post-install detection for Token Economy dependencies, wrappers and optional CLI tools.",
       "kind": "code",
-      "next_action": "Installer report fields and PATH reload guidance verified by static audit. Windows recovery guard verified with 102 focused tests and isolated forced termination after both the backup move and candidate activation. A retained old payload with a contradictory staging or rolled_back journal blocks retry and preserves the backup. Live installer report generation remains unverified.",
+      "next_action": "Installer report fields and PATH reload guidance verified by static audit. Windows recovery guard verified with 102 focused tests and isolated forced termination after both the backup move and candidate activation. A retained old payload with a contradictory staging or rolled_back journal blocks retry and preserves the backup. Windows desktop setup now rejects an unrelated Start Menu shortcut before replacing the executable. Verified with 61 targeted tests plus a real collision between two isolated installations using release-built executables. Live installer report generation remains unverified.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-12-deterministic-installer-design.md",

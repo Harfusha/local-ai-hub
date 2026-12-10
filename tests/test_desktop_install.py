@@ -55,6 +55,29 @@ def test_windows_install_creates_and_updates_owned_start_menu_shortcut(files):
     assert not shortcut.exists()
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows Start Menu integration")
+def test_windows_shortcut_conflict_preserves_installed_binary(files):
+    root, binary = files
+    old_payload = binary.read_bytes()
+    digest = hashlib.sha256(old_payload).hexdigest()
+    installed = install(binary, root, digest, version="8.2.1", install_launcher=False)
+    other_root = root.with_name("other-installation")
+    (other_root / "tools").mkdir(parents=True)
+    for name in ("hubctl.py", "desktop.py"):
+        (other_root / "tools" / name).touch()
+    other_binary = install(binary, other_root, digest, version="8.2.1")
+    shortcut = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/Local AI Hub.lnk"
+    original_shortcut = shortcut.read_bytes()
+
+    replacement = b"new desktop artifact"
+    binary.write_bytes(replacement)
+    with pytest.raises(ValueError, match="unrelated Windows shortcut"):
+        install(binary, root, hashlib.sha256(replacement).hexdigest(), version="8.2.1")
+
+    assert installed.read_bytes() == other_binary.read_bytes() == old_payload
+    assert shortcut.read_bytes() == original_shortcut
+
+
 def test_linux_launcher_content_quotes_paths_and_marks_ownership(tmp_path):
     from tools.install_desktop import linux_launcher_content
 
