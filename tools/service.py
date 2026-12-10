@@ -385,10 +385,14 @@ def _windows_service_probe_script(
     ])
 
 
+def _windows_uses_default_config() -> bool:
+    default_config = ROOT_CONFIG if ROOT_CONFIG.is_file() else Path.home() / ".local-ai-hub" / "config.toml"
+    return not _ACTIVE_CONFIG_ARG or Path(_ACTIVE_CONFIG_ARG).resolve() == default_config.resolve()
+
+
 def _windows_service_manager() -> tuple[str, int]:
     """Identify the registration that starts this checkout's default config."""
-    default_config = ROOT_CONFIG if ROOT_CONFIG.is_file() else Path.home() / ".local-ai-hub" / "config.toml"
-    if _ACTIVE_CONFIG_ARG and Path(_ACTIVE_CONFIG_ARG).resolve() != default_config.resolve():
+    if not _windows_uses_default_config():
         return "detached", 0
     powershell = shutil.which("powershell") or shutil.which("pwsh")
     if not powershell:
@@ -547,6 +551,10 @@ def set_windows_user_startup(enabled: bool) -> bool:
 
 
 def install_windows() -> str:
+    if not _windows_uses_default_config():
+        if not managed_service_running():
+            spawn_detached()
+        return "detached-fallback"
     # Run one persistent supervisor at logon. Task Scheduler restarts the supervisor
     # after a crash; it does not launch a second singleton every minute.
     task = "LocalAIHubSupervisor"

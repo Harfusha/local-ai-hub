@@ -85,6 +85,7 @@ Selected companion skills include the generated `local-ai-orchestrator`, Token E
 When service installation is selected, setup creates **one per-user supervisor/service** shared by all clients, repositories and worktrees. By default, setup-managed Codex sessions share a loopback HTTP MCP route after setup verifies its handshake, including for an enabled native plugin. Set `mcp_http.enabled = false` to use stdio; other stdio clients keep a lightweight adapter per session. The MCP endpoint defaults to port 11436 and is separate from the REST API on port 11435. Multiple stdio adapters are expected when HTTP is disabled or unavailable; multiple Hub daemons for the same installation are not.
 
 The usual platform service identities are Windows `LocalAIHubSupervisor`, macOS `com.localai.hub`, and Linux `local-ai-hub.service`. [Operations](OPERATIONS.md) explains how to inspect the actual registration and distinguish a persistent service from a session-only process.
+On Windows, the default configuration owns the logon registration. An alternate configuration runs with a detached supervisor.
 
 ## Backend and model choices
 

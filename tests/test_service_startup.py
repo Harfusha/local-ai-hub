@@ -57,6 +57,33 @@ def test_windows_registration_quotes_entrypoint_in_install_path_with_spaces(tmp_
     assert commands[1] == ["schtasks", "/Run", "/TN", "LocalAIHubSupervisor"]
 
 
+@pytest.mark.parametrize("already_running", [False, True])
+def test_windows_install_keeps_alternate_config_detached(tmp_path, monkeypatch, already_running):
+    from local_ai_hub import config
+
+    alternate = tmp_path / "alternate.toml"
+    alternate.touch()
+    default = tmp_path / "config.toml"
+    default.touch()
+    monkeypatch.setattr(config, "load_config", lambda *a, **k: {
+        "_config_path": str(alternate), "server": {"state_dir": str(tmp_path / "state")},
+    })
+    spec = importlib.util.spec_from_file_location(
+        "service_alternate_install", Path(__file__).parents[1] / "tools/service.py",
+    )
+    service = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(service)
+    monkeypatch.setattr(service, "ROOT_CONFIG", default)
+    monkeypatch.setattr(service, "managed_service_running", lambda: already_running)
+    monkeypatch.setattr(service, "run", lambda *a, **k: pytest.fail("canonical task was touched"))
+    monkeypatch.setattr(service, "set_windows_user_startup", lambda _: pytest.fail("user startup was touched"))
+    spawn = MagicMock()
+    monkeypatch.setattr(service, "spawn_detached", spawn)
+
+    assert service.install_windows() == "detached-fallback"
+    assert spawn.call_count == int(not already_running)
+
+
 @pytest.mark.parametrize("platform", ["linux", "darwin"])
 @pytest.mark.parametrize("runtime_stopped", [True, False])
 def test_detached_posix_stop_depends_on_verified_process_shutdown(tmp_path, monkeypatch, platform, runtime_stopped):
