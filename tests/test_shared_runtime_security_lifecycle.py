@@ -1538,11 +1538,7 @@ def test_scoped_reaper_rejects_missing_or_other_session(scoped_reaper_store, ses
     assert store.get("different-session") == before
 
 
-@pytest.mark.parametrize(("task_id", "auto_recover"), [
-    ("", True), (None, True), (3, True), (True, True), (" target ", True),
-    ("target", "true"), ("target", 1), ("target", None),
-])
-def test_scoped_reaper_rejects_invalid_mutation_inputs(scoped_reaper_store, task_id, auto_recover, monkeypatch):
+def test_scoped_reaper_rejects_invalid_mutation_inputs(scoped_reaper_store, monkeypatch):
     store, post = scoped_reaper_store
     before = store.get("target")
     original_get = store.get
@@ -1553,10 +1549,17 @@ def test_scoped_reaper_rejects_invalid_mutation_inputs(scoped_reaper_store, task
         return original_get(*args, **kwargs)
 
     monkeypatch.setattr(store, "get", record_lookup)
-    status, result = post(task_id, auto_recover=auto_recover)
-    assert status == 400 and result["success"] is False
-    assert lookups == []
-    assert original_get("target") == before
+    # Each invalid request must leave the pre-seeded fixture untouched.
+    invalid_inputs = (
+        ("", True), (None, True), (3, True), (True, True), (" target ", True),
+        ("target", "true"), ("target", 1), ("target", None),
+    )
+    for task_id, auto_recover in invalid_inputs:
+        status, result = post(task_id, auto_recover=auto_recover)
+        case = (task_id, auto_recover)
+        assert status == 400 and result["success"] is False, case
+        assert lookups == [], case
+        assert original_get("target") == before, case
 
 
 def test_scoped_reaper_preserves_fresh_task(scoped_reaper_store):
