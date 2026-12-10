@@ -525,6 +525,7 @@ fn full_compact_window_reserves_visible_retained_text_even_when_updates_fail() {
 fn full_input_and_thinking_event_reads_are_discoverable_and_exact() {
     let size = egui::vec2(1000.0, 1000.0);
     for (tab, label, expected) in [
+        (Tab::Overview, "Read full effective input", "effective_payload"),
         (Tab::Input, "Read full input", "request"),
         (Tab::Input, "Read full effective input", "effective_payload"),
         (Tab::Thinking, "Read full event", "event:1"),
@@ -537,6 +538,19 @@ fn full_input_and_thinking_event_reads_are_discoverable_and_exact() {
         frame(&ctx, &mut app, vec![], size);
         let output = frame(&ctx, &mut app, vec![], size);
         click(&ctx, &mut app, &output, label, size);
+        if tab == Tab::Overview {
+            let labels: Vec<_> = output
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .unwrap()
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+                .collect();
+            assert!(labels.iter().any(|label| label.contains("Effective input")));
+            assert!(!labels.iter().any(|label| label.contains("Captured input")));
+        }
         assert_eq!(
             app.trace_workspace.content.as_ref().unwrap().field,
             expected

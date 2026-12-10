@@ -1754,21 +1754,25 @@ impl Desktop {
                     Tab::Overview => {
                         let effective = session.get("effective_payload").filter(|value| trace::capture_state(Some(value), "") == "Produced");
                         let original = session.get("request").filter(|value| trace::capture_state(Some(value), "") == "Produced");
-                        let input = original.or(effective).or(projection.input);
-                        let input_field = if original.is_some() { Some("request") } else if effective.is_some() { Some("effective_payload") } else { None };
+                        let input = effective.or(original).or(projection.input);
+                        let (input_title, input_reader) = if effective.is_some() {
+                            ("Effective model input", Some(("Read full effective input", "effective_payload")))
+                        } else {
+                            ("Input", original.map(|_| ("Read full input", "request")))
+                        };
                         if ui.available_width() >= 900.0 {
                             ui.columns(2, |columns| {
-                                content_panel(&mut columns[0], self.locale, translations::text(self.locale, "Input"), input, translations::text(self.locale, "Input was not captured for this request."), false, 16);
-                                if let Some(field) = input_field {
-                                    content_action = read_content_button(&mut columns[0], translations::text(self.locale, "Read full input"), field, idle).or(content_action.take());
+                                content_panel(&mut columns[0], self.locale, translations::text(self.locale, input_title), input, translations::text(self.locale, "Input was not captured for this request."), false, 16);
+                                if let Some((label, field)) = input_reader {
+                                    content_action = read_content_button(&mut columns[0], translations::text(self.locale, label), field, idle).or(content_action.take());
                                 }
                                 scrolled_away |= stream_panel(&mut columns[1], self.locale, "output", &projection, output_empty, follow, 16);
                                 content_action = output_content_controls(&mut columns[1], self.locale, session, idle).or(content_action.take());
                             });
                         } else {
-                            content_panel(ui, self.locale, translations::text(self.locale, "Input"), input, translations::text(self.locale, "Input was not captured for this request."), false, 16);
-                            if let Some(field) = input_field {
-                                content_action = read_content_button(ui, translations::text(self.locale, "Read full input"), field, idle).or(content_action.take());
+                            content_panel(ui, self.locale, translations::text(self.locale, input_title), input, translations::text(self.locale, "Input was not captured for this request."), false, 16);
+                            if let Some((label, field)) = input_reader {
+                                content_action = read_content_button(ui, translations::text(self.locale, label), field, idle).or(content_action.take());
                             }
                             scrolled_away |= stream_panel(ui, self.locale, "output", &projection, output_empty, follow, 16);
                             content_action = output_content_controls(ui, self.locale, session, idle).or(content_action.take());
