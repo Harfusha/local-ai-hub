@@ -47,5 +47,5 @@ def test_ci_integration_explicitly_notes_skipped_runs():
 def test_ci_integration_has_explicit_job_timeout():
     text = WORKFLOW.read_text(encoding="utf-8")
     integration_job = text.split("  integration:\n", 1)[1].split("  critical-coverage:\n", 1)[0]
-    assert "    timeout-minutes: 90" in integration_job.splitlines()
+    assert "    timeout-minutes: 120" in integration_job.splitlines()
 
