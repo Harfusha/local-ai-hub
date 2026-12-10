@@ -42,7 +42,7 @@
       ],
       "description": "Reconcile overlapping HUB-001–030 and 031–048 plans, later HUB-049–075, audit HUB-076–112, HUB-113–140, rounds 3–6, and prompt coverage. Carry forward only current items. plan_a543955bee5d is already archived; preserve its historical record and verify its open criteria were transferred before considering its content superseded. Preserve plan_8a8d211b8ccc as current HUB-001–030 audit detail, including HUB-002 blocked. Reconcile all other scoped plans and handoffs into this canonical plan; archive or supersede only after confirming current acceptance, ownership, and evidence.",
       "kind": "code",
-      "next_action": "Continue remaining audit reconciliation independent of pending CI. Do not close unverified criteria; bind required receipts only after authorized validation completes.",
+      "next_action": "2026-12-10: Windows candidate based on dd618299 passed 326 focused cases for plan MCP response size, projections, deadline and diagnostic contracts. A complete plan that fits in structuredContent stays intact when its text duplicate would exceed the budget; the bounded text retains plan ID and revision. Preprocessing draft fallback and exact-SHA hosted CI remain open. Previous check (2026-12-08): download policy 32/32 and no model fetch; bounded security audit returned seven HIGH test findings and stopped incomplete at 1,934 scanned / 439 skipped. Keep fixture triage and release gates open.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",

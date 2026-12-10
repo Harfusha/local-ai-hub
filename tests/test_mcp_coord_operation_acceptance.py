@@ -42,17 +42,24 @@ class CoordBackend:
 def test_plan_get_never_reports_success_for_partial_projection(monkeypatch, tmp_path, damage):
     backend = CoordBackend({
         "success": True,
-        "plan": {"id": "plan_x", "title": "Complete", "tasks": {"task_a": {"title": "A"}}},
+        "plan": {
+            "id": "plan_x",
+            "title": "Complete",
+            "tasks": {f"task_{i}": {"title": f"Task {i}"} for i in range(100)},
+        },
         "file_revision": "f" * 64,
         "rel_path": ".local-ai-hub/plans/plan_x.plan.json",
     })
     monkeypatch.setattr(mcp_server.FEATURES, "coord", True)
     monkeypatch.setattr(mcp_server, "CLIENT", backend)
     original = mcp_server.compact_result
+    damage_applied = False
 
     def damaged_projection(value, **kwargs):
+        nonlocal damage_applied
         result = original(value, **kwargs)
         if isinstance(result, dict) and "plan" in result:
+            damage_applied = True
             result = dict(result)
             if damage == "missing_plan":
                 result.pop("plan")
@@ -63,7 +70,10 @@ def test_plan_get_never_reports_success_for_partial_projection(monkeypatch, tmp_
         return result
 
     monkeypatch.setattr(mcp_server, "compact_result", damaged_projection)
-    result = mcp_server.local_ai_coord(action="plan_get", root=str(tmp_path), plan_id="plan_x")
+    result = mcp_server.local_ai_coord(
+        action="plan_get", root=str(tmp_path), plan_id="plan_x", max_response_tokens=256,
+    )
+    assert damage_applied
     assert result["success"] is False
     assert "incomplete" in result["error"].lower()
     if damage != "missing_revision":

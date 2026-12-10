@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 from local_ai_hub import mcp_server
 from local_ai_hub.response_budget import _fit_to_tokens, json_tokens
@@ -183,6 +184,10 @@ def test_plan_get_preserves_full_plan_when_final_mcp_envelope_fits(monkeypatch, 
     assert structured["success"] is True, structured
     assert structured["plan"] == result["plan"]
     assert structured["file_revision"] == "revision-wire-large"
+    text_summary = json.loads(content[0].text)
+    assert text_summary["plan_id"] == "plan_wire_large"
+    assert text_summary["file_revision"] == structured["file_revision"]
+    assert "plan" not in text_summary
     _assert_wire_bound(content, structured, 2048)
 
 

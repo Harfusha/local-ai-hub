@@ -785,7 +785,7 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
                 key: candidate[key]
                 for key in (
                     "success", "partial", "truncated", "complete", "plan_id",
-                    "file_revision", "rel_path", "plan", "next_action", "omitted_fields",
+                    "file_revision", "rel_path", "next_action", "omitted_fields",
                     "incomplete_fields",
                 ) if key in candidate
             }
@@ -794,6 +794,11 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
                 if isinstance(plan_id, str) and plan_id:
                     text_result["plan_id"] = plan_id
             wire["content"][0]["text"] = services_module.json_dumps(text_result)
+            if isinstance(candidate.get("plan"), dict):
+                full_text_result = {**text_result, "plan": candidate["plan"]}
+                wire["content"][0]["text"] = services_module.json_dumps(full_text_result)
+                if services_module.json_tokens(wire) > requested:
+                    wire["content"][0]["text"] = services_module.json_dumps(text_result)
             return wire
 
         for inner_limit in dict.fromkeys((requested, max(64, requested - 32), max(64, requested // 2), 64)):

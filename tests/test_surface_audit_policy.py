@@ -324,14 +324,18 @@ def test_caller_pagination_fields_are_preserved_in_both_output_modes(enabled):
 
 
 def test_internal_wire_budget_detail_is_hidden_when_diagnostics_are_disabled():
-    from local_ai_hub.agent_diagnostics import project_agent_response
+    from local_ai_hub.agent_diagnostics import agent_response_budget_enabled, project_agent_response
 
     result = {"response_budget": {"requested_tokens": 500, "returned_tokens": 100,
                                   "original_tokens": 2000, "truncated": True}}
     assert "response_budget" not in project_agent_response(result, enabled=False)
     normal = project_agent_response(result, enabled=False, extra_fields=["response_budget"])
     assert "response_budget" not in normal
-    diagnostics = project_agent_response(result, enabled=True)
+    debug_request = {"response_profile": "debug"}
+    assert not agent_response_budget_enabled(debug_request, False)
+    diagnostics = project_agent_response(
+        result, enabled=True, include_response_budget=agent_response_budget_enabled(debug_request, True),
+    )
     assert diagnostics["response_budget"] == result["response_budget"]
     assert diagnostics["truncated"] is True
 
