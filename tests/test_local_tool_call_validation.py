@@ -6,6 +6,11 @@ from local_ai_hub.tool_agent import ToolAwareLocalAgent
 from local_ai_hub.evidence import EvidenceStore
 
 
+class _ToolAgentServices(SimpleNamespace):
+    def _battery_context_budget_factor(self):
+        return 1.0
+
+
 def call(name, arguments):
     return {"function": {"name": name, "arguments": arguments}}
 
@@ -35,7 +40,7 @@ def test_parent_tool_scope_rejects_invalid_or_expanded_lists_before_dispatch(tmp
 
 def test_parent_model_step_budget_does_not_enable_tool_loop_cache(tmp_path):
     profile = SimpleNamespace(cache_scope=lambda: {"num_ctx": 16384})
-    services = SimpleNamespace(
+    services = _ToolAgentServices(
         model_policy=SimpleNamespace(profile=lambda *a, **k: profile),
         runtime=SimpleNamespace(request=lambda *a, **k: {"capabilities": ["tools"]}, model_digest=lambda model: "a" * 64),
         repo_tools=SimpleNamespace(_root=lambda root: root),
@@ -51,7 +56,7 @@ def test_parent_model_step_budget_does_not_enable_tool_loop_cache(tmp_path):
 
 def test_tool_loop_with_distinct_contexts_bypasses_generation_cache(tmp_path):
     profile = SimpleNamespace(cache_scope=lambda: {"num_ctx": 16384})
-    services = SimpleNamespace(
+    services = _ToolAgentServices(
         model_policy=SimpleNamespace(profile=lambda *a, **k: profile),
         runtime=SimpleNamespace(request=lambda *a, **k: {"capabilities": ["tools"]}, model_digest=lambda model: "a" * 64),
         repo_tools=SimpleNamespace(_root=lambda root: root),
@@ -87,7 +92,7 @@ def test_parent_tool_scope_also_limits_automatic_bootstrap(tmp_path):
         if endpoint == "/api/show":
             return {"capabilities": ["tools"]}
         return {"message": {"role": "assistant", "content": "done"}}
-    services = SimpleNamespace(
+    services = _ToolAgentServices(
         config={}, model_policy=SimpleNamespace(profile=lambda *a, **k: execution,
                                                 apply_payload=lambda model, payload, **kwargs: (payload, execution)),
         runtime=SimpleNamespace(request=request), scheduler=SimpleNamespace(submit=lambda model, execute, **kwargs: execute()),
@@ -120,7 +125,7 @@ def test_tool_loop_cache_is_bypassed_for_known_and_unknown_model_identity(tmp_pa
         return {"message": {"role": "assistant", "content": "done"}}
     def forbidden_cache(*args):
         raise AssertionError("unknown model identity must bypass the cache")
-    services = SimpleNamespace(
+    services = _ToolAgentServices(
         config={}, model_policy=SimpleNamespace(profile=lambda *a, **k: execution,
                                                 apply_payload=lambda model, payload, **kwargs: (payload, execution)),
         runtime=SimpleNamespace(request=request, model_digest=lambda model: digest),
@@ -142,7 +147,7 @@ def test_tool_loop_with_distinct_profiles_bypasses_generation_cache(tmp_path):
     from local_ai_hub.ollama_subagents import OllamaSubagentProfile
 
     execution = SimpleNamespace(cache_scope=lambda: {"num_ctx": 16384})
-    services = SimpleNamespace(
+    services = _ToolAgentServices(
         model_policy=SimpleNamespace(profile=lambda *a, **k: execution),
         runtime=SimpleNamespace(request=lambda *a, **k: {"capabilities": ["tools"]}, model_digest=lambda model: "a" * 64),
         repo_tools=SimpleNamespace(_root=lambda root: root),
@@ -173,7 +178,7 @@ def test_tool_loop_uses_bootstrap_snapshot_without_generation_cache(tmp_path):
         supplied["facts"].append("LATE_MUTATION")
         return ""
 
-    services = SimpleNamespace(
+    services = _ToolAgentServices(
         config={}, model_policy=SimpleNamespace(profile=lambda *a, **k: execution,
                                                 apply_payload=lambda model, payload, **kwargs: (payload, execution)),
         runtime=SimpleNamespace(request=request, model_digest=lambda model: "a" * 64), scheduler=SimpleNamespace(submit=lambda model, execute, **kwargs: execute()),
@@ -227,7 +232,7 @@ def test_tool_loop_rejects_backend_length_truncation(tmp_path, stage, expected_c
             return {"done": done, "done_reason": "length", "message": {"content": "partial"}}
     runtime = Runtime()
     execution = SimpleNamespace(cache_scope=lambda: {"num_ctx": 16384})
-    services = SimpleNamespace(model_policy=SimpleNamespace(profile=lambda *a, **k: execution,
+    services = _ToolAgentServices(model_policy=SimpleNamespace(profile=lambda *a, **k: execution,
             apply_payload=lambda model, payload, **kwargs: (payload, execution)), runtime=runtime,
         scheduler=SimpleNamespace(submit=lambda model, execute, **kwargs: execute()),
         repo_tools=SimpleNamespace(_root=lambda root: root), _repo_cache_state=lambda root: {"fingerprint": "1"},
@@ -260,7 +265,7 @@ def test_laya_tool_output_callback_records_only_successful_known_tool_results(tm
 
     runtime = Runtime()
     execution = SimpleNamespace(cache_scope=lambda: {"num_ctx": 16384})
-    services = SimpleNamespace(
+    services = _ToolAgentServices(
         model_policy=SimpleNamespace(profile=lambda *a, **k: execution,
             apply_payload=lambda model, payload, **kwargs: (payload, execution)),
         runtime=runtime,
@@ -295,7 +300,7 @@ def test_tool_loop_does_not_create_generation_cache_key(tmp_path, monkeypatch):
         return original_hash(value)
     monkeypatch.setattr(module, "stable_hash", observed_hash)
     execution = SimpleNamespace(cache_scope=lambda: {"num_ctx": 16384})
-    services = SimpleNamespace(model_policy=SimpleNamespace(profile=lambda *a, **k: execution),
+    services = _ToolAgentServices(model_policy=SimpleNamespace(profile=lambda *a, **k: execution),
         runtime=SimpleNamespace(request=lambda *a, **k: {"capabilities": ["tools"]}, model_digest=lambda model: "a" * 64),
         repo_tools=SimpleNamespace(_root=lambda root: root), _repo_cache_state=lambda root: {"fingerprint": "1"},
         generation_cache=SimpleNamespace(get_or_compute=lambda key, compute: ({"success": False}, False, False)))
@@ -329,7 +334,7 @@ def test_tool_loop_enforces_advertised_role_tools(tmp_path, name, expected_calls
     profile = SimpleNamespace(cache_scope=lambda: {"tier": "smart", "num_ctx": 16384})
     policy = SimpleNamespace(profile=lambda *a, **k: profile,
                              apply_payload=lambda model, payload, **kwargs: (payload, profile))
-    services = SimpleNamespace(model_policy=policy, runtime=runtime,
+    services = _ToolAgentServices(model_policy=policy, runtime=runtime,
         scheduler=SimpleNamespace(submit=lambda model, execute, **kwargs: execute()),
         repo_tools=SimpleNamespace(_root=lambda root: root),
         _repo_cache_state=lambda root: {"fingerprint": "1"},

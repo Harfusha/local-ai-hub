@@ -291,3 +291,60 @@ def test_task_create_and_resume_keep_owner_global_memory_without_sqlite_project_
 def test_context_request_rejects_retired_tenant_argument():
     with pytest.raises(TypeError):
         ContextRequest(task_id="task", tenant="retired-label")
+
+
+def test_task_create_fails_fast_on_concurrent_memory_lookup_and_keeps_seeded_records(tmp_path: Path):
+    state = AgentStateStore(tmp_path / "agent_state.sqlite3")
+    tasks = TaskStore(state)
+    memory = MemoryStore(state)
+    tasks.set_memory_adoption(
+        memory_store=memory,
+        context_compiler=ContextCompiler(state, task_store=tasks, memory_store=memory),
+        incident_store=IncidentStore(state),
+    )
+    root = tmp_path / "repo"
+    root.mkdir()
+    project_id = "d5f0fe7e-5184-4e1f-8e3c-a51089446715"
+    control = root / ".local-ai-hub"
+    control.mkdir()
+    (control / "project.json").write_text(json.dumps({
+        "schema_version": 1, "project_id": project_id, "mode": "shared",
+    }), encoding="utf-8")
+    record = _record(scope=AgentScope.GLOBAL, key="shared-global")
+    memory.record(record, actor="user")
+
+    slot = tasks._memory_lookup_slots
+    assert slot.acquire(blocking=False)
+    try:
+        task = tasks.create(
+            task_contract("Use matching repository and global memory"),
+            ScopeContext(repository_id=project_id, branch="main", task_id="contended-memory"),
+            task_id="contended-memory", repo_root=str(root),
+        )
+    finally:
+        slot.release()
+
+    assert task.checkpoint.state_data["memory_context"]["warnings"] == [
+        {"code": "memory_lookup_busy"}
+    ]
+    if task.status is TaskStatus.DRAFT:
+        task = tasks.transition(
+            task.task_id,
+            TaskStatus.PLANNED,
+            actor="test",
+            reason="retry after memory lookup slot is available",
+            idempotency_key="contended-memory-retry-planned",
+        )
+    elif task.status is TaskStatus.ACTIVE:
+        task = tasks.transition(
+            task.task_id,
+            TaskStatus.BLOCKED,
+            actor="test",
+            reason="retry after memory lookup slot is available",
+            idempotency_key="contended-memory-retry-blocked",
+        )
+    task = tasks.resume(
+        task.task_id, actor="test", idempotency_key="contended-memory-resume"
+    )
+    ids = {item["id"] for item in task.checkpoint.state_data["memory_context"]["items"]}
+    assert ids == {record.record_id}

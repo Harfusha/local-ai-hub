@@ -3013,6 +3013,8 @@ def test_direct_hub_serve_rejects_unowned_parent_before_bind(tmp_path, monkeypat
 
 
 def test_supervisor_owner_publication_race_waits_for_identity_record(tmp_path, monkeypatch):
+    from local_ai_hub.supervisor import atomic_json
+
     state_dir = tmp_path.resolve()
     owner_pid = process_utils.process_parent_pid()
     assert owner_pid is not None
@@ -3024,19 +3026,15 @@ def test_supervisor_owner_publication_race_waits_for_identity_record(tmp_path, m
 
     monkeypatch.setattr(http_server, "process_owner_state", owner_state)
 
-    def publish_owner():
-        time.sleep(0.05)
-        (state_dir / "supervisor.owner.json").write_text(
-            json.dumps({"pid": owner_pid}), encoding="utf-8",
-        )
+    def publish_owner_on_retry(_seconds):
+        path = state_dir / "supervisor.owner.json"
+        assert not path.exists()
+        assert atomic_json(path, {"pid": owner_pid})
 
-    publisher = threading.Thread(target=publish_owner)
-    publisher.start()
-    try:
-        http_server._require_owned_supervisor_parent(state_dir)
-    finally:
-        publisher.join(timeout=1.0)
-    assert not publisher.is_alive()
+    monkeypatch.setattr(http_server, "time", SimpleNamespace(
+        monotonic=time.monotonic, sleep=publish_owner_on_retry,
+    ))
+    http_server._require_owned_supervisor_parent(state_dir)
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows hidden process-group parent PID")
