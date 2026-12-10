@@ -211,6 +211,21 @@ def test_doctor_falls_back_to_runtime_model_inventory_when_status_is_empty():
     assert models == {"qwen3.5:9b", "qwen3-vl:4b"}
 
 
+def test_doctor_distinguishes_ollama_platform_limits_from_missing_models():
+    variant = "qwen3.5:9b-nvfp4"
+    missing = "qwen2.5-coder:7b-instruct-q4_K_M"
+
+    warnings = doctor_support.missing_ollama_model_warnings([variant, missing], "windows")
+
+    assert warnings == [
+        f"Configured Ollama model {variant} requires macos according to the model catalog (current: windows)",
+        f"Missing configured Ollama models: {missing}",
+    ]
+    assert doctor_support.missing_ollama_model_warnings([variant], "macos") == [
+        f"Missing configured Ollama models: {variant}",
+    ]
+
+
 def test_doctor_logs_runtime_inventory_failure_without_exception_details(caplog):
     def broken_runtime(_cfg):
         raise OSError("sensitive model-state path")

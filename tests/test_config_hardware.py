@@ -372,10 +372,15 @@ def test_model_routes_match_install_update_prompts_and_capability_matrix():
 
 
 def test_fp4_detection_and_model_overrides():
-    from local_ai_hub.fp4_capabilities import static_fp4_routes
+    from local_ai_hub.fp4_capabilities import load_fp4_catalog, static_fp4_routes
 
     routes = static_fp4_routes(
         {"os": "windows", "arch": "amd64", "has_fp4": True}, "auto"
     )
-    assert routes["qwen3.5:9b-q4_K_M"] == "qwen3.5:9b-nvfp4"
+    qwen35 = next(
+        item for item in load_fp4_catalog()["models"] if item.get("model") == "qwen3.5:9b"
+    )
+    assert qwen35["fp4_variant"] == "qwen3.5:9b-nvfp4"
+    assert qwen35["route_eligible"] is False
+    assert "qwen3.5:9b-q4_K_M" not in routes
     assert "qwen2.5-coder:14b" not in routes

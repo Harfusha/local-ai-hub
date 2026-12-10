@@ -169,6 +169,8 @@ FP4 eligibility comes from the shipped
 pinned observations and platform/provider restrictions. GPU FP4 capability alone
 does not rewrite tags. The installer reads that catalog; it does not establish a
 fresh benchmark or independently qualify every listed model.
+The current Ollama `qwen3.5:9b-nvfp4` tag is MLX-only, so it is not eligible for
+Windows auto-routing; the older CUDA measurement does not qualify this artifact.
 
 Transcription is opt-in. An installed Hub uses the `whisper-bounded-v1` Python
 worker recipe with verified cached OpenAI Whisper weights, an explicit qualified

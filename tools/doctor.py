@@ -18,6 +18,7 @@ from local_ai_hub.doctor_support import (
     inference_backend_online,
     installed_models_from_status,
     managed_serena_executable,
+    missing_ollama_model_warnings,
     mixed_model_available,
     mcp_tool_count,
     probe_hub_status,
@@ -338,7 +339,10 @@ elif not status_available:
 selected_backend_online = inference_backend_online(inference_backend, status, llama_status)
 if status.get("hub_online", False) and inference_backend != "disabled" and not selected_backend_online:
     warnings.append(f"Selected inference backend ({inference_backend}) is unavailable")
-if inference_backend in {"ollama", "ollama + llama.cpp (managed)"} and missing_models:
+if inference_backend == "ollama":
+    platform_name = {"win32": "windows", "darwin": "macos"}.get(sys.platform, sys.platform)
+    warnings.extend(missing_ollama_model_warnings(missing_models, platform_name))
+elif inference_backend == "ollama + llama.cpp (managed)" and missing_models:
     warnings.append("Missing configured Ollama models: " + ", ".join(missing_models))
 if vision_enabled and not vision_model:
     warnings.append("Vision capability is enabled but models.vision is not configured")

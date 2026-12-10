@@ -69,6 +69,39 @@ def mixed_model_available(
     return False
 
 
+def missing_ollama_model_warnings(missing: list[str], platform_name: str) -> list[str]:
+    """Distinguish downloadable models from known catalog platform restrictions."""
+    if not missing:
+        return []
+    from .fp4_capabilities import load_fp4_catalog
+
+    entries = load_fp4_catalog().get("models")
+    if not isinstance(entries, list):
+        entries = []
+    restricted = {
+        entry["fp4_variant"]: entry["platforms"]
+        for entry in entries if isinstance(entry, dict)
+        and str(entry.get("backend", "")).startswith("Ollama")
+        and isinstance(entry.get("fp4_variant"), str)
+        and isinstance(entry.get("platforms"), list)
+        and all(isinstance(platform, str) for platform in entry["platforms"])
+    }
+    warnings = []
+    downloadable = []
+    for model in missing:
+        platforms = restricted.get(model)
+        if platforms and platform_name not in platforms:
+            warnings.append(
+                f"Configured Ollama model {model} requires {', '.join(platforms)} "
+                f"according to the model catalog (current: {platform_name})"
+            )
+        else:
+            downloadable.append(model)
+    if downloadable:
+        warnings.append("Missing configured Ollama models: " + ", ".join(downloadable))
+    return warnings
+
+
 def installed_models_from_status(
     status: dict[str, Any],
     *,
