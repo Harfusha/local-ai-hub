@@ -16,7 +16,7 @@ The local repository had 60 local refs and 7 remote refs. `master` matches `orig
 
 | Registered worktree | Branch / HEAD | Current state |
 | --- | --- | --- |
-| `C:\Users\Adam\.local-ai-hub` | `master` / `eba61c94ad7a` | Clean canonical checkout. |
+| `<repository root>` | `master` / `eba61c94ad7a` | Clean canonical checkout at inventory time. |
 | `completion-ci-fix` | `codex/ci-completion-qualification-fix` / `aeafbb4eeb60` | Only untracked `.pytest-tmp/`; preserved. |
 | `runtime-pr18-integration` | `codex/response-budget-output` / `b2668faceeaf` | Only untracked `.tmp-test-profile/` and `.tmp-test/`; preserved. |
 
