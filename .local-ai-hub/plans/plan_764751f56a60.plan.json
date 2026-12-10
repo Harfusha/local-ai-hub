@@ -32,7 +32,7 @@
       "depends_on": [],
       "description": "2026-11-30 user steering: integrate every local and remote branch, worktree change, and open GitHub PR into master, including broken changes. Preserve all content and commit worktree edits on source branches before merging; this supersedes the earlier verified-only PR #9 scope. Also retain the PR #9 v4 goal: stable Git project identity across relocated checkouts and linked worktrees, safe concurrent agents with local runtime state, and one idempotent updater migration followed by removal of legacy runtime behavior. Exercise merged PR #9 through realistic project task, memory, incident, projection, legacy migration, CLI, HTTP, and MCP workflows; repair demonstrated defects and publish verified work.",
       "kind": "code",
-      "next_action": "Reconcile local master (5576f3d) with published origin/master (3229e43); preserve the local archive merge history and do not push it because its ancestry contains downloaded binaries. Continue the remaining PR #9 acceptance and record exact-head evidence.",
+      "next_action": "Continue the remaining PR #9 acceptance from a clean checkout rooted at the current published master. Keep local archive history separate and do not push it because it contains downloaded binaries. Validate the exact candidate and record authentic receipts before completion.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-30-integrate-all-branches-and-prs.md",

@@ -2,7 +2,7 @@
 
 ## Current checkpoint (2026-12-10)
 
-Repository: `C:\Users\Adam\.local-ai-hub`, local branch `master` at `5576f3d745f4ab108f7787615cca384a52d2e68d`; published `origin/master` is `3229e43e457d9baf4d8fecdd3b312bc934fc42a2`. The local branch is 81 commits ahead by ancestry because local-only archive merge commits preserve old branch histories. Do not push local `master`: its ancestry contains downloaded WinApp CLI EXE/PDB/ZIP artifacts from `ae16ad0b`. The source tree at `3229e43e` is published. Active plan `plan_764751f56a60`, task `task_pr9_complete`, remains in progress; preserve plan/task state through the supported Agent OS interface and do not edit task JSON directly.
+Repository: `C:\Users\Adam\.local-ai-hub`, local branch `master` at `5576f3d745f4ab108f7787615cca384a52d2e68d`; published `origin/master` descends from source commit `3229e43e` and checkpoint commit `508df89a`. Local `master` carries archive-history-only commits absent from the published branch. Do not push it: its ancestry contains downloaded WinApp CLI EXE/PDB/ZIP artifacts from `ae16ad0b`. Use the clean published checkout for future publication. Active plan `plan_764751f56a60`, task `task_pr9_complete`, remains in progress; preserve plan/task state through the supported Agent OS interface and do not edit task JSON directly.
 
 The working tree also contains a modified `docs/REMAINING_WORK.md` checkpoint, modified generated report `docs/agent-surface-audit.json`, untracked `.local-ai-hub/agent-os/memory/`, and these untracked task records. Preserve private Agent OS/runtime state and the generated report outside Git; reconcile task state through Agent OS because stored statuses/checkpoints can be stale:
 
