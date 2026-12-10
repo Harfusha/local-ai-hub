@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import sqlite3
 import subprocess
 import tomllib
@@ -950,14 +951,26 @@ def test_update_migrates_both_configs_only_after_stop_and_restores_them_with_run
         real_temp, alias = tmp_path / "temporary-files", tmp_path / "temp-alias"
         real_temp.mkdir()
         try:
-            alias.symlink_to(real_temp, target_is_directory=True)
+            if os.name == "nt":
+                import _winapi
+
+                _winapi.CreateJunction(str(real_temp), str(alias))
+            else:
+                alias.symlink_to(real_temp, target_is_directory=True)
         except OSError as exc:
-            pytest.skip(f"temporary directory symlinks unavailable: {exc}")
+            pytest.skip(f"temporary directory links unavailable: {exc}")
         monkeypatch.setattr(update_install.tempfile, "tempdir", str(alias))
 
-    result = update_install.install_candidate(
-        source, install, state, tmp_path / "wheel.whl", "8.2.2", "8.2.1",
-    )
+    try:
+        result = update_install.install_candidate(
+            source, install, state, tmp_path / "wheel.whl", "8.2.2", "8.2.1",
+        )
+    finally:
+        if linked_temporary_root:
+            if os.name == "nt":
+                alias.rmdir()
+            else:
+                alias.unlink()
 
     assert result["success"] is not fail_runtime
     assert events == ["prepare", "stop", "install", "restore" if fail_runtime else "start"]
