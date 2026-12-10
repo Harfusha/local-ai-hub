@@ -81,9 +81,10 @@ contains `transaction.json`; an incomplete swap or an unreadable, missing or
 inconsistent recovery record can block another installation. Keep that stage
 and its `backup/` directory until the matching code, base/runtime TOML,
 environment and state have been restored and verified. Deleting them to bypass
-the check loses the evidence needed for recovery. A recorded `staging`,
-`committed` or `rolled_back` payload stage does not by itself block retry; a
-separate retained `.auto-update-recovery` directory still requires attention.
+the check loses the evidence needed for recovery. A `staging` or `rolled_back`
+stage permits retry when its `backup/` is empty or absent. A `committed` stage
+can retain its backup after cleanup fails. A separate retained
+`.auto-update-recovery` directory still requires attention.
 For older stages without a journal, only an existing empty `backup/` directory
 establishes that no payload was displaced.
 

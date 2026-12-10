@@ -8,8 +8,8 @@
     {
       "path": "docs/superpowers/specs/2026-11-12-deterministic-installer-design.md",
       "revision": {
-        "kind": "working",
-        "content_sha256": "548b4a31ebb3423cb4048fdbd942ec62b5b0554d3f4361dc3e7f49f8df035028"
+        "content_sha256": "548b4a31ebb3423cb4048fdbd942ec62b5b0554d3f4361dc3e7f49f8df035028",
+        "kind": "working"
       }
     }
   ],
@@ -26,17 +26,17 @@
       "description": "Preview exact paths, stop runtime, require exact-path confirmation, remove only Hub-owned state, service/tool virtual environments, and model cache, then reinstall.",
       "kind": "code",
       "next_action": "Full reinstall now includes Hub-managed tool-envs; recovery guide and canonical install/update prompts agree. Python AST and git whitespace checks pass; deletion behavior not runtime-tested.",
-      "title": "Safe full reinstall and data cleanup",
-      "work_status": "completed",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-12-deterministic-installer-design.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "548b4a31ebb3423cb4048fdbd942ec62b5b0554d3f4361dc3e7f49f8df035028"
+            "content_sha256": "548b4a31ebb3423cb4048fdbd942ec62b5b0554d3f4361dc3e7f49f8df035028",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "Safe full reinstall and data cleanup",
+      "work_status": "completed"
     },
     "task_installer_wizard": {
       "acceptance_criteria": [
@@ -53,17 +53,17 @@
       "description": "Finish interactive install/update/repair choices and deterministic integration for each selected agent. Configure MCP, skills and always-on global instructions in each currently supported client format, preserving unrelated files and rendering unsupported host steps in setup-report.json.",
       "kind": "code",
       "next_action": "Static source audit confirms remembered profile/component choices, per-agent MCP/skills/instruction toggles, safe full reinstall choice, and conditional Intel OpenVINO setup. OpenVINO NPU filtering fixed. Runtime downloads and live client reload remain unverified.",
-      "title": "Interactive installer and remembered choices",
-      "work_status": "completed",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-12-deterministic-installer-design.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "548b4a31ebb3423cb4048fdbd942ec62b5b0554d3f4361dc3e7f49f8df035028"
+            "content_sha256": "548b4a31ebb3423cb4048fdbd942ec62b5b0554d3f4361dc3e7f49f8df035028",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "Interactive installer and remembered choices",
+      "work_status": "completed"
     },
     "task_recovery_docs": {
       "acceptance_criteria": [
@@ -81,18 +81,18 @@
       "depends_on": [],
       "description": "Report installed, skipped and failed components with actionable recovery steps; include post-install detection for Token Economy dependencies, wrappers and optional CLI tools.",
       "kind": "code",
-      "next_action": "Static source audit confirms distinct selected/installed/model/manual-action fields, exact Ollama model outcomes, staged failure reports, and recovery-guide links. Added PATH reload guidance. Runtime/report generation remains unverified.",
-      "title": "Installer report and manual recovery guide",
-      "work_status": "completed",
+      "next_action": "Installer report fields and PATH reload guidance verified by static audit. Windows recovery guard verified with 102 focused tests and isolated forced termination after both the backup move and candidate activation. A retained old payload with a contradictory staging or rolled_back journal blocks retry and preserves the backup. Live installer report generation remains unverified.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-12-deterministic-installer-design.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "548b4a31ebb3423cb4048fdbd942ec62b5b0554d3f4361dc3e7f49f8df035028"
+            "content_sha256": "548b4a31ebb3423cb4048fdbd942ec62b5b0554d3f4361dc3e7f49f8df035028",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "Installer report and manual recovery guide",
+      "work_status": "completed"
     },
     "task_state_migration": {
       "acceptance_criteria": [
@@ -107,17 +107,17 @@
       "description": "Inspect historical state formats; implement only verified backup-protected N-to-N+1 converters. Refuse unsupported versions without editing state.",
       "kind": "code",
       "next_action": "Incremental N-to-N+1 framework is ready, with full-chain preflight, verified backup, staged conversion, verification after each step, and payload rollback. Registry stays empty because no verified older state schema exists; add migrations only alongside a documented schema change.",
-      "title": "Ordered offline state migration framework",
-      "work_status": "completed",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-12-deterministic-installer-design.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "548b4a31ebb3423cb4048fdbd942ec62b5b0554d3f4361dc3e7f49f8df035028"
+            "content_sha256": "548b4a31ebb3423cb4048fdbd942ec62b5b0554d3f4361dc3e7f49f8df035028",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "Ordered offline state migration framework",
+      "work_status": "completed"
     },
     "task_validation": {
       "acceptance_criteria": [],
@@ -127,17 +127,17 @@
       "description": "Review changed paths, check syntax and shell/PowerShell parsing, inspect diff, and record actual unverified migration limits.",
       "kind": "code",
       "next_action": "PowerShell and bash bootstrap parsing, Python AST parsing, and git diff whitespace checks pass. No runtime install, downloads, model provisioning, or agent reload was run; acceptance for those remains unverified.",
-      "title": "Targeted installer validation and plan closeout",
-      "work_status": "completed",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-12-deterministic-installer-design.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "548b4a31ebb3423cb4048fdbd942ec62b5b0554d3f4361dc3e7f49f8df035028"
+            "content_sha256": "548b4a31ebb3423cb4048fdbd942ec62b5b0554d3f4361dc3e7f49f8df035028",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "Targeted installer validation and plan closeout",
+      "work_status": "completed"
     }
   },
   "title": "Deterministic Local AI Hub installer"

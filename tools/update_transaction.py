@@ -118,22 +118,32 @@ def _check_pending_payload_transactions(install_dir: Path) -> None:
         if not stage.is_dir():
             continue
         journal = stage / "transaction.json"
+        backup = stage / "backup"
         try:
             if _is_link(journal):
                 raise ValueError("linked transaction journal")
-            record = json.loads(journal.read_text(encoding="utf-8"))
-            if (
-                isinstance(record, dict)
-                and record.get("install") == str(install_dir.absolute())
-                and record.get("status") in {"staging", "committed", "rolled_back"}
-            ):
-                continue
-        except FileNotFoundError:
-            # Older installers had no journal. Only an empty backup directory
-            # establishes that their retained stage never displaced live files.
-            backup = stage / "backup"
-            if not _is_link(backup) and backup.is_dir() and not any(backup.iterdir()):
-                continue
+            try:
+                record = json.loads(journal.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                # Without a journal, an existing empty backup is required.
+                allow_missing_backup = False
+            else:
+                if not isinstance(record, dict) or record.get("install") != str(install_dir.absolute()):
+                    raise ValueError("invalid transaction journal")
+                status = record.get("status")
+                if status == "committed":
+                    continue
+                if status not in ("staging", "rolled_back"):
+                    raise ValueError("incomplete transaction")
+                allow_missing_backup = True
+
+            if not _is_link(backup):
+                try:
+                    if not any(backup.iterdir()):
+                        continue
+                except FileNotFoundError:
+                    if allow_missing_backup:
+                        continue
         except (OSError, UnicodeError, ValueError):
             pass
         raise RuntimeError(f"previous install transaction requires recovery: {stage}")

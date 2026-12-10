@@ -198,6 +198,24 @@ def test_uncertain_transaction_journal_blocks_rerun(tmp_path, status):
             pytest.fail("unfinished publication must not be overwritten")
 
 
+@pytest.mark.parametrize("status", ["staging", "rolled_back"])
+def test_retryable_journal_still_requires_recovery_if_backup_contains_payload(tmp_path, status):
+    install = tmp_path / "install"
+    stage = tmp_path / ".install.update-stage-pending"
+    backup = stage / "backup"
+    backup.mkdir(parents=True)
+    (stage / "transaction.json").write_text(json.dumps({"install": str(install), "status": status}))
+    with update_transaction.installation_update_lock(install):
+        pass
+
+    old_config = backup / "config.toml"
+    old_config.write_text("previous config", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="previous install transaction requires recovery"):
+        with update_transaction.installation_update_lock(install):
+            pytest.fail("a contradictory journal must not hide a displaced payload")
+    assert old_config.read_text(encoding="utf-8") == "previous config"
+
+
 @pytest.mark.parametrize("packages", [None, [], "not a package map", 1])
 def test_retired_manifest_inspection_preserves_unrelated_lock_shapes(tmp_path, packages):
     path = tmp_path / "package-lock.json"
