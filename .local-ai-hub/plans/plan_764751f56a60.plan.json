@@ -27,12 +27,12 @@
         "Offline legacy migration preview is bounded, read-only, snapshot-bound, and publishes only an explicitly reviewed record.",
         "Projection rebuild CLI works on a clean project; HTTP/MCP acceptance and authorization boundaries pass, including non-critical MCP routing contract checks."
       ],
-      "blocker": "At source checkpoint 4d74069f, CI was pending and Documentation in progress at last query. A documentation/plan-only follow-up was pushed afterward; exact checks for the latest checkpoint were not queried. Package/upgrade, signing, native GUI, GPU/model/Laya acceptance remain unverified. The battery overlay's draft-card hunk weakens the generated-versus-verified epistemic boundary and is deferred.",
+      "blocker": "The projected API artifact schema v2 regenerated and both --check outputs matched across all 680 rows. Decoding preserved every row and ordered contract gap. JSON is 3,991,866 bytes; four-worker registry and artifact tests passed 10/10. Prior master 1233085e had hosted Documentation failure and CI queued. Final hosted checks, package/upgrade, signing, native GUI and broader PR acceptance stay open.",
       "clarifications": [],
       "depends_on": [],
       "description": "2026-11-30 user steering: integrate every local and remote branch, worktree change, and open GitHub PR into master, including broken changes. Preserve all content and commit worktree edits on source branches before merging; this supersedes the earlier verified-only PR #9 scope. Also retain the PR #9 v4 goal: stable Git project identity across relocated checkouts and linked worktrees, safe concurrent agents with local runtime state, and one idempotent updater migration followed by removal of legacy runtime behavior. Exercise merged PR #9 through realistic project task, memory, incident, projection, legacy migration, CLI, HTTP, and MCP workflows; repair demonstrated defects and publish verified work.",
       "kind": "code",
-      "next_action": "Review selective PR #2/#3 differences and keep the battery preprocess_cards draft-card hunk deferred pending a design that preserves epistemic classification. Inspect exact-SHA Documentation/CI status for the current pushed master checkpoint; run no tests/builds per operator instruction. Keep package/upgrade and native host acceptance gates explicitly unverified.",
+      "next_action": "Verify hosted Documentation and CI for the exact published API inventory schema v2 checkpoint. Continue selective PR #2/#3 integration review. Keep battery preprocess_cards draft-card change deferred pending a design preserving epistemic classification.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-30-integrate-all-branches-and-prs.md",

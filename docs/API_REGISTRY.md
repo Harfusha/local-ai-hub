@@ -20,7 +20,12 @@ Each POST row links `tests/unit/test_canonical_http_routes.py::test_every_regist
 
 `docs/API_COVERAGE.json` is the machine-readable catalog for the seven MCP tools, actions present in the generated schemas, and HTTP routes. It records source and test evidence, access classification, state, scope boundary, request and response contracts, required fields, limits, route targets, authorization identity, feature gates, and known contract gaps. `MCP action schema gap` rows identify dispatch names absent from the generated action enum; they are not exposed actions. `docs/API_COVERAGE.md` is its human-readable surface index.
 
-The catalog is static source/test evidence. A field marked unverified or present in `contract_gaps` remains unknown; registration, schema parity, and source tests do not prove installed runtime behavior. Keep this distinction when extending or reviewing a route.
+The catalog is static source and test evidence. A field marked unverified or listed as a contract gap remains unknown. Installed behavior requires runtime evidence.
+
+Schema version 2 stores shared contract gaps in `contract_gap_catalog`. Each
+row's `contract_gap_ids` contains zero-based indexes into that array, in the
+row's original gap order. Indexes are local to the document. Use
+`operation_id` to identify a row.
 
 Regenerate both catalog files after public contract changes, then check for drift:
 

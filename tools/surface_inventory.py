@@ -3663,10 +3663,22 @@ def _coverage_markdown_cell(value: Any) -> str:
 
 def render_coverage_artifact(inventory: dict[str, Any], task_id: str | None = None) -> str:
     rows = coverage_rows(_findings(inventory), task_id)
+    gap_catalog: list[dict[str, str]] = []
+    gap_indexes: dict[tuple[tuple[str, str], ...], int] = {}
+    for row in rows:
+        gap_ids = []
+        for gap in row.pop("contract_gaps"):
+            key = tuple(sorted(gap.items()))
+            if key not in gap_indexes:
+                gap_indexes[key] = len(gap_catalog)
+                gap_catalog.append(gap)
+            gap_ids.append(gap_indexes[key])
+        row["contract_gap_ids"] = gap_ids
     artifact = {
-        "schema_version": 1,
+        "schema_version": 2,
         "description": "Deterministic static API surface coverage; not runtime or behavioral verification.",
         "task_id": task_id,
+        "contract_gap_catalog": gap_catalog,
         "coverage_rows": rows,
     }
     return json.dumps(artifact, separators=(",", ":"), sort_keys=True) + "\n"
