@@ -4,6 +4,7 @@
 /skills/plan-led-work/SKILL.md text eol=lf
 /skills/token-economizer/SKILL.md text eol=lf
 /plugins/*/local-ai-hub/skills/** text eol=lf
+/plugins/*/local-ai-hub/capability-generation.json text eol=lf
 /plugins/antigravity/local-ai-hub/rules/AGENTS.md text eol=lf
 /plugins/codex/local-ai-hub/AGENTS.md text eol=lf
 /plugins/gemini/local-ai-hub/GEMINI.md text eol=lf
