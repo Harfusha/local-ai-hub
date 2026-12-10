@@ -432,9 +432,7 @@ def scan_secrets(
         return {
             "success": True,
             "leak_count": leak_count,
-            "real_leaks_count": leak_count,
             "test_findings_count": sum(1 for item in findings if item["is_test"] or item["is_placeholder"]),
-            "secrets_count": leak_count,
             "scanned_git_history": history_command_completed,
             "git_history_status": history_status,
             "clean": complete and leak_count == 0,

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from contextlib import AsyncExitStack
 from pathlib import Path
 import socket
 import subprocess
@@ -225,27 +226,31 @@ def test_owned_cleanup_with_libc_pidfd_when_python_wrappers_are_missing(tmp_path
                 child.wait(timeout=2)
 
 
+async def _mcp_session_status(session: ClientSession) -> dict[str, object]:
+    tools = await session.list_tools()
+    assert any(tool.name == "local_ai_status" for tool in tools.tools)
+    result = await session.call_tool("local_ai_status", {"detail": "brief"})
+    assert not result.isError
+    assert result.content and hasattr(result.content[0], "text")
+    payload = json.loads(result.content[0].text)
+    # Cold startup can return one explicit retryable warming response.
+    # Make a single bounded follow-up so the test proves both clients
+    # converge on the same daemon rather than treating that protocol
+    # state as a failed handshake.
+    if payload.get("retryable") is True:
+        await asyncio.sleep(0.25)
+        result = await session.call_tool("local_ai_status", {"detail": "brief"})
+        assert not result.isError
+        assert result.content and hasattr(result.content[0], "text")
+        payload = json.loads(result.content[0].text)
+    return payload
+
+
 async def _mcp_status(parameters: StdioServerParameters) -> dict[str, object]:
     async with stdio_client(parameters) as (read_stream, write_stream):
         async with ClientSession(read_stream, write_stream) as session:
             await session.initialize()
-            tools = await session.list_tools()
-            assert any(tool.name == "local_ai_status" for tool in tools.tools)
-            result = await session.call_tool("local_ai_status", {"detail": "brief"})
-            assert not result.isError
-            assert result.content and hasattr(result.content[0], "text")
-            payload = json.loads(result.content[0].text)
-            # Cold startup can return one explicit retryable warming response.
-            # Make a single bounded follow-up so the test proves both clients
-            # converge on the same daemon rather than treating that protocol
-            # state as a failed handshake.
-            if payload.get("retryable") is True:
-                await asyncio.sleep(0.25)
-                result = await session.call_tool("local_ai_status", {"detail": "brief"})
-                assert not result.isError
-                assert result.content and hasattr(result.content[0], "text")
-                payload = json.loads(result.content[0].text)
-            return payload
+            return await _mcp_session_status(session)
 
 
 def test_stdio_handshake_starts_one_hub_for_simultaneous_cold_clients(tmp_path: Path) -> None:
@@ -263,7 +268,23 @@ def test_stdio_handshake_starts_one_hub_for_simultaneous_cold_clients(tmp_path: 
     ]
 
     async def call_both() -> list[dict[str, object]]:
-        return await asyncio.gather(*(_mcp_status(item) for item in parameters))
+        async with AsyncExitStack() as stack:
+            sessions = []
+            for item in parameters:
+                read_stream, write_stream = await stack.enter_async_context(stdio_client(item))
+                session = await stack.enter_async_context(ClientSession(read_stream, write_stream))
+                await session.initialize()
+                sessions.append(session)
+            results = await asyncio.gather(*(_mcp_session_status(session) for session in sessions))
+            rows = _launches(child_log)
+            state_files = sorted(path.name for path in state_dir.iterdir()) if state_dir.exists() else []
+            assert len(rows) == 1, (
+                f"simultaneous cold MCP clients started {len(rows)} Hub children: "
+                f"rows={rows!r}; state_files={state_files!r}"
+            )
+            assert (state_dir / "hub.pid").exists()
+            assert (state_dir / "hub.start.lock").read_bytes() == b""
+            return results
 
     try:
         results = asyncio.run(asyncio.wait_for(call_both(), timeout=45))
@@ -289,13 +310,6 @@ def test_stdio_handshake_starts_one_hub_for_simultaneous_cold_clients(tmp_path: 
             f"results={results!r}; "
             f"launches={_launches(child_log)!r}; state_files={state_files!r}"
         )
-        rows = _launches(child_log)
-        assert len(rows) == 1, (
-            f"simultaneous cold MCP clients started {len(rows)} Hub children: "
-            f"rows={rows!r}; state_files={sorted(path.name for path in state_dir.iterdir())!r}"
-        )
-        assert (state_dir / "hub.pid").exists()
-        assert (state_dir / "hub.start.lock").read_bytes() == b""
     finally:
         _stop_recorded_children(_launches(child_log), state_dir=state_dir)
 

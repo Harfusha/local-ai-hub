@@ -906,6 +906,7 @@ def main() -> int:
                 return 0 if result.get("success") is True else 1
             elif args.sub_arg == "query":
                 result = query_declared_knowledge(catalog, args.query, limit=min(args.limit, 32))
+                result["mode"] = catalog["mode"]
             elif args.sub_arg == "validate":
                 from local_ai_hub.repo_knowledge_graph import process_flow_findings
                 from local_ai_hub.repo_knowledge_quality import quality_report

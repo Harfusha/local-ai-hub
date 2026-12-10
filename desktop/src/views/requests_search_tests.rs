@@ -187,6 +187,70 @@ fn active_request_records_keep_exact_identity_and_report_age_instead_of_latency(
 }
 
 #[test]
+fn request_filters_have_no_duplicate_apply_action_beside_request_identity() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
+    let mut app = Desktop::new();
+    app.auto_probe = false;
+    let (page, view) = view_destination("Requests").unwrap();
+    assert!(app.navigate(page, view));
+    app.telemetry_before = 100;
+    app.telemetry_page_back = vec![0];
+    app.snapshot_view = "Requests".into();
+    app.snapshot = Some(json!({
+        "success":true,
+        "enabled":true,
+        "timeline":[{"request_id":"request-100","action":"local_ai_repo","status_code":200}],
+        "next_cursor":50,
+        "has_more":true
+    }));
+    let frame = |app: &mut Desktop| {
+        crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 1000.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.requests(ui, &ctx),
+        )
+    };
+    let _ = frame(&mut app);
+    let output = frame(&mut app);
+    let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+    let labels: Vec<_> = nodes
+        .iter()
+        .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+        .collect();
+    let bounds = |label| {
+        nodes.iter().find_map(|(_, node)| {
+            (node.label().or_else(|| node.value()) == Some(label))
+                .then(|| node.bounds())
+                .flatten()
+        })
+    };
+
+    assert!(labels.iter().any(|label| label == "Newest requests"));
+    assert!(labels.iter().any(|label| label == "Reset filters"));
+    let status_row = bounds("Request status").expect("request status filter bounds");
+    let period_row = bounds("Time period").expect("time period filter bounds");
+    assert!(
+        period_row.y0 > status_row.y0,
+        "secondary filters should start on a separate row at 1200 px: {status_row:?} {period_row:?}"
+    );
+    assert!(labels
+        .iter()
+        .any(|label| { label == "Search and filters apply to the requests loaded on this page." }));
+    assert!(
+        !labels.iter().any(|label| label == "Apply request filters"),
+        "Filtering is immediate on the loaded page; paging controls already return to newest: {labels:?}"
+    );
+}
+
+#[test]
 fn active_and_historical_request_details_open_exact_traces_despite_previous_filters() {
     for source in ["Active requests", "Requests"] {
         let ctx = egui::Context::default();

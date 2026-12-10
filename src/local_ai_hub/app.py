@@ -140,7 +140,7 @@ def _redact_laya_training_text(value: str) -> str:
 
 _STATUS_DEPENDENCY_TIMEOUT_SECONDS = 1.0
 _STATUS_RUNTIME_ONLINE_TIMEOUT_SECONDS = 2.0
-_STATUS_TELEMETRY_SUMMARY_TIMEOUT_SECONDS = 1.0
+_STATUS_TELEMETRY_SUMMARY_TIMEOUT_SECONDS = 2.0
 _STATUS_OLLAMA_PROFILE_TIMEOUT_SECONDS = 3.0
 _STATUS_VRAM_BALANCER_TIMEOUT_SECONDS = 9.0
 _STATUS_PREPROCESSING_STATUS_TIMEOUT_SECONDS = 2.0
@@ -403,6 +403,17 @@ def _prewarm_route_is_eligible(runtime: Any, model: str) -> bool:
         except Exception:
             continue
     return True
+
+
+def _prewarm_scheduler_route_is_qualified(scheduler: Any, model: str) -> bool:
+    """Avoid retrying startup prewarm when the scheduler has no qualified route."""
+    check = getattr(scheduler, "_qualified_prewarm", None)
+    if not callable(check):
+        return True
+    try:
+        return check(model) is True
+    except Exception:
+        return False
 
 
 _PREWARM_RETRYABLE_GPU_STATES = frozenset({
@@ -704,6 +715,7 @@ __all__ = [
     '_online_probe_status',
     '_prewarm_admission_state',
     '_prewarm_route_is_eligible',
+    '_prewarm_scheduler_route_is_qualified',
     '_prewarm_should_retry',
     '_record_startup_prewarm_failure',
     '_redact_laya_training_text',

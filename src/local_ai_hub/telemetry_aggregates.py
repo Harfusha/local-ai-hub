@@ -104,6 +104,33 @@ class TelemetryAggregateMixin:
         """Return the same bounded cached event report as the telemetry view."""
         return self.telemetry_report(days, ttl_seconds, scope=scope)
 
+    def active_request_page(self, *, offset: int = 0, limit: int = 24) -> dict[str, Any] | None:
+        if type(offset) is not int or type(limit) is not int or not 0 <= offset <= 1_000_000 or not 1 <= limit <= 24:
+            raise ValueError("Invalid active request page")
+        if not self.enabled or getattr(self, "mode", "full") == "minimal":
+            return None
+        with self._live_lock:
+            active = list(self._active_requests.items())
+        active.sort(key=lambda item: (float(item[1].get("created_at", 0) or 0), item[0]))
+        now = time.time()
+        rows = [
+            {
+                "request_id": request_id,
+                "request_id_exact": event.get("request_id_exact") is True,
+                "agent": str(event.get("agent") or "")[:40],
+                "action": str(event.get("action") or "")[:100],
+                "age_ms": max(0, int((now - float(event.get("created_at", now) or now)) * 1000)),
+            }
+            for request_id, event in active[offset:offset + limit]
+        ]
+        return {
+            "active_requests": rows,
+            "active_request_count": len(active),
+            "active_requests_offset": offset,
+            "active_requests_limit": limit,
+            "active_requests_has_more": offset + len(rows) < len(active),
+        }
+
     def realtime_summary(self, *, scope: str = "process", light: bool = False) -> dict[str, Any]:
         if not self.enabled:
             return {"enabled": False}
@@ -130,7 +157,8 @@ class TelemetryAggregateMixin:
             active_requests.append({
                 # The desktop uses this identity for an exact trace lookup. A
                 # display prefix cannot distinguish concurrent related requests.
-                "request_id": request_id, "agent": str(event.get("agent") or "")[:40],
+                "request_id": request_id, "request_id_exact": event.get("request_id_exact") is True,
+                "agent": str(event.get("agent") or "")[:40],
                 "action": str(event.get("action") or "")[:100],
                 "age_ms": max(0, int((now_wall - float(event.get("created_at", now_wall) or now_wall)) * 1000)),
             })

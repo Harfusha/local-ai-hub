@@ -99,8 +99,8 @@ def test_real_handler_times_out_trickled_head_then_accepts_loopback_request_with
             sender.start()
             try:
                 response = client.recv(1)
-            except ConnectionResetError:
-                # Windows may report a forced socket close as RST instead of EOF.
+            except (ConnectionAbortedError, ConnectionResetError):
+                # Windows may report a forced socket close as abort/reset instead of EOF.
                 response = b""
             assert response == b"", "incomplete trickled request head was not closed"
             elapsed = time.monotonic() - start

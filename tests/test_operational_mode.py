@@ -192,7 +192,7 @@ def test_mcp_agent_inference_is_rejected_before_dispatch_but_status_remains_avai
 
     rejected = mcp_server.local_ai_task(action="delegate", task="review the current change")
 
-    assert rejected["mode"] == "gaming"
+    assert rejected["operational_mode"] == "gaming"
     assert rejected["error"] == "hub paused: gaming mode active"
     assert rejected["terminal"] is False
     assert rejected["retryable"] is True

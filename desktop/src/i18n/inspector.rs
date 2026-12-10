@@ -4,6 +4,10 @@ const CATALOG: &[(&str, &str)] = &[
     ("Succeeded", "Dokončeno"),
     ("Failed", "Selhalo"),
     ("Status unavailable", "Stav není dostupný"),
+    ("Reported in library", "Nahlášeno v knihovně"),
+    ("In memory at last refresh", "V paměti při posledním obnovení"),
+    ("Active at last refresh", "Aktivní při posledním obnovení"),
+    ("Age (ms)", "Doba běhu (ms)"),
     ("Verified", "Ověřeno"),
     ("Not verified", "Neověřeno"),
     ("Verification not reported", "Ověření nebylo uvedeno"),
@@ -111,14 +115,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Process session", "Procesní relace"),
     ("Worktree", "Worktree"),
     ("Event", "Událost"),
-    (
-        "Not in this Activity record. Open the linked trace, then choose Stored content to check for saved input.",
-        "V tomto záznamu aktivity není vstup. Otevřete propojenou stopu a zvolte Uchovaný obsah.",
-    ),
-    (
-        "Not in this Activity record. Open the linked trace, then choose Stored content to check for saved output.",
-        "V tomto záznamu aktivity není výstup. Otevřete propojenou stopu a zvolte Uchovaný obsah.",
-    ),
+    ("Unavailable in this Activity record.", "V tomto záznamu aktivity je pole nedostupné."),
     (
         "Details are available in the technical record below.",
         "Podrobnosti jsou v technickém záznamu níže.",

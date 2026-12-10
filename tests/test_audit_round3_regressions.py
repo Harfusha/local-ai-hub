@@ -109,7 +109,7 @@ def test_t3_03_semaphore_release_checks_owner(tmp_path: Path):
     # Status still shows lease is held
     status = sem_store.status("exclusive_res")
     assert status["found"] is True
-    assert len(status["semaphore"]["holders"]) == 1
+    assert len(status["semaphore"]["active_holders"]) == 1
 
     # Attempt release with matching owner
     rel_real = sem_store.release("exclusive_res", lease_id=lease_id, owner="agent-real")
@@ -126,7 +126,7 @@ def test_t11_semaphore_release_requires_owner(tmp_path: Path):
 
     assert rel_missing["released"] is False
     status = sem_store.status("exclusive_res")
-    assert len(status["semaphore"]["holders"]) == 1
+    assert len(status["semaphore"]["active_holders"]) == 1
 
 
 def test_t3_04_blackboard_merge_does_not_lower_cas_version():
@@ -234,7 +234,7 @@ def test_t3_08_semaphore_queue_pruned_on_acquire(tmp_path: Path):
 
     acq2 = store.acquire("slot", owner="agent-2", capacity=1, ttl_seconds=60)
     assert acq2["acquired"] is False
-    assert acq2["position"] == 1
+    assert acq2["queue_position"] == 1
 
     store.release("slot", lease_id=acq1["lease_id"], owner="agent-1")
 

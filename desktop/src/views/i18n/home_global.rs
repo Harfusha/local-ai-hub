@@ -1,6 +1,13 @@
 const CATALOG: &[(&str, &str)] = &[
+    ("Last indexing error", "Poslední chyba indexování"),
+    ("Waiting", "Čekání"),
     ("Folder unavailable", "Složka není dostupná"),
+    ("Folder last reported missing", "Složka naposledy hlášena jako chybějící"),
+    ("This registered folder is missing.", "Registrovaná složka chybí."),
+    ("Folder was last reported missing. Refresh projects to check again.", "Složka byla naposledy hlášena jako chybějící. Obnovte seznam projektů pro nové ověření."),
+    ("Resolve the open prompt before switching projects.", "Před přepnutím projektu nejprve vyřešte otevřený dialog."),
     ("Indexing needs attention", "Indexování vyžaduje pozornost"),
+    ("Indexing status stale", "Stav indexování je zastaralý"),
     ("Indexing paused", "Indexování pozastaveno"),
     ("Indexing waiting", "Indexování čeká"),
     ("Indexing degraded", "Indexování je omezené"),
@@ -11,7 +18,6 @@ const CATALOG: &[(&str, &str)] = &[
     ("Indexing idle", "Indexování nečinné"),
     ("Indexing state unreported", "Stav indexování nebyl oznámen"),
     ("Project groups", "Skupiny projektů"),
-    ("All registered roots", "Všechny registrované kořenové složky"),
     ("Registered roots: {}", "Registrované kořenové složky: {}"),
     ("Worktrees: {}", "Pracovní stromy: {}"),
     ("Loading registered project roots…", "Načítají se registrované kořenové složky…"),
@@ -52,7 +58,6 @@ const CATALOG: &[(&str, &str)] = &[
     ("Action", "Akce"),
     ("Open", "Otevřít"),
     ("Showing up to {} of {} received records · not task or model execution totals.", "Zobrazeno až {} z {} přijatých záznamů · nejde o celkový počet úkolů ani spuštění modelů."),
-    ("Browse projects", "Procházet projekty"),
     ("Performance & health", "Výkon a stav"),
     ("Explore models", "Prozkoumat modely"),
     ("Overview not loaded · Refresh to load registered projects and Hub activity.", "Přehled není načten · Obnovte jej a načtěte registrované projekty a aktivitu Hubu."),
@@ -71,7 +76,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Running Hub jobs", "Spuštěné úlohy Hubu"),
     ("Queued jobs", "Úlohy ve frontě"),
     ("Queued Hub jobs", "Úlohy Hubu ve frontě"),
-    ("Active requests: total requests currently running in this process. The request list shows up to 24 records. Running and queued jobs: scheduler totals. — means not reported.", "Aktivní požadavky: celkový počet požadavků právě běžících v tomto procesu. Seznam požadavků zobrazuje nejvýše 24 záznamů. Spuštěné úlohy a úlohy ve frontě: součty plánovače. — znamená, že údaj nebyl oznámen."),
+    ("Active requests counts all requests currently running in this process. Open it to page through the list. Running and queued jobs are scheduler totals. — means not reported.", "Aktivní požadavky zahrnují všechny požadavky právě běžící v tomto procesu. Po otevření můžete seznam procházet po stránkách. Počty spuštěných úloh a úloh ve frontě hlásí plánovač. Pomlčka označuje nedostupný údaj."),
 ];
 
 pub(super) fn text(locale: crate::settings::Locale, english: &'static str) -> &'static str {

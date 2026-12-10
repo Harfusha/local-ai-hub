@@ -557,7 +557,7 @@ def test_telemetry_summary_within_diagnostic_budget_does_not_time_out(monkeypatc
 
     def slow_summary(*args, **kwargs):
         try:
-            time.sleep(app_module._STATUS_TELEMETRY_SUMMARY_TIMEOUT_SECONDS - 0.05)
+            time.sleep(1.1)
             return {"events": 1}
         finally:
             finished.set()
@@ -569,7 +569,7 @@ def test_telemetry_summary_within_diagnostic_budget_does_not_time_out(monkeypatc
         telemetry = result["dependency_status"]["telemetry.summary"]
         assert finished.wait(timeout=1), telemetry
         assert telemetry["degraded"] is False
-        assert telemetry["deadline_ms"] == 1000
+        assert telemetry["deadline_ms"] == 2000
         assert result["degraded"] is False
         assert result["success"] is True
     finally:
@@ -597,7 +597,7 @@ def test_full_status_telemetry_summary_uses_diagnostic_budget(monkeypatch):
         telemetry = result["dependency_status"]["telemetry.summary"]
         assert finished.wait(timeout=1), telemetry
         assert telemetry["degraded"] is False
-        assert telemetry["deadline_ms"] == 1000
+        assert telemetry["deadline_ms"] == 2000
     finally:
         executor.shutdown(wait=True, cancel_futures=True)
 

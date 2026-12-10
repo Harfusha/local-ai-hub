@@ -977,16 +977,7 @@ fn drift_result(ui: &mut egui::Ui, result: &Value, locale: crate::settings::Loca
 
 impl Desktop {
     pub(super) fn benchmark_operation_chooser(&mut self, ui: &mut egui::Ui) {
-        theme::card(ui).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            theme::section_heading(
-                ui,
-                translations::text(self.locale, "Choose a check"),
-                translations::text(
-                    self.locale,
-                    "Start with the question you want this run to answer",
-                ),
-            );
+        let description = ui.horizontal_wrapped(|ui| {
             egui::ComboBox::from_label(translations::text(self.locale, "Operation"))
                 .width((ui.available_width() - 90.0).clamp(120.0, 360.0))
                 .selected_text(operation_title(self.locale, &self.benchmark_operation))
@@ -1000,19 +991,21 @@ impl Desktop {
                         .on_hover_text(translations::text(self.locale, description));
                     }
                 });
-            if let Some((_, _, description, effect)) = OPERATIONS
+            OPERATIONS
                 .iter()
                 .find(|row| row.0 == self.benchmark_operation)
-            {
-                ui.add_space(6.0);
-                ui.add(egui::Label::new(translations::text(self.locale, description)).wrap());
-                theme::badge(
-                    ui,
-                    translations::text(self.locale, effect),
-                    theme::muted(ui),
-                );
-            }
-        });
+                .map(|(_, _, description, effect)| {
+                    theme::badge(
+                        ui,
+                        translations::text(self.locale, effect),
+                        theme::muted(ui),
+                    );
+                    *description
+                })
+        }).inner;
+        if let Some(description) = description {
+            ui.add(egui::Label::new(translations::text(self.locale, description)).wrap());
+        }
     }
 
     pub(crate) fn render_benchmark_result(

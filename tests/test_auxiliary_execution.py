@@ -34,7 +34,7 @@ def configured(tmp_path):
             "models": {}, "cache": {"embeddings": True, "reranker": True}}
 
 
-def qualify(config, *, kind, model, purpose, payload, execution, count, domain="retrieval"):
+def qualify(config, *, kind, model, purpose, payload, execution, count, domain="retrieval", language="en"):
     source = evidence()
     for row in (source["installed"][0], source["qualifications"][0], source["host_results"][0]):
         row.update(execution)
@@ -44,7 +44,7 @@ def qualify(config, *, kind, model, purpose, payload, execution, count, domain="
     source["installed"][0]["provider_max_context_tokens"] = 4096
     source["host_results"][0]["p95_total_ms"] = 1
     qualification = source["qualifications"][0]
-    qualification.update(task_kind=kind, purpose=purpose, domain=domain,
+    qualification.update(task_kind=kind, purpose=purpose, domain=domain, language=language,
         modality={"embedding": "embedding", "reranking": "ranking"}.get(kind, "text"))
     sync_host_result_task_identity(source)
     from pathlib import Path
@@ -83,7 +83,7 @@ class Embedder:
         return [[float(len(text)), 1.0] for text in texts]
 
 
-def embedding(tmp_path, monkeypatch):
+def embedding(tmp_path, monkeypatch, *, language="en"):
     monkeypatch.setattr("local_ai_hub.auxiliary_execution.importlib.metadata.version", lambda _package: "test-runtime.1")
     config = configured(tmp_path)
     config["models"] = {"embedding": "embed", "embedding_backend": "sentence-transformers", "embedding_device": "cpu"}
@@ -99,8 +99,22 @@ def embedding(tmp_path, monkeypatch):
     execution = auxiliary_identity(model_digest="a" * 40, provider="sentence-transformers", device="cpu",
         runtime_version="test-runtime.1", payload=payload, contract="embedding-v1")
     path = qualify(config, kind="embedding", model="embed", purpose="document", payload=payload,
-        execution=execution, count="items")
+        execution=execution, count="items", language=language)
     return model, backend, path
+
+
+@pytest.mark.parametrize("language", ["en", "cs"])
+def test_qualified_embedding_with_request_budget_keeps_the_snapshot_lock_on_the_encoder_thread(tmp_path, monkeypatch, language):
+    model, backend, _path = embedding(tmp_path, monkeypatch, language=language)
+    digest = "a" * 64
+    model._snapshot_pin = SimpleNamespace(digest=digest)
+    budget = ExecutionBudget.from_request(model.config, {"execution_budget": {"timeout_seconds": 2}})
+    with execution_budget_scope(budget):
+        result = model.encode_qualified(["alpha"], expected_model_digest=digest, language=language)
+
+    assert result["success"] is True, result
+    assert backend.calls == [["alpha"]]
+    assert budget.snapshot()["usage"]["auxiliary_calls"] == 1
 
 
 def test_embeddings_charge_batches_and_recheck_qualification_before_cached_vectors(tmp_path, monkeypatch):

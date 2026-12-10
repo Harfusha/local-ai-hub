@@ -252,6 +252,45 @@ def test_invalid_canonical_record_preserves_complete_previous_projection(canonic
         assert _projection_rows(state) == previous
 
 
+def test_projection_refresh_preserves_divergent_memory_owned_by_same_project(canonical_project):
+    root, state, paths = canonical_project
+    assert rebuild_agent_state_projection(root, state)["success"]
+    project_id = json.loads((root / ".local-ai-hub" / "project.json").read_text(encoding="utf-8"))["project_id"]
+    provenance = json.dumps({"_agent_project_scope": {
+        "version": 2, "repo_root": str(root.resolve()), "project_id": project_id,
+    }})
+    with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
+        con.execute(
+            "DELETE FROM agent_project_projection_records WHERE repo_root=? AND record_kind='memory'",
+            (str(root.resolve()),),
+        )
+        con.execute(
+            "UPDATE agent_memory_records SET value=?, provenance=? WHERE record_id='mem-projection'",
+            (json.dumps("runtime value"), provenance),
+        )
+        con.commit()
+
+    result = ensure_agent_state_projection_current(root, state)
+
+    assert result["success"] is True, result
+    assert result["preserved_runtime_memories"] == ["mem-projection"]
+    with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
+        assert con.execute(
+            "SELECT value FROM agent_memory_records WHERE record_id='mem-projection'"
+        ).fetchone() == (json.dumps("runtime value"),)
+
+    assert ensure_agent_state_projection_current(root, state)["rebuilt"] is False
+    record = json.loads(paths["memory"].read_text(encoding="utf-8"))
+    record["payload"]["value"] = "updated canonical value"
+    paths["memory"].write_text(json.dumps(record), encoding="utf-8")
+    updated = ensure_agent_state_projection_current(root, state)
+    assert updated["success"] is True, updated
+    with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
+        assert con.execute(
+            "SELECT value FROM agent_memory_records WHERE record_id='mem-projection'"
+        ).fetchone() == (json.dumps("updated canonical value", ensure_ascii=False, separators=(", ", ": ")),)
+
+
 def test_fresh_projection_refresh_creates_missing_state_directory(canonical_project):
     root, state, _ = canonical_project
     assert not state.exists()

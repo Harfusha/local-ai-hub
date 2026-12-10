@@ -367,6 +367,8 @@ def test_public_task_create_resume_and_checkpoint_audit_memory_per_attempt(
 ):
     app, root, post = _public_task_client(tmp_path, monkeypatch)
     project_id = _coordination_id(root, app)
+    # Deadline behavior has dedicated tests; keep this lifecycle assertion stable under suite load.
+    monkeypatch.setattr(agent_task_memory, "_MEMORY_LOOKUP_TIMEOUT_SECONDS", 10.0)
     try:
         _prepare_project_memory_root(root)
         first = MemoryRecord.create(
@@ -501,6 +503,7 @@ def test_public_transition_checkpoint_is_guarded_and_completion_uses_supplied_ch
 ):
     app, root, post = _public_task_client(tmp_path, monkeypatch)
     project_id = _coordination_id(root, app)
+    monkeypatch.setattr(agent_task_memory, "_MEMORY_LOOKUP_TIMEOUT_SECONDS", 10.0)
     reason = "Current task did not rely on these advisory facts"
     try:
         _prepare_project_memory_root(root)

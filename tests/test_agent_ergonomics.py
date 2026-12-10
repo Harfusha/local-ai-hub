@@ -1585,7 +1585,7 @@ def test_coord_record_native_receipt_rejects_untrusted_summary():
         )
         assert res.get("success") is False, res
         assert "command_id" in str(res)
-        mc.post.assert_not_called()
+        assert all(call.args[0] == "/api/telemetry/tool-accounting" for call in mc.post.call_args_list)
 
 
 # ===========================================================================
@@ -1725,7 +1725,7 @@ def test_task_batch_action_is_rejected_without_dispatch():
         res = local_ai_task(action="batch", tasks=[{"task": "subtask 1"}])
         assert res.get("success") is False
         assert "unknown" in res.get("error", "").lower()
-        mc.post.assert_not_called()
+        assert all(call.args[0] == "/api/telemetry/tool-accounting" for call in mc.post.call_args_list)
 
 
 # ---------------------------------------------------------------------------

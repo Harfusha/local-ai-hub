@@ -1,6 +1,7 @@
 //! Czech catalog for the native summary and operational detail views.
 
 const CATALOG: &[(&str, &str)] = &[
+    ("Active request count covers the current Hub process.", "Počet aktivních požadavků zahrnuje aktuální proces Hubu."),
     (
         "Accelerator memory telemetry: Stale",
         "Telemetrie paměti akcelerátoru: zastaralá",
@@ -468,6 +469,7 @@ const CATALOG: &[(&str, &str)] = &[
         "Provádění, opětovné použití a blokované příkazy",
     ),
     ("Resident model inventory", "Inventář modelů v paměti"),
+    ("Partial", "Částečný"),
     (
         "Models currently reported in memory",
         "Modely aktuálně nahlášené v paměti",

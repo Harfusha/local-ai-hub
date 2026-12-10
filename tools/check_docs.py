@@ -70,6 +70,7 @@ def markdown_anchors(text: str) -> set[str]:
 def maintained_documents(root: Path) -> list[Path]:
     paths = set(root.glob("*.md")) | set((root / "docs").glob("*.md"))
     paths.update((root / "docs" / "adr").glob("*.md"))
+    paths.update((root / "docs" / "examples").rglob("*.md"))
     for directory in ("plugins", "skills", ".github"):
         paths.update((root / directory).rglob("*.md"))
     for name in ("browser_bridge/README.md", ".local-ai-hub/README.md"):

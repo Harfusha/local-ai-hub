@@ -19,6 +19,7 @@ from .model_policy import ModelExecutionPolicy
 from .model_quality import quality_floor_failures
 from .operation_contracts import CAPABILITY_REGISTRY
 from .host_identity import host_fingerprint as host_instance_fingerprint
+from .preprocess_contract import FILE_CARD_OUTPUT_SCHEMA_ID, FILE_CARD_PROMPT_VERSION
 
 SCHEMA_VERSION = 2
 EVIDENCE_SCHEMA_VERSION = SCHEMA_VERSION
@@ -70,6 +71,13 @@ EXECUTION_IDENTITY_FIELDS = (
 )
 RERANKER_PURPOSE = "rag_search.reranking.v1"
 RERANKER_EVALUATION_ID = "rag_reranker.source_anchored.v1"
+_EXISTING_TRAINED_EMBEDDING_PINS = {
+    (
+        "Harfusha/local-ai-hub-bge-small-en-v1-5-code",
+        "7bdcdf89c776fadc557b189c42b754d89d7832d1",
+        "1498c33b81574971cbbd14fb29a6a4936db2a87729fb417744055ea33ea79851",
+    ): ("cs", "en"),
+}
 _MIN_EVALUATED_CASES = 20
 _MAX_RECORDS = 512
 _MAX_EVIDENCE_BYTES = 4 * 1024 * 1024
@@ -81,6 +89,15 @@ _RECEIPT_FIELDS = (
 
 def _text(value: Any) -> bool:
     return type(value) is str and bool(value.strip()) and value == value.strip() and "\0" not in value
+
+
+def _existing_trained_embedding_languages(models: Mapping[str, Any]) -> tuple[str, ...] | None:
+    model = models.get("embedding")
+    revision = models.get("embedding_revision")
+    sha256 = models.get("embedding_sha256")
+    if not (_text(model) and _text(revision) and _sha256_digest(sha256)):
+        return None
+    return _EXISTING_TRAINED_EMBEDDING_PINS.get((model, revision, sha256))
 
 
 def _positive_int(value: Any) -> int:
@@ -485,6 +502,11 @@ def _qualification_reason(receipt: Mapping[str, Any]) -> str | None:
     expected_schema = ASSIST_OUTPUT_SCHEMAS.get(str(receipt.get("task_kind")))
     if expected_schema and receipt.get("output_schema_id") != expected_schema:
         return "output_schema_mismatch"
+    if receipt.get("task_kind") == "preprocess":
+        if receipt.get("output_schema_id") != FILE_CARD_OUTPUT_SCHEMA_ID:
+            return "output_schema_mismatch"
+        if receipt.get("prompt_contract_id") != FILE_CARD_PROMPT_VERSION:
+            return "prompt_contract_mismatch"
     if not _not_expired(receipt):
         return "qualification_expired"
     if receipt.get("evaluation_kind") != "held_out" or receipt.get("operator_reviewed") is not True:
@@ -664,15 +686,136 @@ def _host_task_matches(host: Mapping[str, Any], receipt: Mapping[str, Any]) -> b
     ))
 
 
-def _embedding_retrieval_cell(config: Mapping[str, Any]) -> dict[str, Any]:
-    """Keep vector retrieval unavailable until its own task/backend evidence exists."""
+def _embedding_retrieval_cell(
+    config: Mapping[str, Any], qualifications: Sequence[Mapping[str, Any]] = (),
+    host_results: Sequence[Mapping[str, Any]] = (),
+) -> dict[str, Any]:
+    """Use known trained pins normally; require qualification for new model identities."""
     features = config.get("features", {})
     features = features if isinstance(features, Mapping) else {}
     if features.get("rag", True) is not True:
         return {"state": "red", "reason": "rag_disabled", "routes": []}
     if features.get("local_models", True) is not True:
         return {"state": "grey", "reason": "local_models_disabled", "routes": []}
-    return {"state": "grey", "reason": "embedding_retrieval_evidence_unavailable", "routes": []}
+    models = config.get("models", {})
+    models = models if isinstance(models, Mapping) else {}
+    expected_model = models.get("embedding")
+    current_host = host_fingerprint(config.get("_hardware", config.get("hardware", {})))
+    if not _text(expected_model) or not current_host:
+        return {"state": "grey", "reason": "host_or_model_identity_unavailable", "routes": []}
+
+    # This model was trained, evaluated and pinned before runtime. Its exact
+    # repository/revision/weight hash is already the model-selection decision;
+    # requiring a fresh qualification receipt on every ordinary run prevented
+    # preprocessing from using embeddings at all. Any changed identity still
+    # falls through to the one-time qualification records below.
+    model_revision = models.get("embedding_revision")
+    model_sha256 = models.get("embedding_sha256")
+    known_languages = _existing_trained_embedding_languages(models)
+    backend = models.get("embedding_backend", "auto")
+    device = models.get("embedding_device", "auto")
+    if (known_languages and _text(backend) and _text(device)
+            and backend.casefold() != "ollama"):
+        model_digest = str(model_sha256)
+        pin_attestation = {
+            "artifact_digest": model_digest,
+            "pin_mode": "configured_sha256",
+            "pin_source": "models.embedding_revision+models.embedding_sha256",
+        }
+        routes = [
+            {
+                "model": expected_model, "model_digest": model_digest,
+                "pinned_revision": model_revision,
+                "purpose": purpose, "language": language,
+                "backend": backend, "device": device,
+                "admission_kind": "existing_trained_pin",
+                "artifact_attestation": pin_attestation,
+                "host_fingerprint": current_host,
+            }
+            for purpose in EMBEDDING_RETRIEVAL_PURPOSES.values()
+            for language in known_languages
+        ]
+        return {"state": "green", "reason": "existing_trained_model_pin", "routes": routes}
+
+    routes: list[dict[str, Any]] = []
+    incomplete = False
+    rejected = False
+    latency_rejected = False
+    for record in _safe_records(qualifications):
+        purpose = record.get("purpose")
+        language = record.get("language")
+        if record.get("model") != expected_model or purpose not in EMBEDDING_RETRIEVAL_PURPOSES.values():
+            continue
+        if (not _sha256_digest(record.get("model_digest"))
+                or not _sha256_digest(record.get("dataset_hash"))
+                or not _sha256_digest(record.get("runtime_fingerprint"))
+                or not _text(record.get("receipt_id")) or not _text(language)
+                or record.get("evaluation_kind") != "held_out"
+                or record.get("operator_reviewed") is not True
+                or not _text(record.get("reviewer_id")) or not _fresh(record)):
+            incomplete = True
+            continue
+        artifact = record.get("artifact_attestation")
+        if (not isinstance(artifact, Mapping)
+                or artifact.get("artifact_digest") != record.get("model_digest")
+                or artifact.get("pin_mode") != "immutable_digest"
+                or not _text(artifact.get("attestation_id"))):
+            incomplete = True
+            continue
+        if record.get("passed") is not True:
+            rejected = True
+            continue
+        backend, device = record.get("backend"), record.get("device")
+        if not _text(backend) or not _text(device):
+            incomplete = True
+            continue
+        candidates = [host for host in _safe_records(host_results)
+                      if host.get("model") == expected_model
+                      and host.get("model_digest") == record.get("model_digest")
+                      and host.get("qualification_receipt_id") == record.get("receipt_id")
+                      and host.get("backend") == backend and host.get("device") == device
+                      and host.get("runtime_fingerprint") == record.get("runtime_fingerprint")
+                      and host.get("host_fingerprint") == current_host]
+        host = next((item for item in candidates if item.get("measured") is True
+                     and item.get("measurement_kind") == "live" and _fresh(item)
+                     and _positive_int(item.get("sample_count")) >= 20
+                     and _positive_finite(item.get("p95_total_ms"))
+                     and _positive_finite(item.get("latency_budget_ms"))
+                     and _positive_finite(item.get("peak_memory_bytes"))
+                     and _positive_finite(item.get("memory_budget_bytes"))
+                     and item["p95_total_ms"] <= item["latency_budget_ms"]
+                     and item["peak_memory_bytes"] <= item["memory_budget_bytes"]), None)
+        if host is None:
+            incomplete |= not any(
+                _positive_finite(item.get("p95_total_ms"))
+                and _positive_finite(item.get("latency_budget_ms"))
+                and item["p95_total_ms"] > item["latency_budget_ms"]
+                for item in candidates if isinstance(item, Mapping)
+            )
+            latency_rejected |= any(
+                _positive_finite(item.get("p95_total_ms"))
+                and _positive_finite(item.get("latency_budget_ms"))
+                and item["p95_total_ms"] > item["latency_budget_ms"]
+                for item in candidates if isinstance(item, Mapping)
+            )
+            continue
+        routes.append({
+            "model": expected_model, "model_digest": record["model_digest"],
+            "purpose": purpose, "language": language, "backend": backend, "device": device,
+            "runtime_fingerprint": record["runtime_fingerprint"],
+            "artifact_attestation": dict(artifact), "receipt_id": record["receipt_id"],
+            "host_fingerprint": current_host,
+            "p95_total_ms": host["p95_total_ms"], "latency_budget_ms": host["latency_budget_ms"],
+            "peak_memory_bytes": host["peak_memory_bytes"], "memory_budget_bytes": host["memory_budget_bytes"],
+        })
+    if routes:
+        routes.sort(key=lambda route: (route["purpose"], route["language"], route["backend"], route["device"]))
+        return {"state": "green", "reason": "qualified_and_measured", "routes": routes}
+    if latency_rejected:
+        return {"state": "red", "reason": "latency_budget_exceeded", "routes": []}
+    if rejected:
+        return {"state": "red", "reason": "retrieval_evaluation_failed", "routes": []}
+    return {"state": "grey", "reason": "insufficient_or_stale_retrieval_evidence" if incomplete else "embedding_retrieval_evidence_unavailable", "routes": []}
 
 
 def _safe_records(records: Any) -> list[Mapping[str, Any]]:
@@ -692,6 +835,8 @@ def resolve_execution_manifest(
     qualifications: Sequence[Mapping[str, Any]], host_results: Sequence[Mapping[str, Any]],
     reranker_qualifications: Sequence[Mapping[str, Any]] = (),
     reranker_host_results: Sequence[Mapping[str, Any]] = (),
+    embedding_retrieval_qualifications: Sequence[Mapping[str, Any]] = (),
+    embedding_retrieval_host_results: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """Derive eligible routes for each exact task, never infer them from names."""
     cfg = config if isinstance(config, Mapping) else {}
@@ -842,7 +987,9 @@ def resolve_execution_manifest(
     result = {"schema_version": SCHEMA_VERSION, "profile": hardware.get("profile", "unknown"),
               "host_id": host_id, "tasks": cells, "capabilities": {"reranking": reranking},
               "available_kinds": [kind for kind in TASK_KINDS if cells[kind]["state"] == "green"]}
-    result["capabilities"]["embedding_retrieval"] = _embedding_retrieval_cell(cfg)
+    result["capabilities"]["embedding_retrieval"] = _embedding_retrieval_cell(
+        cfg, embedding_retrieval_qualifications, embedding_retrieval_host_results,
+    )
     stable = {**result, "tasks": {kind: {**cell, "routes": [_stable_route(route) for route in cell["routes"]]}
                                    for kind, cell in cells.items()}}
     result["generation_id"] = _digest(stable)
@@ -961,14 +1108,18 @@ def load_execution_manifest(config: Mapping[str, Any]) -> dict[str, Any]:
                                       qualifications=_safe_records(evidence.get("qualifications", [])),
                                       host_results=_safe_records(evidence.get("host_results", [])),
                                       reranker_qualifications=_safe_records(evidence.get("reranker_qualifications", [])),
-                                      reranker_host_results=_safe_records(evidence.get("reranker_host_results", [])))
+                                      reranker_host_results=_safe_records(evidence.get("reranker_host_results", [])),
+                                      embedding_retrieval_qualifications=_safe_records(evidence.get("embedding_retrieval_qualifications", [])),
+                                      embedding_retrieval_host_results=_safe_records(evidence.get("embedding_retrieval_host_results", [])))
 
 
 def resolve_bounded_assist_manifest(config: Mapping[str, Any], *, installed: Sequence[Mapping[str, Any]],
                                      qualifications: Sequence[Mapping[str, Any]],
                                       host_results: Sequence[Mapping[str, Any]],
                                       reranker_qualifications: Sequence[Mapping[str, Any]] = (),
-                                      reranker_host_results: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
+                                      reranker_host_results: Sequence[Mapping[str, Any]] = (),
+                                      embedding_retrieval_qualifications: Sequence[Mapping[str, Any]] = (),
+                                      embedding_retrieval_host_results: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
     """Resolve strictly qualified bounded-assist routes from fresh evidence."""
     cfg = config if isinstance(config, Mapping) else {}
     features = cfg.get("features", {})
@@ -1066,12 +1217,15 @@ def resolve_bounded_assist_manifest(config: Mapping[str, Any], *, installed: Seq
     reranking = _reranker_cell(
         cfg, installed, _safe_records(reranker_qualifications), _safe_records(reranker_host_results), current_host,
     )
+    embedding_retrieval = _embedding_retrieval_cell(
+        cfg, embedding_retrieval_qualifications, embedding_retrieval_host_results,
+    )
     basis = {
         "schema_version": EVIDENCE_SCHEMA_VERSION,
         "profile": (cfg.get("_hardware", {}) if isinstance(cfg.get("_hardware"), Mapping)
                     else cfg.get("hardware", {})).get("profile", "unknown"),
         "tasks": cells,
-        "capabilities": {"reranking": reranking},
+        "capabilities": {"reranking": reranking, "embedding_retrieval": embedding_retrieval},
     }
     # Measurement changes rerank routes at request time, not schema identity.
     def stable_identity(value: Any) -> Any:
@@ -1100,11 +1254,15 @@ def resolve_assist_manifest(config: Mapping[str, Any], *, installed: Sequence[Ma
                             qualifications: Sequence[Mapping[str, Any]],
                             host_results: Sequence[Mapping[str, Any]],
                             reranker_qualifications: Sequence[Mapping[str, Any]] = (),
-                            reranker_host_results: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
+                            reranker_host_results: Sequence[Mapping[str, Any]] = (),
+                            embedding_retrieval_qualifications: Sequence[Mapping[str, Any]] = (),
+                            embedding_retrieval_host_results: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
     """Project assist tasks from the complete execution identity matrix."""
     projection = _assist_projection(resolve_execution_manifest(
         config, installed=installed, qualifications=qualifications, host_results=host_results,
         reranker_qualifications=reranker_qualifications, reranker_host_results=reranker_host_results,
+        embedding_retrieval_qualifications=embedding_retrieval_qualifications,
+        embedding_retrieval_host_results=embedding_retrieval_host_results,
     ))
     return projection
 
@@ -1183,33 +1341,44 @@ def select_embedding_retrieval_route(
     if (type(language) is not str or not language.strip() or language != language.strip()
             or language.casefold() in {"*", "auto", "default", "unknown", "unspecified", "none"}):
         return None
-    unresolved = {"auto", "default", "unknown", "unspecified", "none"}
-    if any(value.strip().casefold() in unresolved for value in (backend, device)):
+    unresolved = {"default", "unknown", "unspecified", "none"}
+    if backend.strip().casefold() in unresolved or device.strip().casefold() in unresolved:
         return None
     if backend.strip().casefold() == "ollama":
         return None
+    automatic = backend.casefold() == "auto" or device.casefold() == "auto"
+    matches = []
     for route in cell.get("routes", ()):
         if not isinstance(route, Mapping):
             continue
         if (route.get("purpose") != purpose or route.get("model") != model
-                or route.get("backend") != backend or route.get("device") != device
+                or (backend.casefold() != "auto" and route.get("backend") != backend)
+                or (device.casefold() != "auto" and route.get("device") != device)
                 or route.get("language") != language):
             continue
         artifact = route.get("artifact_attestation")
         if not isinstance(artifact, Mapping):
             continue
+        existing_trained_pin = route.get("admission_kind") == "existing_trained_pin"
         if (artifact.get("artifact_digest") != route.get("model_digest")
-                or artifact.get("pin_mode") != "immutable_digest"
-                or not isinstance(artifact.get("attestation_id"), str)
-                or not artifact.get("attestation_id")):
+                or (existing_trained_pin and artifact.get("pin_mode") != "configured_sha256")
+                or (not existing_trained_pin and (
+                    artifact.get("pin_mode") != "immutable_digest"
+                    or not isinstance(artifact.get("attestation_id"), str)
+                    or not artifact.get("attestation_id")
+                ))):
             continue
         if (not _sha256_digest(route.get("model_digest"))
-                or not isinstance(route.get("receipt_id"), str) or not route["receipt_id"]
                 or not isinstance(route.get("host_fingerprint"), str) or not route["host_fingerprint"]
-                or not isinstance(route.get("runtime_fingerprint"), str) or not route["runtime_fingerprint"]):
+                or (not existing_trained_pin and (
+                    not isinstance(route.get("receipt_id"), str) or not route["receipt_id"]
+                    or not isinstance(route.get("runtime_fingerprint"), str) or not route["runtime_fingerprint"]
+                ))):
             continue
-        return dict(route)
-    return None
+        matches.append(route)
+    if automatic and len(matches) != 1:
+        return None
+    return dict(matches[0]) if matches else None
 
 
 def current_embedding_retrieval_route(
@@ -1217,6 +1386,10 @@ def current_embedding_retrieval_route(
 ) -> dict[str, Any] | None:
     models = config.get("models", {})
     models = models if isinstance(models, Mapping) else {}
+    if language is None:
+        known_languages = _existing_trained_embedding_languages(models)
+        if known_languages:
+            language = "en" if "en" in known_languages else known_languages[0]
     return select_embedding_retrieval_route(
         load_assist_manifest(config), operation=operation,
         model=str(models.get("embedding", "")),
@@ -1227,16 +1400,7 @@ def current_embedding_retrieval_route(
 
 def load_assist_manifest(config: Mapping[str, Any]) -> dict[str, Any]:
     """Read bounded reviewed evidence, not a pre-computed, writable green flag."""
-    path = capability_evidence_path(config)
-    evidence: dict[str, Any] = {}
-    if path is not None:
-        try:
-            if path.is_file() and path.stat().st_size <= 1024 * 1024:
-                obj = json.loads(path.read_text(encoding="utf-8"))
-                if isinstance(obj, dict) and obj.get("schema_version") == EVIDENCE_SCHEMA_VERSION:
-                    evidence = obj
-        except (OSError, ValueError, UnicodeError, RecursionError):
-            evidence = {}
+    evidence = load_capability_evidence(config)
     return resolve_bounded_assist_manifest(
         config,
         installed=_safe_records(evidence.get("installed", [])),
@@ -1244,4 +1408,6 @@ def load_assist_manifest(config: Mapping[str, Any]) -> dict[str, Any]:
         host_results=_safe_records(evidence.get("host_results", [])),
         reranker_qualifications=_safe_records(evidence.get("reranker_qualifications", [])),
         reranker_host_results=_safe_records(evidence.get("reranker_host_results", [])),
+        embedding_retrieval_qualifications=_safe_records(evidence.get("embedding_retrieval_qualifications", [])),
+        embedding_retrieval_host_results=_safe_records(evidence.get("embedding_retrieval_host_results", [])),
     )

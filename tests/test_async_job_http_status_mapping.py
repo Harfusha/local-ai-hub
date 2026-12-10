@@ -4,6 +4,36 @@ import pytest
 
 from local_ai_hub import http_server
 from local_ai_hub.http_server import _async_job_http_status
+from local_ai_hub.http_api_auth import HttpAuthorizationMixin
+
+
+def test_async_job_inventory_http_payload_is_accepted():
+    HttpAuthorizationMixin._validate_payload("/api/async-jobs", {
+        "action": "inventory",
+        "root": "C:/repo",
+        "state": "",
+        "job_action": "",
+        "since_seconds": 0,
+        "limit": 50,
+        "offset": 0,
+        "sort": "created_at",
+        "descending": True,
+    })
+
+
+@pytest.mark.parametrize("field, value", [
+    ("state", "unknown"),
+    ("job_action", "unknown"),
+    ("since_seconds", True),
+    ("limit", 101),
+    ("offset", -1),
+    ("sort", "payload"),
+    ("descending", 1),
+])
+def test_async_job_inventory_http_payload_rejects_invalid_filters(field, value):
+    payload = {"action": "inventory", "root": "C:/repo", field: value}
+    with pytest.raises(http_server.RequestBodyError):
+        HttpAuthorizationMixin._validate_payload("/api/async-jobs", payload)
 
 
 @pytest.mark.parametrize(

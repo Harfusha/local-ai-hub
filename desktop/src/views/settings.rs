@@ -522,6 +522,22 @@ impl Desktop {
         if self.current() == "Settings" {
             theme::card(ui).show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                theme::section(ui, translations::text(self.locale, "Hub configuration"));
+                if self.settings_draft.render(ui, self.locale) {
+                    let patch = self.settings_draft.patch();
+                    if !patch.is_empty() {
+                        self.confirm(
+                            translations::text(self.locale, "Save settings"),
+                            request(
+                                "settings_batch",
+                                json!({"settings": patch, "expected_revision": self.settings_draft.revision(), "confirmed": true}),
+                            ),
+                        );
+                    }
+                }
+            });
+            theme::card(ui).show(ui, |ui| {
+                ui.set_width(ui.available_width());
                 theme::section_heading(
                     ui,
                     translations::text(self.locale, "Appearance"),
@@ -531,7 +547,7 @@ impl Desktop {
                     ),
                 );
                 let previous = self.appearance;
-                let label = ui.label(translations::text(self.locale, "Theme"));
+                ui.label(translations::text(self.locale, "Theme"));
                 ui.horizontal_wrapped(|ui| {
                     for appearance in [
                         crate::settings::Appearance::System,
@@ -545,9 +561,8 @@ impl Desktop {
                                     appearance.label(),
                                 ))
                                 .selected(self.appearance == appearance)
-                                .min_size(egui::vec2(106.0, 40.0)),
+                                .min_size(egui::vec2(86.0, 28.0)),
                             )
-                            .labelled_by(label.id)
                             .clicked()
                         {
                             self.appearance = appearance;
@@ -557,12 +572,8 @@ impl Desktop {
                 if self.appearance != previous {
                     ctx.set_theme(self.appearance.preference());
                 }
-                ui.add_space(12.0);
+                ui.add_space(6.0);
                 ui.label(translations::text(self.locale, "Language"));
-                ui.small(translations::text(
-                    self.locale,
-                    "Choose the language used by the desktop interface.",
-                ));
                 ui.horizontal_wrapped(|ui| {
                     for (locale, label) in [
                         (settings::Locale::English, "English"),
@@ -571,7 +582,7 @@ impl Desktop {
                         ui.selectable_value(&mut self.locale, locale, label);
                     }
                 });
-                ui.add_space(12.0);
+                ui.add_space(6.0);
                 let mut start_at_login = self.pending_start_at_login.unwrap_or(self.start_at_login);
                 let response = ui.add_enabled(
                     self.pending_start_at_login.is_none() && self.pending.is_none(),
@@ -606,28 +617,30 @@ impl Desktop {
                     }
                 }
             });
-            theme::card(ui).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                theme::section_heading(ui, translations::text(self.locale, "Hub configuration"), translations::text(self.locale, "Review changes before saving."));
-                if self.settings_draft.render(ui, self.locale) {
-                    let patch = self.settings_draft.patch();
-                    if !patch.is_empty() {
-                        self.confirm(translations::text(self.locale, "Save settings"), request("settings_batch", json!({"settings": patch, "expected_revision": self.settings_draft.revision(), "confirmed": true})));
-                    }
-                }
-            });
-            theme::card(ui).show(ui, |ui| {
+            let telemetry = theme::card(ui).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 theme::section_heading(ui, translations::text(self.locale, "Telemetry"), translations::text(self.locale, "Choose how much detail is recorded for requests and runtime activity."));
                 ui.small(translations::text(self.locale, "Detailed telemetry may retain sensitive request content."));
                 ui.horizontal_wrapped(|ui| {
                     for (title, mode) in [("Telemetry off", "off"), ("Minimal telemetry", "minimal"), ("Detailed telemetry", "full")] {
                         if ui.add_enabled(!self.settings_draft.revision().is_empty(), egui::Button::new(translations::text(self.locale, title))).clicked() {
-                            self.confirm(&format!("{} ({})", translations::text(self.locale, title), translations::text(self.locale, "may retain sensitive request content")), request("telemetry", json!({"mode": mode, "expected_revision": self.settings_draft.revision(), "confirmed": true})));
+                            let title = translations::text(self.locale, title);
+                            let review = if mode == "full" {
+                                format!("{} ({})", title, translations::text(self.locale, "may retain sensitive request content"))
+                            } else {
+                                title.to_owned()
+                            };
+                            self.confirm(&review, request("telemetry", json!({"mode": mode, "expected_revision": self.settings_draft.revision(), "confirmed": true})));
                         }
                     }
                 });
             });
+            // The configuration form above the target grows when settings arrive.
+            if !self.current_read_is_pending()
+                && self.shell.telemetry_focus_view.take() == Some(self.view_id)
+            {
+                telemetry.response.scroll_to_me(Some(egui::Align::Center));
+            }
             theme::card(ui).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 theme::section_heading(ui, translations::text(self.locale, "Restore defaults"), translations::text(self.locale, "Remove configuration overrides and return to the Hub's default settings."));
@@ -663,13 +676,75 @@ impl Desktop {
             .and_then(|value| value.pointer("/check/status"))
             .and_then(Value::as_str)
             .map(str::to_owned);
+        let check_error = snapshot
+            .and_then(|value| value.pointer("/check/error"))
+            .and_then(Value::as_str)
+            .map(|error| {
+                error
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(600)
+                    .collect::<String>()
+            });
         let busy = snapshot.is_some_and(|value| value["busy"] == true);
         let candidate = snapshot
             .and_then(|value| update_candidate("Updates", value))
             .map(|(version, revision)| (version.to_owned(), revision.to_owned()));
 
-        theme::card(ui).show(ui, |ui| {
-            ui.set_width(ui.available_width());
+        if let Some(report) = snapshot.and_then(|value| value.get("report")) {
+            let outcome = match (report["status"].as_str(), report["success"].as_bool()) {
+                (Some("installed"), Some(true)) => Some("Last installation completed"),
+                (Some("failed"), _) if report["outcome_unknown"] == true => {
+                    Some("Last installation could not be verified")
+                }
+                (Some("failed"), _) => Some("Last installation failed"),
+                _ => None,
+            };
+            if let Some(outcome) = outcome {
+                let heading = translations::text(self.locale, outcome);
+                if report["success"] == true {
+                    ui.strong(heading);
+                } else {
+                    ui.colored_label(ui.visuals().warn_fg_color, heading);
+                }
+                for (field, label, limit) in [
+                    ("target_version", "Version", 50),
+                    ("error", "Update details", 600),
+                    ("attempt_directory", "Update attempt directory", 600),
+                    ("recovery_directory", "Recovery directory", 600),
+                ] {
+                    if let Some(value) = report[field]
+                        .as_str()
+                        .filter(|value| !value.trim().is_empty())
+                    {
+                        let value: String = value
+                            .chars()
+                            .filter(|c| !c.is_control())
+                            .take(limit)
+                            .collect();
+                        ui.add(
+                            egui::Label::new(format!(
+                                "{} · {value}",
+                                translations::text(self.locale, label)
+                            ))
+                            .wrap()
+                            .selectable(true),
+                        );
+                    }
+                }
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(6.0);
+            }
+        }
+
+        if snapshot.is_none() && self.current_read_is_pending() {
+            ui.spinner();
+            ui.label(translations::text(self.locale, "Loading update status…"));
+            return;
+        }
+
+        ui.vertical(|ui| {
             if busy {
                 theme::section_heading(
                     ui,
@@ -726,6 +801,11 @@ impl Desktop {
                     ),
                 };
                 theme::section_heading(ui, translations::text(self.locale, title), translations::text(self.locale, detail));
+                if status.as_deref() == Some("check_failed") {
+                    if let Some(error) = check_error {
+                        ui.add(egui::Label::new(error).wrap().selectable(true));
+                    }
+                }
             }
             if ui
                 .add_enabled(

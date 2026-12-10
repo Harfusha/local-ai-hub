@@ -45,7 +45,7 @@ except ImportError:  # pragma: no cover
 _PRIVATE_KEY = "_token_accounting"
 _TOKEN_EFFICIENCY_FIELDS = (
     "root_family", "task_id", "parent_task", "phase", "activity", "revision", "context_digest",
-    "input_tokens_est", "output_tokens_est", "raw_input_tokens_est", "reused_input_tokens_est",
+    "output_tokens_est", "raw_input_tokens_est", "reused_input_tokens_est",
     "generated_output_tokens_est", "avoided_payload_tokens_est", "reuse_state", "cache_state",
     "queue_wait_ms", "bypass_reason", "fanout_count",
 )
@@ -113,7 +113,6 @@ def token_efficiency_metadata(metadata: Mapping[str, Any] | None = None, **field
         "activity": _safe_metadata_text(source.get("activity"), limit=96),
         "revision": _safe_metadata_text(source.get("revision"), limit=200),
         "context_digest": _safe_context_digest(source.get("context_digest")),
-        "input_tokens_est": raw_input,
         "output_tokens_est": output_tokens,
         "raw_input_tokens_est": raw_input,
         "reused_input_tokens_est": reused_input,
@@ -563,7 +562,6 @@ def finalize_tool_accounting(
         efficiency["cache_state"] = cache_outcome
     if not efficiency["raw_input_tokens_est"]:
         efficiency["raw_input_tokens_est"] = _nonneg_int(measured.get("raw_input_tokens_est"))
-        efficiency["input_tokens_est"] = efficiency["raw_input_tokens_est"]
     if not efficiency["generated_output_tokens_est"]:
         efficiency["generated_output_tokens_est"] = _nonneg_int(measured.get("generated_output_tokens_est"))
     if not efficiency["output_tokens_est"]:

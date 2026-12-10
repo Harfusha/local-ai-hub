@@ -41,7 +41,6 @@ def test_binary_image_round_trips_with_complete_identity_metadata(tmp_path: Path
         "mime_type": "image/png",
         "encoding": "base64",
         "size_bytes": len(PNG),
-        "checksum": hashlib.sha256(PNG).hexdigest(),
         "sha256": hashlib.sha256(PNG).hexdigest(),
         "identity": {
             "artifact_id": artifact_id,

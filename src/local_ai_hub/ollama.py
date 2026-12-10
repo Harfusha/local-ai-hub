@@ -92,7 +92,8 @@ def _ensure_trained_preprocessing_model(runtime: Any, model: str) -> None:
         return
     from .model_distribution import ensure_distribution_model
     state_dir = Path(runtime.config.get("server", {}).get("state_dir") or (Path.cwd() / "state"))
-    ready = ensure_distribution_model(model, allow_download=True, models_dir=state_dir / "models")
+    allow_download = runtime.config.get("models", {}).get("allow_hf_downloads") is True
+    ready = ensure_distribution_model(model, allow_download=allow_download, models_dir=state_dir / "models")
     if ready.get("status") not in {"ready", "registered"}:
         raise RuntimeError(
             f"trained preprocessing model provisioning failed: {ready.get('error', ready.get('status'))}"

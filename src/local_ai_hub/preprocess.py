@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from .json_utils import dumps as json_dumps, loads_generated_json as _parse_generated_json  # noqa: F401
+from .preprocess_contract import FILE_CARD_PROMPT_VERSION
 
 import copy  # noqa: F401
 import json  # noqa: F401
@@ -22,7 +23,6 @@ from uuid import uuid4  # noqa: F401
 # Stable identity for semantic preprocessing output. Bump only when the card
 # contract, prompts, or deterministic card derivation makes cached cards stale.
 PREPROCESS_ANALYZER_VERSION = "7.1.2"
-FILE_CARD_PROMPT_VERSION = "file-card-v6"
 _PROJECT_TOUCH_WRITE_TIMEOUT_SECONDS = 0.5
 _LEXICAL_WRITE_BATCH_SIZE = 32
 _MISSING_REF_WRITE_BATCH_SIZE = 8
@@ -210,13 +210,13 @@ def _ensure_file_refs_revision_tracking(
 CARD_SCHEMA = {
     "type": "object",
     "properties": {
-        "purpose": {"type": "string", "maxLength": 500},
-        "symbols": {"type": "array", "maxItems": 32, "items": {"type": "string", "maxLength": 180}},
-        "dependencies": {"type": "array", "maxItems": 32, "items": {"type": "string", "maxLength": 180}},
-        "side_effects": {"type": "array", "maxItems": 24, "items": {"type": "string", "maxLength": 240}},
-        "risks": {"type": "array", "maxItems": 24, "items": {"type": "string", "maxLength": 240}},
-        "tests": {"type": "array", "maxItems": 32, "items": {"type": "string", "maxLength": 180}},
-        "keywords": {"type": "array", "maxItems": 32, "items": {"type": "string", "maxLength": 80}},
+        "purpose": {"type": "string", "minLength": 1, "maxLength": 500},
+        "symbols": {"type": "array", "maxItems": 32, "items": {"type": "string", "minLength": 1, "maxLength": 180}},
+        "dependencies": {"type": "array", "maxItems": 32, "items": {"type": "string", "minLength": 1, "maxLength": 180}},
+        "side_effects": {"type": "array", "maxItems": 24, "items": {"type": "string", "minLength": 1, "maxLength": 240}},
+        "risks": {"type": "array", "maxItems": 24, "items": {"type": "string", "minLength": 1, "maxLength": 240}},
+        "tests": {"type": "array", "maxItems": 32, "items": {"type": "string", "minLength": 1, "maxLength": 180}},
+        "keywords": {"type": "array", "maxItems": 32, "items": {"type": "string", "minLength": 1, "maxLength": 80}},
         "process_flow": {
             "type": "object",
             "properties": {
@@ -254,8 +254,8 @@ CARD_SCHEMA = {
                 "type": "object",
                 "properties": {
                     "field": {"type": "string", "enum": ["purpose", "symbols", "dependencies", "side_effects", "risks", "tests", "keywords", "process_flow"]},
-                    "value": {"type": "string", "maxLength": 500},
-                    "quote": {"type": "string", "maxLength": 500},
+                    "value": {"type": "string", "minLength": 1, "maxLength": 500},
+                    "quote": {"type": "string", "minLength": 1, "maxLength": 500},
                 },
                 "required": ["field", "value", "quote"],
                 "additionalProperties": False,
@@ -267,7 +267,7 @@ CARD_SCHEMA = {
         },
         "confidence": {"type": "number", "minimum": 0.0, "maximum": 1.0},
     },
-    "required": ["purpose", "symbols", "dependencies", "side_effects", "risks", "tests", "keywords", "evidence"],
+    "required": ["purpose", "symbols", "dependencies", "side_effects", "risks", "tests", "keywords"],
     "additionalProperties": False,
 }
 
@@ -449,6 +449,7 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
         self.db_path = self.state_dir / "preprocess.sqlite3"
         self._preprocess_db_preexisting = self.db_path.exists()
         self._db_lock = threading.RLock()
+        self._db_maintenance_lock = threading.Lock()
         self._stop = threading.Event()
         self._cpu_wakeup = threading.Event()
         self._gpu_wakeup = threading.Event()

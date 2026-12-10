@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import hashlib
 import importlib.util
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -54,6 +56,71 @@ class UpdateTransactionTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.temp.cleanup()
+
+    def test_verified_upgrade_recognizes_exact_legacy_asset_and_records_new_baseline(self) -> None:
+        old = self.install / "skills/payload.txt"
+        incoming = self.source / "skills/payload.txt"
+        old_plugin = self.install / "plugins/payload.txt"
+        incoming_plugin = self.source / "plugins/payload.txt"
+        old_plugin.write_bytes(b"shipped plugin\n")
+        incoming_plugin.write_bytes(b"new plugin\n")
+        custom = self.install / "skills/my-skill.md"
+        custom.write_bytes(b"keep this operator skill\n")
+        (self.install / "generated/capability-generation.json").unlink()
+        (self.install / "pyproject.toml").write_text('[project]\nversion = "8.2.0"\n', encoding="utf-8")
+        fixture_baselines = self.root / "legacy_release_assets.json"
+        fixture_baselines.write_text(json.dumps({
+            "schema_version": 1,
+            "releases": {"8.2.0": {
+                "files": {
+                    "skills/payload.txt": hashlib.sha256(old.read_bytes()).hexdigest(),
+                    "plugins/payload.txt": hashlib.sha256(b"shipped plugin\r\n").hexdigest(),
+                },
+                "lf_files": {"plugins/payload.txt": hashlib.sha256(old_plugin.read_bytes()).hexdigest()},
+            }},
+        }), encoding="utf-8")
+        incoming.write_bytes(b"new shipped skill\n")
+        with patch.object(update_transaction, "_LEGACY_RELEASE_ASSETS", fixture_baselines, create=True):
+            rejected, detail = update_transaction.replace_install_payload(
+                self.source, self.install, self.config, (),
+            )
+            self.assertFalse(rejected, detail)
+            success, detail = update_transaction.replace_install_payload(
+                self.source, self.install, self.config, (), incoming_verified=True,
+            )
+        self.assertTrue(success, detail)
+        self.assertEqual(old.read_bytes(), incoming.read_bytes())
+        self.assertEqual(old_plugin.read_bytes(), incoming_plugin.read_bytes())
+        self.assertEqual(custom.read_bytes(), b"keep this operator skill\n")
+
+        incoming.write_bytes(b"next shipped skill\n")
+        marker = self.install / ".local-ai-hub-release-assets.json"
+        baseline = marker.read_bytes()
+        success, detail = update_transaction.replace_install_payload(
+            self.install, self.install, self.config, (), incoming_verified=True,
+        )
+        self.assertTrue(success, detail)
+        self.assertEqual(marker.read_bytes(), baseline)
+        rejected, detail = update_transaction.replace_install_payload(
+            self.source, self.install, self.config, (), incoming_verified=True,
+            after_swap=lambda: (False, "activation failed"),
+        )
+        self.assertFalse(rejected, detail)
+        self.assertEqual(old.read_bytes(), b"new shipped skill\n")
+        self.assertEqual(marker.read_bytes(), baseline)
+        success, detail = update_transaction.replace_install_payload(
+            self.source, self.install, self.config, (), incoming_verified=True,
+        )
+        self.assertTrue(success, detail)
+        self.assertEqual(old.read_bytes(), incoming.read_bytes())
+        old.write_bytes(b"operator edit\n")
+        incoming.write_bytes(b"third shipped skill\n")
+        rejected, detail = update_transaction.replace_install_payload(
+            self.source, self.install, self.config, (), incoming_verified=True,
+        )
+        self.assertFalse(rejected, detail)
+        self.assertIn("unowned skills/payload.txt", detail)
+        self.assertEqual(old.read_bytes(), b"operator edit\n")
 
     def test_stop_failure_and_unknown_result_fail_closed(self) -> None:
         python = self.install / ".venv" / "python.exe"

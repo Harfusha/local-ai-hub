@@ -34,7 +34,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--discover-caveman", action="append", metavar="ROOT", help="Discover instruction files under an explicit agent root; repeat for multiple roots.")
     parser.add_argument("--caveman-skill-dir", help="Directory containing the upstream caveman-compress scripts.")
     parser.add_argument("--caveman-model", help="Installed local model for caveman compression.")
-    parser.add_argument("--caveman-review-model", default="qwen3.5:9b", help="Installed local model for independent semantic review (default: qwen3.5:9b).")
+    parser.add_argument("--caveman-review-model", default="mimo-v2.6:9b-q4_K_M", help="Installed local model for independent semantic review (default: mimo-v2.6:9b-q4_K_M).")
     parser.add_argument("--caveman-endpoint", default=None, help="Local OpenAI-compatible endpoint (default: http://127.0.0.1:11434/v1).")
     parser.add_argument("--caveman-staging-dir", help="Directory outside the source tree for backups and candidates.")
     parser.add_argument("--apply-caveman", action="store_true", help="Apply semantically reviewed candidates after verifying backup and source hashes.")
@@ -65,7 +65,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 failures += 1
                 print(f"restore failed: {manifest}\nreason: {type(exc).__name__}: {exc}")
         return 1 if failures else 0
-    if not caveman_mode and (args.caveman_skill_dir or args.caveman_model or args.caveman_staging_dir or args.caveman_endpoint or args.caveman_review_model != "qwen3.5:9b"):
+    if not caveman_mode and (args.caveman_skill_dir or args.caveman_model or args.caveman_staging_dir or args.caveman_endpoint or args.caveman_review_model != "mimo-v2.6:9b-q4_K_M"):
         raise SystemExit("caveman options require --stage-caveman or --discover-caveman")
     if caveman_mode:
         from pathlib import Path

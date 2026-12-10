@@ -79,7 +79,7 @@ def test_trace_context_exposes_optional_metadata_without_changing_base_fields() 
         assert value["request_id"] == ""
         assert value["trace_id"] == ""
         assert value["token_efficiency"]["task_id"] == "task-14"
-        assert value["token_efficiency"]["input_tokens_est"] == 100
+        assert value["token_efficiency"]["raw_input_tokens_est"] == 100
     finally:
         reset_metadata(token)
         reset_context(context_tokens)

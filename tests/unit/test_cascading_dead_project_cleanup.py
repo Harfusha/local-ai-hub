@@ -488,6 +488,49 @@ def test_watcher_ignores_paths_under_missing_cleanup_root(tmp_path: Path) -> Non
     assert preprocessor._watch_relevant(missing_root, missing_root / "file.py") is None
 
 
+def test_cleanup_preserves_registered_root_when_volume_is_unavailable(tmp_path: Path, monkeypatch) -> None:
+    config = {
+        "server": {"state_dir": str(tmp_path / "state")},
+        "preprocessing": {"enabled": False},
+    }
+    preprocessor = ProjectPreprocessor(config, None, None, None, None, None)
+    offline_root = Path("Z:/detached-volume/project")
+    now = time.time()
+    with closing(sqlite3.connect(preprocessor.db_path)) as con:
+        con.execute(
+            "INSERT INTO projects(root,workspace,status,phase,registered_at,updated_at) VALUES(?,?,?,?,?,?)",
+            (str(offline_root), "offline-workspace", "error", "inventory", now, now),
+        )
+        con.execute(
+            "INSERT INTO file_refs(root,path,content_hash,size,generation,updated_at) VALUES(?,?,?,?,?,?)",
+            (str(offline_root), "kept.py", "hash", 1, 1, now),
+        )
+        con.commit()
+
+    original_exists = Path.exists
+    offline_anchor = offline_root.anchor.casefold()
+
+    def exists_while_volume_is_offline(path: Path) -> bool:
+        if str(path).casefold() == offline_anchor:
+            return False
+        return original_exists(path)
+
+    monkeypatch.setattr(Path, "exists", exists_while_volume_is_offline)
+
+    result = preprocessor.cleanup_deleted_projects()
+
+    assert result["success"] is True
+    assert result["pruned_count"] == 0
+    with closing(sqlite3.connect(preprocessor.db_path)) as con:
+        project = con.execute(
+            "SELECT status,paused,last_error FROM projects WHERE root=?", (str(offline_root),)
+        ).fetchone()
+        assert project == ("waiting", 0, "preprocessing root volume is unavailable")
+        assert con.execute(
+            "SELECT 1 FROM file_refs WHERE root=? AND path='kept.py'", (str(offline_root),)
+        ).fetchone() is not None
+
+
 def test_workspace_cleanup_removes_orphan_rag_paths_and_preserves_unrelated_paths(tmp_path: Path) -> None:
     state_dir = tmp_path / "state"
     config = {

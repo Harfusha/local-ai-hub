@@ -115,6 +115,7 @@ def test_explicit_rag_ingestion_removes_policy_rejected_source_paths(
     )
     rejected = ["private/secret.py", "payload.binx", "large.py"]
     with closing(store._connect()) as con:
+        fts_rows = []
         for rel in rejected:
             stat = (root / rel).stat()
             file_hash = "hash-" + rel
@@ -126,10 +127,8 @@ def test_explicit_rag_ingestion_removes_policy_rejected_source_paths(
                 "INSERT INTO chunks VALUES(?,?,?,?,?,?,?)",
                 (workspace, rel, 0, file_hash, "private source", "[]", "space"),
             )
-            con.execute(
-                "INSERT INTO chunk_fts(workspace,path,chunk_no,text) VALUES(?,?,?,?)",
-                (workspace, rel, 0, "private source"),
-            )
+            fts_rows.append((workspace, rel, 0, "private source"))
+        store._insert_chunk_fts_rows(con, fts_rows)
         con.commit()
 
     result = store.index_paths_step(root=str(root),  workspace=workspace, paths=rejected)

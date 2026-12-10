@@ -13,6 +13,8 @@ choosing an action.
 | Install or update a managed Hub | [Installation](INSTALLATION.md) |
 | Recover from an interrupted installation or update | [Installer recovery](INSTALLER_RECOVERY.md) |
 | Use the native Rust desktop | [Desktop](DESKTOP.md) |
+| Follow a copyable desktop workflow | [Native desktop workflow examples](examples/native-desktop-workflows.md) |
+| Capture evidence from a browser tab | [Current-tab capture](../browser_bridge/README.md) |
 | Change global or project settings | [Configuration](CONFIGURATION.md) · [Project configuration](PROJECT_CONFIGURATION.md) |
 | Connect a coding agent | [MCP and agents](MCP_AND_AGENTS.md) · [Provider matrix](PROVIDER_INTEGRATION_MATRIX.md) |
 | Use OpenCode integration | [OpenCode](OPENCODE.md) |
@@ -34,7 +36,7 @@ choosing an action.
 | Optional managed/external llama.cpp | [llama.cpp and Intel SYCL](LLAMA_CPP_SYCL.md) |
 | Training and evaluation tooling | [Model training](MODEL_TRAINING.md) · [Agent evaluation](agent-evaluation/README.md) |
 | Context size and accounting | [Token economy](TOKEN_ECONOMY.md) |
-| Browser evidence and automation | [Browser/desktop automation](BROWSER_AUTOMATION.md) · [Capture extension](../browser_bridge/README.md) |
+| Browser automation | [Browser/desktop automation](BROWSER_AUTOMATION.md) |
 | Local access and command boundaries | [Security model](SECURITY_MODEL.md) · [Command broker](command-broker-safety.md) |
 
 ## Contribute and verify

@@ -533,7 +533,10 @@ def test_watchdog_runs_idle_worktree_sweep_only_when_scheduler_idle_and_active_m
             self.wait_calls += 1
             return self.wait_calls > 1
 
-    from local_ai_hub import operational_mode
+    from local_ai_hub import app_runtime, operational_mode
+
+    # Exercise the maintenance cycle even when the test host just booted.
+    monkeypatch.setattr(app_runtime, "time", SimpleNamespace(time=time.time, monotonic=lambda: 120.0))
     for scheduler_state, mode, degraded, expected in (
         ({"queued": 0, "inflight": 0}, "active", False, 1),
         ({"queued": 1, "inflight": 0}, "active", False, 0),
@@ -565,7 +568,10 @@ def test_watchdog_runs_idle_worktree_sweep_only_when_scheduler_idle_and_active_m
             ensure_dispatcher=lambda: None,
             status=lambda: dict(scheduler_state, stats={}),
         )
-        app.preprocessor = SimpleNamespace(ensure_running=lambda: None, stats=lambda: {})
+        app.preprocessor = SimpleNamespace(
+            ensure_running=lambda: None, stats=lambda: {},
+            apply_battery_power_policy=lambda _status: None,
+        )
         app.agent_state = SimpleNamespace(
             enabled=True,
             tasks=tasks,
@@ -574,7 +580,10 @@ def test_watchdog_runs_idle_worktree_sweep_only_when_scheduler_idle_and_active_m
         )
         app.runtime = SimpleNamespace(is_online=lambda: True)
         app.logger = SimpleNamespace(debug=lambda *_args: None, warning=lambda *_args: None)
-        app.telemetry = SimpleNamespace(record_snapshot=lambda *_args: None, record_error=lambda *_args: None)
+        app.telemetry = SimpleNamespace(
+            record_snapshot=lambda *_args: None,
+            record_error=lambda *_args, **_kwargs: None,
+        )
         app.services = SimpleNamespace(fallback_count=0)
 
         app._watchdog_loop()

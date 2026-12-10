@@ -1397,6 +1397,7 @@ def test_async_job_replay_policy_requires_id_for_submit_and_allows_controls() ->
 
     for action in ("status", "wait", "result", "cancel"):
         assert replay_safe("/api/async-jobs", {"action": action, "job_id": "job-1"}) is True
+    assert replay_safe("/api/async-jobs", {"action": "inventory", "root": "repo"}) is True
     assert replay_safe(
         "/api/async-jobs", {"action": "submit", "request_id": "stable-submit"}
     ) is True

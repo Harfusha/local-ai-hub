@@ -139,7 +139,7 @@ pub struct Preview {
 
 enum Selection {
     New,
-    Catalog(Value),
+    Record(Value),
 }
 
 #[derive(Default)]
@@ -148,6 +148,7 @@ pub struct Editor {
     pub project_id: String,
     pub mode: String,
     pub records: Vec<Value>,
+    search_records: Vec<Value>,
     pub loaded: bool,
     pub incomplete: bool,
     pub draft: Option<Draft>,
@@ -209,15 +210,31 @@ impl Editor {
     }
 
     pub fn select(&mut self, index: usize) {
-        let Some(item) = self
-            .records
-            .get(index)
-            .filter(|item| Self::can_edit(item))
-            .cloned()
-        else {
-            return;
-        };
-        if item["record"]["project_id"] != self.project_id {
+        if let Some(item) = self.records.get(index).cloned() {
+            self.select_record(&item);
+        }
+    }
+
+    pub fn can_select_record(&self, item: &Value) -> bool {
+        let record = &item["record"];
+        !self.project_id.is_empty()
+            && record["project_id"] == self.project_id
+            && Self::can_edit(item)
+            && self
+                .search_records
+                .iter()
+                .chain(&self.records)
+                .find(|current| {
+                    current["record"]["id"] == record["id"]
+                        && current["record"]["kind"] == record["kind"]
+                })
+                .is_some_and(|current| {
+                    current["record"] == *record && current["revision"] == item["revision"]
+                })
+    }
+
+    pub fn select_record(&mut self, item: &Value) {
+        if !self.can_select_record(item) {
             return;
         }
         if self.draft.as_ref().is_some_and(|draft| {
@@ -227,13 +244,13 @@ impl Editor {
         }) {
             return;
         }
-        self.request_selection(Selection::Catalog(item));
+        self.request_selection(Selection::Record(item.clone()));
     }
 
     pub fn pending_selection_title(&self) -> Option<&str> {
         match self.pending_selection.as_ref()? {
             Selection::New => Some("New declaration"),
-            Selection::Catalog(item) => item["record"]["payload"]["title"].as_str(),
+            Selection::Record(item) => item["record"]["payload"]["title"].as_str(),
         }
     }
 
@@ -292,32 +309,23 @@ impl Editor {
                 revision: String::new(),
                 new_record: true,
             },
-            Selection::Catalog(item)
-                if item["record"]["project_id"] == self.project_id
-                    && Self::can_edit(&item)
-                    && self.records.iter().any(|current| {
-                        current["record"] == item["record"]
-                            && current["revision"] == item["revision"]
-                    }) =>
-            {
-                Draft {
-                    title: item["record"]["payload"]["title"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned(),
-                    statement: item["record"]["payload"]["statement"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned(),
-                    layer: item["record"]["payload"]["layer"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned(),
-                    revision: item["revision"].as_str().unwrap_or_default().to_owned(),
-                    record: item["record"].clone(),
-                    new_record: false,
-                }
-            }
+            Selection::Record(item) if self.can_select_record(&item) => Draft {
+                title: item["record"]["payload"]["title"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                statement: item["record"]["payload"]["statement"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                layer: item["record"]["payload"]["layer"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                revision: item["revision"].as_str().unwrap_or_default().to_owned(),
+                record: item["record"].clone(),
+                new_record: false,
+            },
             _ => {
                 self.notice = Some(translations::text(self.locale, "The requested declaration changed or is no longer in this catalog. Your current edits are still here; choose the declaration again.").into());
                 return false;
@@ -422,6 +430,34 @@ impl Editor {
             .as_ref()
             .filter(|staged| staged.retain)
             .map(|staged| staged.path.to_string_lossy().into_owned())
+    }
+
+    pub fn observe_search(&mut self, body: &Value) {
+        self.search_records.clear();
+        let (Some(project), Some(mode), Some(rows)) = (
+            nonempty(&body["project_id"]),
+            body["mode"].as_str(),
+            body["records"].as_array(),
+        ) else {
+            return;
+        };
+        if (!self.project_id.is_empty() && self.project_id != project)
+            || !matches!(mode, "shared" | "review_only" | "read_only")
+        {
+            return;
+        }
+        self.project_id = project.to_owned();
+        self.mode = mode.to_owned();
+        self.search_records = rows
+            .iter()
+            .take(32)
+            .filter(|item| item["record"]["project_id"] == project)
+            .cloned()
+            .collect();
+    }
+
+    pub fn clear_search(&mut self) {
+        self.search_records.clear();
     }
 
     pub fn observe(&mut self, label: &str, value: &Value) {
@@ -590,6 +626,33 @@ mod tests {
             .collect();
         editor.select(0);
         editor
+    }
+
+    #[test]
+    fn search_selection_checks_project_and_the_latest_revision_before_switching() {
+        let mut editor = catalog_editor();
+        editor.draft.as_mut().unwrap().statement = "Unsaved first declaration.".into();
+        let mut found = editor.records[1].clone();
+        found["revision"] = json!("b".repeat(64));
+        let second = |project: &str, item: &Value| json!({"project_id":project,"mode":"shared","records":[item]});
+        let project = editor.project_id.clone();
+        editor.observe_search(&second("other-project", &found));
+        assert!(!editor.can_select_record(&found));
+        editor.observe_search(&second(&project, &found));
+        assert!(!editor.can_select_record(&editor.records[1]));
+        editor.select_record(&found);
+        assert!(editor.pending_selection_title().is_some());
+
+        found["revision"] = json!("c".repeat(64));
+        editor.observe_search(&second(&project, &found));
+        assert!(!editor.discard_and_continue());
+        assert_eq!(
+            editor.draft.as_ref().unwrap().statement,
+            "Unsaved first declaration."
+        );
+        editor.select_record(&found);
+        assert!(editor.discard_and_continue());
+        assert_eq!(editor.draft.as_ref().unwrap().revision, "c".repeat(64));
     }
 
     #[test]

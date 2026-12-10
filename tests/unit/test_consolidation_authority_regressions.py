@@ -58,4 +58,4 @@ def test_artifact_handler_rejects_retired_tenant_selector(monkeypatch, payload, 
 def test_binary_artifact_contract_keeps_identity_and_checksum_fields():
     variants = operation_contracts._artifact_output_variants("get")
     binary = next(item for item in variants if "binary_payload" in item.get("properties", {}))
-    assert {"identity", "sha256", "checksum", "kind", "encoding"} <= set(binary["required"])
+    assert {"identity", "sha256", "kind", "encoding"} <= set(binary["required"])

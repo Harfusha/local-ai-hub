@@ -1,7 +1,9 @@
 use crate::tray::{
-    close_behavior, format_metric, mode_confirmation_label, snapshot_for_display,
-    snapshot_from_value, stale_snapshot, CloseBehavior, Metric, TrayCommand, TraySnapshot,
+    close_behavior, format_metric, mode_confirmation_label, should_refresh_after_action,
+    snapshot_for_display, snapshot_from_value, stale_snapshot, wait_for_refresh_or_poll,
+    CloseBehavior, Metric, TrayCommand, TraySnapshot,
 };
+use std::sync::mpsc;
 use std::time::Duration;
 
 fn snapshot(value: &serde_json::Value) -> TraySnapshot {
@@ -121,6 +123,7 @@ fn tray_keeps_restart_available_offline_but_disables_duplicate_during_restart() 
         shared_backend: Metric::Unavailable,
         active_tasks: None,
         preprocessing: None,
+        preprocessing_tooltip: None,
         idle: false,
         hub_online: false,
         hub_available: false,
@@ -153,6 +156,7 @@ fn tray_status_and_resources_keep_truthful_details_when_tooltip_is_shortened() {
         shared_backend: Metric::Unavailable,
         active_tasks: Some(3),
         preprocessing: Some("12 of 20 files".into()),
+        preprocessing_tooltip: Some("20 projects · 12 active".into()),
         idle: false,
         hub_online: true,
         hub_available: false,
@@ -175,6 +179,95 @@ fn tray_status_and_resources_keep_truthful_details_when_tooltip_is_shortened() {
 }
 
 #[test]
+fn tray_tooltip_keeps_counts_and_metrics_visible_with_long_values_in_both_languages() {
+    let mut snapshot = TraySnapshot {
+        locale: crate::settings::Locale::English,
+        status: "Connected".into(),
+        mode: "active".into(),
+        cpu: Metric::Current("cpu-123456".into()),
+        ram: Metric::Current("ram-123456".into()),
+        gpu: Metric::Current("gpu-123456".into()),
+        vram: Metric::Current("vram-123456".into()),
+        gpu_reservation: Metric::Unavailable,
+        shared_backend: Metric::Unavailable,
+        active_tasks: Some(42),
+        preprocessing: Some(format!("37 of 400 files {}", "x".repeat(200))),
+        preprocessing_tooltip: Some("37 projects, 2 active, 1 queued, 1 error".into()),
+        idle: false,
+        hub_online: true,
+        hub_available: true,
+        preprocessing_paused: None,
+        restarting: false,
+    };
+
+    for (locale, tasks, prep, prep_summary, activity) in [
+        (
+            crate::settings::Locale::English,
+            "Tasks 42",
+            "37 projects",
+            "37 projects, 2 active, 1 queued, 1 error",
+            "Working",
+        ),
+        (
+            crate::settings::Locale::Czech,
+            "Úlohy 42",
+            "37 projektů",
+            "37 projektů, 2 běží, 1 čeká, 1 chyba",
+            "Pracuje",
+        ),
+    ] {
+        snapshot.locale = locale;
+        snapshot.preprocessing_tooltip = Some(prep_summary.into());
+        let tooltip = snapshot.tooltip();
+        assert!(tooltip.chars().count() <= 120, "{tooltip}");
+        assert!(tooltip.contains(tasks), "{tooltip}");
+        assert!(tooltip.contains(prep), "{tooltip}");
+        assert!(snapshot
+            .menu_lines()
+            .iter()
+            .any(|line| line.contains("37 of 400")));
+        assert!(tooltip.contains(activity), "{tooltip}");
+        for field in ["CPU cpu-1…", "RAM ram-1…", "VRAM vram-…"] {
+            assert!(tooltip.contains(field), "missing {field}: {tooltip}");
+        }
+    }
+    let details = snapshot.menu_lines();
+    assert!(details.iter().any(|line| line.contains("GPU: gpu-123456")));
+    assert!(details
+        .iter()
+        .any(|line| line.contains("VRAM: vram-123456")));
+}
+
+#[test]
+fn tray_action_refresh_is_success_gated_and_interrupts_poll_wait() {
+    let success = Ok(serde_json::json!({"success": true}));
+    assert!(should_refresh_after_action(
+        "mutation:mode:change",
+        &success
+    ));
+    assert!(should_refresh_after_action(
+        "mutation:preprocessing:pause",
+        &success
+    ));
+    assert!(!should_refresh_after_action(
+        "mutation:mode:change",
+        &Ok(serde_json::json!({"success": false}))
+    ));
+    assert!(!should_refresh_after_action(
+        "mutation:tasks:create",
+        &success
+    ));
+    assert!(!should_refresh_after_action(
+        "mutation:mode:change",
+        &Err("unknown".into())
+    ));
+
+    let (sender, receiver) = mpsc::sync_channel(1);
+    sender.try_send(()).unwrap();
+    assert!(wait_for_refresh_or_poll(&receiver, Duration::from_secs(60)));
+}
+
+#[test]
 fn tray_marks_last_resource_reading_stale_after_a_poll_failure() {
     let snapshot = TraySnapshot {
         locale: crate::settings::Locale::English,
@@ -188,6 +281,7 @@ fn tray_marks_last_resource_reading_stale_after_a_poll_failure() {
         shared_backend: Metric::Current("CPU 5.0%, RAM 3 MiB (PSS)".into()),
         active_tasks: None,
         preprocessing: Some("N/A".into()),
+        preprocessing_tooltip: Some("N/A".into()),
         idle: false,
         hub_online: true,
         hub_available: true,
@@ -219,6 +313,67 @@ fn tray_marks_last_resource_reading_stale_after_a_poll_failure() {
             age: Duration::from_secs(31)
         }
     );
+}
+
+#[test]
+fn stale_tray_snapshot_marks_retained_values_as_last_known_in_both_languages() {
+    let value = serde_json::json!({
+        "status": {
+            "success": true,
+            "degraded": false,
+            "mode": "gaming",
+            "active_tasks_count": 3,
+            "preprocessing": {"paused": false, "projects": [{"status": "running"}]}
+        },
+        "resources": {}
+    });
+    for (
+        locale,
+        label,
+        mode,
+        tasks,
+        preprocessing,
+        tooltip_mode,
+        tooltip_tasks,
+        tooltip_projects,
+    ) in [
+        (
+            crate::settings::Locale::English,
+            "Offline · last known",
+            "Mode (last known): Gaming",
+            "Active tasks (last known): 3",
+            "Preprocessing (last known):",
+            "Gaming",
+            "Tasks 3",
+            "1 project",
+        ),
+        (
+            crate::settings::Locale::Czech,
+            "Offline · poslední známé",
+            "Režim (poslední známé): Hraní",
+            "Aktivní úlohy (poslední známé): 3",
+            "Předzpracování (poslední známé):",
+            "Hraní",
+            "Úlohy 3",
+            "1 projekt",
+        ),
+    ] {
+        let current = snapshot_from_value(&value, locale);
+        let stale = stale_snapshot(&current, Duration::from_secs(31));
+        let tooltip = stale.tooltip();
+        assert!(tooltip.starts_with(label), "{tooltip}");
+        assert!(stale.menu_summary().starts_with(label));
+        for expected in [tooltip_mode, tooltip_tasks, tooltip_projects] {
+            assert!(tooltip.contains(expected), "{tooltip}");
+        }
+        let lines = stale.menu_lines();
+        for expected in [mode, tasks, preprocessing] {
+            assert!(
+                lines.iter().any(|line| line.starts_with(expected)),
+                "{lines:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -366,6 +521,82 @@ fn tray_uses_idle_polling_only_without_tasks_or_preprocessing_work() {
 }
 
 #[test]
+fn tray_preprocessing_errors_and_project_counts_survive_the_tooltip() {
+    let error_only = snapshot(&serde_json::json!({
+        "status": {
+            "success": true,
+            "degraded": false,
+            "active_tasks_count": 0,
+            "preprocessing": {"paused": false, "projects": [{"project": "failed-index", "status": "error"}]}
+        },
+        "resources": {}
+    }));
+    assert!(!error_only.idle);
+    assert!(error_only.tooltip().starts_with("Degraded"));
+
+    let value = serde_json::json!({
+        "status": {
+            "success": true,
+            "degraded": false,
+            "mode": "active",
+            "active_tasks_count": 0,
+            "preprocessing": {"paused": false, "projects": [
+                {"project": "active-project", "status": "running", "active_detail": "4 of 10 file cards"},
+                {"project": "queued-project", "status": "queued"},
+                {"project": "failed-project", "status": "error"},
+                {"project": "paused-project", "status": "running", "paused": true}
+            ]}
+        },
+        "resources": {}
+    });
+    for (locale, project_count, mode, activity) in [
+        (
+            crate::settings::Locale::English,
+            "4 projects",
+            "Active",
+            "Degraded",
+        ),
+        (
+            crate::settings::Locale::Czech,
+            "4 projektů",
+            "Aktivní",
+            "Degradovaný",
+        ),
+    ] {
+        let snapshot = snapshot_from_value(&value, locale);
+        let tooltip = snapshot.tooltip();
+        assert!(tooltip.chars().count() <= 120, "{tooltip}");
+        assert!(tooltip.contains(project_count), "{tooltip}");
+        assert!(tooltip.contains(mode), "{tooltip}");
+        assert!(
+            tooltip.contains("1 active") || tooltip.contains("1 běží"),
+            "{tooltip}"
+        );
+        assert!(
+            tooltip.contains("1 queued") || tooltip.contains("1 čeká"),
+            "{tooltip}"
+        );
+        assert!(
+            tooltip.contains("1 error") || tooltip.contains("1 chyba"),
+            "{tooltip}"
+        );
+        assert!(
+            tooltip.contains("paused") || tooltip.contains("pozastaveno"),
+            "{tooltip}"
+        );
+        assert!(tooltip.starts_with(activity), "{tooltip}");
+        assert!(
+            !tooltip.contains("Unknown") && !tooltip.contains("Neznámý"),
+            "{tooltip}"
+        );
+        assert!(snapshot
+            .menu_lines()
+            .iter()
+            .any(|line| line.contains("4 of 10 file cards")));
+    }
+}
+
+#[test]
 fn tray_preprocessing_summary_uses_live_project_states_and_progress() {
     let complete = snapshot(&serde_json::json!({
         "status": {
@@ -434,6 +665,53 @@ fn tray_preprocessing_summary_uses_live_project_states_and_progress() {
         .as_deref()
         .unwrap()
         .contains("pausing"));
+}
+
+#[test]
+fn tray_preprocessing_summary_uses_canonical_project_statuses() {
+    let indexing = snapshot(&serde_json::json!({
+        "status": {"success": true, "degraded": false, "active_tasks_count": 0,
+            "preprocessing": {"paused": false, "projects": [{
+                "project": "repo", "status": "indexing", "phase": "files", "active_detail": "4 files"
+            }]}
+        }, "resources": {}
+    }));
+    let failed = snapshot(&serde_json::json!({
+        "status": {"success": true, "degraded": false, "active_tasks_count": 0,
+            "preprocessing": {"paused": false, "projects": [{"status": "failed"}]}
+        }, "resources": {}
+    }));
+    let future_complete = snapshot(&serde_json::json!({
+        "status": {"success": true, "degraded": false, "active_tasks_count": 0,
+            "preprocessing": {"paused": false, "projects": [{
+                "status": "future_backend_state", "phase": "complete"
+            }]}
+        }, "resources": {}
+    }));
+
+    assert!(!indexing.idle);
+    assert!(indexing
+        .preprocessing
+        .as_deref()
+        .unwrap()
+        .contains("1 active"));
+    assert!(indexing
+        .preprocessing
+        .as_deref()
+        .unwrap()
+        .contains("repo · files · 4 files"));
+    assert!(!failed.idle);
+    assert!(failed
+        .preprocessing_tooltip
+        .as_deref()
+        .unwrap()
+        .contains("1 error"));
+    assert!(!future_complete.idle);
+    assert!(future_complete
+        .preprocessing
+        .as_deref()
+        .unwrap()
+        .contains("unknown"));
 }
 
 #[test]
@@ -509,9 +787,7 @@ fn tray_distinguishes_offline_from_degraded_in_czech() {
         .menu_lines()
         .iter()
         .any(|line| line.contains("CPU (strom procesů Hubu)")));
-    assert!(connected
-        .tooltip()
-        .starts_with("Stav: Připojeno · Režim: neznámý"));
+    assert!(connected.tooltip().starts_with("Neznámý · "));
     assert_eq!(degraded.status, "Degradovaný");
     assert_eq!(degraded.mode, "Hraní");
     assert_eq!(degraded.active_tasks, Some(2));
@@ -521,7 +797,7 @@ fn tray_distinguishes_offline_from_degraded_in_czech() {
         .menu_lines()
         .last()
         .unwrap()
-        .contains("Projekty: 1 registrováno · aktivní · 1 aktivní"));
+        .contains("Projekty: 1 · aktivní · 1 aktivní"));
     assert_eq!(offline.status, "Offline");
     assert_eq!(
         degraded.action_enablement(),

@@ -71,16 +71,22 @@ impl Desktop {
         ui: &mut egui::Ui,
         ctx: &egui::Context,
     ) -> bool {
-        if self.current() != "Diagnostics" || self.snapshot_view != "Diagnostics" || self.raw_view {
+        if self.current() != "Diagnostics" || self.raw_view {
             return false;
         }
-        let Some(snapshot) = self.snapshot.as_ref() else {
-            return false;
-        };
-        let checks = snapshot["checks"].as_array();
         let running = self.operations.iter().any(|operation| {
             operation.scope_id == self.scope_id && operation.label == "Diagnostics"
         });
+        let Some(snapshot) = self.snapshot.as_ref().filter(|_| self.snapshot_view == "Diagnostics") else {
+            if running {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(translations::text(self.locale, "Running checks…"));
+                });
+            }
+            return running;
+        };
+        let checks = snapshot["checks"].as_array();
         let mut destination = None;
         let mut rerun = false;
         theme::card(ui).show(ui, |ui| {
@@ -130,6 +136,18 @@ impl Desktop {
                     egui::Button::new(translations::text(self.locale, if running { "Running checks…" } else { "Run checks again" }))).clicked();
                 if ui.add_enabled(self.can_navigate(), egui::Button::new(translations::text(self.locale, "Open service logs"))).clicked() {
                     destination = view_destination("Service health");
+                }
+                if ui
+                    .add_enabled(
+                        self.can_navigate(),
+                        egui::Button::new(translations::text(
+                            self.locale,
+                            "Open diagnostics export",
+                        )),
+                    )
+                    .clicked()
+                {
+                    destination = view_destination("Export & restore");
                 }
             });
         });

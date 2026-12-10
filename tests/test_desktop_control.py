@@ -2067,7 +2067,7 @@ def test_incident_list_is_root_scoped_and_bounded(tmp_path, status):
         "ignored": ["ignored"],
     }[status]
     assert [row["incident_id"] for row in result["incidents"]] == expected
-    assert result["negative_knowledge"] == result["incidents"]
+    assert "negative_knowledge" not in result
     post.assert_called_once_with(control, "/api/agent-state/incidents", {
         "root": str(tmp_path.resolve()), "action": "inventory", "limit": 25,
     })

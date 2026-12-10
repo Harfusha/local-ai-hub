@@ -139,7 +139,6 @@ def virtualize_file_read(
         return {
             "success": True,
             "text": content,
-            "content": content,
             "virtualized": False,
             "total_lines": total_lines,
             "mode": "verbatim",
@@ -165,7 +164,6 @@ def virtualize_file_read(
     return {
         "success": True,
         "text": virt_text,
-        "content": virt_text,
         "virtualized": True,
         "total_lines": total_lines,
         "mode": mode,

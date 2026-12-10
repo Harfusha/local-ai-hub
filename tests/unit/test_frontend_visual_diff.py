@@ -136,5 +136,5 @@ def test_mcp_adapter_routes_comparison_and_preserves_result(tmp_path, monkeypatc
         screenshot_artifact_id='after',
     )
     assert blocked['error_code'] == 'operational_mode_blocked'
-    assert blocked['mode'] == 'gaming'
+    assert blocked['operational_mode'] == 'gaming'
     assert calls == []

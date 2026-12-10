@@ -13,6 +13,7 @@ def test_review_failure_preserves_safe_http_status_code():
 def test_unsplittable_review_diff_returns_terminal_client_error():
     service = SimpleNamespace(
         config={},
+        _battery_context_budget_factor=lambda: 1.0,
         deterministic=None,
         incident_store=None,
         router=SimpleNamespace(classify=lambda *_args: {"model": "fast-model", "complexity": "fast"}),
@@ -51,6 +52,7 @@ def test_chunked_review_uses_available_synthesis_output_budget(monkeypatch):
 
     service = SimpleNamespace(
         config={},
+        _battery_context_budget_factor=lambda: 1.0,
         deterministic=None,
         incident_store=None,
         router=SimpleNamespace(classify=lambda *_args: {"model": "fast-model", "complexity": "fast"}),
@@ -108,6 +110,7 @@ def test_truncated_review_segment_is_resegmented_without_replaying_same_input():
 
     service = SimpleNamespace(
         config={},
+        _battery_context_budget_factor=lambda: 1.0,
         deterministic=None,
         incident_store=None,
         router=SimpleNamespace(classify=lambda *_args: {"model": "fast-model", "complexity": "fast"}),
@@ -152,6 +155,7 @@ def test_chunked_review_keeps_safe_output_floor_when_synthesis_budget_is_empty(m
 
     service = SimpleNamespace(
         config={},
+        _battery_context_budget_factor=lambda: 1.0,
         deterministic=None,
         incident_store=None,
         router=SimpleNamespace(classify=lambda *_args: {"model": "fast-model", "complexity": "fast"}),

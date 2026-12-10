@@ -17,6 +17,11 @@ primary sections are Home, Projects, Work, Knowledge, Models, Diagnostics and
 Settings. [Cargo.toml](../desktop/Cargo.toml) and
 [Cargo.lock](../desktop/Cargo.lock) define the dependency versions.
 
+Models destinations are shown in four contiguous expandable workflows:
+Model lifecycle, Hardware & benchmarking, Telemetry & routing, and Laya &
+search. Keep each workflow's destinations together so its heading appears once;
+this visual order does not change canonical destination labels.
+
 The native application owns presentation and in-window drafts. The Python Hub
 owns service state, authorization, storage, task verification, scheduling and
 model execution. Closing the window leaves the Hub running. Reads do not start
@@ -58,9 +63,13 @@ are disabled when Hub status is unavailable or degraded. Restart is disabled
 immediately while a confirmed restart runs. CPU stays warming when the sampled
 process-tree membership changes; a stable follow-up sample restores the aggregate.
 Linux does not support the selected tray crate's native tooltip, so the complete
-localized status stays in the menu. Focused test sources cover these behaviors,
-but were not run for the current checkpoint. Physical tray interaction and
-per-platform login acceptance are still required before release.
+localized status stays in the menu. The current desktop suite includes the
+tray state and action tests. A Windows fixture started with `--tray` and
+registered one icon with the Windows notification area. The main window stayed
+hidden while the Hub returned HTTP 200 for `/api/desktop/resources`. A second
+launch exited and revealed the original process's window with the same icon.
+Opening the taskbar menu and testing login on each platform remain separate
+acceptance checks.
 
 After a successful install or update, an existing per-user login entry is
 refreshed only when it can be verified as belonging to that installation. An
@@ -70,9 +79,8 @@ Login entries now pass `--tray` on Windows, macOS and Linux, so automatic
 startup keeps the main window hidden while the native tray runtime remains
 available. If tray initialization fails, the app reveals and focuses its window
 so startup remains usable. Settings and install refresh accept only the exact
-prior Hub-owned command when upgrading an existing entry. Regression sources
-were added in `eba7b519`; they were not run for this checkpoint. Per-platform
-login and tray interaction remain unverified.
+prior Hub-owned command when upgrading an existing entry. The focused Python
+test for refreshing an owned login entry passed.
 
 The normal entry point is `python tools/hubctl.py desktop`. Development and
 installation selection use `LOCAL_AI_HUB_ROOT`, `LOCAL_AI_DESKTOP_PYTHON` and
@@ -89,7 +97,7 @@ These requirements apply to every capability in the matrix below.
 | Scope and ordering | Requests retain installation, project, selected record and revision context. Late responses cannot replace a newer scope or grant authority to an edited draft. Task operations require an explicit repository root and reject global aliases. |
 | Draft preservation | Navigation, refresh and failed writes preserve changed forms. Success clears only the exact submitted draft; edits made after submission stay unsaved. Project/installation changes and close offer review, keep-working and explicit discard. Drafts live in the current window and do not promise crash recovery. |
 | Mutation review | Confirmations show the target and relevant inputs/revisions. Escape cancels. Revision conflicts require a fresh observation. Unknown outcomes require inspection, not automatic replay. Busy lifecycle/transfer mutations cannot be silently abandoned by closing the window. |
-| Results and history | Activity distinguishes successful, failed, unknown and unreported outcomes. Selecting a record opens full-page details instead of covering the list; Back returns to the same view. Task input/output appear as separate sections when retained. If either is missing, Activity exposes direct input/output read actions for a linked trace; each asks for confirmation and fetches only that field. Full trace remains available. Batch dismissal applies only to explicit successes. Navigation restores filters, records and drafts without replaying writes. Exact task/trace links override unrelated inventory filters. |
+| Results and history | Activity distinguishes successful, failed, unknown and unreported outcomes. Selecting a record opens full-page details. Back returns to the same view. Task input and output appear as separate sections when present. A verified request ID searches for its stored trace even when the live trace identity was obscured. A unique match offers separate reviewed reads of the stored input and output. Batch dismissal applies only to explicit successes. Navigation restores filters, records and drafts without replaying writes. Exact task and trace links override unrelated inventory filters. |
 | Bounded work | Inventory pages, cursor reads, process output and inspector rendering are bounded. The generic inspector caps flattened fields at 12,000 and adapter responses at 8 MiB. Missing collections are distinguished from empty collections. |
 | Freshness and visibility | The focused health cycle is lightweight and runs at 30-second intervals. Per-view refresh and F5 coalesce work for the active scope. Opt-in following pauses when hidden; background rendering does not create unrestricted polling. |
 | Honest telemetry | Missing, unavailable, stale, estimated and measured values remain distinct. Charts retain gaps instead of substituting zero. Loaded-page counts, sampled requests and recorded outcome events are identified as such. Credentials and sensitive fields remain redacted. |
@@ -107,7 +115,7 @@ replace the platform checks in **Remaining release acceptance**.
 | Project overview | Home | Group only roots with explicit Git/canonical identity; retain exact per-root status and open actions. Show a loading skeleton only while an initial snapshot is expected, and preserve unknown/degraded inventory as unknown rather than inventing empty results. |
 | Workload overview | Home → Performance & health | Distinguish sampled active requests from total counts. Show queued/running scheduler, async job and work-order observations, failures, rates, latency and queue wait when reported. Duration ranges and drilldowns retain scope. |
 | Host resources | Hardware and Accelerators | Show reported CPU/GPU/NPU and RAM values with measurement/estimate basis. Global GPU reservations show owner, generation, expiry and unknown/reaped states; inspection provides no operator release shortcut. |
-| Request history | Requests and Active requests | Server-side action/status/time filters, search, sorting and before/after paging remain independent. Active rows retain the complete correlation ID and measured age. HTTP status, operation outcome and unreported result are separate. Trace navigation uses the exact selected request and clears conflicting saved filters. |
+| Request history | Requests and Active requests | Requests loads cursor pages of up to 250 rows. Search, action/status/time filters and sorting apply immediately to the loaded page; changing filters does not claim a server-wide search. **Reset filters** clears them and returns to the newest page; **Newest**, **Newer** and **Older** navigate retained pages. Active requests shows the current-process total and pages of up to 24, with its text filter limited to the loaded page. Active rows retain verified correlation IDs and measured age. HTTP status, operation outcome and unreported result are separate. Trace navigation uses the selected request and clears conflicting saved filters. A trace with a recorded exact request ID links to Service logs with that ID as the filter on the latest Hub log page. Historical matches by stored ID carry unverified correlation. |
 | Request traces | Request traces and Activity | Index filters apply before paging. Local recorded input, thinking and output remain distinct and are displayed as captured; index metadata and exports are redacted. The live preview returns bounded latest output/thinking with explicit offsets. An in-place retained-content reader shows 8,192-character windows from one bounded server page and preserves trace selection on failed or stale reads. Reviewed numeric content reads use the same reader. Cursor streaming handles deduplication, gaps and reset. Scrolling away pauses live following; Jump to latest resumes it. Export uses bounded redacted data. Missing retention is not an empty trace. |
 | Endpoint measurements | Endpoint analytics and Telemetry history | Preserve process/window and optional project scope, filters, traffic/latency charts and bidirectional pages. Reset/purge confirms the exact project or explicit global target. Scoped reset leaves other projects intact. |
 | Async jobs | Async jobs | Bounded metadata inventory supports action/state/time filters, sorting, attempts, progress, errors and exact task links. Inspect result or cancel by exact ID. Retry is limited to known-safe reviewed cases; unknown outcomes require inspection. Inventory excludes request/result payloads. |
@@ -123,7 +131,7 @@ replace the platform checks in **Remaining release acceptance**.
 | Repository knowledge | Knowledge workspace | Catalog, query, diff, impact, schema validation, reviewed preview/save, batches and remediation retain exact revision/digest authority. Published problem decisions and portable handoffs preserve ancestry and immutable receipts. Changed inputs invalidate publication; duplicate labels retain scope context. |
 | Git changes and commits | Changes & commits | Bounded summary/details/delta preserve observation and continuation revisions. Exact-hunk staging, verification manifests, reviewed sequences and publication retain preview digests, exact trees and receipts. Recovery cannot invent successful publication. Release/PR drafts are read-only. See [Git Change Intelligence](GIT_CHANGE_INTELLIGENCE.md). |
 | Approved commands | Commands and Approved actions | Show observed running/recent status and block reasons. The fixed catalog provides typed fields and native path pickers. Supervisor state comes from the live catalog. No free-form shell or arbitrary command passthrough. |
-| Models and routing | Models overview, Installed models, Loaded models and Ollama | Searchable 50-record card pages distinguish configured, installed, resident, routed and available models. Report actual memory/context metrics only when present. Exact-model benchmark and detail actions preserve selection. Pull is opt-in; deletion requires a fresh nonresident observation. Routing & configuration inspects the redacted model-role/provider configuration; it is not a role editor. |
+| Models and routing | Models overview, Installed models, Loaded models and Ollama | Searchable 50-record card pages distinguish configured, installed, resident, routed and available models. Loaded models show the reported runtime and measured memory or context when available. An unavailable or stale residency probe remains **Unknown**; only a fresh empty inventory means **None loaded**. Partial observations retain confirmed rows and mark the coverage gap. Exact-model benchmark and detail actions preserve selection. Pull is opt-in. Deletion requires a fresh nonresident observation. The read-only routing view lists configured model roles, embedding/reranker backend and device, provider/fallback flags, cloud-vision settings and execution limits. Model/provider settings edits use the canonical operator allowlist in Settings. See [resident-state regression](../desktop/src/views/models_library_tests.rs#L164), [allowlisted model values](../desktop/src/records.rs#L651) and [Settings](../desktop/src/views/settings.rs#L1). |
 | Retrieval runtimes and adaptive optimization | Embeddings & reranker and Adaptive optimization | Show actual versus configured backend/device, load errors, cache reuse, batching, memory policy, tuning observations, retained learning and evidence reuse. Missing, stale, warming, disabled and failed dependencies remain explicit. Read-only inspection does not start models. |
 | Retrieval indexes | RAG index review | Bounded 100-record pages distinguish available, missing, unverified and unknown indexes. Stale offsets are recoverable and search describes the loaded page. Inspection does not imply destructive cleanup. |
 | Benchmarks and evaluation | Benchmarks, Evaluation and drift reports | Hardware benchmark, suite/prompt evaluation, reports and same-prompt auto/high comparison review exact inputs and inference/telemetry effects. Dedicated result views preserve token-count basis, context/memory evidence, per-case output and failures, prompt expansion and reported drift denominators. Comparison preserves both independent responses, partial failure, timing and explicit unknown outcomes without replay. Cached output is not fresh generation speed. Matched Hub on/off reports retain actual server windows, evaluated sample counts and gate verdicts. Stored results are distinct from live values. Synthetic tests do not certify real model quality, capacity or performance. |
@@ -135,7 +143,7 @@ replace the platform checks in **Remaining release acceptance**.
 | Operator settings | Settings | Canonical allowlisted hardware, preprocessing and feature settings show default/effective/source. Save changed fields with the observed revision; reset is confirmed. Credentials, arbitrary paths and internal tuning are excluded. Telemetry off/minimal/full has separate review and retention disclosure. |
 | Activity mode | Settings → Activity mode | Display observed mode separately from the proposal. Applying active, gaming, maintenance or preprocessing requires review. Maintenance gates agent work before Agent OS database access; operator health/mode/app controls remain available. |
 | Instructions and client setup | Instruction compression and Client integrations | Stage the configured model or override for one root or explicit all-agent scope. Reuse staging directory across review/apply/restore; manifest review binds exact bytes/SHA. Client status/detect/preview/inject/remove/config and agent generate/deploy use the typed catalog. |
-| Transfers and maintenance | Export & restore and Maintenance | Primary archive actions remain above indexing details. Project export shows the exact selected root's indexing state, observed content counts and measured progress before review. Partial data remains explicitly exportable; missing/stale state cannot establish readiness. Bounded ZIP transfer uses exact roots, native pickers and progress. Dedicated receipts preserve exact file/project identity, restored counts, incomplete imports, cleanup/recovery and unknown outcomes. Encrypted diagnostic export keeps its password out of generic results, requires reveal/copy and clears on navigation. Named DB optimization, expired-data purge, agent cleanup, trace purge, stats reset and build-cache cleanup review exact effects. |
+| Transfers and maintenance | Export & restore and Maintenance | Primary archive actions remain above indexing details. Project export shows the selected root's indexing state, observed content counts and measured progress before review. A Windows development build completed an isolated ZIP export and kept the recent scoped index status visible beside the result link. Partial data remains explicitly exportable. Bounded ZIP transfer uses exact roots, native pickers and progress. Dedicated receipts preserve exact file/project identity, restored counts, incomplete imports, cleanup/recovery and unknown outcomes. Encrypted diagnostic export keeps its password out of generic results, requires reveal/copy and clears on navigation. Named DB optimization, expired-data purge, agent cleanup, trace purge, stats reset and build-cache cleanup review exact effects. |
 | Updates and installation | Settings → Updates | Check the current candidate; install only an eligible observed version/revision after confirmation. Desktop-local identity controls updates. Versioned installation, checksums, atomic receipts, rollback and one-time migration remain transactional. Native launchers and explicit headless opt-out survive upgrade. |
 
 ### Observability source limits
@@ -173,7 +181,7 @@ installed interaction parity.
 | Requests | Request history, Active requests, Request traces and Endpoint analytics | Native filters, cursor reads, exact request identities and structured event redaction have focused tests. Request lifecycle and recorded outcomes stay separate. |
 | Tasks | Tasks, Run history, Work Center, Incidents, Memory and verification | Task forms and retained runs use exact project scope. The Windows window accepted keyboard input and marked the task draft unsaved. Trace payload reads retain their selected-field confirmation. |
 | Coordination | Plans, Plan board, Semaphores, File leases, Session briefing and Worktrees | Native list navigation uses the observed Hub continuation cursor. Tests cover its passage through the desktop adapter, scope preservation and plan drafts. Mutating controls retain their explicit review. |
-| Projects | Projects, Search indexes, Project settings and Knowledge | Native cards identify exact roots. The Windows window displayed four synthetic registrations, distinguished a missing folder, paged the Home inventory and opened the selected project. |
+| Projects | Projects, Index inventory, Project settings and Knowledge | Native cards identify exact roots. The Windows window displayed four synthetic registrations, distinguished a missing folder, paged the Home inventory and opened the selected project. |
 | Commands | Commands and Approved actions | Native actions use a typed catalog. Tests cover catalog states, explicit recovery and the unchanged operation confirmation. |
 | Models & search | Models, Accelerators, Installed and Loaded models, Retrieval runtimes, Benchmarks, Evaluation and Vision Review | The native views distinguish reported settings, measured availability, estimates and model execution. Vision Review accepts a local image or a previously committed Browser Bridge capture. |
 | Service health | Service logs, Runtime health, Recovery journal, Diagnostics and Repair priorities | Native views keep log source, pagination, reliability and diagnostic authority. Operational errors and missing evidence have distinct states. |
@@ -182,6 +190,10 @@ installed interaction parity.
 | Activity | Activity, Agent events and full-page records | Native history and event views keep exact request links and distinguish retained evidence, failed operations and unknown outcomes. |
 
 ### Current source crosswalk: Projects and Knowledge
+
+The native Knowledge Browse check covers pending search and catalog reads, a transport error, an empty successful result and catalog recovery. The focused Windows Rust run passed 44 Knowledge tests, including compact-window controls and opening the exact revision of a search hit before loading the catalog. In a temporary repository, the desktop operator CLI also exercised search, catalog reload, read-only preview, confirmed save and rejection of an outdated revision. The isolated Windows renderer displayed the exact search hit and its editable form. See [Windows native rendering](#windows-native-rendering).
+
+**Index inventory** is labeled as an inventory of workspace metadata and links to **Search project knowledge**. On aggregate scope, the link is disabled until a registered project is selected. AccessKit regressions verify disabled state without a selected root and exact-root preservation after opening Knowledge.
 
 The following legacy controls are mapped against the current local master. “Present” is source and headless-test evidence; live registered data and OS-level interaction remain separate acceptance checks.
 
@@ -198,14 +210,15 @@ The following legacy controls are mapped against the current local master. “Pr
 | `refreshWorktreesBtn`, `pruneWorktreesBtn`, `worktreeRoot` | Worktrees loads the repository-scoped list into the native result panel, which shows path, branch, HEAD and status. Selection is keyed by exact path; prune is confirmed at repository scope and release requires the selected exact path. | [Worktree record fields](../desktop/src/records.rs#L382), [worktree selection identity](../desktop/src/records.rs#L633), [reviewed actions](../desktop/src/views.rs#L91). **Present** in source and bridge contracts; installed repository inventory and prune/release result remain **unverified**. |
 | `detailedTelemetryToggle`, `activityModeActive`, `activityModeGaming`, `activityModeMaintenance`, `activityModePreprocessing`, `pauseEvents`, `prepToggle`, `purgeDebugTracesBtn`, `purgeCacheBtn`, `purgeStatsBtn`, `optDbBtn`, `doctorBtn` | Global telemetry/activity controls are in Settings and the toolbar; preprocessing controls are in Projects; purge, database and diagnostic actions are in Maintenance/Service health with exact reviewed scope. | [Toolbar state and operation routing](../desktop/src/window.rs#L180), [Settings](../desktop/src/views/settings.rs#L1), [Projects](../desktop/src/views/projects.rs#L223). **Present** in source and bridge contracts; actual confirmation/result flow remains **unverified**. |
 | `overviewHealthAction`, `pricingProfileSelect`, `sloScope`, `residentInventoryRefresh`, `diagramVisionReviewOpen`, `ragWorkspaceReviewBtn`, `arenaRunBtn` | Overview and Performance controls map to Runtime health, recorded token efficiency, period selection, Resident inventory, Vision review, read-only index review and confirmed route comparison. | [Aggregate Home](../desktop/src/views/home_global.rs#L1), [Models and benchmark views](../desktop/src/views/models.rs#L1), [Vision review](../desktop/src/window.rs#L211). **Present** in source/render regressions; actual hardware/model measurements remain **unverified**. |
-| `diagnosticsExportBtn`, `diagnosticsCopyPassword`, `loadLogs`, `copyLogsBtn` | Service health provides readable diagnostics/log pages; encrypted support export uses Transfers and reveals/copies the password only from its exact receipt. | [Observability](../desktop/src/observability.rs#L1), [log workspace](../desktop/src/log_workspace.rs#L1), [Transfers](../desktop/src/views/transfers.rs#L1). **Present** in source and focused receipt/redaction tests; live log and archive journeys remain **unverified**. |
-| `cfgSave`, `cfgReload`, `cfgReset`, `bundleImport`, `bundleFile`, `bundleTargetRoot` | Settings edits the allowlisted observed config through review; reset has a separate confirmation. Transfers uses native archive pickers, exact project scope and an explicit import review. | [Settings drafts](../desktop/src/views/settings.rs#L1), [Transfer workflows](../desktop/src/views/transfers.rs#L1). **Present** in source and contract tests; installed persistence, picker cancellation and recovery remain **unverified**. |
+| `diagnosticsExportBtn`, `diagnosticsCopyPassword`, `loadLogs`, `copyLogsBtn` | Diagnostic report links directly to the encrypted support export in Transfers; the export reveals/copies the password only from its exact receipt. Service logs provides source selection, refresh, history, search and copy. | [Diagnostic report](../desktop/src/views/diagnostic_results.rs#L130), [log workspace](../desktop/src/log_workspace.rs#L1), [native fixture walkthrough](#windows-native-rendering), [Transfers](../desktop/src/views/transfers.rs#L1). **Present** in source, focused receipt/redaction checks and the isolated Windows log walkthrough. The walkthrough exercised the live log route; the OS clipboard and installed support archive flow remain **unverified**. |
+| `cfgSave`, `cfgReload`, `cfgReset` | Settings reviews changed overrides against an observed revision. The form retains unsaved edits after a failed reload and shows the saved and active values separately. Reset has its own confirmation and requires a fresh read before another write. | [Settings drafts](../desktop/src/views/settings.rs#L1). Save, reload and reset exercised in the [isolated Windows installation](#windows-native-rendering). |
+| `bundleImport`, `bundleFile`, `bundleTargetRoot` | Transfers uses native archive pickers or the ZIP path field, exact project scope and an explicit import review. | [Transfer workflows](../desktop/src/views/transfers.rs#L1). [Windows walkthrough](#windows-native-rendering) exported an indexed project and restored it into a second registered project using the path field. Native picker selection and cancellation still need installed verification. |
 | `eventSeverity`, `eventSource` | Activity restores severity and source filters on retained events and preserves request/trace identity. | [Activity view](../desktop/src/views/activity.rs#L1), [event filtering](../desktop/src/activity_center.rs#L1). **Present** in source and filter regressions; current recorder data remains **unverified**. |
 | `agentOsRefresh`, `agentOsCleanup`, `agentOsRepoSelect`, `agentOsRoot`, `agentOsSearch`, `agentOsTaskStatus`, `agentOsMemSearch`, `agentOsMemScope`, `agentOsMemKind`, `agentOsIncSearch`, `agentOsIncFilter`, `subtabEndpointStatsJump`, `trajRefreshBtn`, `trajSearch` | Task, Memory, Incident and Run history views keep repository scope, typed status/query filters and refresh/paging; cleanup is a reviewed Maintenance action; endpoint analytics has its own Requests destination. | [Tasks and memory controls](../desktop/src/views/tasks.rs#L2356), [Requests/analytics controls](../desktop/src/views/requests.rs#L1217), [Maintenance actions](../desktop/src/views.rs#L91). **Present** in source and focused contracts; native live records and full keyboard journeys remain **unverified**. |
 | `coordBoardPlan`, `coordBoardRoot`, `coordBoardSearch`, `coordCompactBtn`, `coordRefreshBoardBtn`, `coordRefreshPlanProgressBtn`, `coordRefreshSemBtn` | The desktop bridge collects all bounded plan-board pages and rejects mismatched scope or incomplete cards; the board keeps repository/plan scope, task search, compact-card preference and refresh actions. Plan progress and Semaphores reload their scoped snapshots. | [Coordination UI](../desktop/src/views/coordination.rs#L1), [plan board rendering](../desktop/src/work_board.rs#L1), [bridge pagination tests](../tests/test_desktop_control.py#L338). **Present** in source and headless tests; installed filter combinations remain **unverified**. |
 | `knowledgeDecision`, `knowledgeFinding`, `knowledgeImpactPath`, `knowledgeQuery`, `knowledgeRecordJson`, `knowledgeReviewNote`, `knowledgeRoot` | Knowledge keeps scoped query/impact fields and review inputs; record import/save and finding decisions bind to the observed revision and require preview/review. | [Knowledge workflows](../desktop/src/views/knowledge.rs#L1204), [revision-bound writes](../desktop/src/knowledge_workflow.rs#L288). **Present** in source and contract tests; installed data/write results remain **unverified**. |
 | `epScopeActive`, `epScopeAll`, `epScopeUnused`, `epStatsProjectSelect`, `epStatsRefreshBtn`, `epStatsResetBtn`, `epStatsSortSelect`, `epStatsTypeSelect` | Endpoint analytics retains active/all/unused scope, repository scope, type and sort filters; reset requires confirmation and exact scope. | [Endpoint analytics](../desktop/src/views/requests.rs#L1217), [request reset and scope regressions](../desktop/src/views/requests_search_tests.rs#L190). **Present** in source and targeted tests; live counters and reset result remain **unverified**. |
-| `cfgProfile`, `cfgFeatStatus`, `cfgFeatRepo`, `cfgFeatTasks`, `cfgFeatRag`, `cfgFeatCommands`, `cfgFeatCoord`, `cfgFeatArtifacts`, `cfgFeatAgentOs`, `cfgFeatSubagents`, `cfgIntel`, `cfgPreprocess`, `cfgSerena` | Settings exposes observed profile and supported feature controls as typed, revision-bound drafts; only reviewed allowlisted changes are submitted. | [Settings view](../desktop/src/views/settings.rs#L1). **Present** in source and contract tests; persistence in the user's installation remains **unverified**. |
+| `cfgProfile`, `cfgFeatStatus`, `cfgFeatRepo`, `cfgFeatTasks`, `cfgFeatRag`, `cfgFeatCommands`, `cfgFeatCoord`, `cfgFeatArtifacts`, `cfgFeatAgentOs`, `cfgFeatSubagents`, `cfgIntel`, `cfgPreprocess`, `cfgSerena` | Settings exposes the hardware profile and feature switches as typed, revision-bound drafts. It submits reviewed allowlisted changes and displays the profile that the running Hub reports. | [Settings view](../desktop/src/views/settings.rs#L1). The hardware profile was saved and reloaded in the isolated Windows installation. The feature write contract has targeted test coverage. |
 | `arenaPromptInput`, `ragWorkspaceSearch`, `ragWorkspaceStateFilter` | Benchmark binds both compared routes to one reviewed prompt; Search workspaces filters only observed inventory and distinguishes available, missing, unverified and unknown. | [Benchmark and search workspaces](../desktop/src/views/models.rs#L1), [availability classifier](../desktop/src/records.rs#L610). **Present** in source and regressions; real inference and current index inventory remain **unverified**. |
 | `diagnosticsExportPassword`, `diagnosticsClosePassword`, `logFilterInput`, `logLinesSelect`, `reliabilityAction` | Encrypted-export passwords stay inside the explicit receipt controls; Logs filters a bounded page and selects its line count; the reliability shortcut opens failed Requests with the corresponding filter. | [Transfers](../desktop/src/views/transfers.rs#L327), [log workspace](../desktop/src/log_workspace.rs#L1), [Home drilldown](../desktop/src/views/home.rs#L1). **Present** in source and secret/filter tests; installed log and archive results remain **unverified**. |
 | `visionScreenshot`, `visionPrompt`, `visionReviewSubmit`, `visionReviewClose` | Vision Review selects and locally inspects an image, then confirms the exact prompt and inspected bytes before transmission; leaving the page clears its review state. | [Vision Review controls](../desktop/src/window.rs#L211), [image inspection and submission](../desktop/src/views/models.rs#L1). **Present** in source and integrity tests; OS picker and live inference remain **unverified**. |
@@ -342,18 +355,21 @@ and the acceptance requirements below.
 
 ### Open, user-visible product gaps
 
+Project indexing status now uses one projection across Projects, Home and archive readiness. Current active, waiting and paused states take precedence over retained errors; an explicit error or failed status takes precedence over a completed phase. An unrecognized explicit status remains unknown even when an older phase is complete. A healthy completed state hides retained errors. Home and Projects suppress old error details when the preprocessing component is stale or degraded, and label the status stale until refresh.
+
+`records::tests::project_state_preserves_preprocessing_status_priority` now explicitly asserts that `project_current_detail` returns no error detail for a recovered `ready` project even when the response retains an older `last_error`.
+
 | Priority | Gap | Current evidence and exact limitation | Closure evidence |
 | --- | --- | --- | --- |
 | P1 | **All-project Home is implemented; real-data acceptance remains.** With an online Hub and no draft, empty-scope Home now offers **View all requests**, registered-root counts, bounded project and retained HTTP previews, and exact drilldowns. It uses the existing global snapshot without additional rendering-triggered reads. | [Aggregate Home](../desktop/src/views/home_global.rs), [interaction and geometry tests](../desktop/src/views/home_global_tests.rs), and [native previews](DESKTOP.md#interface-previews). Headless checks cover filter reset, draft fencing, duplicate names, degraded sources and 800×500 controls. They do not establish the user's actual registrations or folder availability. | Cold launch with real registered projects and no selection. Reconcile displayed roots and recent requests against retained Hub data. Selecting a project must narrow relevant pages; returning to All projects must restore aggregate scope. Verify offline and stale recovery on an installed build. |
-| P1 | **Registered-project workflow still needs installed-host acceptance.** The toolbar, Ctrl/Cmd+L and Home now open the registered Projects inventory through normal navigation. The custom-folder chooser remains a separate path; it is not the default toolbar destination. | [Project navigation](../desktop/src/shell.rs), [Home](../desktop/src/views/home.rs), and the `project_switcher_opens_registered_projects_instead_of_recent_paths` regression. Source and headless checks establish the destination and draft fencing, not the user's actual registrations or folder state. | Exercise the installed inventory with registered, missing and duplicate-name roots; verify indexing state, keyboard navigation and deliberate custom-folder selection. Scope changes must preserve drafts. |
+| P1 | **Registered-project workflow still needs installed-host acceptance.** Ctrl/Cmd+L and the toolbar open a registered-only list with a project-name filter. Folder entry and recent paths remain in explicit folder-open workflows; they are not choices in the registered-project selector. Missing roots remain visible in Projects. Windows development builds selected a same-name worktree from the live registry by keyboard and switched projects by mouse. In an isolated cold start with the Hub unavailable, the open selector populated its registry after reconnection, focused the filter and selected the exact same-name project by keyboard. A separate Hub confirmed that registration refreshes Projects automatically. | [Project chooser](../desktop/src/shell.rs), [project inventory](../desktop/src/views/projects.rs), [operator example](DESKTOP.md#find-your-work). | Repeat on the installed build after cold launch, with lost connectivity and when a draft blocks a scope change. Verify removal and registry refresh end to end. |
 | P1 | **Bounded inner readers still need broader native scrolling acceptance.** Requests retain a real 180 px result reader. The Projects 280 px region is the secondary More → Indexing details menu; the previously cited 180 px task-output example was a test harness, not a production workspace. The retained trace reader now has bounded Unicode windows and compact text-space checks. | [Request results](../desktop/src/views/requests.rs), [indexing detail menu](../desktop/src/views/projects.rs), [retained reader](../desktop/src/trace_workspace.rs), [full-window content tests](../desktop/src/trace_content_tests.rs). Normal and simultaneous-error fixtures retain usable captured text at 800×600. | Review remaining nested regions by their actual purpose on supported native platforms. Exercise wheel/trackpad and keyboard use, narrow/wide layouts and long retained records; keep bounded inner scrolling where it helps continuous output or secondary details. |
-| P1 | **Task payload visibility depends on what telemetry retained.** Activity now has separate “Read task input” and “Read task output” actions when payload is absent and a trace is linked; they request a selected field and retain explicit confirmation. This fixes the navigation affordance, but it cannot recover content that was never captured. Detailed telemetry is opt-in and its setting affects future captures; old records may therefore remain without input/output. | [Activity actions](../desktop/src/window.rs#L211), [trace policy](#capability-and-acceptance-matrix). | In the running Hub, inspect records with retained input/output, output-only, input-only and no recorded payload. Prove each action requests only its field, displays missing/disabled retention honestly, preserves redaction and confirmation, and never substitutes another request's trace. Confirm users can reach the setting without losing selected record context. |
-| P1 | **Run history has a live benchmark.** The guide documents staged prefetch, invalidation after desktop writes, two-second local-file change checks and a 30-second recheck when reopening an unchanged cached view. | Windows desktop frame test on `d83cb606` against an isolated live Hub with six task rows measured 785 ms on first display and 16 ms on cached reopen. The user reported 8.7 seconds with a different workload. [Cache and prefetch contract](DESKTOP.md#build-and-launch). | Compare the installed build and current master on the same history. Measure first open, cached reopen, reload, external task changes, file replacement, offline recovery and large pages. Record request counts and p50/p95 under comparable conditions. |
-| P1 | **The data-preserving update migration is still an acceptance item.** Update documentation describes atomic cleanup of the retired unversioned executable. That is different from proving migration of dashboard-era configuration, project associations, task/history pointers or other persisted Hub data. The active UX-foundation task still asks to verify offline state migration with data preservation. | [Update guide](DESKTOP.md#portable-build), [active plan task](../.local-ai-hub/plans/plan_pr10_native_desktop.plan.json), [binding migration rule](superpowers/specs/2026-11-27-pr10-native-desktop-design.md#binding-compatibility-decision). | Use a disposable copy of a real old-format installation. Compare preserved project/config/history records before and after update. Cover success, no-network, interrupted migration, rerun/recovery and already-migrated state. Prove migration runs once, is idempotent and recoverable, and does not restore an old dashboard route or binary fallback. Keep real user data untouched. |
+| P1 | **Task payload visibility depends on recording and access.** Activity searches by the verified request ID. A single exact stored match offers one confirmation per field. Detailed telemetry enables access to retained content and records future requests. | A Windows development window opened the exact trace from Activity, displayed retained input after confirmation, preserved the filtered index on cancellation, reported an empty output and returned to the original Activity record. An isolated Hub verified all four capture combinations and rejected detail reads while capture was disabled. An optimized Windows candidate displayed the disabled telemetry state. The updated development window opened Activity's telemetry link with the loaded controls visible without scrolling. [Activity and trace walkthrough](DESKTOP.md#understand-a-task). | Repeat the workflow on the installed build. |
+| P1 | **Run history joins prefetch and reuses the loaded page.** | The Windows frame benchmark with an isolated live Hub recorded first-display medians of 782–965 ms and cached-reopen medians of 9–12 ms across three fixture cohorts. The server observed one history page per sample. [Live benchmark](#live-run-history-benchmark) | Compare the installed build and development build on the same real history. Measure reload, external task changes, file replacement, offline recovery and larger pages. Record request counts and latency percentiles with more samples. |
+| P1 | **Verify the dashboard-era update through the Windows service manager and signed distribution.** An isolated v8.2.0 installation with its original skills and plugins passed rollback and retry against a revision-pinned candidate. Exact LF and CRLF release files passed payload transaction checks. A same-path edit was refused before stopping the service. | [Interrupted Windows update and retry](#interrupted-windows-update-and-retry), [Update guide](DESKTOP.md#updates-and-transfers), [active plan](../.local-ai-hub/plans/plan_pr10_native_desktop.plan.json). | Verify the actual service-manager lifecycle and signed delivery. |
 | P1 | **Historical behavior acceptance is incomplete.** All static dashboard control IDs and literal generated interaction IDs now map to current native surfaces with evidence states. A current PR #11/#12 file/symbol comparison is recorded in the refreshed consolidation checkpoint; their exact heads are ancestors of local master. The remaining crosswalk work is to verify each action's data source, result/empty/error/loading behavior and keyboard path against native, CLI, HTTP and MCP contracts. The dated history is revision-bound; its old test counts are not current receipts. | [Current control-level crosswalk](#current-source-crosswalk-projects-and-knowledge), [capability matrix](#capability-and-acceptance-matrix), [historical report](history/2026-12-01-desktop-parity.md), plan `task_pr10_ux_inventory`. | Exercise and trace each mapped flow against current source and candidate-bound tests/runtime receipts; mark behavior `present`, `partial`, `missing`, `intentionally retired` or `unverified`. Remove duplicate or obsolete code only after proving it is unused. |
-| P1 | **Old-dashboard removal still needs clean-package guard and broader route proof.** The GET handler serves health/readiness and API routes, rejects `/` and non-API paths with 404, and has no legacy dashboard handler. The Python package-data allowlist includes no static dashboard assets; cutover/package guards forbid retired modules and assets. On a local sdist/wheel from `369deef`, the sdist installed into an isolated target without dependencies, `/health` returned 200, and `/` plus `/favicon.ico` returned 404. Neither archive nor install lists `ui_static` or `dashboard`; the installed tree includes `local_ai_hub/http_api_get.py`. | [GET route gate](../src/local_ai_hub/http_api_get.py#L183), [package-data allowlist](../pyproject.toml#L60), [cutover guard](../tools/check_desktop_cutover.py), [package guard](../tools/check_package_artifacts.py), [archive inspection](#package-archive-inspection-2026-12-07). | Run current cutover and clean-package checks on the exact candidate and check other retired routes on the isolated installed runtime. Keep guard strings/tests; remove only actual runtime remnants. |
-| P1 | **Home/project data and missing-folder states need real-data proof.** The user reported that registered projects were not visible despite existing data. The current source has a project inventory and distinguishes an empty registration list, but this report has no current screenshot/runtime receipt proving the user's registered roots, deleted/moved folders and indexes are represented accurately. | [Project empty state](../desktop/src/views/projects.rs#L139); indexed project and missing-index behavior is specified in the capability matrix. | With the user's registered project inventory, reconcile counts and roots against Hub records without fabricating folders. Show each missing/unavailable path distinctly, preserve its stored project identity, and make index availability/status separate from folder availability. Check no-project, many-project and duplicate-name cases. |
-| P2 | **Copy, hierarchy and page density still lack a complete UX pass.** Earlier screenshot showed clipped table columns behind a detail overlay, dense controls and a detail panel that obscured Activity. Source now uses a full-page inspector and direct task payload actions, but no current Windows screenshot verifies the new layout or establishes that every page uses consistent headings, primary actions, spacing and terminology. | [Current detail implementation](../desktop/src/window.rs#L180); user-provided Activity screenshot from 2026-12-01. | Capture current Home, Projects, Work/Tasks, Knowledge, Models, Diagnostics and Settings at standard/compact sizes. Review the first useful action, primary/secondary hierarchy, repeated labels, long values, table overflow, error/loading/empty copy, keyboard focus and back navigation on each. Keep evidence for any retained dense expert view. |
+| P1 | **Home/project data and missing-folder states need reconciliation.** A Windows development build displayed 71 registered projects against the live Hub and distinguished reported missing folders. Candidate `ae675681777c` showed a current error in Projects, then removed it automatically when the fixture reported Ready while retaining the old detail in the Hub response. Home and export readiness omitted the old detail. Confirmed project export produced a valid ZIP whose manifest contained only the selected fixture root. | [Project empty state](../desktop/src/views/projects.rs#L139), [operator guide](DESKTOP.md#find-your-work). | Reconcile the installed Home and Projects counts against current Hub records. Verify deleted or moved folders, indexed records and offline recovery without changing live registrations. |
+| P2 | **Copy, hierarchy and page density still need a complete UX pass.** The current Windows renders cover the full-page model and plan inspectors, selected trace and task content, the project picker and the compact execution chooser. Verify the remaining navigation, layout and copy on the release candidate. | [Native Windows walkthroughs](#windows-native-rendering), [project status rendering](../desktop/src/views/projects.rs#L680), [shared status projection](../desktop/src/records.rs#L891). | Review Home, Projects, Work/Tasks, Knowledge, Models, Diagnostics and Settings at standard and compact sizes for primary actions, long values, table overflow, loading/error/empty states, keyboard focus and back navigation. Confirm current indexing errors and cleared historical errors across Projects, Home and archive readiness. |
 
 The native workflow completion adds aggregate Home, exact request-to-trace actions in the full-page inspector, retained input/output/event readers, dedicated benchmark and archive results, readable diagnostic checks, and compact reader/measurement geometry. These are covered by source, native interaction and simulated-render evidence in the [operator guide](DESKTOP.md#interface-previews). They narrow the implementation gaps above; they do not close the real-installation, physical-model, cross-platform or user-data acceptance requirements. The dated [remaining-work snapshot](https://github.com/Harfusha/local-ai-hub/blob/01e34e7b2fd1542b9a7d5e94b7b44c2143deeebe/docs/REMAINING_WORK_2026-12-02.md) retains its original revision and evidence boundaries.
 
@@ -500,8 +516,30 @@ or history rows are missing; these diagnostics are not a successful timing
 measurement. An earlier attempt returned `internal server error` from
 `/api/agent-state/tasks`. An older live frame run on `d83cb606` completed with
 six rows at 785 ms on first display and 16 ms on cached reopen, but it did not
-measure the revised in-flight prefetch path. The current prefetch timing and the
-cause of the failed attempt remain **NOT VERIFIED**.
+measure the revised in-flight prefetch path. The cause of the failed attempt
+remains undetermined.
+
+On 2026-12-10, the Windows x64 test executable with SHA-256
+`8a5e8d0e942a3ec1ecc9bebc4532c41b0b0bdba3935ee623c8dbdaf88a6176c2`
+ran five fresh test processes per fixture against an isolated live Hub.
+The history endpoints used the current source checkout and temporary
+projects populated through normal task creation. Each test navigated while
+the initial page fetch was in flight. All measurements below are in ms.
+
+| Stored tasks | Rows in first page | First display median (range) | Cached reopen median (range) |
+| --- | ---: | ---: | ---: |
+| 6, Git checkout | 6 | 782 (661–1,056) | 9 (8–28) |
+| 6, directory with project identity | 6 | 814 (736–865) | 9 (7–13) |
+| 100, directory with project identity | 25 | 965 (800–1,145) | 12 (8–19) |
+
+Each sample requested one history page and neither navigation issued another
+history request. A direct desktop bridge call to the history page performed
+one readiness check. The full frame test also prefetched Projects, which
+accounted for the second readiness check in the Git cohort. An offline
+history read returned `Hub is not reachable.` and left the isolated port
+closed. The tests measure egui frames, the desktop bridge and an isolated Hub.
+Installed rendering latency and the original 8.7-second workload await
+comparable measurements.
 
 The inventory watcher compares modification time, size and file identity for
 database and canonical task files. Unix uses device/inode; Windows uses the
@@ -532,6 +570,380 @@ Hub remaining alive after the window exits. That run used software rendering.
 Its minimize phase was blocked by unavailable window-manager/Xfconf/DBus
 integration. It does not establish release performance, hardware rendering,
 full graphical acceptance or current Windows/macOS results.
+
+### Windows staged installation
+
+On 2026-12-10, the Windows x64 optimized candidate with source digest
+`a49c71dab0c7a7f7118317391709321d2aae9055a5f91219eb0ba0ea341e61c0`
+and binary SHA-256 `e9e2db2a24bf1cc7ee6060cf1e1089b2410a2921cc7efe7b40fb40f986a5d6cf`
+was installed into an isolated versioned `bin/desktop/8.2.1` path and launched
+through `hubctl desktop`. The installer verified the binary checksum. The
+Python service in that fixture used the working-tree source, including the
+then-untracked `preprocess_contract.py` module required at startup.
+
+The installed window selected the intended registered root through the
+keyboard filter, showed Ready while the backend still held an older indexing
+error, and opened active telemetry controls from a metadata-only Activity
+record. Export saved a valid ZIP containing only the selected project's
+record and kept its index status visible. The staged HTTP service returned
+404 for `/`, `/dashboard` and `/favicon.ico`. This covers those workflows on
+a staged Windows install. Signed delivery and the rest of the matrix remain
+open.
+
+### Windows native rendering
+
+On 2026-12-10, a temporary development build with a screenshot callback ran
+against an isolated Windows Hub. The desktop input manifest SHA-256 was
+`f076b690904d06a3f34a2b9b2b9eb9b83f8ae9fb760c0bfe3e93ee53e0a6d573`.
+The development fixture executable SHA-256 was
+`98dcd0987a48ae781c0de60a962304af538c0f1a323bbeb3b87593290c896bf7`.
+The versioned installer and `hubctl desktop` launched the fixture, whose
+screenshot callback captured the native renderer after each tested view
+completed. The captures use 1200×760 and 800×600 logical window sizes at
+125% Windows scaling.
+
+The Projects view showed two same-name registrations. Its focused selector
+showed the registered-project filter and optional folder entry. A project
+with a retained older error appeared as Ready. The scoped Knowledge query
+returned the exact project's declaration, and the editor showed that
+revision without loading the catalog first. At compact size, the trace
+Input view showed both captured previews side by side, with a Copy and a
+Read full action in each heading. Event paging remained available on
+Events. The refreshed Windows Rust run passed 59 trace, 44 Knowledge,
+3 project-picker and 7 preprocessing tests. The fixture used scripted
+navigation to capture rendered frames. Installed mouse and keyboard
+acceptance on the final delivery remains a separate check.
+
+A follow-up renderer build (SHA-256
+`51a720d6a38b6d384d74853c322fd7f7d3f5aaee873cd80552121859dda1369d`)
+showed a single **Refresh trace** action in the open trace at both window
+sizes. Vision review remains available from the trace list in the same project.
+The targeted tests covered the shortcut from the list and confirmed that
+**F5** on an open trace reads its exact ID and cursor while preserving the
+paused state. The trace and shell groups passed 60 and 27 tests, respectively.
+
+A model workspace renderer build with executable SHA-256
+`723016b78424a4ac94b30c117e2700347b44ef0e8cc4e47fcb2739896d8af86a`
+and desktop source manifest SHA-256
+`62a51ca89318846c355dc63c3c43d5285bea9011176c3b967fdf2f8eb2a195aa`
+showed two installed models and one confirmed loaded model while a second
+runtime's complete inventory was unavailable. The 800×600 logical window
+showed the partial-observation warning, **Details** and **Benchmark…**
+before scrolling. Model details showed the backend and reported memory.
+The benchmark form carried the selected fixture model and exposed its
+prompt and limits. Scripted navigation exercised these displays.
+
+The Windows test run passed 52 model tests and 17 benchmark tests. A
+real HTTP and desktop IPC test with fixture runtimes verified partial and
+unavailable observations, omission of endpoint addresses and the existing
+restriction on removal when residency is unavailable. GPU placement and
+benchmark performance on physical models remain separate measurements.
+
+A subsequent isolated Windows renderer build used executable SHA-256
+`5612e9ec46260c37c4b4698cf3b92d8d92fa879a3def50e6d01aa70ce9478040`
+and desktop source manifest SHA-256
+`e1f5289ab8d8ea7f58e094f0d872959d3949810e55d1a3e9a0b721ee4bf81133`.
+In the 800×600 logical window, model detail showed the exact name and
+residency above **Benchmark…** and model measurements. A seeded plan task
+showed its title and verification state above **Edit details in workspace**,
+with its next step and acceptance criterion visible. Rust UI tests exercised
+both controls and verified that they preserve the exact selected record.
+The renderer used scripted navigation in a temporary installation.
+The uninstrumented Windows target built successfully. Its Rust test target
+passed 741 tests, with two manual run-history measurements ignored. The suite
+also covered the accessible Activity cursor and the Czech Overview text for
+the total and paginated list of active requests.
+
+The focused Python run passed nine plan and desktop bridge tests. Its
+isolated HTTP and desktop IPC round trip edited a plan card, bound it to
+an execution task and rejected stale revisions and cross-project binding
+between two same-named repositories.
+
+A native Windows walkthrough used disposable repositories both named
+`Shared`, with the same plan and card IDs in each repository. The board
+loaded Alpha's card through the desktop bridge. Editing and confirming
+the card changed its title in Alpha's plan, and a fresh Beta read kept its
+original title. Selecting Alpha's saved execution contract and confirming
+the exact binding displayed a successful result from the isolated Hub.
+The walkthrough injected pointer and keyboard events into the test
+application and used its actual renderer, HTTP service and desktop IPC.
+
+The first walkthrough found that the compact picker truncated the path
+before the distinguishing folder. The execution picker also clipped the
+task list below its controls and displayed a saved contract as untitled.
+The corrected Windows renderer showed both `Shared` options with their
+distinct path suffixes at 800×600 logical pixels. It accepted a selection
+from the dropdown, scrolled to the execution card with its recorded goal,
+and completed the edit and link at that size. The Hub returned HTTP 200
+for the exact plan, task, execution session and reviewed revision.
+The renderer executable SHA-256 was
+`3965f47cb2ba2502b2931919a51111677997423e3b9e356388fb3f4151596d90`.
+The matching desktop source manifest SHA-256 was
+`1acc49fba9ac400770903589f6fb25e7c03c5af60d22444298b05e6e6036842a`.
+Its Rust test target passed 743 tests with two manual measurements ignored.
+
+The next 800×600 walkthrough saved a card and opened the execution chooser
+from the same editor. The Hub returned the saved card and a new file
+revision. The link confirmation used that revision, and the Hub accepted
+the binding without a plan detail read between the save and the bind.
+A fresh read confirmed the edit in Alpha and the original title in Beta.
+The renderer executable SHA-256 was
+`3329e701ae58fc99e791c217f36ee503d786829a373e317e063be5d13c6375c0`
+and its desktop source manifest SHA-256 was
+`4dea968c8a69def3b0082795987463c28df29def96794a1c2c9d8d7935f70219`.
+The focused Rust tests covered the persisted revision, a changed selection,
+an incomplete or uncertain response, and text edited during a save.
+The full Rust suite passed 744 tests with two manual measurements ignored.
+
+The Service logs walkthrough used the actual HTTP and desktop IPC readers
+with a test log file. The 800×600 window opened at the newest entries and
+kept a matching two-line record visible after a simulated HTTP read failure.
+An initial failure showed no entry count. The walkthrough also exercised
+both paging directions, a stale cursor after truncating the fixture file,
+recovery with **Latest**, an empty file and a source without a recorded file.
+At 1200×760, **Follow** displayed a newly appended entry. A real diagnostics
+run listed the failed inference check above the three passing checks.
+The log renderer executable SHA-256 was
+`3c318f1d2490cfa23ea5303a9aa274f0b897a35837fbff0262ad73fbec579211`
+and its desktop source manifest SHA-256 was
+`b77b8f172d117052052ab9047746b03fba6d353b087eb247be58c80aeaa9b9f1`.
+That snapshot passed 745 Rust tests with two manual measurements ignored.
+The targeted Python run passed 73 log and desktop bridge tests. The
+POSIX FIFO test was skipped on Windows.
+The first diagnostics run now shows **Running checks…** in the report
+area until a result arrives. The final Rust test target covered both the
+first run and a rerun with a previous report present. It passed 745 tests
+with two manual measurements ignored. Its desktop source manifest SHA-256
+was `bd35d3b062b1ee500293abc89f11bf0b6070b38e7768893e132d02d4906cc7f6`.
+
+The Settings walkthrough used simulated egui input in an isolated
+versioned Windows installation at 800×600 and 1200×760, through the actual
+local HTTP server and desktop IPC. A failed configuration reload (HTTP 503)
+kept the `cpu` draft and disabled the save button. A successful reload
+restored the save action and the confirmation showed a single
+`hardware.profile` change. The write returned HTTP 200 and a restart
+requirement. The form and controls remained visible with saved `cpu`
+and active `auto`. A separate read confirmed both values in the source
+details. The Czech reset confirmation returned HTTP 200. It disabled
+further writes until a refresh, which confirmed the override was removed.
+The installed operator Hub continued running during the walkthrough.
+
+The instrumented Settings renderer SHA-256 was
+`40e91e81e700cf1774aec378debf088c2c8d36d0b16f752f3fd9ee7d1aab92a9`
+and its source manifest SHA-256 was
+`9f0621b8e39c629cd19dca4b7d85f9380037d4a495f1b36fc2ff5dbb64634e00`.
+The separately built test target included formatting changes in the draft
+modules. Its desktop source manifest SHA-256 was
+`544869291817733ffa4595fb670b6ab89a10176577469e40a48e741a39b99375`.
+It passed 746 Rust tests with two manual measurements ignored. The targeted
+settings and bridge suite passed 182 Python tests.
+
+The Updates walkthrough used the same Windows fixture input hooks. A
+deterministic release-check fixture offered version `8.2.2` and the UI
+showed the exact revision in its confirmation. A newer unconfirmed
+installation report arrived during the review. The real update endpoint
+rejected that submission with HTTP 409 before launching the installer.
+After refresh, the workspace showed the last installation as unverified
+and exposed the reported attempt directory and current check failure.
+A separate temporary Git checkout used the actual Git status command.
+The desktop showed `origin/main` with one commit ahead and two behind.
+
+The Transfers walkthrough used the ZIP path field with a deterministically
+indexed source file. The 819-byte archive contained both the file reference
+and the deterministic index entry for `example.py`. The desktop import
+receipt reported one restored file reference for a second registered root.
+Read-only checks confirmed the file reference and deterministic entry under
+both roots. The encrypted support export showed its password reveal control
+in the receipt and required a password to read its encrypted entries.
+
+The shared Updates and Transfers desktop source manifest SHA-256 was
+`2214a2f2f368af818b9aa75aa6393960d15dc1a6eff8114c1408ba9977053b47`.
+The instrumented renderer SHA-256 was
+`2dbd1290ac83745458dd79f6c3eca94d52495f5abf272ef3a1f8fdce4bd4d5d0`.
+The exact desktop test target passed 746 tests with two manual measurements
+ignored. The targeted Python update and transfer suite passed 41 tests.
+The release registry and prior installation report were fixtures. No release
+was applied to the live installation.
+
+The compact Home walkthrough showed one project summary and a separate
+request and scheduler card at 800×500. **Browse projects** opened the registry
+for the same Hub and showed its two registered projects. Knowledge showed
+loading while the local operation catalog was pending. An injected catalog
+failure showed the reload action. The retry opened **Browse** for the same
+project at 1200×760. The instrumented renderer SHA-256 was
+`f0626daf4ebcd707d233de30ff98a2254dda324d90d504a34c6338bfe4bf1f6a`.
+The shared desktop source manifest SHA-256 was
+`a7c88b249a763ca79b44ab295ec4552a09a75b903bc2c356fd3717f0d7f95866`.
+The exact Rust target passed 748 tests with two manual measurements ignored.
+
+### Offline migration from the dashboard era
+
+The Windows fixture used the published `v8.2.1` source at
+`43fa2b600ebc99769f2e0a1d0632b73157115481` to register a test project,
+index a file and write an Agent OS history event using state version 11.
+The fixture added the retired dashboard configuration keys to exercise
+both the base configuration and runtime override. With the old app
+stopped, the current offline migration removed those keys, preserved the
+CPU profile and verified both original configuration backups.
+
+The state migration advanced from v11 to v23. The file reference,
+deterministic index entry and history event matched the original evidence.
+The verified state backup retained version 11 and the original index rows.
+A second invocation returned `current` for both migrations and retained
+the checked configuration and database bytes. Starting the installed
+current wheel with the migrated state returned HTTP 200 on `/ready`
+and `/api/preprocess/projects` with the original project root, and HTTP
+404 on `/dashboard`. The targeted config, state and update transaction
+suite passed 60 tests. Three Windows symlink cases were skipped because
+the required privilege was unavailable.
+
+### Interrupted Windows update and retry
+
+The managed updater previously refused the published `v8.2.0`
+configuration because it migrated the operator TOML and then validated
+against the adjacent defaults that still contained the dashboard keys.
+The updater now migrates a private copy of those defaults before copying
+the operator files. The regression test verifies that it can read a state
+location inherited from old defaults with the install's three TOML files
+unchanged. The focused installer and configuration suite passed 86 tests.
+
+The Windows walkthrough used state and payload files from `v8.2.0` at
+`e1c357231244e7984b24d5f722fa024361fa1306`. The current updater initially
+refused a skill-file conflict without a recorded previous-release baseline.
+The fixture then archived the original 12 skill files and 99 plugin files
+before rerunning the transaction. Their bytes matched the source archive.
+Eight skill files and 84 plugin files had changed at the same path in the
+incoming snapshot.
+
+The walkthrough used the production payload transaction, wheel install,
+state migration and rollback with lifecycle hooks limited to the owned
+fixture processes. It reused the pinned dependencies for offline
+installation. The new Hub reported ready with state v23 before the
+injected interruption. Rollback restored the original configuration
+bytes, wheel and state v11. The previous Hub returned ready with the
+original project and history event. The retry installed v8.2.1, retained
+the index records and returned HTTP 404 on `/dashboard`. The versioned
+desktop loaded the registry and opened the migrated project with a
+keyboard selection in the instrumented window.
+
+The candidate wheel SHA-256 was
+`11a78527387a63d953adc6839cce216a8ab1d4d5833c64e9890a629b21a258c6`.
+The matching source archive SHA-256 was
+`9ec765e0e94ca97143ca02849955d4c2aeb64d7d52180558db237c1f874f3bc8`.
+The walkthrough covered an interrupt handled by the updater. Forced
+termination, Windows service-manager integration and signed release
+delivery remain separate checks.
+
+A follow-up started from a fresh `v8.2.0` installation with all 111 original
+skill and plugin files still in place. The updater compared them against
+[the bundled release hashes](../tools/legacy_release_assets.json) for the
+exact release commit `a9680ee5eb13eb0c525d7281b146e3c6032b815e`. The migration
+also carries the archived release hashes for 8.0.0, 8.1.0 and 8.2.1. It uses
+those hashes only for verified source updates and installs with no recorded
+asset baseline. All four original sets match `git -c core.autocrlf=true archive`
+for the corresponding release commit. The companion LF sets use
+`core.autocrlf=false` and `core.eol=lf` for the same commits. Both forms of each
+release passed an isolated payload transaction with its 111 original files.
+For the LF v8.2.0 fixture, an edited asset stopped the transaction before the
+stop callback and an injected failure restored its original LF bytes. These
+checks exercise the payload transaction directly.
+
+A local same-path edit was refused before stopping v8.2.0. After the test
+restored the original file, the candidate reached ready at state v23.
+An injected interruption restored v8.2.0 at state v11, the original skill
+bytes and the project and history. The retry preserved a custom skill at a
+separate path and recorded 119 shipped asset hashes. The instrumented
+installed desktop opened the migrated project via `Ctrl+L` and showed its
+current project card. The focused Python suite passed 110 tests and skipped
+three cases that require Windows symlink privileges.
+
+The follow-up candidate used source manifest SHA-256
+`28a32a25b36e5b5edb2b0d3f3fbb12d56840d276b68fa5482383747bc9c263e1`,
+wheel SHA-256 `bea10b4815c0b933ede236978388b11b4a5c6d17a0a4096dae7916a7dbe528fb`,
+and source archive SHA-256
+`3526e737414282e1d62386866fff8abe4bd6b69b52dcc2cf8a88d6e38a0f786d`.
+
+A subsequent desktop build opened the same migrated project from the
+registered-project dropdown in an 800 × 600 logical window. The project card
+showed `Files: 1` and the current waiting reason. The single **Index inventory**
+navigation control opened the inventory and preserved the selected root. The
+Hub returned HTTP 200 for both project and workspace inventory reads. The
+accessible navigation regression checks that there is exactly one inventory
+control. The full desktop suite passed 748 tests with two ignored. The
+instrumented renderer used source manifest SHA-256
+`8deba24beb952c68797098bf9662cc6161c1867bc96780ec36752135bc8001b8` and
+binary SHA-256 `7149beb9dd31e7fcefacf10f1a787e83ab6bee1432f4bddc42a2caa7695ccbf6`.
+
+In the next build, an empty index inventory rendered one empty-state message
+and no filters or pagination at 800 × 600. **Search project knowledge** loaded
+Knowledge for the exact same migrated root. An accessibility test covers the
+empty controls and the page captions in English and Czech. The full desktop
+suite passed 749 tests with two ignored. The inventory and notification-area
+walkthroughs used the instrumented build with source manifest SHA-256
+`d702591c3873734cef3a1e326958676712154d1e34485871e3f5bdbd276b6daf` and binary
+SHA-256 `aa82e45fcf6886e7311ae10aeb8af1f06016f14f09bb495ac7b5fd05ecd5b2f3`.
+
+### Windows package verification
+
+The working-tree snapshot based on `d97a454f` used source manifest SHA-256
+`2e8939f667d53dcdbeebb13fe4952734ca28cb5adcdf1e2c7054e87d90aaa3e7`.
+The source archive SHA-256 was
+`964e159109d99161ec22f9bf725956d2c37e4d3e7cea8fc9468579fcac3aec6a`.
+The wheel built from that archive had SHA-256
+`3290f4923dd40923e39fbbf10cb3ec2b1cfd5c84b6df1e13f706f4c4e210f509`.
+The source cutover and package artifact guards passed. A fresh virtual
+environment reused the pinned dependency files from the previous isolated
+environment and installed the new wheel. `pip check` and the real MCP
+status and planner-schema smoke passed from the installed wheel. The
+distribution, installer, release and cutover checks passed 53 Python tests.
+
+The optimized Windows desktop built from the same archive had SHA-256
+`6e2567436daa2093c4f2c5003a335c2e962e26ce2d22f6c13bd2e1daeb6581d9`.
+The versioned installer copied that exact executable. `hubctl desktop`
+launched it and the wheel-backed HTTP server observed the project registry
+and desktop-resource requests. `/health`, `/ready`, `/api/status`,
+`/api/config` and `/api/preprocess/projects` returned HTTP 200.
+`/`, `/dashboard`, `/dashboard/`, `/favicon.ico`,
+`/ui_static/dashboard.html`, `/static/dashboard.js` and
+`/assets/dashboard.js` returned JSON HTTP 404 responses.
+
+In a separate instrumented render with the same 117 desktop sources and
+installed wheel, the compact selector opened the first registered project
+by mouse and the second by keyboard after filtering. **Project knowledge**
+opened for the second root. **All projects** returned to an aggregate Home
+showing the two registered test roots and zero worktrees. This verifies
+Windows package startup and these project interactions. Signed release and
+native OS dialog acceptance remain separate.
+
+On 2026-12-10, the working-tree source snapshot
+`cd12a465f924ad6e6ee2b0d22dc797fa4e808ece5e08a64d9b1763032bf7d583`
+produced a source archive and a wheel built from that archive. The package
+guard matched runtime, provider and desktop files to the copied source and
+found no retired frontend payloads. The wheel SHA-256 was
+`9e0b7d5d8ba85ed5ce360a8eedd44025705c9817b91c34a5e74a2dbf22504d42`.
+It passed `pip check` and the real MCP health and planner-schema smoke in a
+fresh environment using the release dependency constraints. The installed
+module path confirmed that `preprocess_contract.py` came from the wheel.
+
+The optimized Windows desktop candidate with source digest
+`e154b61b57cd3de3fc71bc6dfeb1831c02303e6712ce13d967770c3b7b7b8b37`
+used the same 117 desktop inputs as the source archive. A separate versioned
+installation launched that binary through `hubctl desktop` and used the
+wheel-backed Hub and source-archive launch tools. The native window showed
+the connection online and both registered fixture projects. The wheel-backed
+trace API returned the exact captured request, effective input and output.
+The matching trace-details click in that installed window remains open.
+Focused accessibility tests on the follow-up desktop source passed for
+distinct original and effective inputs, missing originals, event previews,
+and the exact field selected by each retained-content reader.
+
+The current native trace toolbar also exposes **Service logs** when the
+selected successful trace contains a usable exact request ID. Its focused
+AccessKit regression verifies the ID filter, Hub log source, preserved
+project scope and Back navigation to the same trace; redacted, clipped,
+missing and explicitly non-exact IDs do not expose the shortcut. This is
+widget-level regression evidence only. A visual native-window acceptance of
+this new link and a live request-to-log read remain unverified.
 
 Before treating a candidate as a desktop production release, retain evidence
 for these distinct requirements:

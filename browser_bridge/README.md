@@ -16,6 +16,21 @@ changing only the Hub port leaves the extension pointing at the old endpoint.
 The optional HTTP MCP listener on port 11436 is a different protocol and cannot
 serve these captures.
 
+## Use the popup
+
+1. Open the page you want to review, then open the Local AI Hub extension.
+2. Keep **Recommended · Privacy redacted** for a normal review. The live summary
+   explains what the selected mode stores.
+3. Accept the local-storage notice and choose whether likely sensitive origins
+   should be blocked. Select **Capture page**; the result and bundle ID appear
+   below the actions.
+4. Inspect the artifact before exporting it. **Delete this capture** removes the
+   stored bundle and unshared evidence; it cannot remove copies already exported.
+
+Choose **Screenshot only** when visual evidence is enough. Choose **Full local
+capture** only when DOM and accessibility details are needed; it stores
+unredacted page content and asks for a separate acknowledgement each time.
+
 ## Capture modes
 
 | Mode | Evidence |
@@ -25,7 +40,8 @@ serve these captures.
 | `full_local_capture` | Unredacted page evidence, with a separate acknowledgement for each capture. |
 
 The general local-storage notice is remembered after acceptance; the full-capture
-acknowledgement is not a permanent grant. The extension does not request cookie
+acknowledgement is not a permanent grant. The sensitive-origin block is enabled
+by default and can be changed in the popup. The extension does not request cookie
 or network-request interception permissions. Captured page content can still
 contain sensitive information, especially in full capture mode.
 

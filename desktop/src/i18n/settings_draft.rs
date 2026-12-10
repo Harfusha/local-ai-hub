@@ -5,10 +5,6 @@ const CATALOG: &[(&str, &str)] = &[
         "Load configuration first. Unknown values cannot be edited.",
         "Nejprve načtěte konfiguraci. Neznámé hodnoty nelze upravovat.",
     ),
-    (
-        "Edit loaded settings. Saving writes only changed overrides; server validates the batch. Telemetry changes use separate live controls.",
-        "Upravte načtené nastavení. Uložení zapíše pouze změněné přepisy; dávku ověří server. Telemetrii lze měnit samostatnými živými ovládacími prvky.",
-    ),
     ("Feature switches", "Přepínače funkcí"),
     ("Defaults and active sources", "Výchozí hodnoty a aktivní zdroje"),
     (
@@ -24,7 +20,9 @@ const CATALOG: &[(&str, &str)] = &[
     ("Effective", "Efektivní"),
     ("Source", "Zdroj"),
     ("Hardware profile", "Hardwarový profil"),
-    ("Draft profile", "Návrh profilu"),
+    ("Active profile:", "Aktivní profil:"),
+    ("Saved override:", "Uložená hodnota:"),
+    ("Saved overrides differ from active values.", "Uložené hodnoty se liší od aktivních."),
     ("Hardware profile: unavailable", "Hardwarový profil: není dostupný"),
     ("Indexing & retrieval", "Indexování a vyhledávání"),
     ("Tools & integrations", "Nástroje a integrace"),

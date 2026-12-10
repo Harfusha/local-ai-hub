@@ -68,6 +68,16 @@ def test_active_request_count_is_total_while_records_remain_bounded(telemetry):
     assert projected["active_requests"][0]["request_id"] == "request_000000000000000000000029"
     assert projected["active_requests"][-1]["request_id"] == "request_000000000000000000000006"
 
+    first_page = telemetry.active_request_page(offset=0, limit=24)
+    second_page = telemetry.active_request_page(offset=24, limit=24)
+    assert first_page["active_request_count"] == second_page["active_request_count"] == 30
+    assert len(first_page["active_requests"]) == 24
+    assert len(second_page["active_requests"]) == 6
+    assert first_page["active_requests_has_more"] is True
+    assert second_page["active_requests_has_more"] is False
+    assert not ({row["request_id"] for row in first_page["active_requests"]}
+                & {row["request_id"] for row in second_page["active_requests"]})
+
 
 def test_active_request_count_survives_live_feed_eviction(tmp_path, monkeypatch):
     store = TelemetryStore(tmp_path / "telemetry", enabled=True, live_buffer_size=100)

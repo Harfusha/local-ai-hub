@@ -299,6 +299,7 @@ TELEMETRY_SAFE_GET_ROUTE_LABELS = frozenset({
     "/api/metrics",
     "/api/mode",
     "/api/models",
+    "/api/models/resident",
     "/api/preprocess/projects",
     "/api/preprocess/status",
     "/api/project/config",

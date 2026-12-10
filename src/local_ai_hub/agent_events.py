@@ -1514,7 +1514,6 @@ class SwarmPubSub:
                 if remaining <= 0:
                     return {
                         "success": False,
-                        "timeout": True,
                         "timed_out": True,
                         "topic": clean_topic,
                         "event": None,
@@ -1537,7 +1536,6 @@ class SwarmPubSub:
                     event["message"] = event.get("payload")
                 return {
                     "success": True,
-                    "timeout": False,
                     "timed_out": False,
                     "topic": clean_topic,
                     "event": event,
@@ -1826,7 +1824,6 @@ class SwarmPubSub:
                         "sender": str(payload.get("sender") or event.get("actor") or ""),
                         "timestamp": event_timestamp,
                         "payload": payload.get("message", {}),
-                        "seq": event.get("seq") or 0,
                         "sequence": event.get("seq") or 0,
                     })
                 else:
@@ -1840,7 +1837,6 @@ class SwarmPubSub:
                         "sender": str(payload.get("sender", getattr(event, "actor", ""))),
                         "timestamp": event_timestamp,
                         "payload": payload.get("message", {}),
-                        "seq": getattr(event, "seq", 0),
                         "sequence": getattr(event, "seq", 0),
                     })
             first_retained = page.get("first_retained_seq")

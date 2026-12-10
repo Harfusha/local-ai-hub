@@ -48,6 +48,19 @@ def test_file_card_output_rejects_unbounded_model_fields():
             assert not valid({**card, field: ["x"] * (items_limit + 1)})
 
 
+def test_file_card_output_schema_does_not_require_model_generated_evidence():
+    assert "evidence" not in CARD_SCHEMA["required"]
+
+
+def test_file_card_generation_schema_disallows_empty_claim_strings():
+    properties = CARD_SCHEMA["properties"]
+    assert properties["purpose"]["minLength"] == 1
+    for field in ("symbols", "dependencies", "side_effects", "risks", "tests", "keywords"):
+        assert properties[field]["items"]["minLength"] == 1
+    for field in ("quote", "value"):
+        assert properties["evidence"]["items"]["properties"][field]["minLength"] == 1
+
+
 def test_file_card_accepts_only_valid_structured_process_candidates():
     card = {
         "purpose": "Order rescheduling",
@@ -718,6 +731,36 @@ def test_disabled_background_gpu_can_still_use_ready_cpu_fallback():
     assert result["success"] is True
     assert len(calls) == 1
     assert calls[0]["preprocessing"] is True
+
+
+def test_module_preprocessing_uses_deterministic_card_without_qualified_model(monkeypatch):
+    from local_ai_hub import execution_admission
+
+    calls = []
+    stored = []
+    prep = object.__new__(ProjectPreprocessor)
+    prep.config = {"_execution_manifest": {}}
+    prep.cfg = {"module_max_files": 80}
+    prep.background_gpu = SimpleNamespace(
+        ready=lambda: True,
+        generate_many=lambda *_args, **_kwargs: calls.append("generate_many"),
+    )
+    prep.deterministic = None
+    prep._stats_lock = threading.Lock()
+    prep._stats = {}
+    prep._modules_needing_card = lambda _root: [("docs", "revision", [{
+        "path": "README.md", "card": {"purpose": "project overview", "epistemic_class": "deterministic_fact"},
+    }])]
+    prep._derived_epistemic_class = lambda _cards: "deterministic_fact"
+    prep._store_module_card = lambda *args: stored.append(args)
+    monkeypatch.setattr(execution_admission, "qualified_generation_routes", lambda *_args, **_kwargs: [])
+
+    assert prep._step_module({"root": "project", "phase": "modules"}) is True
+
+    assert calls == []
+    assert len(stored) == 1
+    assert stored[0][3]["epistemic_class"] == "deterministic_fact"
+    assert stored[0][3]["purpose"] == "module docs; 1 files"
 
 
 def _card_ref(prep, root, path, source, card_key=None):
@@ -1636,6 +1679,22 @@ def test_unqualified_background_card_does_not_load_or_reserve_gpu(tmp_path):
     assert result[0]["error_code"] == "model_task_not_qualified"
 
 
+def test_file_card_enrichment_is_disabled_when_installed_policy_has_no_qualified_route(monkeypatch):
+    import local_ai_hub.execution_admission as admission
+
+    prep = object.__new__(ProjectPreprocessor)
+    prep.config = {"_execution_manifest": {}}
+    prep.cfg = {}
+    prep._configured_preprocessing_model = lambda: "custom-prep-model"
+    prep._file_card_fallbacks = lambda _model: ()
+    prep._exclusive_mode_active = lambda: False
+    prep._background_work_allowed = lambda: True
+    monkeypatch.setattr(admission, "installed_policy", lambda _config: True)
+    monkeypatch.setattr(admission, "qualified_generation_routes", lambda *_args, **_kwargs: [])
+
+    assert not prep._file_card_enrichment_enabled()
+
+
 def _cpu_capacity_worker(tmp_path, monkeypatch, *, admitted=True):
     import local_ai_hub.execution_admission as admission
     worker = object.__new__(IdleGPUWorker)
@@ -2031,6 +2090,48 @@ def test_completed_project_card_enrichment_respects_project_slot_limit(tmp_path)
 
         assert prep._next_gpu_project() is None
         assert prep._project_row(str(root))["phase"] == "complete"
+    finally:
+        prep.close()
+
+
+@pytest.mark.parametrize(
+    ("status", "attempts", "retry_delay", "lease_delay", "error", "eligible"),
+    [
+        ("failed", 3, 300, 0, "no_qualified_route_within_envelope", True),
+        ("failed", 3, 0, 0, "invalid model output", False),
+        ("pending", 1, 300, 0, None, False),
+        ("running", 1, 0, 300, "no_qualified_route_within_envelope", False),
+    ],
+)
+def test_completed_project_scheduler_agrees_with_file_enrichment_eligibility(
+    tmp_path, status, attempts, retry_delay, lease_delay, error, eligible,
+):
+    gpu = SimpleNamespace(ready=lambda: True, generate_many=lambda tasks, **_kw: [])
+    prep, root, digest, _card_key = _provisional_enrichment_fixture(tmp_path, gpu)
+    try:
+        now = time.time()
+        model = prep._configured_preprocessing_model()
+        assert prep._file_card_enrichment_enabled()
+        with closing(prep._connect()) as con:
+            con.execute(
+                "INSERT INTO projects(root,workspace,status,phase,generation,force_refresh,registered_at,updated_at,"
+                "next_check_at,paused,last_requested_at,registration_source) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (str(root), "workspace", "complete", "complete", 1, 0, now, now, now + 3600, 0, now, "test"),
+            )
+            con.execute(
+                "INSERT INTO file_card_enrichment(content_hash,model,pipeline_version,status,attempts,"
+                "retry_after,lease_until,last_error,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                (digest, model, prep._file_card_pipeline_version(), status, attempts,
+                 now + retry_delay, now + lease_delay, error, now),
+            )
+            con.commit()
+
+        assert bool(prep._find_next_files(str(root), 1)) is eligible
+        project = prep._next_gpu_project()
+        assert (project is not None) is eligible
+        if project is not None:
+            assert project["phase"] == "file_card_enrichment"
+        assert (prep._claim_file_card_enrichment(digest, model) is not None) is eligible
     finally:
         prep.close()
 

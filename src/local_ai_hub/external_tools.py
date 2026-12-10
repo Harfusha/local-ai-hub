@@ -1042,7 +1042,7 @@ class ExternalCodeIntelligence:
 
     def _fallback_code_index(self, root: str, action: str, query: str = "", path: str = "", limit: int = 20, reason: str = "serena_soft_timeout") -> dict[str, Any]:
         if not self.code_index:
-            return {"success": False, "backend": "serena", "error": reason, "degraded_reason": reason, "fallback_used": False}
+            return {"success": False, "backend": "serena", "error": reason, "fallback_used": False}
         action = action.strip().lower()
         try:
             if action in {"find_symbol", "overview"}:
@@ -1315,7 +1315,6 @@ class ExternalCodeIntelligence:
             return {
                 "configured_enabled": configured_enabled,
                 "enabled": enabled,
-                "installed": command_available,
                 "command_available": command_available,
                 "command": command or "",
                 "state": state,

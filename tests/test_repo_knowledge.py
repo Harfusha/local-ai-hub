@@ -139,6 +139,26 @@ def test_revision_conflict_no_op_and_denied_write(tmp_path):
     assert store.get("business_rule", "order-paid")["record"] == changed
 
 
+def test_unavailable_write_verification_is_distinct_from_denial(tmp_path):
+    root = tmp_path / "repo"
+    _setup(root)
+    store = RepoKnowledgeStore(root)
+    record = _rule(root)
+    revision = _save(store, record)["file_revision"]
+    changed = {**record, "payload": {**record["payload"], "statement": "New expectation"}}
+    failure = RepoPlanValidationError("Cannot verify repository checkout generation (symbolic-ref timed out)")
+
+    def authorize_write():
+        raise failure
+
+    with pytest.raises(RepoPlanConflictError, match="Repository write authorization could not be verified") as exc:
+        store.save(changed, expected_revision=revision, owner="operator",
+                   idempotency_key="unavailable", authorize_write=authorize_write)
+
+    assert exc.value.__cause__ is failure
+    assert store.get("business_rule", "order-paid")["record"] == record
+
+
 def test_structured_conflict_is_candidate_and_stale_sources_excluded(tmp_path):
     root = tmp_path / "repo"
     _setup(root)

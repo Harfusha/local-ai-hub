@@ -546,6 +546,16 @@ fn detail_request(trace_id: &str, after: i64) -> Value {
     )
 }
 
+fn selected_trace_snapshot<'a>(
+    snapshot: Option<&'a Value>,
+    view: &str,
+    trace_id: &str,
+) -> Option<&'a Value> {
+    snapshot.filter(|value| {
+        view == "Trace detail" && value["session"]["trace_id"].as_str() == Some(trace_id)
+    })
+}
+
 fn content_request(trace_id: &str, field: &str, offset: u64) -> Value {
     request(
         "trace_content",
@@ -666,6 +676,7 @@ fn content_panel(
     empty: &str,
     follow: bool,
     rows: usize,
+    header_controls: impl FnOnce(&mut egui::Ui),
 ) -> Option<egui::scroll_area::ScrollAreaOutput<egui::Response>> {
     let text = value.filter(|value| !value.is_null()).map(|value| {
         if let Some(text) = value.as_str() {
@@ -679,16 +690,20 @@ fn content_panel(
         ui.horizontal_wrapped(|ui| {
             ui.strong(title);
             let state = trace::capture_state(value, "");
-            theme::badge(
-                ui,
-                translations::text(locale, state),
-                if state == "Produced" { theme::accent(ui) } else { theme::muted(ui) },
-            );
+            if state != "Produced" {
+                theme::badge(ui, translations::text(locale, state), theme::muted(ui));
+            }
             if let Some(text) = &text {
-                if ui.small_button(format!("{} {title}", translations::text(locale, "Copy"))).clicked() {
+                let copy_label = translations::text(locale, "Copy");
+                let response = ui.small_button(copy_label);
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), format!("{copy_label} {title}"))
+                });
+                if response.clicked() {
                     ui.ctx().copy_text(text.to_string());
                 }
             }
+            header_controls(ui);
         });
         let Some(text) = text.filter(|text| !text.is_empty()) else {
             ui.add_space(8.0);
@@ -760,7 +775,7 @@ fn stream_panel(
             value
         }
     });
-    let output = content_panel(ui, locale, title, value, empty, follow, rows);
+    let output = content_panel(ui, locale, title, value, empty, follow, rows, |_| {});
     output.is_some_and(|output| reader_scrolled_away(ui, title, &output))
 }
 
@@ -801,7 +816,11 @@ fn content_reader(
         .stick_to_bottom(follow)
         .animated(false)
         .show(ui, |ui| {
-            let response = ui.add(egui::Label::new(egui::RichText::new(text).monospace()).wrap());
+            let response = ui
+                .with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(text).monospace()).wrap())
+                })
+                .inner;
             if resumed {
                 ui.scroll_to_cursor_animation(
                     Some(egui::Align::BOTTOM),
@@ -1109,6 +1128,24 @@ fn read_content_button(
         .then(|| ContentAction::Open(field.into(), 0))
 }
 
+fn read_full_input_button(
+    ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
+    label: &str,
+    field: &str,
+    idle: bool,
+) -> Option<ContentAction> {
+    let response = ui.add_enabled(
+        idle,
+        egui::Button::new(translations::text(locale, "Read full")).small(),
+    );
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, response.enabled(), label));
+    response
+        .clicked()
+        .then(|| ContentAction::Open(field.into(), 0))
+}
+
 fn error_details_menu(ui: &mut egui::Ui, label: &str, error: &str) {
     ui.menu_button(label, |ui| {
         ui.set_max_width(360.0);
@@ -1272,7 +1309,7 @@ fn retained_content_panel(
                         ContentAction::Close
                     });
                 }
-                if let Some(text) = content.text() {
+                if let Some(text) = content.text().filter(|text| !text.is_empty()) {
                     if ui.small_button(translations::text(locale, "Copy this page")).clicked() {
                         ui.ctx().copy_text(text.to_owned());
                     }
@@ -1383,35 +1420,62 @@ impl Desktop {
         }
     }
 
+    fn trace_workspace_matches_selection(&self) -> bool {
+        self.trace_workspace.trace_id == self.entity
+            && self.trace_workspace.scope_id == self.scope_id
+    }
+
+    pub(super) fn has_selected_trace(&self) -> bool {
+        self.current() == "Trace index"
+            && !self.entity.is_empty()
+            && (selected_trace_snapshot(self.snapshot.as_ref(), &self.snapshot_view, &self.entity)
+                .is_some()
+                || (self.trace_workspace_matches_selection()
+                    && (self.operations.iter().any(|operation| {
+                        operation.label == "Trace detail" && operation.scope_id == self.scope_id
+                    }) || self.trace_workspace.error.is_some()
+                        || self.trace_workspace.content.is_some())))
+    }
+
+    pub(super) fn refresh_selected_trace(&mut self, ctx: &egui::Context) -> bool {
+        if !self.has_selected_trace() {
+            return false;
+        }
+        if self.operations.is_empty() && self.can_edit_context() {
+            let after = if self.trace_workspace_matches_selection() {
+                self.trace_workspace.cursor
+            } else {
+                0
+            };
+            self.load_trace_events_after(ctx, after);
+        }
+        true
+    }
+
+    fn load_trace_events_after(&mut self, ctx: &egui::Context, after: i64) {
+        self.trace_cursor = after;
+        self.trace_before = 0;
+        self.submit(
+            ctx,
+            "Trace detail".into(),
+            detail_request(&self.entity, after),
+        );
+    }
+
     pub(super) fn render_trace_workspace(
         &mut self,
         ui: &mut egui::Ui,
         ctx: &egui::Context,
     ) -> bool {
-        if self.current() != "Trace index" || self.shell.expanded_actions {
+        if self.shell.expanded_actions || !self.has_selected_trace() {
             return false;
         }
-        let snapshot = self
-            .snapshot
-            .as_ref()
-            .filter(|_| self.snapshot_view == "Trace detail")
-            .filter(|value| value["session"]["trace_id"].as_str() == Some(self.entity.as_str()));
-        let opening = self.trace_workspace.trace_id == self.entity
-            && self.trace_workspace.scope_id == self.scope_id
-            && !self.entity.is_empty()
-            && (self
-                .operations
-                .iter()
-                .any(|operation| operation.label == "Trace detail")
-                || self.trace_workspace.error.is_some()
-                || self.trace_workspace.content.is_some());
-        if snapshot.is_none() && !opening {
-            return false;
-        }
+        // A cached result can be restored before its event reader is rebuilt.
+        // Borrow the response fields directly to avoid copying retained content.
+        let snapshot =
+            selected_trace_snapshot(self.snapshot.as_ref(), &self.snapshot_view, &self.entity);
         if let Some(snapshot) = &snapshot {
-            if self.trace_workspace.trace_id != self.entity
-                || self.trace_workspace.scope_id != self.scope_id
-            {
+            if !self.trace_workspace_matches_selection() {
                 self.trace_workspace.select(&self.entity, self.scope_id);
                 let read = Read {
                     trace_id: self.entity.clone(),
@@ -1424,7 +1488,22 @@ impl Desktop {
         }
         let active = snapshot.is_some_and(|snapshot| is_active(&snapshot["session"]));
         let idle = self.operations.is_empty() && self.can_edit_context();
+        let request_id_for_logs = snapshot
+            .filter(|value| {
+                value["success"] == true && value["session"]["request_id_exact"] != false
+            })
+            .and_then(|value| records::recovery_request_id(&value["session"]))
+            .filter(|id| {
+                !id.eq_ignore_ascii_case("redacted")
+                    && id.bytes().any(|byte| byte.is_ascii_alphanumeric())
+                    && id
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"._:-".contains(&byte))
+            })
+            .map(str::to_owned);
+        let offer_logs = request_id_for_logs.is_some() && self.trace_workspace.content.is_none();
         let mut back = false;
+        let mut open_logs = false;
         let mut load_after = None;
         let mut page_request = None;
         let mut content_action = None;
@@ -1447,6 +1526,18 @@ impl Desktop {
                 .clicked()
             {
                 load_after = Some(self.trace_workspace.cursor);
+            }
+            if offer_logs {
+                open_logs = ui
+                    .add_enabled(
+                        self.can_navigate(),
+                        egui::Button::new(translations::text(self.locale, "Service logs")),
+                    )
+                    .on_hover_text(translations::text(
+                        self.locale,
+                        "Filter the latest Hub log by this request ID",
+                    ))
+                    .clicked();
             }
             if ui
                 .add_enabled(
@@ -1487,6 +1578,10 @@ impl Desktop {
                 content_action = Some(ContentAction::Latest);
             }
         });
+        if let (true, Some(request_id)) = (open_logs, request_id_for_logs) {
+            self.open_request_logs(ctx, &request_id);
+            return true;
+        }
         if back {
             self.view_id = self.view_id.wrapping_add(1);
             self.clear_response();
@@ -1533,11 +1628,8 @@ impl Desktop {
         }
         // Reborrow after the toolbar: navigation and control changes above
         // must not require cloning megabytes of captured content each frame.
-        let Some(snapshot) = self
-            .snapshot
-            .as_ref()
-            .filter(|_| self.snapshot_view == "Trace detail")
-            .filter(|value| value["session"]["trace_id"].as_str() == Some(self.entity.as_str()))
+        let Some(snapshot) =
+            selected_trace_snapshot(self.snapshot.as_ref(), &self.snapshot_view, &self.entity)
         else {
             if let Some(content) = &self.trace_workspace.content {
                 ui.small(format!(
@@ -1553,7 +1645,7 @@ impl Desktop {
                     idle,
                 )
                 .or(content_action.take());
-            } else if opening && self.trace_workspace.error.is_none() {
+            } else if self.trace_workspace.error.is_none() {
                 theme::empty_state(
                     ui,
                     translations::text(self.locale, "Loading trace"),
@@ -1568,11 +1660,7 @@ impl Desktop {
                 return true;
             }
             if let Some(after) = load_after {
-                self.submit(
-                    ctx,
-                    "Trace detail".into(),
-                    detail_request(&self.entity, after),
-                );
+                self.load_trace_events_after(ctx, after);
             }
             return true;
         };
@@ -1666,7 +1754,7 @@ impl Desktop {
             self.trace_workspace.tab = tab;
             self.trace_workspace.close_content();
         }
-        if self.trace_workspace.content.is_none() {
+        if self.trace_workspace.content.is_none() && self.trace_workspace.tab != Tab::Input {
             ui.horizontal_wrapped(|ui| {
             ui.small(
                 translations::text(self.locale, "{loaded} events loaded · {latest} on latest page · cursor {cursor}")
@@ -1723,27 +1811,29 @@ impl Desktop {
                         .or(content_action.take());
                     return;
                 }
-                if self.trace_workspace.dropped_events > 0 {
+                if self.trace_workspace.tab != Tab::Input && self.trace_workspace.dropped_events > 0 {
                     ui.colored_label(
                         ui.visuals().warn_fg_color,
                         translations::text(self.locale, "{dropped} loaded events are outside the desktop buffer. Use First event page to read them again.")
                             .replace("{dropped}", &self.trace_workspace.dropped_events.to_string()),
                     );
                 }
-                for (from, to) in &self.trace_workspace.gaps {
-                    ui.colored_label(
-                        ui.visuals().warn_fg_color,
-                        translations::text(self.locale, "Retention gap · events {from}–{to} are unavailable.")
-                            .replace("{from}", &from.to_string())
-                            .replace("{to}", &to.to_string()),
-                    );
+                if self.trace_workspace.tab != Tab::Input {
+                    for (from, to) in &self.trace_workspace.gaps {
+                        ui.colored_label(
+                            ui.visuals().warn_fg_color,
+                            translations::text(self.locale, "Retention gap · events {from}–{to} are unavailable.")
+                                .replace("{from}", &from.to_string())
+                                .replace("{to}", &to.to_string()),
+                        );
+                    }
                 }
                 for (field, message) in [
                     ("page_truncated", "This event page reached its response limit. Load the next event page to continue."),
                     ("payload_truncated", "Some captured fields are previews or incomplete. Open their retained content below to read available pages."),
                     ("cursor_reset", "The server reset the event cursor to retained history."),
                 ] {
-                    if snapshot[field] == true {
+                    if snapshot[field] == true && (self.trace_workspace.tab != Tab::Input || field == "payload_truncated") {
                         ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale, message));
                     }
                 }
@@ -1757,12 +1847,14 @@ impl Desktop {
                         let input = effective.or(original).or(projection.input);
                         let (input_title, input_reader) = if effective.is_some() {
                             ("Effective model input", Some(("Read full effective input", "effective_payload")))
+                        } else if original.is_some() {
+                            ("Original request", Some(("Read full input", "request")))
                         } else {
-                            ("Input", original.map(|_| ("Read full input", "request")))
+                            ("Recorded input preview", None)
                         };
                         if ui.available_width() >= 900.0 {
                             ui.columns(2, |columns| {
-                                content_panel(&mut columns[0], self.locale, translations::text(self.locale, input_title), input, translations::text(self.locale, "Input was not captured for this request."), false, 16);
+                                content_panel(&mut columns[0], self.locale, translations::text(self.locale, input_title), input, translations::text(self.locale, "Input was not captured for this request."), false, 16, |_| {});
                                 if let Some((label, field)) = input_reader {
                                     content_action = read_content_button(&mut columns[0], translations::text(self.locale, label), field, idle).or(content_action.take());
                                 }
@@ -1770,7 +1862,7 @@ impl Desktop {
                                 content_action = output_content_controls(&mut columns[1], self.locale, session, idle).or(content_action.take());
                             });
                         } else {
-                            content_panel(ui, self.locale, translations::text(self.locale, input_title), input, translations::text(self.locale, "Input was not captured for this request."), false, 16);
+                            content_panel(ui, self.locale, translations::text(self.locale, input_title), input, translations::text(self.locale, "Input was not captured for this request."), false, 16, |_| {});
                             if let Some((label, field)) = input_reader {
                                 content_action = read_content_button(ui, translations::text(self.locale, label), field, idle).or(content_action.take());
                             }
@@ -1783,7 +1875,7 @@ impl Desktop {
                             if ui.button(translations::text(self.locale, "Read thinking events")).clicked() { self.trace_workspace.tab = Tab::Thinking; }
                         }
                         if session["error"].as_str().is_some_and(|value| !value.is_empty()) {
-                            content_panel(ui, self.locale, translations::text(self.locale, "Recorded error"), session.get("error"), translations::text(self.locale, "No error was captured."), false, 4);
+                            content_panel(ui, self.locale, translations::text(self.locale, "Recorded error"), session.get("error"), translations::text(self.locale, "No error was captured."), false, 4, |_| {});
                         }
                         ui.add_space(10.0);
                         theme::section_heading(ui, translations::text(self.locale, "Recent tools"), translations::text(self.locale, "Recorded calls and results from the loaded event pages."));
@@ -1811,20 +1903,41 @@ impl Desktop {
                         // The latest event page may contain a tool's arguments.
                         // Keep the original request stable as those pages advance.
                         let original = session.get("request").filter(|value| trace::capture_state(Some(value), "") == "Produced");
-                        let input = original.or(effective).or(projection.input);
-                        content_panel(ui, self.locale, translations::text(self.locale, "Input"), input, translations::text(self.locale, "Input was not captured for this request."), false, 16);
-                        let input_field = if original.is_some() { Some("request") } else if effective.is_some() { Some("effective_payload") } else { None };
-                        if let Some(field) = input_field {
-                            content_action = read_content_button(ui, translations::text(self.locale, "Read full input"), field, idle).or(content_action.take());
-                        }
-                        ui.add_space(10.0);
-                        if effective.is_some() && effective == input {
-                            ui.small(translations::text(self.locale, "The effective model payload matches the captured input above."));
-                        } else {
-                            content_panel(ui, self.locale, translations::text(self.locale, "Effective payload"), effective, translations::text(self.locale, "The effective model payload was not captured."), false, 12);
-                            if effective.is_some() {
-                                content_action = read_content_button(ui, translations::text(self.locale, "Read full effective input"), "effective_payload", idle).or(content_action.take());
+                        let show_original = |ui: &mut egui::Ui| {
+                            let mut action = None;
+                            content_panel(ui, self.locale, translations::text(self.locale, "Original request"), original, translations::text(self.locale, "The original request was not captured."), false, 12, |ui| {
+                                action = original.and_then(|_| read_full_input_button(ui, self.locale, translations::text(self.locale, "Read full input"), "request", idle));
+                            });
+                            action
+                        };
+                        let show_effective = |ui: &mut egui::Ui| {
+                            let read = |ui: &mut egui::Ui| {
+                                effective.and_then(|_| read_full_input_button(ui, self.locale, translations::text(self.locale, "Read full effective input"), "effective_payload", idle))
+                            };
+                            if effective.is_some() && effective == original {
+                                ui.small(translations::text(self.locale, "The effective input preview matches the original request preview."));
+                                read(ui)
+                            } else {
+                                let mut action = None;
+                                content_panel(ui, self.locale, translations::text(self.locale, "Effective model input"), effective, translations::text(self.locale, "The effective model payload was not captured."), false, 12, |ui| {
+                                    action = read(ui);
+                                });
+                                action
                             }
+                        };
+                        let action = if original.is_some() && effective.is_some() && original != effective && ui.available_width() >= 560.0 {
+                            ui.columns(2, |columns| {
+                                let original_action = show_original(&mut columns[0]);
+                                show_effective(&mut columns[1]).or(original_action)
+                            })
+                        } else {
+                            let original_action = show_original(ui);
+                            ui.add_space(10.0);
+                            show_effective(ui).or(original_action)
+                        };
+                        content_action = action.or(content_action.take());
+                        if original.is_none() && effective.is_none() && projection.input.is_some() {
+                            content_panel(ui, self.locale, translations::text(self.locale, "Recorded input preview"), projection.input, "", false, 12, |_| {});
                         }
                     }
                     Tab::Events => {
@@ -1833,7 +1946,7 @@ impl Desktop {
                     }
                     Tab::Raw => {
                         let safe_snapshot = trace::sanitize(snapshot);
-                        content_panel(ui, self.locale, translations::text(self.locale, "Recorded response"), Some(&safe_snapshot), translations::text(self.locale, "No response was recorded."), false, 30);
+                        content_panel(ui, self.locale, translations::text(self.locale, "Recorded response"), Some(&safe_snapshot), translations::text(self.locale, "No response was recorded."), false, 30, |_| {});
                         ui.small(translations::text(self.locale, "This is the latest recorded response page. The Events tab also contains earlier pages retained in this window."));
                         if trace::capture_state(session.get("response"), "") == "Produced" {
                             content_action = read_content_button(ui, translations::text(self.locale, "Read captured response"), "response", idle).or(content_action.take());
@@ -1852,13 +1965,7 @@ impl Desktop {
             return true;
         }
         if let Some(after) = load_after {
-            self.trace_cursor = after;
-            self.trace_before = 0;
-            self.submit(
-                ctx,
-                "Trace detail".into(),
-                detail_request(&self.entity, after),
-            );
+            self.load_trace_events_after(ctx, after);
         } else if let Some(payload) = page_request {
             self.trace_cursor = payload["args"]["after"].as_i64().unwrap_or(0);
             self.trace_before = payload["args"]["before"].as_i64().unwrap_or(0);
@@ -2426,6 +2533,88 @@ mod tests {
     }
 
     #[test]
+    fn trace_opens_hub_logs_for_its_recorded_request_id() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.install.root = "/nonexistent-trace-log-test-installation".into();
+        app.repo = "/repo/traced-project".into();
+        (app.page, app.view) = view_destination("Trace index").unwrap();
+        app.entity = "trace_a".into();
+        app.snapshot_view = "Trace detail".into();
+        app.snapshot = Some(page("trace_a", "completed", 1));
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let frame = |app: &mut Desktop, events| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 600.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    app.render_trace_workspace(ui, &ctx);
+                },
+            )
+        };
+        for (id, exact, link_expected) in [
+            ("[redacted]", true, false),
+            ("req_partial…", true, false),
+            ("", true, false),
+            ("req_unverified", false, false),
+            ("req_trace_logs_123", true, true),
+        ] {
+            let session = &mut app.snapshot.as_mut().unwrap()["session"];
+            session["request_id"] = json!(id);
+            session["request_id_exact"] = json!(exact);
+            let _ = frame(&mut app, vec![]);
+            let output = frame(&mut app, vec![]);
+            let tree = output.platform_output.accesskit_update.unwrap();
+            let link = tree.nodes.iter().find(|(_, node)| {
+                node.role() == egui::accesskit::Role::Button && node.label() == Some("Service logs")
+            });
+            if !link_expected {
+                assert!(link.is_none(), "Unusable request ID was linked: {id:?}");
+                continue;
+            }
+            let bounds = link
+                .and_then(|(_, node)| node.bounds())
+                .expect("Trace service logs link");
+            let position = egui::pos2(
+                ((bounds.x0 + bounds.x1) / 2.0) as f32,
+                ((bounds.y0 + bounds.y1) / 2.0) as f32,
+            );
+            for pressed in [true, false] {
+                let _ = frame(
+                    &mut app,
+                    vec![
+                        egui::Event::PointerMoved(position),
+                        egui::Event::PointerButton {
+                            pos: position,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        }
+        assert_eq!(app.current(), "Service health");
+        assert_eq!(app.repo, "/repo/traced-project");
+        assert_eq!(app.filter, "req_trace_logs_123");
+        assert_eq!(app.logs.tail_request(100)["args"]["source"], "hub");
+        assert!(app.logs.tail_request(100)["args"]["before"].is_null());
+        assert!(!app.auto_log);
+        assert!(app.navigate_history(history::Direction::Back));
+        assert_eq!(app.current(), "Trace index");
+        assert_eq!(app.entity, "trace_a");
+    }
+
+    #[test]
     fn rendered_trace_has_direct_tabs_and_literal_input_without_a_reveal_gate() {
         let mut app = Desktop::new();
         app.auto_probe = false;
@@ -2472,7 +2661,8 @@ mod tests {
             "Input",
             "Events",
             "Raw",
-            "Copy Input",
+            "Copy Original request",
+            "Copy Effective model input",
         ] {
             assert!(labels.contains(&label), "Missing trace control: {label}");
         }

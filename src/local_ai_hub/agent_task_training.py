@@ -160,7 +160,6 @@ class TaskTrainingMixin:
             _write_atomic_text(out_file, payload)
             return {
                 "success": True,
-                "count": len(candidate_rows),
                 "dataset_count": len(candidate_rows),
                 "output_path": str(out_file),
                 "format": "jsonl",
@@ -190,7 +189,6 @@ class TaskTrainingMixin:
 
             sample = {
                 "instruction": instruction,
-                "prompt": instruction,
                 "input": input_text,
                 "output": output_text,
                 "task_id": t.task_id,
@@ -227,7 +225,6 @@ class TaskTrainingMixin:
 
         return {
             "success": True,
-            "count": len(samples),
             "dataset_count": len(samples),
             "output_path": str(out_file),
             "format": format,

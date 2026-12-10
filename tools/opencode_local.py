@@ -220,7 +220,7 @@ def _run_managed_after_acceptance(args: argparse.Namespace, *, session_factory=N
                         "X-LocalAI-Cancel-On-Disconnect": "1",
                     },
                     "models": {
-                        "managed": {
+                        args.model: {
                             "name": f"Local AI Hub ({args.model})",
                             "modelID": args.model,
                             "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
@@ -229,7 +229,7 @@ def _run_managed_after_acceptance(args: argparse.Namespace, *, session_factory=N
                     },
                 }
             },
-            "model": "local-ai-hub/managed",
+            "model": f"local-ai-hub/{args.model}",
             "plugins": [
                 {"package": str(staged_plugin), "options": {
                     "server": pipe_server,
@@ -260,7 +260,7 @@ def _run_managed_after_acceptance(args: argparse.Namespace, *, session_factory=N
             "XDG_STATE_HOME": str(stage / "xdg-state"),
             "TMPDIR": str(stage / "tmpdir"),
         }
-        model_selector = ["--model", "local-ai-hub/managed"]
+        model_selector = ["--model", f"local-ai-hub/{args.model}"]
         if "run" in command:
             run_index = command.index("run")
             cursor = run_index + 1

@@ -1030,6 +1030,8 @@ def _handle_agent_state_tasks_impl(self: Any, payload: dict[str, Any]) -> None:
         except (KeyError, ValueError, services_module.CompletionGateError) as exc:
             self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
     if action == "checkpoint":
+        from .repo_plan.schema_validation import RepoPlanConflictError
+
         chk_data = payload.get("checkpoint")
         expected_revision = payload.get("expected_revision")
         if payload.get("session_id") is not None and expected_revision is None:
@@ -1071,6 +1073,14 @@ def _handle_agent_state_tasks_impl(self: Any, payload: dict[str, Any]) -> None:
                 conflict["error_code"] = "task_checkpoint_revision_mismatch"
             conflict["mutation_applied"] = False
             self._send(409, conflict); return
+        except RepoPlanConflictError as exc:
+            self._send(409, {
+                "success": False,
+                "error_code": "task_repository_publication_conflict",
+                "error": str(exc),
+                "terminal": True,
+                "retryable": False,
+            }); return
         except KeyError as exc:
             self._send(404, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
         except services_module.CheckpointResponseBudgetError as exc:

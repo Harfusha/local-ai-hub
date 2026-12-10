@@ -307,11 +307,14 @@ class HttpIdentityMixin:
         return True
 
     @staticmethod
-    def _task_matches_request(task: Any, root: str) -> bool:
+    def _task_matches_request(task: Any, root: str, *, require_current_snapshot: bool = True) -> bool:
         try:
             from .agent_tasks import _task_matches_scope
 
-            return _task_matches_scope(task, str(services_module._strict_root_path(root)))
+            return _task_matches_scope(
+                task, str(services_module._strict_root_path(root)),
+                require_current_snapshot=require_current_snapshot,
+            )
         except (AttributeError, OSError, TypeError, ValueError):
             return False
 
@@ -471,7 +474,8 @@ class HttpIdentityMixin:
         except RuntimeError:
             self._task_projection_unavailable()
             return None
-        if task is None or not self._task_matches_request(task, root):
+        # The scoped store lookup already checked the fetched task's snapshot.
+        if task is None or not self._task_matches_request(task, root, require_current_snapshot=False):
             self._send(404, {"success": False, "error": "task not found", "terminal": True, "retryable": False})
             return None
         return task

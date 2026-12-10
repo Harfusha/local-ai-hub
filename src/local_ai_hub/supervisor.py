@@ -504,8 +504,8 @@ class Supervisor:
                 hub_owner = existing_hub_owner
                 hub_pid = int(existing_hub_owner["pid"])
         if hub_pid and hub_owner:
-            atomic_json(self.hub_owner_path, hub_owner)
-            self.hub_pid_path.write_text(str(hub_pid), encoding="utf-8")
+            if not self._persist_hub_owner(hub_owner):
+                self.log("hub owner marker persistence failed")
         else:
             self._remove_stale_owner(self.hub_pid_path, self.hub_owner_path, "hub")
         status = {

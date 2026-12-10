@@ -32,7 +32,7 @@
         "Tray state, resources and actions use canonical contracts and report unavailable or stale metrics truthfully; mode, preprocessing, lifecycle, no-GUI and backend failure cases are safe.",
         "Installer, portable and uninstall integration, automated regressions, and the requested full Windows GUI acceptance are completed or recorded as exact external blockers."
       ],
-      "blocker": "Broader historical parity, full integration, physical Windows/macOS interaction, OS screen-reader acceptance, installed-service/GPU/performance and signed/notarized release evidence remain open. Inspect the newly published candidate CI; retain draft status.",
+      "blocker": "Live Windows desktop deployment and instance checks passed. Outstanding acceptance covers active native UX changes, cross-platform and signed-release verification, exact runtime provenance, and currently unqualified model capabilities. RAG indexing shows paused with semantic embedding evidence unavailable.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -126,7 +126,7 @@
       "depends_on": [],
       "description": "Deliver every requirement in the supplied goal document, sections 1–35, including branch synchronization, complete native UI and CLI parity, system and workload views, Agent OS and knowledge workflows, project/model/telemetry features, security, performance, cross-platform runtime, installation/updater, documentation, complete validation, independent audit, and actual PR merge/post-merge verification. No runtime backward compatibility or legacy behavior; the only exception is one-time migration during update.",
       "kind": "code",
-      "next_action": "Source checkpoint adds duplicate-launch notification: Windows uses a named session event and Unix uses the per-user lock-file signal; the existing process receives a request to show and focus its window. Static review only. Tests, builds, formatter, CI and live tray GUI were skipped at the user's direction. Next: run the targeted tray/single-instance verification and authorized Windows GUI scenarios when testing is permitted; keep installed-product, signing and platform acceptance open.",
+      "next_action": "Live Windows PID 44188 runs b4f9119b (desktop tree 8e009ede). Promoted tray registration, hidden startup and single-instance restore verified; listener PID 828 stayed ready. With the deployed UI, opened .local-ai-hub project to plan board, inspected a blocked task, returned in project context, opened HTTP request history, found the exact trace and read its two retained events. Input, output, thinking and event tabs were available. Installed-model inventory listed 10 observed entries. The plan board showed 185 tasks, 125 marked complete and zero shown as verified. Directly opening trace rows and using four model workflows remain to be verified on a build that includes those in-progress changes.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
@@ -225,7 +225,7 @@
         "Actual UI screenshots and scenario table cover first run, representative journeys, errors/offline/stale/long operations and scope switching.",
         "Platform measurements cover startup, usable time, idle/active/minimized CPU and RSS, large lists and long runs; full suites only after implementation."
       ],
-      "blocker": "Broader historical parity, full integration, physical Windows/macOS interaction, OS screen-reader acceptance, installed-service/GPU/performance and signed/notarized release evidence remain open. Inspect the newly published candidate CI; retain draft status.",
+      "blocker": "Persisted-state migration, full integration on all CI platforms, screen-reader/accessibility, installed-service/GPU performance, and signed release acceptance remain unverified.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -262,7 +262,7 @@
       ],
       "description": "Verify UX, accessibility and performance. See UX addendum in the bound PR #10 specification and implementation plan.",
       "kind": "code",
-      "next_action": "The bounded observability completion passes 394 Rust tests, formatting, all-target Clippy with warnings denied, locked offline debug/release builds, 760 Python bridge/source/policy/pagination/packaging tests, and working-checkout release checks. Actual Linux native interaction at 1200x760 and 800x500 is recorded in docs/DESKTOP_PARITY.md and docs/images/native-observability. Coverage includes five fixed log families, cursor history, structured agent telemetry, degraded health, workflow outcomes, repair coverage, capabilities, repository swarms, task blackboard and task-owned process inspection. Broader historical parity, full integration, physical Windows/macOS interaction, OS screen-reader acceptance, installed-service/GPU/performance and signed/notarized release evidence remain open. Inspect the newly published candidate CI; retain draft status.",
+      "next_action": "2026-12-08: Restarted the exact 8.2.1 desktop in --tray mode. Windows UIA confirmed the real notification icon as SystemTray.NormalButton / NotifyItemIcon under the main Shell_TrayWnd; its accessible status reads Connected. Continue stored-state, cross-platform, screen-reader/accessibility, performance, and signed-release acceptance.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
@@ -288,7 +288,7 @@
         "Compact navigation and project/scope identity connect project, plan, task, run and result context.",
         "Theme, responsive panels, accessible controls, semantic empty/loading/error/offline/stale states are shared and consistent."
       ],
-      "blocker": null,
+      "blocker": "Windows Settings shows both current local-ai-hub-desktop.exe notification items On; the exact installed bin/desktop/8.2.1 path has IsPromoted=1. The setting is already enabled. Actual taskbar icon rendering, tooltip, and menu are still unverified because the Windows tray is not exposed as an actionable app window. PID 25000 still holds the installed build.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -387,7 +387,7 @@
       ],
       "description": "Implement shared desktop UX foundation. See UX addendum in the bound PR #10 specification and implementation plan.",
       "kind": "code",
-      "next_action": "Restore Tasks, Run history and Updates, link live search indexes, mark missing project folders, and verify offline state migration with data preservation before live cutover.",
+      "next_action": "Navigation 26/26 with four threads, including search visibility at 800 × 500. Windows candidate 827959e4b7e62216fe64ce7efb650fb26cb7463f09246daec5386458aa4db769 connected to the existing Hub using temporary desktop settings. Opened Models from the sidebar and observed all four workflow groups; confirmed compact toggle and clicked toolbar Exit desktop, receiving process exit 0. Verify installed candidate and native tray after the executable is released.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
@@ -413,7 +413,7 @@
         "Five-state inventory covers historical dashboard and current native/CLI/HTTP/MCP workflows with source and verification evidence.",
         "PR #11/#12 contributions are verified against current canonical code; no duplicate implementation."
       ],
-      "blocker": null,
+      "blocker": "Owner reports browser E2E process PID 46896 active; do not restart/replace the candidate until it exits. User authorized restart after that.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -441,7 +441,7 @@
       "depends_on": [],
       "description": "Audit canonical workflows and PR #11/#12. See UX addendum in the bound PR #10 specification and implementation plan.",
       "kind": "code",
-      "next_action": "The bounded observability completion passes 394 Rust tests, formatting, all-target Clippy with warnings denied, locked offline debug/release builds, 760 Python bridge/source/policy/pagination/packaging tests, and working-checkout release checks. Actual Linux native interaction at 1200x760 and 800x500 is recorded in docs/DESKTOP_PARITY.md and docs/images/native-observability. Coverage includes five fixed log families, cursor history, structured agent telemetry, degraded health, workflow outcomes, repair coverage, capabilities, repository swarms, task blackboard and task-owned process inspection. Broader historical parity, full integration, physical Windows/macOS interaction, OS screen-reader acceptance, installed-service/GPU/performance and signed/notarized release evidence remain open. Inspect the newly published candidate CI; retain draft status.",
+      "next_action": "REMAINING WORK (see this canonical task, no duplicate board): 1) After active browser E2E PID 46896 exits, owner may restart/install the candidate (user authorized restart); rebuild/install from the final source snapshot and record binary identity. 2) Compare live Projects payload, aggregate counts and card label; handle explicit warning/stale/unknown status without showing historical errors on healthy/paused/recovered projects; add regression tests. 3) Accept registered-project chooser on exact installed candidate: duplicate names/path suffix, search, exact root, reconnect/registry refresh/removal, draft guard, keyboard/accessibility. 4) Restore/verify old HTTP dashboard workflows in native UI: discoverable persistent navigation; Requests total count/pagination beyond 24, filters, request detail→trace/log streaming and preserved scope; Projects index readiness→Knowledge content search; Models installed/loaded/detail/benchmark with actual resident/qualification evidence; tray counts and active state; keep hardware profile distinct from Activity mode and allow feasible High/Max. 5) Finish model workflow example only after GUI proof; reconcile README.md, docs/README.md, DESKTOP.md and DESKTOP_PARITY.md to actual behavior; keep current docs/examples/native-desktop-workflows.md and checker coverage. 6) Run focused Rust regressions, rustfmt/cargo check, then exact-candidate build/install and manual Windows GUI/tray acceptance; record remaining cross-platform/release gates. Current verified docs work: example linked in README and docs index; tools/check_docs.py passes 130 maintained Markdown files, 0 errors.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
@@ -465,9 +465,12 @@
     "task_pr10_ux_journeys": {
       "acceptance_criteria": [
         "Home, project, work/task/run, knowledge, models, diagnostics and settings expose supported backend actions without CLI/raw JSON/internal IDs.",
-        "Ordinary navigation preserves view state and scope changes isolate data."
+        "Ordinary navigation preserves view state and scope changes isolate data.",
+        "Toolbar and Ctrl/Cmd+L open registered-project selection; custom path entry remains a secondary folder-opening action.",
+        "Selecting a registered project switches to its exact root and preserves draft/navigation guards.",
+        "Preprocessing error and waiting details are shown only for matching current states across Projects, Home and archive readiness; healthy and paused states hide historical details."
       ],
-      "blocker": "Broader historical parity, full integration, physical Windows/macOS interaction, OS screen-reader acceptance, installed-service/GPU/performance and signed/notarized release evidence remain open. Inspect the newly published candidate CI; retain draft status.",
+      "blocker": "Installed runtime acceptance remains unavailable. plan_reconcile_steering is blocked because the execution task has no matching bound session; no session repair was authorized.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -500,7 +503,7 @@
       ],
       "description": "Complete operator workflow journeys. See UX addendum in the bound PR #10 specification and implementation plan.",
       "kind": "code",
-      "next_action": "The bounded observability completion passes 394 Rust tests, formatting, all-target Clippy with warnings denied, locked offline debug/release builds, 760 Python bridge/source/policy/pagination/packaging tests, and working-checkout release checks. Actual Linux native interaction at 1200x760 and 800x500 is recorded in docs/DESKTOP_PARITY.md and docs/images/native-observability. Coverage includes five fixed log families, cursor history, structured agent telemetry, degraded health, workflow outcomes, repair coverage, capabilities, repository swarms, task blackboard and task-owned process inspection. Broader historical parity, full integration, physical Windows/macOS interaction, OS screen-reader acceptance, installed-service/GPU/performance and signed/notarized release evidence remain open. Inspect the newly published candidate CI; retain draft status.",
+      "next_action": "Canonical project_state drives tray counts, state and drilldown; focused Rust checks passed: 23 tray tests, 6 project records, 2 preprocessing summaries, 1 export readiness, 3 navigation/menu tests, 1 exact trace-link test, 1 active-request UI/accessibility regression. Python active-request identity and live-status tests passed 33 under `-n 4 --dist=loadfile`, covering >24 pages, exact IDs with diagnostics off, stale/disabled gating and invalid offsets. `cargo check --manifest-path desktop/Cargo.toml --jobs 2` passed. Next: verify current installed UI workflows, live paging and tray visibility; build/install exact candidate only after PID 25000 exits gracefully. Full suite remains for after implementation.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",

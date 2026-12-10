@@ -28,6 +28,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Running checks…", "Probíhá kontrola…"),
     ("Run checks again", "Spustit kontroly znovu"),
     ("Open service logs", "Otevřít protokoly služby"),
+    ("Open diagnostics export", "Otevřít export diagnostiky"),
     ("Check results unavailable", "Výsledky kontrol nejsou k dispozici"),
     ("The response did not contain a check list. Run the checks again to obtain an observed result.", "Odpověď neobsahovala seznam kontrol. Spusťte kontroly znovu a získejte aktuální výsledek."),
     ("No checks reported", "Nebyly nahlášeny žádné kontroly"),

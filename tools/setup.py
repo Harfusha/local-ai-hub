@@ -541,7 +541,7 @@ def copy_install_tree(
         incoming_verified=verified_source_root is not None,
         before_commit=guarded_before_commit, after_swap=after_swap,
         before_rollback=before_rollback, after_rollback=after_rollback,
-        ignored=("__pycache__", "*.pyc", ".pytest_cache", "target", "local_ai_hub.egg-info"),
+        ignored=("__pycache__", "*.pyc", ".pytest_cache", "target", "fixtures", "local_ai_hub.egg-info"),
         runtime_config_source=(
             config_source.with_name("config.runtime.toml")
             if config_source.with_name("config.runtime.toml").is_file() else None

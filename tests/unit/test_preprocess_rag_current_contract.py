@@ -13,6 +13,7 @@ from local_ai_hub.preprocess import (
     ProjectPreprocessor,
     _ensure_file_refs_revision_tracking,
     _NonRetryablePreprocessingError,
+    _RetryablePreprocessingError,
     initialize_fts_rows,
 )
 from local_ai_hub.rag import RAGStore
@@ -308,6 +309,66 @@ def test_indexing_passes_cached_content_and_cleans_missing_paths(prep, tmp_path,
             assert con.execute("SELECT COUNT(*) FROM source_index").fetchone()[0] == 0
 
 
+def test_rag_waits_for_missing_embedding_execution_evidence(prep, tmp_path):
+    root = str(tmp_path)
+    content = "def example(): return 42\n"
+    (tmp_path / "module.py").write_text(content, encoding="utf-8")
+    add_pending(prep, root, "module.py")
+    digest = hashlib.sha256(content.encode()).hexdigest()
+    with closing(prep._connect()) as con:
+        con.execute("UPDATE file_refs SET content_hash=? WHERE root=? AND path=?", (digest, root, "module.py"))
+        con.execute("UPDATE source_index SET content_hash=? WHERE root=? AND path=?", (digest, root, "module.py"))
+        con.commit()
+    prep.rag.index_paths_step.return_value = {
+        "success": False, "terminal": True, "retryable": False,
+        "error_code": "model_task_not_qualified",
+        "error": "The requested auxiliary task has no current qualified route.",
+        "dependency_wait": "embedding_execution_qualification",
+    }
+
+    with pytest.raises(_RetryablePreprocessingError, match="no current qualified route"):
+        prep._step_rag({"root": root, "workspace": "repo-workspace"})
+
+    prep._set_project.assert_not_called()
+    with closing(prep._connect()) as con:
+        assert con.execute("SELECT rag_hash FROM file_refs").fetchone()[0] in ("", None)
+
+
+@pytest.mark.parametrize("index_preserved", [True, False])
+def test_rag_waits_for_qualification_only_when_the_index_was_preserved(prep, tmp_path, index_preserved):
+    root = str(tmp_path)
+    text = "cached text"
+    (tmp_path / "module.py").write_text(text, encoding="utf-8")
+    add_pending(prep, root, "module.py")
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    with closing(prep._connect()) as con:
+        con.execute("UPDATE file_refs SET content_hash=? WHERE root=? AND path=?", (digest, root, "module.py"))
+        con.execute("UPDATE source_index SET content_hash=? WHERE root=? AND path=?", (digest, root, "module.py"))
+        con.commit()
+    prep.rag.index_paths_step.return_value = {
+        "success": False, "retryable": False, "index_preserved": index_preserved,
+        "error_code": "embedding_retrieval_unavailable_index_preserved",
+        "error": "semantic embedding evidence is unavailable; existing vector index was preserved",
+    }
+
+    expected_error = _RetryablePreprocessingError if index_preserved else _NonRetryablePreprocessingError
+    with pytest.raises(expected_error) as raised:
+        prep._step_rag({"root": root, "workspace": "repo-workspace"})
+
+    assert raised.value.error_code == "embedding_retrieval_unavailable_index_preserved"
+    if index_preserved:
+        assert raised.value.retry_after_seconds > 0
+    prep._record_progress.assert_not_called()
+    prep._set_project.assert_not_called()
+    with closing(prep._connect()) as con:
+        assert not con.execute("SELECT rag_hash=content_hash FROM file_refs WHERE path='module.py'").fetchone()[0]
+    if index_preserved:
+        prep.rag.index_paths_step.return_value = {"success": True, "processed_paths": ["module.py"]}
+        assert prep._step_rag({"root": root, "workspace": "repo-workspace"})
+        with closing(prep._connect()) as con:
+            assert con.execute("SELECT rag_hash=content_hash FROM file_refs WHERE path='module.py'").fetchone()[0]
+
+
 def test_noncanonical_source_hash_is_invalidated_before_rag_publish(prep, tmp_path):
     root = str(tmp_path)
     (tmp_path / "module.py").write_text("actual bytes", encoding="utf-8")
@@ -442,6 +503,21 @@ def test_completed_project_rag_check_advances_cadence_when_workspace_is_current(
     assert project["status"] == "complete"
     assert project["phase"] == "complete"
     assert project["next_check_at"] > 0
+
+
+def test_completed_project_requeues_existing_rag_rows_when_route_qualifies(prep, tmp_path):
+    root = str(tmp_path)
+    add_completed_project(prep, root)
+    configure_watched_rag_reconciliation(prep)
+    prep.rag.indexed_paths.return_value = {"service.py"}
+    prep.rag.indexed_chunk_paths.return_value = {"service.py"}
+    prep.rag.paths_needing_reindex.return_value = ["service.py"]
+
+    row = prep._next_cpu_project()
+
+    assert (row["status"], row["phase"]) == ("queued", "rag")
+    with closing(prep._connect()) as con:
+        assert con.execute("SELECT rag_hash FROM file_refs").fetchone()[0] is None
 
 
 def test_completed_project_rag_check_error_is_deferred_without_stopping_selection(prep, tmp_path):

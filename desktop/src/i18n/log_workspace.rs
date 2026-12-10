@@ -68,6 +68,7 @@ const CATALOG: &[(&str, &str)] = &[
         "Log read failed · the last successful page is preserved",
         "Čtení protokolu selhalo · poslední úspěšná stránka zůstala zachována",
     ),
+    ("Could not read the selected log", "Vybraný protokol se nepodařilo načíst"),
     ("Reading the selected log…", "Načítá se vybraný protokol…"),
     ("No log page loaded", "Není načtena žádná stránka protokolu"),
     (
@@ -84,6 +85,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Following · 5s", "Sleduje · 5 s"),
     ("Older snapshot", "Starší snímek"),
     ("Latest snapshot", "Nejnovější snímek"),
+    ("Last successful snapshot", "Poslední úspěšný snímek"),
     ("Reading…", "Načítání…"),
     (
         "The previous successful page remains visible while reading.",

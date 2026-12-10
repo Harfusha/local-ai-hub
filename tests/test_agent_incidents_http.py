@@ -67,6 +67,11 @@ def test_scoped_incident_list_uses_canonical_project_lookup(monkeypatch, tmp_pat
     assert calls == [(root, "", 25)]
     assert responses == [(200, {"success": True, "negative_knowledge": rows, "incidents": rows})]
 
+
+def test_incident_inventory_is_empty_before_project_bootstrap(tmp_path):
+    assert http_post_agent_state._canonical_project_incidents(str(tmp_path)) == []
+
+
 def test_resolve_rejects_reserved_placeholder(tmp_path):
     store = IncidentStore(AgentStateStore(tmp_path / "legacy.sqlite3"))
     root = str(tmp_path.resolve())

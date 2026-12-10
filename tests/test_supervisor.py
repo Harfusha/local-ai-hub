@@ -175,3 +175,45 @@ def test_supervisor_exposes_sanitized_state_migration_failure(tmp_path, monkeypa
         "target": 13,
     }
     assert "private" not in json.dumps(status).lower()
+
+
+def test_write_status_reuses_atomic_hub_owner_persistence(tmp_path, monkeypatch):
+    instance = Supervisor.__new__(Supervisor)
+    instance.state_dir = tmp_path
+    instance.status_path = tmp_path / "supervisor.status.json"
+    instance.owner_path = tmp_path / "supervisor.owner.json"
+    instance.pid_path = tmp_path / "supervisor.pid"
+    instance.hub_pid_path = tmp_path / "hub.pid"
+    instance.hub_owner_path = tmp_path / "hub.owner.json"
+    instance._log_lock = threading.Lock()
+    instance.child = None
+    instance.child_owner = None
+    instance.started_at = 1.0
+    instance.restarts = 0
+    instance.hub_ready = lambda: True
+    hub_owner = {"pid": 123}
+    instance._read_owner = lambda _path: hub_owner
+    instance._remove_stale_owner = lambda *_args: None
+    messages = []
+    instance.log = messages.append
+    calls = []
+    persist_hub_owner = instance._persist_hub_owner
+
+    def record_persist(owner):
+        calls.append(owner)
+        return persist_hub_owner(owner)
+
+    monkeypatch.setattr(instance, "_persist_hub_owner", record_persist)
+    monkeypatch.setattr(supervisor_module, "process_owner_record", lambda *_args: None)
+    monkeypatch.setattr(supervisor_module, "process_owner_state", lambda *_args: "owned")
+
+    instance.write_status("running")
+
+    assert calls == [hub_owner]
+    assert instance.hub_pid_path.read_text(encoding="utf-8") == "123"
+
+    monkeypatch.setattr(instance, "_persist_hub_owner", lambda _owner: False)
+    instance.write_status("running")
+
+    assert messages == ["hub owner marker persistence failed"]
+    assert json.loads(instance.status_path.read_text(encoding="utf-8"))["hub_pid"] == 123

@@ -197,6 +197,128 @@ class DeterministicIndexMixin:
         if not had_invalidation_triggers:
             con.execute("DELETE FROM query_cache")
 
+    @staticmethod
+    def _ensure_fact_fts_path_rows(con: sqlite3.Connection) -> bool:
+        """Backfill an indexed path-to-row map for the legacy FTS metadata scan."""
+        try:
+            available = con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='fact_fts'"
+            ).fetchone()
+            if available is None:
+                return False
+            con.execute(
+                "CREATE TABLE IF NOT EXISTS fact_fts_path_rows("
+                "fts_rowid INTEGER PRIMARY KEY,root TEXT NOT NULL,path TEXT NOT NULL)"
+            )
+            con.execute(
+                "CREATE TABLE IF NOT EXISTS fact_fts_path_rows_state("
+                "singleton INTEGER PRIMARY KEY CHECK(singleton=1),complete INTEGER NOT NULL DEFAULT 0)"
+            )
+            con.execute(
+                "INSERT OR IGNORE INTO fact_fts_path_rows_state(singleton,complete) VALUES(1,0)"
+            )
+            state = con.execute(
+                "SELECT complete FROM fact_fts_path_rows_state WHERE singleton=1"
+            ).fetchone()
+            if state is None or not bool(state[0]):
+                # FTS5 UNINDEXED columns do not have a usable root/path index.
+                # This one-time additive backfill keeps later file updates off
+                # the multi-million-row virtual-table scan.
+                con.execute(
+                    "INSERT OR IGNORE INTO fact_fts_path_rows(fts_rowid,root,path) "
+                    "SELECT rowid,root,path FROM fact_fts"
+                )
+                con.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_fact_fts_path_rows_root_path "
+                    "ON fact_fts_path_rows(root,path,fts_rowid)"
+                )
+                con.execute(
+                    "UPDATE fact_fts_path_rows_state SET complete=1 WHERE singleton=1"
+                )
+            else:
+                con.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_fact_fts_path_rows_root_path "
+                    "ON fact_fts_path_rows(root,path,fts_rowid)"
+                )
+            return True
+        except (sqlite3.Error, MemoryError) as exc:
+            logger.warning("Deterministic FTS path map unavailable (%s)", type(exc).__name__)
+            return False
+
+    def _prepare_fact_fts_path_rows(self) -> None:
+        if getattr(self, "_fact_fts_path_index_ready", False):
+            return
+        with self._lock, closing(self._connect()) as con:
+            ready = self._ensure_fact_fts_path_rows(con)
+            con.commit()
+        self._fact_fts_path_index_ready = ready
+
+    @staticmethod
+    def _fact_fts_path_rows_ready(con: sqlite3.Connection) -> bool:
+        try:
+            row = con.execute(
+                "SELECT complete FROM fact_fts_path_rows_state WHERE singleton=1"
+            ).fetchone()
+            return row is not None and bool(row[0])
+        except sqlite3.OperationalError:
+            return False
+
+    def _delete_fact_fts_paths(
+        self, con: sqlite3.Connection, root: str, paths: list[str],
+    ) -> None:
+        if not paths:
+            return
+        if not self._fact_fts_path_rows_ready(con):
+            for batch in sqlite_batches(paths):
+                placeholders = ",".join("?" for _ in batch)
+                con.execute(
+                    f"DELETE FROM fact_fts WHERE root=? AND path IN ({placeholders})",
+                    (root, *batch),
+                )
+            return
+        for batch in sqlite_batches(paths):
+            placeholders = ",".join("?" for _ in batch)
+            rowids = [
+                int(row[0]) for row in con.execute(
+                    f"SELECT fts_rowid FROM fact_fts_path_rows "
+                    f"WHERE root=? AND path IN ({placeholders})",
+                    (root, *batch),
+                ).fetchall()
+            ]
+            for rowid_batch in sqlite_batches(rowids):
+                rowid_placeholders = ",".join("?" for _ in rowid_batch)
+                con.execute(
+                    f"DELETE FROM fact_fts WHERE rowid IN ({rowid_placeholders})",
+                    tuple(rowid_batch),
+                )
+            con.execute(
+                f"DELETE FROM fact_fts_path_rows WHERE root=? AND path IN ({placeholders})",
+                (root, *batch),
+            )
+
+    def _insert_fact_fts_path(
+        self, con: sqlite3.Connection, root: str, path: str,
+        facts: list[dict[str, Any]],
+    ) -> None:
+        if not facts:
+            return
+        first_rowid = int(con.execute(
+            "SELECT COALESCE(MAX(rowid),0)+1 FROM fact_fts"
+        ).fetchone()[0])
+        rows = [
+            (first_rowid + offset, root, path, fact["kind"], fact["name"], fact["value"])
+            for offset, fact in enumerate(facts)
+        ]
+        con.executemany(
+            "INSERT INTO fact_fts(rowid,root,path,kind,name,value) VALUES(?,?,?,?,?,?)",
+            rows,
+        )
+        if self._fact_fts_path_rows_ready(con):
+            con.executemany(
+                "INSERT INTO fact_fts_path_rows(fts_rowid,root,path) VALUES(?,?,?)",
+                [(row[0], root, path) for row in rows],
+            )
+
     def record_test_source_links(self, root: str, links: list[tuple[str, str, float]]) -> None:
         if not links:
             return
@@ -437,36 +559,40 @@ class DeterministicIndexMixin:
     def prune(self, root: str, valid_paths: list[str]) -> int:
         root = self._root(root)
         valid = set(valid_paths)
-        with self._lock, closing(self._connect()) as con, write_transaction(
-            con, max_duration_seconds=5.0, rollback_label="deterministic prune"
-        ):
+        with self._lock, closing(self._connect()) as con:
             existing = [str(r[0]) for r in con.execute("SELECT path FROM files WHERE root=?", (root,)).fetchall()]
-            stale = [path for path in existing if path not in valid]
-            deleted = len(stale)
-            if stale:
-                con.execute("CREATE TEMP TABLE _deterministic_prune_paths(path TEXT PRIMARY KEY)")
-                con.executemany(
-                    "INSERT INTO _deterministic_prune_paths(path) VALUES(?)",
-                    ((path,) for path in stale),
-                )
-                con.execute(
-                    "DELETE FROM files WHERE root=? AND path IN (SELECT path FROM _deterministic_prune_paths)",
-                    (root,),
-                )
-                con.execute(
-                    "DELETE FROM facts WHERE root=? AND path IN (SELECT path FROM _deterministic_prune_paths)",
-                    (root,),
-                )
-                has_fact_fts = con.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='fact_fts'"
-                ).fetchone()
-                if has_fact_fts:
-                    con.execute(
-                        "DELETE FROM fact_fts WHERE root=? AND path IN (SELECT path FROM _deterministic_prune_paths)",
-                        (root,),
-                    )
-            if deleted:
-                self._bump_generation(con, root)
+            stale = sorted(path for path in existing if path not in valid)
+            deleted = 0
+
+            def prune_batch(paths: list[str]) -> None:
+                nonlocal deleted
+                placeholders = ",".join("?" for _ in paths)
+                try:
+                    with write_transaction(
+                        con, max_duration_seconds=5.0, rollback_label="deterministic prune"
+                    ):
+                        args = (root, *paths)
+                        con.execute(
+                            f"DELETE FROM files WHERE root=? AND path IN ({placeholders})", args
+                        )
+                        con.execute(
+                            f"DELETE FROM facts WHERE root=? AND path IN ({placeholders})", args
+                        )
+                        self._bump_generation(con, root)
+                except TimeoutError as exc:
+                    if (not str(exc).startswith("SQLite write transaction exceeded its duration budget ")
+                            or len(paths) < 2):
+                        raise
+                    midpoint = len(paths) // 2
+                    prune_batch(paths[:midpoint])
+                    prune_batch(paths[midpoint:])
+                    return
+                deleted += len(paths)
+
+            for offset in range(0, len(stale), 128):
+                prune_batch(stale[offset:offset + 128])
+        # shortcut: stale FTS rows remain until rowid-indexed pruning exists;
+        # _facts() filters every hit through canonical facts.
         return deleted
 
     @staticmethod
@@ -580,6 +706,7 @@ class DeterministicIndexMixin:
             return {"success": False, "error": "invalid path"}
         root_s = str(base)
         if not target.is_file():
+            self._prepare_fact_fts_path_rows()
             with self._lock, closing(self._connect()) as con, write_transaction(
                 con, max_duration_seconds=2.0, rollback_label="deterministic remove file"
             ):
@@ -587,9 +714,10 @@ class DeterministicIndexMixin:
                 con.execute("DELETE FROM files WHERE root=? AND path=?", (root_s, path))
                 con.execute("DELETE FROM facts WHERE root=? AND path=?", (root_s, path))
                 try:
-                    con.execute("DELETE FROM fact_fts WHERE root=? AND path=?", (root_s, path))
+                    self._delete_fact_fts_paths(con, root_s, [path])
                 except sqlite3.OperationalError:
-                    pass
+                    if self._fact_fts_path_rows_ready(con):
+                        raise
                 if existed:
                     self._bump_generation(con, root_s)
             return {"success": True, "deleted": True}
@@ -606,15 +734,17 @@ class DeterministicIndexMixin:
             text = "\n".join(lines)
             facts = self._extract_source_facts(path, text)
             self._fact_blob_put(content_hash, language, facts)
+        self._prepare_fact_fts_path_rows()
         now = time.time()
         with self._lock, closing(self._connect()) as con, write_transaction(
             con, max_duration_seconds=5.0, rollback_label="deterministic update file"
         ):
             con.execute("DELETE FROM facts WHERE root=? AND path=?", (root_s, path))
             try:
-                con.execute("DELETE FROM fact_fts WHERE root=? AND path=?", (root_s, path))
+                self._delete_fact_fts_paths(con, root_s, [path])
             except sqlite3.OperationalError:
-                pass
+                if self._fact_fts_path_rows_ready(con):
+                    raise
             con.execute(
                 "INSERT OR REPLACE INTO files(root,path,content_hash,language,is_test,updated_at) VALUES(?,?,?,?,?,?)",
                 (root_s, path, content_hash, language, int(self._is_test(path)), now),
@@ -624,12 +754,10 @@ class DeterministicIndexMixin:
                 [(root_s, path, f["kind"], f["name"], f["value"], f["line"], json_dumps(f["extra"], ensure_ascii=False, separators=(",", ":"))) for f in facts],
             )
             try:
-                con.executemany(
-                    "INSERT INTO fact_fts(root,path,kind,name,value) VALUES(?,?,?,?,?)",
-                    [(root_s, path, f["kind"], f["name"], f["value"]) for f in facts],
-                )
+                self._insert_fact_fts_path(con, root_s, path, facts)
             except sqlite3.OperationalError:
-                pass
+                if self._fact_fts_path_rows_ready(con):
+                    raise
             self._bump_generation(con, root_s)
         self._stats["files_parsed"] += 1
         self._stats["facts_extracted"] += len(facts)
@@ -650,6 +778,7 @@ class DeterministicIndexMixin:
         if not normalized:
             return {"success": True, "updated": 0, "cached": 0, "failed": 0}
         paths = list(dict.fromkeys(path for path, _ in normalized))
+        self._prepare_fact_fts_path_rows()
         existing: dict[str, str] = {}
         with self._lock, closing(self._connect()) as con:
             con.execute("BEGIN")
@@ -743,21 +872,20 @@ class DeterministicIndexMixin:
                     ((path,) for path in fts_by_path),
                 )
                 try:
-                    con.execute(
-                        "DELETE FROM fact_fts WHERE root=? AND path IN (SELECT path FROM _deterministic_batch_paths)",
-                        (root_s,),
-                    )
+                    self._delete_fact_fts_paths(con, root_s, list(fts_by_path))
                 except sqlite3.OperationalError:
-                    pass
+                    if self._fact_fts_path_rows_ready(con):
+                        raise
                 for path, content_hash, language, facts in parsed_rows:
                     con.execute("DELETE FROM facts WHERE root=? AND path=?", (root_s, path))
                     con.execute("INSERT OR REPLACE INTO files(root,path,content_hash,language,is_test,updated_at) VALUES(?,?,?,?,?,?)", (root_s, path, content_hash, language, int(self._is_test(path)), now))
                     con.executemany("INSERT INTO facts(root,path,kind,name,value,line,extra_json) VALUES(?,?,?,?,?,?,?)", [(root_s, path, f["kind"], f["name"], f["value"], f["line"], json_dumps(f["extra"], ensure_ascii=False, separators=(",", ":"))) for f in facts])
                 for path, facts in fts_by_path.items():
                     try:
-                        con.executemany("INSERT INTO fact_fts(root,path,kind,name,value) VALUES(?,?,?,?,?)", [(root_s, path, f["kind"], f["name"], f["value"]) for f in facts])
+                        self._insert_fact_fts_path(con, root_s, path, facts)
                     except sqlite3.OperationalError:
-                        pass
+                        if self._fact_fts_path_rows_ready(con):
+                            raise
                 con.execute("DELETE FROM _det_batch_active WHERE root=?", (root_s,))
                 self._bump_generation(con, root_s)
             self._stats["files_parsed"] += len(parsed_rows)

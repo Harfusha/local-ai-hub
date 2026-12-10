@@ -63,11 +63,14 @@ class TelemetryEventMixin:
         if event.get("root"):
             raw_root = str(event["root"]).replace("\\", "/").rstrip("/")
             safe_root = Path(raw_root).name if raw_root else ""
+        raw_request_id = event.get("request_id", "")
+        safe_request_id = _safe_request_id(raw_request_id, 96)
         return {
             "created_at": created,
             "event_type": event_type,
             "agent": _safe_metadata(event.get("agent", ""), 80),
-            "request_id": _safe_request_id(event.get("request_id", ""), 96),
+            "request_id": safe_request_id,
+            "request_id_exact": isinstance(raw_request_id, str) and bool(raw_request_id) and raw_request_id == safe_request_id,
             "trace_id": _safe_metadata(event.get("trace_id", ""), 96),
             "action": _safe_metadata(event.get("action", "unknown"), preserve_route=preserve_action_route),
             "stage": _safe_metadata(event.get("stage", ""), 80),
@@ -136,7 +139,7 @@ class TelemetryEventMixin:
         if retired:
             raise ValueError(retired)
         allowed = {
-            "created_at", "event_type", "agent", "request_id", "trace_id",
+            "created_at", "event_type", "agent", "request_id", "request_id_exact", "trace_id",
             "action", "stage", "task_type", "complexity", "route", "model",
             "cache_hit", "coalesced", "cache_layer", "duration_ms", "queue_wait_ms", "wait_count", "wait_duration_ms",
             "service_ms", "load_duration_ms", "success", "status_code", "degraded",

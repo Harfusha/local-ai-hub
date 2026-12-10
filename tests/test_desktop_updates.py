@@ -1,5 +1,6 @@
 import json
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -109,6 +110,28 @@ def test_desktop_update_reads_unconfirmed_result(tmp_path, monkeypatch):
               "attempt_directory": str(tmp_path.parent / ".install.auto-update-attempt")}
     (tmp_path / "auto-update-desktop.json").write_text(json.dumps(report), encoding="utf-8")
     assert control.status(check=False)["report"] == report
+
+
+def test_desktop_update_report_replaces_the_obsolete_candidate(tmp_path, monkeypatch):
+    control, _ = desktop_controller(tmp_path, monkeypatch)
+    available = {"status": "update_available", "target_version": VERSION, "revision": REVISION}
+    checks = iter((available, {"status": "up_to_date"}))
+    monkeypatch.setattr(desktop_updates, "_check_release", lambda _command: next(checks))
+    control.status()
+    control._thread.join(timeout=2)
+    assert control.status(check=False)["check"] == available
+
+    report = {
+        "status": "failed", "success": False, "outcome_unknown": True,
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+    }
+    (tmp_path / "auto-update-desktop.json").write_text(json.dumps(report), encoding="utf-8")
+    assert control.status(check=False)["check"] == {"status": "not_checked"}
+    with pytest.raises(ValueError, match="review"):
+        control.install(VERSION, REVISION)
+    assert control.status()["report"] == report
+    control._thread.join(timeout=2)
+    assert control.status(check=False)["check"] == {"status": "up_to_date"}
 
 
 def test_release_update_reads_unconfirmed_result(tmp_path, monkeypatch):

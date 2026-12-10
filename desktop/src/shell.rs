@@ -18,9 +18,13 @@ pub(super) struct State {
     command_focus: bool,
     pub project_open: bool,
     project_focus: bool,
+    project_registry_visible: bool,
+    project_folder_mode: bool,
+    pub telemetry_focus_view: Option<u64>,
     pub results_open: bool,
     pub drafts_open: bool,
     project_draft: String,
+    project_query: String,
     recent_repositories: Vec<String>,
     pub collapsed: bool,
     expanded_navigation: bool,
@@ -29,6 +33,7 @@ pub(super) struct State {
     navigation_query: String,
     navigation_page: usize,
     navigation_view: usize,
+    navigation_reveal_pending: bool,
 }
 
 impl State {
@@ -84,6 +89,40 @@ pub(super) fn repository_name(root: &str) -> &str {
         .unwrap_or("All projects")
 }
 
+fn registered_project_label(root: &str, name: &str, projects: &[(String, String)]) -> String {
+    let root_tail = root.trim_end_matches(['/', '\\']);
+    let shared_tail = projects
+        .iter()
+        .filter(|(other_root, other_name)| other_root != root && other_name == name)
+        .map(|(other_root, _)| {
+            root_tail
+                .rsplit(['/', '\\'])
+                .zip(other_root.trim_end_matches(['/', '\\']).rsplit(['/', '\\']))
+                .take_while(|(left, right)| left == right)
+                .count()
+        })
+        .max();
+    let Some(shared_tail) = shared_tail else {
+        return name.to_owned();
+    };
+    let suffix = root_tail
+        .rsplitn(shared_tail + 2, ['/', '\\'])
+        .nth(shared_tail + 1)
+        .map_or(root_tail, |prefix| &root_tail[prefix.len() + 1..]);
+    format!("{name} · {suffix}")
+}
+
+fn matching_registered_projects<'a>(
+    projects: &'a [(String, String)],
+    query: &str,
+) -> Vec<&'a (String, String)> {
+    let query = query.trim().to_lowercase();
+    projects
+        .iter()
+        .filter(|(_, name)| query.is_empty() || name.to_lowercase().contains(&query))
+        .collect()
+}
+
 fn section_views(page: usize, query: &str, locale: crate::settings::Locale) -> Vec<usize> {
     let matches = search_views_for_locale(query, locale);
     ordered_view_indices(page)
@@ -111,8 +150,9 @@ fn sync_navigation_search(
     page: usize,
     view: usize,
     locale: crate::settings::Locale,
-) {
+) -> bool {
     let reveal_current = state.navigation_page != page || state.navigation_view != view;
+    state.navigation_reveal_pending |= reveal_current;
     if reveal_current && !section_views(page, &state.navigation_query, locale).contains(&view) {
         state.navigation_query.clear();
     }
@@ -121,6 +161,7 @@ fn sync_navigation_search(
         state.navigation_page = page;
     }
     state.navigation_view = view;
+    state.navigation_reveal_pending
 }
 
 impl Desktop {
@@ -148,10 +189,11 @@ impl Desktop {
             self.shell.command_focus = true;
             self.shell.command_index = 0;
         }
-        if self.can_edit_context()
+        if self.can_navigate()
+            && !self.shell.project_open
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::L))
         {
-            self.browse_projects(ctx);
+            self.select_registered_project();
         }
         if self.can_navigate()
             && !ctx.egui_wants_keyboard_input()
@@ -194,8 +236,19 @@ impl Desktop {
     }
 
     pub(super) fn choose_repository(&mut self) {
+        self.open_project_picker(true);
+    }
+
+    pub(super) fn select_registered_project(&mut self) {
+        self.open_project_picker(false);
+    }
+
+    fn open_project_picker(&mut self, folder_mode: bool) {
         self.shell.project_draft = self.repo.clone();
+        self.shell.project_query.clear();
         self.shell.project_focus = true;
+        self.shell.project_registry_visible = false;
+        self.shell.project_folder_mode = folder_mode;
         self.shell.project_open = true;
     }
 
@@ -259,6 +312,21 @@ impl Desktop {
         self.read_after_navigation(ctx);
     }
 
+    pub(super) fn open_telemetry_settings(&mut self, ctx: &egui::Context) {
+        let (page, view) = view_destination("Settings").expect("Settings view");
+        if self.navigate(page, view) {
+            self.raw_view = false;
+            self.shell.telemetry_focus_view = Some(self.view_id);
+            ctx.data_mut(|data| {
+                data.insert_temp(
+                    egui::Id::unique(("workspace_panel", self.scope_id, self.current())),
+                    true,
+                );
+            });
+            self.read_after_navigation(ctx);
+        }
+    }
+
     fn navigation_is_compact(&self, ctx: &egui::Context) -> bool {
         self.shell.collapsed
             || (!self.shell.expanded_navigation && ctx.input(|i| i.content_rect().width() < 960.0))
@@ -288,25 +356,33 @@ impl Desktop {
                         ui.label(theme::title("Local AI Hub", 15.0));
                     }
                     ui.separator();
-                    ui.add_enabled_ui(self.can_edit_context(), |ui| {
+                    ui.add_enabled_ui(self.can_navigate() && !self.shell.project_open, |ui| {
                         if ui
                             .add_sized(
                                 [190.0, 30.0],
                                 egui::Button::new(if self.repo.is_empty() {
-                                    localized(self.locale, "All projects")
+                                    localized(self.locale, "Select project…")
                                 } else {
                                     repository_name(&self.repo)
                                 })
                                 .truncate(),
                             )
                             .on_hover_text(if self.repo.is_empty() {
-                                localized(self.locale, "Browse registered projects · Ctrl/Cmd+L")
+                                localized(self.locale, "Select registered project · Ctrl/Cmd+L")
+                                    .to_owned()
                             } else {
-                                localized(self.locale, "Browse registered projects")
+                                format!(
+                                    "{}\n{}",
+                                    localized(
+                                        self.locale,
+                                        "Select registered project · Ctrl/Cmd+L"
+                                    ),
+                                    self.repo
+                                )
                             })
                             .clicked()
                         {
-                            self.browse_projects(ctx);
+                            self.select_registered_project();
                         }
                     });
                     for (label, glyph, direction, shortcut) in [
@@ -416,6 +492,14 @@ impl Desktop {
                                     &mut self.auto_probe,
                                     localized(self.locale, "Check health while focused"),
                                 );
+                                ui.separator();
+                                if ui.button(localized(self.locale, "Exit desktop")).clicked() {
+                                    self.request_workspace_transition(
+                                        ctx,
+                                        drafts::Transition::Close,
+                                    );
+                                    ui.close();
+                                }
                             },
                         );
                         if ui
@@ -472,15 +556,114 @@ impl Desktop {
                                 }
                             }
                         });
+                    if !compact {
+                        ui.separator();
+                        self.shell_section_views(ui, ctx, false);
+                    }
                 });
             });
     }
 
+    fn shell_section_views(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        close_on_select: bool,
+    ) {
+        let reveal_active_group =
+            sync_navigation_search(&mut self.shell, self.page, self.view, self.locale);
+        let mut active_group_was_rendered = false;
+        let views = PAGES[self.page].1;
+        let query_label = ui.small(localized(self.locale, "Find in this section"));
+        let query_response = ui
+            .add(
+                egui::TextEdit::singleline(&mut self.shell.navigation_query)
+                    .hint_text(localized(self.locale, "Name or purpose…"))
+                    .desired_width(f32::INFINITY),
+            )
+            .labelled_by(query_label.id);
+        query_response.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::Role::TextInput,
+                ui.is_enabled(),
+                localized(self.locale, "Find in this section"),
+            )
+        });
+        if !self.shell.navigation_query.is_empty()
+            && ui
+                .small_button(localized(self.locale, "Clear section filter"))
+                .clicked()
+        {
+            self.shell.navigation_query.clear();
+        }
+        let matches = section_views(self.page, &self.shell.navigation_query, self.locale);
+        if matches.is_empty() {
+            ui.label(localized(
+                self.locale,
+                "No matching views. Try a shorter search.",
+            ));
+            return;
+        }
+        egui::ScrollArea::vertical()
+            .id_salt(("all_section_views", self.page))
+            .max_height(ui.available_height().max(150.0).min(440.0))
+            .show(ui, |ui| {
+                let filter_active = !self.shell.navigation_query.trim().is_empty();
+                let active_group = view_group(self.current());
+                let mut start = 0;
+                while start < matches.len() {
+                    let first = views[matches[start]];
+                    let group = view_group(first);
+                    let mut end = start + 1;
+                    while end < matches.len() && view_group(views[matches[end]]) == group {
+                        end += 1;
+                    }
+                    let group_matches = &matches[start..end];
+                    active_group_was_rendered |= reveal_active_group && group == active_group;
+                    egui::CollapsingHeader::new(format!(
+                        "{} ({})",
+                        localized_view_group(self.locale, first),
+                        group_matches.len(),
+                    ))
+                    .id_salt(("section_views_group", self.page, group))
+                    .default_open(group == active_group || filter_active)
+                    .open(
+                        (filter_active || (reveal_active_group && group == active_group))
+                            .then_some(true),
+                    )
+                    .show(ui, |ui| {
+                        for &index in group_matches {
+                            let view = views[index];
+                            if ui
+                                .selectable_label(
+                                    self.view == index,
+                                    localized_view_label(self.locale, view),
+                                )
+                                .on_hover_text(localized_view_description(self.locale, view))
+                                .clicked()
+                            {
+                                self.open_destination(ctx, self.page, index);
+                                if close_on_select {
+                                    ui.close();
+                                }
+                            }
+                        }
+                    });
+                    start = end;
+                }
+            });
+        if active_group_was_rendered {
+            self.shell.navigation_reveal_pending = false;
+        }
+    }
+
     pub(super) fn shell_page_heading(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        sync_navigation_search(&mut self.shell, self.page, self.view, self.locale);
+        let compact = self.navigation_is_compact(ctx);
         let short = ctx.input(|i| i.content_rect().height() < 650.0);
         let inline_tools =
             short || ((self.current() == "Overview" || self.is_task_result()) && !self.raw_view);
+        let selected_trace = self.has_selected_trace();
+        let show_shell_refresh = !selected_trace || self.raw_view || self.shell.expanded_actions;
         let quick = quick_navigation(self.page, short);
         fn quick_label(view: &'static str) -> &'static str {
             match view {
@@ -495,124 +678,57 @@ impl Desktop {
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.add_enabled_ui(self.can_navigate(), |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    for &target in quick {
-                        if theme::tab(
-                            ui,
-                            localized(self.locale, quick_label(target)),
-                            self.current() == target,
-                        )
-                        .clicked()
-                        {
-                            let (page, view) =
-                                view_destination(target).expect("Known navigation view");
-                            self.open_destination(ctx, page, view);
+                    if compact {
+                        for &target in quick {
+                            if theme::tab(
+                                ui,
+                                localized(self.locale, quick_label(target)),
+                                self.current() == target,
+                            )
+                            .clicked()
+                            {
+                                let (page, view) =
+                                    view_destination(target).expect("Known navigation view");
+                                self.open_destination(ctx, page, view);
+                            }
+                        }
+                        if PAGES[self.page].1.len() > quick.len() {
+                            let active_advanced = !quick.contains(&self.current())
+                                && self.view != default_view(self.page);
+                            let label = if active_advanced {
+                                localized_view_label(self.locale, self.current()).to_owned()
+                            } else {
+                                localized(self.locale, "More views").into()
+                            };
+                            ui.push_id(("section_views_menu", self.page), |ui| {
+                                egui::containers::menu::MenuButton::new(
+                                    egui::RichText::new(label).color(if active_advanced {
+                                        theme::accent(ui)
+                                    } else {
+                                        theme::muted(ui)
+                                    }),
+                                )
+                                .config(
+                                    egui::containers::menu::MenuConfig::new().close_behavior(
+                                        egui::PopupCloseBehavior::CloseOnClickOutside,
+                                    ),
+                                )
+                                .ui(ui, |ui| {
+                                    ui.set_min_width(270.0);
+                                    self.shell_section_views(ui, ctx, true);
+                                })
+                                .0
+                                .on_hover_text(
+                                    localized(self.locale, "All {} views").replace(
+                                        "{}",
+                                        localized_page_label(self.locale, PAGES[self.page].0),
+                                    ),
+                                );
+                            });
                         }
                     }
-                    if PAGES[self.page].1.len() > quick.len() {
-                        let active_advanced = !quick.contains(&self.current())
-                            && self.view != default_view(self.page);
-                        let label = if active_advanced {
-                            localized_view_label(self.locale, self.current()).to_owned()
-                        } else {
-                            localized(self.locale, "More views").into()
-                        };
-                        ui.menu_button(
-                            egui::RichText::new(label).color(if active_advanced {
-                                theme::accent(ui)
-                            } else {
-                                theme::muted(ui)
-                            }),
-                            |ui| {
-                                ui.set_min_width(270.0);
-                                let views = PAGES[self.page].1;
-                                let query_label =
-                                    ui.small(localized(self.locale, "Find in this section"));
-                                let query_response = ui
-                                    .add(
-                                        egui::TextEdit::singleline(
-                                            &mut self.shell.navigation_query,
-                                        )
-                                        .hint_text(localized(self.locale, "Name or purpose…"))
-                                        .desired_width(f32::INFINITY),
-                                    )
-                                    .labelled_by(query_label.id);
-                                query_response.widget_info(|| {
-                                    egui::WidgetInfo::labeled(
-                                        egui::Role::TextInput,
-                                        ui.is_enabled(),
-                                        localized(self.locale, "Find in this section"),
-                                    )
-                                });
-                                if !self.shell.navigation_query.is_empty()
-                                    && ui
-                                        .small_button(localized(
-                                            self.locale,
-                                            "Clear section filter",
-                                        ))
-                                        .clicked()
-                                {
-                                    self.shell.navigation_query.clear();
-                                }
-                                let matches = section_views(
-                                    self.page,
-                                    &self.shell.navigation_query,
-                                    self.locale,
-                                );
-                                if matches.is_empty() {
-                                    ui.label(localized(
-                                        self.locale,
-                                        "No matching views. Try a shorter search.",
-                                    ));
-                                    return;
-                                }
-                                egui::ScrollArea::vertical()
-                                    .id_salt(("all_section_views", self.page))
-                                    .max_height(
-                                        (ctx.input(|i| i.content_rect().height()) - 180.0)
-                                            .clamp(150.0, 440.0),
-                                    )
-                                    .show(ui, |ui| {
-                                        let mut group = "";
-                                        for index in matches {
-                                            let view = views[index];
-                                            let next_group = view_group(view);
-                                            if group != next_group {
-                                                if !group.is_empty() {
-                                                    ui.add_space(10.0);
-                                                }
-                                                theme::section(
-                                                    ui,
-                                                    localized_view_group(self.locale, view),
-                                                );
-                                                group = next_group;
-                                            }
-                                            if ui
-                                                .selectable_label(
-                                                    self.view == index,
-                                                    localized_view_label(self.locale, view),
-                                                )
-                                                .on_hover_text(localized_view_description(
-                                                    self.locale,
-                                                    view,
-                                                ))
-                                                .clicked()
-                                            {
-                                                self.open_destination(ctx, self.page, index);
-                                                ui.close();
-                                            }
-                                        }
-                                    });
-                            },
-                        )
-                        .response
-                        .on_hover_text(
-                            localized(self.locale, "All {} views").replace(
-                                "{}",
-                                localized_page_label(self.locale, PAGES[self.page].0),
-                            ),
-                        );
-                    }
                     if self.current() == "Trace index"
+                        && !selected_trace
                         && theme::quiet_button(
                             ui,
                             localized_view_label(self.locale, "Vision review"),
@@ -628,13 +744,18 @@ impl Desktop {
                         if self.workspace_mode_in_heading() {
                             self.shell_workspace_mode(ui, ctx);
                         }
-                        if ui
-                            .add_enabled(
-                                self.can_edit_context(),
-                                egui::Button::new(localized(self.locale, "Refresh")).frame(false),
-                            )
-                            .on_hover_text(localized(self.locale, "Reload data for this view · F5"))
-                            .clicked()
+                        if show_shell_refresh
+                            && ui
+                                .add_enabled(
+                                    self.can_edit_context(),
+                                    egui::Button::new(localized(self.locale, "Refresh"))
+                                        .frame(false),
+                                )
+                                .on_hover_text(localized(
+                                    self.locale,
+                                    "Reload data for this view · F5",
+                                ))
+                                .clicked()
                         {
                             self.refresh(ctx);
                         }
@@ -652,7 +773,9 @@ impl Desktop {
                 });
             });
         });
-        ui.add_space(if short { 4.0 } else { 14.0 });
+        if !selected_trace || compact || inline_tools {
+            ui.add_space(if short { 4.0 } else { 14.0 });
+        }
         if inline_tools {
             return;
         }
@@ -692,14 +815,16 @@ impl Desktop {
                         self.shell_view_options(ui)
                     });
                 }
-                ui.add_enabled_ui(self.can_edit_context(), |ui| {
-                    if theme::quiet_button(ui, localized(self.locale, "Refresh"))
-                        .on_hover_text(localized(self.locale, "Refresh this view · F5"))
-                        .clicked()
-                    {
-                        self.refresh(ctx);
-                    }
-                });
+                if show_shell_refresh {
+                    ui.add_enabled_ui(self.can_edit_context(), |ui| {
+                        if theme::quiet_button(ui, localized(self.locale, "Refresh"))
+                            .on_hover_text(localized(self.locale, "Refresh this view · F5"))
+                            .clicked()
+                        {
+                            self.refresh(ctx);
+                        }
+                    });
+                }
                 if self.workspace_mode_in_heading() {
                     self.shell_workspace_mode(ui, ctx);
                 }
@@ -887,9 +1012,84 @@ impl Desktop {
         if self.shell.project_open {
             let mut open = true;
             let mut selected = None;
+            let mut browse_registered_projects = false;
+            let current_projects = self
+                .snapshot
+                .as_ref()
+                .filter(|snapshot| {
+                    self.response_error.is_none()
+                        && !crate::records::preprocessing_status_stale(snapshot)
+                })
+                .filter(|_| {
+                    self.snapshot_view == "Projects"
+                        || (self.snapshot_view == "Overview"
+                            && self.can_seed_registry_from_overview())
+                })
+                .and_then(|snapshot| {
+                    if self.snapshot_view == "Overview" {
+                        let source = &snapshot["dependency_status"]["preprocessing.status"];
+                        if snapshot["outcome_unknown"] == true
+                            || snapshot["snapshot_warming"] == true
+                            || source["stale"] == true
+                            || source["degraded"] == true
+                            || (snapshot["success"] == false && source["degraded"] != false)
+                        {
+                            return None;
+                        }
+                        snapshot
+                            .get("preprocessing")
+                            .filter(|value| value.is_object() && value["success"] != false)
+                            .and_then(|value| value["projects"].as_array())
+                    } else if snapshot["success"] != false {
+                        snapshot["projects"].as_array()
+                    } else {
+                        None
+                    }
+                })
+                .map(|projects| projects.clone());
+            let cached_projects = ctx.data(|data| {
+                data.get_temp::<Vec<Value>>(egui::Id::unique("registered_project_inventory"))
+            });
+            let using_cached_projects = current_projects.is_none() && cached_projects.is_some();
+            let inventory_loaded = current_projects.is_some() || cached_projects.is_some();
+            let registered_projects = current_projects
+                .or(cached_projects)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|project| {
+                    project["root_available"] != false
+                        && crate::records::project_state(project) != "missing"
+                })
+                .filter_map(|project| {
+                    let root = project["root"].as_str()?.trim();
+                    (!root.is_empty()).then(|| {
+                        (
+                            root.to_owned(),
+                            project["project"]
+                                .as_str()
+                                .filter(|name| !name.trim().is_empty())
+                                .unwrap_or("Project")
+                                .to_owned(),
+                        )
+                    })
+                })
+                .collect::<Vec<_>>();
+            let registry_visible = !registered_projects.is_empty();
+            if registry_visible
+                && !self.shell.project_registry_visible
+                && self.shell.project_draft == self.repo
+            {
+                self.shell.project_focus = true;
+            }
+            self.shell.project_registry_visible = registry_visible;
             let viewport = ctx.input(|input| input.content_rect());
             let width = (viewport.width() - 72.0).clamp(280.0, 620.0);
-            egui::Window::new(localized(self.locale, "Choose a project"))
+            let picker_title = if self.shell.project_folder_mode {
+                "Open or select a project"
+            } else {
+                "Select a registered project"
+            };
+            egui::Window::new(localized(self.locale, picker_title))
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
@@ -897,58 +1097,149 @@ impl Desktop {
                 .default_width(width)
                 .max_width(width)
                 .show(ctx, |ui| {
-                    ui.label(localized(
-                        self.locale,
-                        "Open a local Git repository or pick a recent project.",
-                    ));
-                    let label = ui.label(localized(self.locale, "Repository path"));
-                    ui.horizontal(|ui| {
-                        let input_width = (ui.available_width() - 106.0).max(120.0);
-                        let mut edit = egui::TextEdit::singleline(&mut self.shell.project_draft)
-                            .hint_text(localized(self.locale, "Paste a folder path"))
-                            .desired_width(input_width)
-                            .show(ui);
-                        let response = edit.response.response.labelled_by(label.id);
+                    if using_cached_projects {
+                        ui.small(localized(self.locale, "Showing the last loaded project list. Refresh Projects for current data."));
+                    }
+                    let mut matching_projects = Vec::new();
+                    if !registered_projects.is_empty() {
+                        let label = ui.label(localized(self.locale, "Filter registered projects"));
+                        let search = ui.add(
+                            egui::TextEdit::singleline(&mut self.shell.project_query)
+                                .id(egui::Id::unique("registered_project_filter"))
+                                .hint_text(localized(self.locale, "Project name…"))
+                                .desired_width(ui.available_width()),
+                        ).labelled_by(label.id);
                         if self.shell.project_focus {
-                            response.request_focus();
-                            edit.state.cursor.set_char_range(Some(
-                                egui::text::CCursorRange::select_all_str(&self.shell.project_draft),
-                            ));
-                            edit.state.store(ctx, response.id);
+                            search.request_focus();
                             self.shell.project_focus = false;
                         }
-                        if response.lost_focus()
+                        let query = self.shell.project_query.trim().to_lowercase();
+                        matching_projects.extend(matching_registered_projects(
+                            &registered_projects,
+                            &query,
+                        ));
+                        if !query.is_empty() && search.lost_focus()
                             && ui.input(|input| input.key_pressed(egui::Key::Enter))
-                            && !self.shell.project_draft.trim().is_empty()
                         {
-                            selected = Some(self.shell.project_draft.trim().to_owned());
-                        }
-                        if ui.button(localized(self.locale, "Browse…")).clicked() {
-                            if let Some(path) = rfd::FileDialog::new()
-                                .set_title(localized(self.locale, "Select repository"))
-                                .pick_folder()
-                            {
-                                self.shell.project_draft = path.to_string_lossy().into_owned();
+                            if let [(root, _)] = matching_projects.as_slice() {
+                                selected = Some(root.clone());
                             }
                         }
-                    });
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled_ui(!self.shell.project_draft.trim().is_empty(), |ui| {
-                                theme::primary_button(ui, localized(self.locale, "Open project"))
-                            })
-                            .inner
-                            .clicked()
-                        {
-                            selected = Some(self.shell.project_draft.trim().to_owned());
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if registered_projects.is_empty() {
+                            ui.small(localized(
+                                self.locale,
+                                if inventory_loaded {
+                                    "No registered projects are available in this view."
+                                } else if self.service == Some(false) {
+                                    "Connect to the Hub to load registered projects."
+                                } else {
+                                    "Registered projects are not loaded yet."
+                                },
+                            ));
+                        } else if matching_projects.is_empty() {
+                            ui.small(localized(self.locale, "No registered projects match the filter."));
+                        } else {
+                            let selected_name = registered_projects.iter()
+                                .find(|(root, _)| root == &self.repo)
+                                .map(|(root, name)| registered_project_label(root, name, &registered_projects))
+                                .unwrap_or_else(|| localized(self.locale, "Select a registered project…").to_owned());
+                            let dropdown_width = width.min(420.0) - 24.0;
+                            egui::ComboBox::from_label(localized(self.locale, "Registered project"))
+                                .width(dropdown_width)
+                                .truncate()
+                                .selected_text(selected_name)
+                                .show_ui(ui, |ui| {
+                                    ui.set_max_width(dropdown_width);
+                                    for (root, name) in matching_projects {
+                                        let label = registered_project_label(root, name, &registered_projects);
+                                        if ui.add(egui::Button::selectable(root == &self.repo, label).truncate())
+                                            .on_hover_text(root)
+                                            .clicked()
+                                        {
+                                            selected = Some(root.clone());
+                                        }
+                                    }
+                                });
                         }
-                        if theme::quiet_button(ui, localized(self.locale, "Browse projects"))
-                            .clicked()
+                        if theme::primary_button(
+                            ui,
+                            localized(self.locale, "Browse registered projects"),
+                        )
+                        .clicked()
+                        {
+                            browse_registered_projects = true;
+                        }
+                        if !self.repo.is_empty()
+                            && theme::quiet_button(ui, localized(self.locale, "All projects"))
+                                .clicked()
                         {
                             selected = Some(String::new());
                         }
                     });
-                    if !self.shell.recent_repositories.is_empty() {
+                    if self.shell.project_folder_mode {
+                        egui::CollapsingHeader::new(localized(self.locale, "Choose a folder"))
+                            .default_open(true)
+                            .show(ui, |ui| {
+                                let label = ui.label(localized(self.locale, "Folder path"));
+                                ui.horizontal(|ui| {
+                                    let input_width = (ui.available_width() - 106.0).max(120.0);
+                                    let mut edit =
+                                        egui::TextEdit::singleline(&mut self.shell.project_draft)
+                                            .id(egui::Id::unique("manual_project_path"))
+                                            .hint_text(localized(self.locale, "Paste a folder path"))
+                                            .desired_width(input_width)
+                                            .show(ui);
+                                    let response = edit.response.response.labelled_by(label.id);
+                                    if self.shell.project_focus {
+                                        response.request_focus();
+                                        edit.state.cursor.set_char_range(Some(
+                                            egui::text::CCursorRange::select_all_str(
+                                                &self.shell.project_draft,
+                                            ),
+                                        ));
+                                        edit.state.store(ctx, response.id);
+                                        self.shell.project_focus = false;
+                                    }
+                                    if response.lost_focus()
+                                        && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                                        && !self.shell.project_draft.trim().is_empty()
+                                    {
+                                        selected =
+                                            Some(self.shell.project_draft.trim().to_owned());
+                                    }
+                                    if ui.button(localized(self.locale, "Browse…")).clicked() {
+                                        if let Some(path) = rfd::FileDialog::new()
+                                            .set_title(localized(self.locale, "Select repository"))
+                                            .pick_folder()
+                                        {
+                                            self.shell.project_draft =
+                                                path.to_string_lossy().into_owned();
+                                        }
+                                    }
+                                });
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui
+                                        .add_enabled_ui(
+                                            !self.shell.project_draft.trim().is_empty(),
+                                            |ui| {
+                                                theme::primary_button(
+                                                    ui,
+                                                    localized(self.locale, "Open folder"),
+                                                )
+                                            },
+                                        )
+                                        .inner
+                                        .clicked()
+                                    {
+                                        selected =
+                                            Some(self.shell.project_draft.trim().to_owned());
+                                    }
+                                });
+                            });
+                    }
+                    if self.shell.project_folder_mode && !self.shell.recent_repositories.is_empty() {
                         ui.separator();
                         theme::section(ui, localized(self.locale, "RECENT PROJECTS"));
                         egui::ScrollArea::vertical()
@@ -1012,7 +1303,10 @@ impl Desktop {
                     }
                 });
             self.shell.project_open = open;
-            if let Some(root) = selected {
+            if browse_registered_projects {
+                self.shell.project_open = false;
+                self.browse_projects(ctx);
+            } else if let Some(root) = selected {
                 self.select_repository(ctx, root);
             }
         }
@@ -1022,6 +1316,27 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eframe::Storage;
+    use std::collections::HashMap;
+
+    #[derive(Default)]
+    struct MemoryStorage(HashMap<String, String>);
+
+    impl eframe::Storage for MemoryStorage {
+        fn get_string(&self, key: &str) -> Option<String> {
+            self.0.get(key).cloned()
+        }
+
+        fn set_string(&mut self, key: &str, value: String) {
+            self.0.insert(key.to_owned(), value);
+        }
+
+        fn remove_string(&mut self, key: &str) {
+            self.0.remove(key);
+        }
+
+        fn flush(&mut self) {}
+    }
 
     #[test]
     fn legacy_numeric_shortcuts_open_their_native_destinations() {
@@ -1124,14 +1439,63 @@ mod tests {
             navigation_query: "installed".into(),
             ..Default::default()
         };
-        sync_navigation_search(&mut state, page, optimization, locale);
+        assert!(sync_navigation_search(
+            &mut state,
+            page,
+            optimization,
+            locale
+        ));
         assert!(state.navigation_query.is_empty());
+        state.navigation_reveal_pending = false;
+        assert!(!sync_navigation_search(
+            &mut state,
+            page,
+            optimization,
+            locale
+        ));
 
         state.navigation_query = "adaptive optimization".into();
         let (projects_page, projects_view) = view_destination("Projects").unwrap();
-        sync_navigation_search(&mut state, projects_page, projects_view, locale);
+        assert!(sync_navigation_search(
+            &mut state,
+            projects_page,
+            projects_view,
+            locale
+        ));
         assert!(state.navigation_query.is_empty());
         assert_eq!(state.navigation_page, projects_page);
+    }
+
+    #[test]
+    fn active_more_view_group_stays_pending_until_menu_renders_it() {
+        let locale = crate::settings::Locale::English;
+        let (page, inventory) = view_destination("Model inventory").unwrap();
+        let (_, optimization) = view_destination("Optimization").unwrap();
+        let mut state = State {
+            navigation_page: page,
+            navigation_view: inventory,
+            ..Default::default()
+        };
+
+        assert!(sync_navigation_search(
+            &mut state,
+            page,
+            optimization,
+            locale
+        ));
+        assert!(sync_navigation_search(
+            &mut state,
+            page,
+            optimization,
+            locale
+        ));
+        state.navigation_reveal_pending = false;
+        assert!(!sync_navigation_search(
+            &mut state,
+            page,
+            optimization,
+            locale
+        ));
     }
 
     #[test]
@@ -1164,12 +1528,14 @@ mod tests {
         let output = render(&mut app);
         assert!(app.shell.navigation_query.is_empty());
         let tree = output.platform_output.accesskit_update.unwrap();
-        assert!(!tree.nodes.iter().any(|(_, node)| {
-            node.label() == Some("Find in this section")
-                || (node.role() == egui::Role::Button
-                    && node.label() == Some("Adaptive optimization")
-                    && node.bounds().is_some_and(|bounds| bounds.x1 <= 228.0))
-        }));
+        assert!(tree
+            .nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("Find in this section")));
+        assert!(tree
+            .nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("Adaptive optimization")));
         for (page, (name, _)) in PAGES.iter().enumerate() {
             let label = localized_page_label(app.locale, name);
             let accessible_label = format!("{label} section");
@@ -1261,6 +1627,7 @@ mod tests {
             ctx.enable_accesskit();
             let mut app = Desktop::new();
             app.auto_probe = false;
+            app.shell.collapsed = true;
             app.repo = "/repo".into();
             app.page = page;
             app.view = 0;
@@ -1317,16 +1684,22 @@ mod tests {
             assert!(tree.nodes.iter().any(|(_, node)| {
                 node.role() == egui::Role::TextInput && node.label() == Some("Find in this section")
             }));
-            assert!(
-                destinations.iter().all(|name| {
-                    let label = view_label(name);
-                    tree.nodes.iter().any(|(_, node)| {
+            for &name in destinations.iter() {
+                app.shell.navigation_query = name.to_string();
+                let filtered = frame(&mut app, vec![])
+                    .platform_output
+                    .accesskit_update
+                    .unwrap();
+                let label = view_label(name);
+                assert!(
+                    filtered.nodes.iter().any(|(_, node)| {
                         node.role() == egui::Role::Button && node.label() == Some(label)
-                    })
-                }),
-                "More menu omits a destination in {}",
-                PAGES[page].0
-            );
+                    }),
+                    "Search cannot reach {label} in {}",
+                    PAGES[page].0
+                );
+            }
+            app.shell.navigation_query.clear();
             assert!(app.pending.is_none());
         }
     }
@@ -1350,6 +1723,7 @@ mod tests {
         theme::install(&ctx);
         let mut app = Desktop::new();
         app.auto_probe = false;
+        app.shell.collapsed = true;
         app.repo = "/repo".into();
         (app.page, app.view) = view_destination("Models & search").unwrap();
         app.shell.navigation_page = app.page;
@@ -1539,7 +1913,28 @@ mod tests {
     }
 
     #[test]
-    fn project_switcher_opens_registered_projects_instead_of_recent_paths() {
+    fn picker_uses_names_and_distinguishes_shared_path_tails() {
+        let projects: [(String, String); 3] = [
+            (r"C:\long\alpha\reviews\Shared".into(), "Shared".into()),
+            (r"C:\long\beta\reviews\Shared".into(), "Shared".into()),
+            ("/workspace/private/other".into(), "Personal tools".into()),
+        ];
+        assert_eq!(
+            registered_project_label(&projects[0].0, &projects[0].1, &projects),
+            r"Shared · alpha\reviews\Shared"
+        );
+        assert_eq!(
+            registered_project_label(&projects[1].0, &projects[1].1, &projects),
+            r"Shared · beta\reviews\Shared"
+        );
+        assert_eq!(
+            registered_project_label(&projects[2].0, &projects[2].1, &projects),
+            "Personal tools"
+        );
+    }
+
+    #[test]
+    fn project_switcher_opens_registered_project_selector() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let mut app = Desktop::new();
@@ -1592,8 +1987,9 @@ mod tests {
                 modifiers: egui::Modifiers::NONE,
             }],
         );
-        assert_eq!(app.current(), "Projects");
-        assert!(!app.shell.project_open);
+        assert_eq!(app.current(), "Tasks");
+        assert_eq!(app.repo, "/work/registered-project");
+        assert!(app.shell.project_open);
     }
 
     #[test]
@@ -1724,9 +2120,239 @@ mod tests {
             home.x1 - home.x0 >= 170.0,
             "A narrow window must honor explicit expansion: {home:?}"
         );
+        let search = tree
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.role() == egui::accesskit::Role::TextInput
+                    && node.label() == Some("Find in this section"))
+                .then(|| node.bounds())
+                .flatten()
+            })
+            .expect("Expanded sidebar search");
+        assert!(
+            search.y1 <= 470.0,
+            "Search must be visible in a short window: {search:?}"
+        );
         assert!(
             app.operations.is_empty(),
             "Changing navigation must not dispatch a Hub operation"
+        );
+    }
+
+    #[test]
+    fn expanded_sidebar_exposes_grouped_views_without_heading_menu() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::install(&ctx);
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        let (page, view) = view_destination("Hardware").unwrap();
+        app.page = page;
+        app.view = view;
+        app.shell.navigation_page = page;
+        app.shell.navigation_view = view;
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let _ = crate::run_ui_frame(&ctx, input(), |ui| app.render_ui(ui));
+        let output = crate::run_ui_frame(&ctx, input(), |ui| app.render_ui(ui));
+        let tree = output
+            .platform_output
+            .accesskit_update
+            .expect("Native navigation tree");
+
+        for group in [
+            "MODEL LIFECYCLE",
+            "HARDWARE & BENCHMARKING",
+            "TELEMETRY & ROUTING",
+            "LAYA & SEARCH",
+        ] {
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|(_, node)| node.label().is_some_and(|label| label.starts_with(group))),
+                "Expanded Models sidebar must expose {group}"
+            );
+        }
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.role() == egui::accesskit::Role::TextInput
+                && node.label() == Some("Find in this section")
+        }));
+        assert!(!tree
+            .nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("More views")));
+        assert!(tree
+            .nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("Accelerators")));
+        assert!(app.operations.is_empty());
+    }
+
+    #[test]
+    fn collapsed_active_group_reopens_after_destination_change_and_remains_collapsible() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::install(&ctx);
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        let (page, hardware) = view_destination("Hardware").unwrap();
+        let (_, gpu) = view_destination("GPU").unwrap();
+        app.page = page;
+        app.view = hardware;
+        app.shell.navigation_page = page;
+        app.shell.navigation_view = hardware;
+        let frame = |app: &mut Desktop, events| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    // This regression exercises the expanded sidebar; under 960 px the
+                    // navigation intentionally switches to compact mode and hides these groups.
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280.0, 800.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            )
+        };
+        let click = |app: &mut Desktop, bounds: egui::accesskit::Rect| {
+            let pos = egui::pos2(
+                ((bounds.x0 + bounds.x1) / 2.0) as f32,
+                ((bounds.y0 + bounds.y1) / 2.0) as f32,
+            );
+            for pressed in [true, false] {
+                let _ = frame(
+                    app,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        };
+        let click_disclosure = |app: &mut Desktop, bounds: egui::accesskit::Rect| {
+            click(
+                app,
+                egui::accesskit::Rect {
+                    x0: bounds.x0,
+                    y0: bounds.y0,
+                    x1: (bounds.x0 + 32.0).min(bounds.x1),
+                    y1: bounds.y1,
+                },
+            );
+        };
+
+        let _ = frame(&mut app, vec![]);
+        let mut tree = frame(&mut app, vec![])
+            .platform_output
+            .accesskit_update
+            .unwrap();
+        let gpu_label = localized_view_label(app.locale, "GPU");
+        let group_bounds = tree
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                node.label()
+                    .is_some_and(|label| label.starts_with("HARDWARE & BENCHMARKING"))
+                    .then(|| node.bounds())
+                    .flatten()
+            })
+            .expect("hardware group header");
+        click_disclosure(&mut app, group_bounds);
+        tree = frame(&mut app, vec![])
+            .platform_output
+            .accesskit_update
+            .unwrap();
+        assert_eq!(
+            tree.nodes
+                .iter()
+                .find_map(|(_, node)| {
+                    node.label()
+                        .is_some_and(|label| label.starts_with("HARDWARE & BENCHMARKING"))
+                        .then_some(node.is_expanded())
+                })
+                .flatten(),
+            Some(false),
+            "manual collapse must close the hardware group"
+        );
+        app.view = gpu;
+        let tree = frame(&mut app, vec![])
+            .platform_output
+            .accesskit_update
+            .unwrap();
+        assert_eq!(
+            tree.nodes
+                .iter()
+                .find_map(|(_, node)| {
+                    node.label()
+                        .is_some_and(|label| label.starts_with("HARDWARE & BENCHMARKING"))
+                        .then_some(node.is_expanded())
+                })
+                .flatten(),
+            Some(true),
+            "destination change must reveal the active hardware group"
+        );
+
+        let group_bounds = tree
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                node.label()
+                    .is_some_and(|label| label.starts_with("HARDWARE & BENCHMARKING"))
+                    .then(|| node.bounds())
+                    .flatten()
+            })
+            .expect("hardware group header");
+        click_disclosure(&mut app, group_bounds);
+        let tree = frame(&mut app, vec![])
+            .platform_output
+            .accesskit_update
+            .unwrap();
+        let tree = if tree.nodes.iter().any(|(_, node)| {
+            node.label()
+                .is_some_and(|label| label.starts_with("HARDWARE & BENCHMARKING"))
+        }) {
+            tree
+        } else {
+            let menu_bounds = tree
+                .nodes
+                .iter()
+                .find_map(|(_, node)| {
+                    (node.label() == Some(gpu_label))
+                        .then(|| node.bounds())
+                        .flatten()
+                })
+                .expect("active destination menu button");
+            click(&mut app, menu_bounds);
+            frame(&mut app, vec![])
+                .platform_output
+                .accesskit_update
+                .unwrap()
+        };
+        assert_eq!(
+            tree.nodes
+                .iter()
+                .find_map(|(_, node)| {
+                    node.label()
+                        .is_some_and(|label| label.starts_with("HARDWARE & BENCHMARKING"))
+                        .then_some(node.is_expanded())
+                })
+                .flatten(),
+            Some(false),
+            "manual collapse must remain after reveal"
         );
     }
 
@@ -1793,15 +2419,26 @@ mod tests {
                     ],
                 );
             }
-            let output = frame(&mut app, vec![]);
-            let tree = output.platform_output.accesskit_update.unwrap();
-            for name in PAGES[page].1 {
+            let _ = frame(&mut app, vec![]);
+            let groups: std::collections::HashSet<_> =
+                PAGES[page].1.iter().map(|name| view_group(name)).collect();
+            for group in groups {
+                let name = PAGES[page]
+                    .1
+                    .iter()
+                    .find(|name| view_group(name) == group)
+                    .expect("every workflow group has a destination");
+                app.shell.navigation_query = name.to_string();
+                let filtered = frame(&mut app, vec![])
+                    .platform_output
+                    .accesskit_update
+                    .unwrap();
                 let label = view_label(name);
                 assert!(
-                    tree.nodes.iter().any(|(_, node)| {
+                    filtered.nodes.iter().any(|(_, node)| {
                         node.role() == egui::accesskit::Role::Button && node.label() == Some(label)
                     }),
-                    "{} compact menu hides {label}",
+                    "{} compact search hides {label}",
                     PAGES[page].0
                 );
             }
@@ -1809,31 +2446,35 @@ mod tests {
                 app.operations.is_empty(),
                 "Opening More views must not dispatch a Hub operation"
             );
-            let (target, target_bounds) = PAGES[page]
+            let target = PAGES[page]
                 .1
                 .iter()
                 .copied()
                 .filter(|name| *name != current)
-                .find_map(|name| {
-                    let label = view_label(name);
-                    tree.nodes
-                        .iter()
-                        .find_map(|(_, node)| {
-                            (node.role() == egui::accesskit::Role::Button
-                                && node.label() == Some(label))
-                            .then(|| node.bounds())
-                            .flatten()
-                            .filter(|bounds| {
-                                bounds.x0 >= 0.0
-                                    && bounds.y0 >= target_menu_anchor.y1
-                                    && bounds.x1 <= 800.0
-                                    && bounds.y1 <= 500.0
-                            })
-                        })
-                        .map(|bounds| (name, bounds))
-                })
-                .expect("Every large section has another visible destination");
+                .next()
+                .expect("Every large section has another destination");
             let target_label = view_label(target);
+            app.shell.navigation_query = target_label.to_string();
+            let tree = frame(&mut app, vec![])
+                .platform_output
+                .accesskit_update
+                .unwrap();
+            let target_bounds = tree
+                .nodes
+                .iter()
+                .find_map(|(_, node)| {
+                    (node.role() == egui::accesskit::Role::Button
+                        && node.label() == Some(target_label))
+                    .then(|| node.bounds())
+                    .flatten()
+                    .filter(|bounds| {
+                        bounds.x0 >= 0.0
+                            && bounds.y0 >= target_menu_anchor.y1
+                            && bounds.x1 <= 800.0
+                            && bounds.y1 <= 500.0
+                    })
+                })
+                .expect("Search reveals another visible destination");
             let target_pos = egui::pos2(
                 ((target_bounds.x0 + target_bounds.x1) / 2.0) as f32,
                 ((target_bounds.y0 + target_bounds.y1) / 2.0) as f32,
@@ -1861,12 +2502,156 @@ mod tests {
     }
 
     #[test]
+    fn project_picker_focuses_the_recovered_registry_unless_a_path_is_being_edited() {
+        for editing_path in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = Desktop::new();
+            app.auto_probe = false;
+            app.service = Some(false);
+            app.repo = "/repo/original".into();
+            app.choose_repository();
+            let frame = |app: &mut Desktop, events| {
+                crate::run_ui_frame(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1000.0, 800.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |_| app.shell_dialogs(&ctx),
+                )
+            };
+            frame(&mut app, vec![]);
+            if editing_path {
+                frame(&mut app, vec![egui::Event::Text("/manual/".into())]);
+                assert_eq!(app.shell.project_draft, "/manual/");
+            }
+            app.service = Some(true);
+            ctx.data_mut(|data| {
+                data.insert_temp(
+                    egui::Id::unique("registered_project_inventory"),
+                    vec![json!({"root":"/repo/beta", "project":"Beta"})],
+                );
+            });
+            frame(&mut app, vec![]);
+            frame(&mut app, vec![egui::Event::Text("beta".into())]);
+            if editing_path {
+                assert_eq!(app.shell.project_draft, "/manual/beta");
+                assert!(app.shell.project_query.is_empty());
+            } else {
+                assert_eq!(app.shell.project_draft, "/repo/original");
+                assert_eq!(app.shell.project_query, "beta");
+            }
+        }
+    }
+
+    #[test]
+    fn registered_project_filter_matches_names_not_root_paths() {
+        let projects = vec![("C:\\work\\alpha".to_owned(), "Alpha".to_owned())];
+
+        assert_eq!(matching_registered_projects(&projects, " alp ").len(), 1);
+        assert!(matching_registered_projects(&projects, "work").is_empty());
+    }
+
+    #[test]
+    fn project_selection_dialog_only_lists_registered_projects() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.repo.clear();
+        app.select_registered_project();
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique("registered_project_inventory"),
+                vec![json!({"root":"/repo/alpha", "project":"Alpha"})],
+            );
+        });
+        let frame = |app: &mut Desktop| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 500.0),
+                    )),
+                    ..Default::default()
+                },
+                |_| app.shell_dialogs(&ctx),
+            )
+        };
+        let _ = frame(&mut app);
+        let output = frame(&mut app);
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let labels: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+
+        assert!(labels.contains(&"Registered project"), "{labels:?}");
+        assert!(labels.contains(&"Browse registered projects"), "{labels:?}");
+        let project_picker = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == egui::accesskit::Role::ComboBox
+                    && node.value() == Some("Select a registered project…")
+            })
+            .and_then(|(_, node)| node.bounds())
+            .unwrap_or_else(|| panic!("Missing registered-project chooser: {labels:?}"));
+        let position = egui::pos2(
+            ((project_picker.x0 + project_picker.x1) / 2.0) as f32,
+            ((project_picker.y0 + project_picker.y1) / 2.0) as f32,
+        );
+        for pressed in [true, false] {
+            let _ = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 500.0),
+                    )),
+                    events: vec![egui::Event::PointerButton {
+                        pos: position,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    ..Default::default()
+                },
+                |_| app.shell_dialogs(&ctx),
+            );
+        }
+        let output = frame(&mut app);
+        let tree = output.platform_output.accesskit_update.unwrap();
+        assert!(
+            tree.nodes.iter().any(|(_, node)| {
+                node.label().or_else(|| node.value()) == Some("Alpha")
+            }),
+            "The chooser must expose loaded registered projects"
+        );
+        for label in [
+            "Choose a folder",
+            "Folder path",
+            "Open folder",
+            "RECENT PROJECTS",
+        ] {
+            assert!(!labels.contains(&label), "Unexpected path-based choice: {label}");
+        }
+    }
+
+    #[test]
     fn project_picker_focuses_the_path_and_enter_preserves_dirty_work_before_switching() {
         let ctx = egui::Context::default();
         theme::install(&ctx);
         ctx.enable_accesskit();
         let mut app = Desktop::new();
         app.auto_probe = false;
+        app.locale = crate::settings::Locale::English;
         app.repo = "/repo/original".into();
         let (page, view) = view_destination("Tasks").unwrap();
         app.navigate(page, view);
@@ -1880,7 +2665,7 @@ mod tests {
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
-                        egui::vec2(800.0, 500.0),
+                        egui::vec2(1000.0, 800.0),
                     )),
                     events,
                     ..Default::default()
@@ -1893,7 +2678,7 @@ mod tests {
         let tree = output.platform_output.accesskit_update.unwrap();
         for label in [
             "Browse…",
-            "Open project",
+            "Open folder",
             "Open shared · /work/one/shared",
             "Open shared · /work/two/shared",
         ] {
@@ -1902,9 +2687,21 @@ mod tests {
                 .iter()
                 .find(|(_, node)| node.role() == egui::Role::Button && node.label() == Some(label))
                 .and_then(|(_, node)| node.bounds())
-                .unwrap_or_else(|| panic!("Missing {label}"));
+                .unwrap_or_else(|| {
+                    panic!(
+                        "Missing {label}; visible: {:?}",
+                        tree.nodes
+                            .iter()
+                            .filter_map(|(_, node)| node.label().map(|label| (
+                                label,
+                                node.is_expanded(),
+                                node.bounds()
+                            )))
+                            .collect::<Vec<_>>()
+                    )
+                });
             assert!(
-                bounds.x0 >= 0.0 && bounds.y0 >= 0.0 && bounds.x1 <= 800.0 && bounds.y1 <= 500.0,
+                bounds.x0 >= 0.0 && bounds.y0 >= 0.0 && bounds.x1 <= 1000.0 && bounds.y1 <= 800.0,
                 "{label}: {bounds:?}"
             );
         }
@@ -1943,9 +2740,10 @@ mod tests {
         ctx.enable_accesskit();
         let mut app = Desktop::new();
         app.auto_probe = false;
+        app.locale = crate::settings::Locale::English;
         app.repo.clear();
         app.choose_repository();
-        let frame = |app: &mut Desktop| {
+        let frame = |app: &mut Desktop, events| {
             crate::run_ui_frame(
                 &ctx,
                 egui::RawInput {
@@ -1953,21 +2751,22 @@ mod tests {
                         egui::Pos2::ZERO,
                         egui::vec2(800.0, 500.0),
                     )),
+                    events,
                     ..Default::default()
                 },
                 |_| app.shell_dialogs(&ctx),
             )
         };
-        let _ = frame(&mut app);
-        let output = frame(&mut app);
+        let _ = frame(&mut app, vec![]);
+        let output = frame(&mut app, vec![]);
         let tree = output.platform_output.accesskit_update.unwrap();
         assert!(
             tree.nodes.iter().any(|(_, node)| {
                 node.role() == egui::Role::Button
-                    && node.label() == Some("Open project")
+                    && node.label() == Some("Open folder")
                     && node.is_disabled()
             }),
-            "An empty project path must keep Open project disabled"
+            "An empty folder path must keep Open folder disabled"
         );
     }
 
@@ -1983,5 +2782,25 @@ mod tests {
         assert_eq!(state.recent_repositories[0], "/repo/7");
         assert_eq!(repository_name(r"C:\Users\operator\project\"), "project");
         assert_eq!(repository_name("/home/operator/project/"), "project");
+    }
+
+    #[test]
+    fn workspace_preferences_round_trip_in_offline_storage() {
+        let mut storage = MemoryStorage::default();
+        storage.set_string("unrelated", "keep".into());
+        storage.set_string(
+            STORAGE_KEY,
+            json!({"collapsed": true, "recent_repositories": ["/repo/a", "/repo/b"]}).to_string(),
+        );
+
+        let state = State::load(Some(&storage));
+        assert!(state.collapsed);
+        assert_eq!(state.recent_repositories, ["/repo/a", "/repo/b"]);
+        state.save(&mut storage);
+
+        let restored = State::load(Some(&storage));
+        assert!(restored.collapsed);
+        assert_eq!(restored.recent_repositories, ["/repo/a", "/repo/b"]);
+        assert_eq!(storage.get_string("unrelated").as_deref(), Some("keep"));
     }
 }

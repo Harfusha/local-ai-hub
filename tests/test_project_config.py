@@ -566,6 +566,22 @@ def test_project_configuration_rejects_traversal_and_unknown_skip_phase(
     assert result.error_codes == ("invalid_config",)
 
 
+@pytest.mark.parametrize("language", ["en", "unknown"])
+def test_project_config_rag_document_language_must_be_explicit(tmp_path: Path, language: str) -> None:
+    (tmp_path / ".local-ai.toml").write_text(
+        f'[preprocess.document_languages]\n"docs/guide.md" = "{language}"\n',
+        encoding="utf-8",
+    )
+
+    result = resolve_project_config(tmp_path)
+    if language == "en":
+        assert result.settings.preprocess_document_languages == {"docs/guide.md": "en"}
+        assert not result.error_codes
+    else:
+        assert result.settings == ProjectSettings()
+        assert result.error_codes == ("invalid_config",)
+
+
 def test_project_configuration_rejects_control_characters_in_path_globs(
     tmp_path: Path,
 ) -> None:

@@ -369,6 +369,16 @@ def local_ai_coord(
                     else:
                         compact_items.append(it)
                 compact_columns[col_name] = compact_items
+            done_cards = compact_columns.get("done")
+            if isinstance(done_cards, list) and len(done_cards) > 8:
+                compact_columns["done"] = done_cards[:8]
+                result.update(
+                    partial=True,
+                    truncated=True,
+                    complete=False,
+                    omitted_fields=["columns.done"],
+                    next_action="Use an exact task ID query to inspect omitted completed cards.",
+                )
             result["columns"] = compact_columns
 
         plan_extra = [
@@ -383,6 +393,7 @@ def local_ai_coord(
             requested, _, _, budget_enabled = services_module._response_budget(action, options)
             plan_get_fits = (
                 budget_enabled
+                and type(arguments.get("max_response_tokens")) is int
                 and services_module.json_tokens(services_module._mcp_wire_view(result, structured=True)) <= requested
             )
         projected = (

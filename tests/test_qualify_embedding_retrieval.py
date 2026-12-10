@@ -9,7 +9,21 @@ from pathlib import Path
 
 import pytest
 
+from local_ai_hub.cache import stable_hash
 from tools import qualify_embedding_retrieval as qualification
+
+
+def test_candidate_host_fingerprint_matches_live_capability_identity(monkeypatch):
+    from local_ai_hub import hardware, host_identity, model_capability_matrix
+
+    inventory = {"platform": "win32", "os": "windows", "arch": "amd64",
+                 "cpu": {"name": "Test CPU", "logical_cores": 8},
+                 "ram": {"total_gb": 32}, "gpus": [], "npus": []}
+    monkeypatch.setattr(hardware, "detect_hardware", lambda: inventory)
+    monkeypatch.setattr(host_identity, "host_fingerprint", lambda: "a" * 64)
+    monkeypatch.setattr(model_capability_matrix, "host_instance_fingerprint", lambda: "a" * 64)
+
+    assert qualification._host_fingerprint() == model_capability_matrix.host_fingerprint(inventory)
 
 
 def _dataset() -> dict:
@@ -70,6 +84,7 @@ def _write_review_inputs(tmp_path: Path, *, ranking_mode: str = "perfect", expir
             "memory_budget_bytes": 2048,
         },
     }
+    candidate["runtime_fingerprint"] = stable_hash(candidate["runtime"])
     candidate_path = tmp_path / "candidate.json"
     candidate_bytes = json.dumps(candidate, sort_keys=True).encode("utf-8")
     candidate_path.write_bytes(candidate_bytes)
@@ -114,7 +129,7 @@ def _rewrite_candidate_and_policy(candidate_path: Path, policy_path: Path,
 
 
 def test_candidate_review_binds_exact_report_and_dataset_and_never_qualifies(tmp_path: Path):
-    candidate, dataset, policy, _, _ = _write_review_inputs(tmp_path)
+    candidate, dataset, policy, report, _ = _write_review_inputs(tmp_path)
 
     result = qualification.review_candidate_report(candidate, dataset, policy)
 
@@ -126,6 +141,7 @@ def test_candidate_review_binds_exact_report_and_dataset_and_never_qualifies(tmp
     assert result["provenance_assessment"]["held_out_and_label_provenance"] == "operator_and_reviewer_claim_only"
     assert result["bindings"]["candidate_report_sha256"] == hashlib.sha256(candidate.read_bytes()).hexdigest()
     assert result["bindings"]["dataset_sha256"] == hashlib.sha256(dataset.read_bytes()).hexdigest()
+    assert result["candidate_identity_claims"]["runtime_fingerprint"] == report["runtime_fingerprint"]
 
 
 def test_candidate_review_rejects_changed_report_bytes(tmp_path: Path):
@@ -137,6 +153,22 @@ def test_candidate_review_rejects_changed_report_bytes(tmp_path: Path):
     assert result["review_result"] == "candidate_review_incomplete"
     assert "candidate_report_sha256_mismatch" in result["reasons"]
     assert result["qualification_receipt_issued"] is False
+
+
+@pytest.mark.parametrize("runtime_fingerprint", [None, "e" * 64])
+def test_candidate_review_rejects_unbound_runtime_fingerprint(tmp_path: Path, runtime_fingerprint):
+    candidate, dataset, policy, report, reviewer_policy = _write_review_inputs(tmp_path)
+    if runtime_fingerprint is None:
+        report.pop("runtime_fingerprint")
+    else:
+        report["runtime_fingerprint"] = runtime_fingerprint
+    _rewrite_candidate_and_policy(candidate, policy, report, reviewer_policy)
+
+    result = qualification.review_candidate_report(candidate, dataset, policy)
+
+    assert result["review_result"] == "candidate_review_incomplete"
+    assert "candidate_runtime_fingerprint_mismatch" in result["reasons"]
+    assert result["activation_allowed"] is False
 
 
 def test_candidate_review_rejects_runtime_digest_not_matching_snapshot(tmp_path: Path):
@@ -430,7 +462,9 @@ def test_candidate_benchmark_fixture_records_metrics_without_receipt(monkeypatch
 
     monkeypatch.setattr(embeddings, "EmbeddingModel", FakeEmbeddingModel)
     monkeypatch.setattr(qualification, "_host_fingerprint", lambda: "h" * 64)
-    monkeypatch.setattr(qualification, "_runtime_versions", lambda _backend: {"sentence-transformers": "1", "torch": "1"})
+    runtime = {"backend": "sentence-transformers", "device": "cpu", "python": "test",
+               "packages": {"sentence-transformers": "1", "transformers": "1", "torch": "1"}}
+    monkeypatch.setattr(embeddings, "embedding_runtime_identity", lambda *_args: runtime)
     monkeypatch.setattr(qualification, "_peak_working_set_bytes", lambda: 1024)
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     monkeypatch.setenv("TRANSFORMERS_OFFLINE", "1")
@@ -456,6 +490,8 @@ def test_candidate_benchmark_fixture_records_metrics_without_receipt(monkeypatch
     assert report["activation_allowed"] is False
     assert report["dataset"]["sha256"] == hashlib.sha256(dataset_path.read_bytes()).hexdigest()
     assert report["source"]["sha256"] == hashlib.sha256(qualification.SOURCE_FILE.read_bytes()).hexdigest()
+    assert report["runtime"] == runtime
+    assert report["runtime_fingerprint"] == embeddings.stable_hash(runtime)
     assert report["retrieval_metrics"] == {
         "recall_at_5": 1.0, "recall_at_10": 1.0, "mrr": 1.0, "ndcg_at_10": 1.0,
     }

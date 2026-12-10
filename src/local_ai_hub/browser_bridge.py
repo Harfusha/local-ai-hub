@@ -450,7 +450,7 @@ def capture_browser_page(url: str, *, artifacts: ArtifactStore,
         with artifacts.batch() as batch:
             dom_id = batch.put(dom, kind="browser:dom")
             screenshot_id = batch.put_bytes(screenshot, kind="browser:screenshot", mime_type="image/png")
-        result.update(dom_artifact_id=dom_id, screenshot_artifact_id=screenshot_id,
+        result.update(raw_dom_artifact_id=dom_id, screenshot_artifact_id=screenshot_id,
                       screenshot_mime_type="image/png", screenshot_size_bytes=len(screenshot),
                       dom_snapshot=dom[:6000], dom_preview_truncated=len(dom) > 6000)
         return result
@@ -1370,7 +1370,6 @@ def capture_to_artifacts(
         "success": True,
         "bundle_artifact_id": bundle_id,
         "screenshot_artifact_id": screenshot_id,
-        "dom_artifact_id": dom_id,
         "raw_dom_artifact_id": dom_id,
         "review_dom_projection_id": projection_id,
         "accessibility_artifact_id": accessibility_id,

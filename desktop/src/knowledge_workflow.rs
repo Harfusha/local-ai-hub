@@ -97,6 +97,7 @@ pub struct Workflow {
     pub section: Section,
     pub editor: editor::Editor,
     pub search_result: Option<Value>,
+    pub browse_error: Option<String>,
     pub tasks: Vec<Choice>,
     pub handoffs: Vec<Choice>,
     pub tasks_loaded: bool,
@@ -287,10 +288,29 @@ impl Workflow {
         let (body, successful) = report(value);
         match label {
             "Knowledge query" => {
-                self.search_result = Some(body.clone());
+                if body["success"] == false || !body["records"].is_array() {
+                    self.fail_browse(
+                        nonempty(&body["error"]).or_else(|| nonempty(&body["message"])),
+                    );
+                } else {
+                    self.browse_error = None;
+                    self.editor.observe_search(body);
+                    self.search_result = Some(body.clone());
+                }
             }
             "Knowledge catalog" => {
                 self.search_result = None;
+                self.editor.clear_search();
+                if body["success"] == false
+                    || !body["records"].is_array()
+                    || nonempty(&body["project_id"]).is_none()
+                {
+                    self.fail_browse(
+                        nonempty(&body["error"]).or_else(|| nonempty(&body["message"])),
+                    );
+                } else {
+                    self.browse_error = None;
+                }
             }
             TASKS_LABEL => self.observe_tasks(body, successful),
             "List task handoffs" => {
@@ -412,6 +432,7 @@ impl Workflow {
         self.ensure_scope(scope_id, root);
         self.editor.observe_error(label, message);
         match label {
+            "Knowledge query" | "Knowledge catalog" => self.fail_browse(Some(message)),
             "Handoff export apply" => {
                 if let Some(preview) = &mut self.export_preview {
                     preview.applied = true;
@@ -451,6 +472,12 @@ impl Workflow {
             }
             _ => {}
         }
+    }
+
+    fn fail_browse(&mut self, message: Option<&str>) {
+        self.search_result = None;
+        self.editor.clear_search();
+        self.browse_error = Some(message.unwrap_or_default().chars().take(1000).collect());
     }
 
     fn observe_tasks(&mut self, body: &Value, successful: bool) {

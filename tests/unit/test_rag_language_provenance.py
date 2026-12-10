@@ -399,6 +399,78 @@ def test_mixed_qualified_and_unknown_paths_report_partial_degraded_state(tmp_pat
     assert plugin_vector == ""
 
 
+@pytest.mark.parametrize("full_index", [False, True])
+def test_partially_qualified_update_preserves_unavailable_document_vectors(tmp_path, monkeypatch, full_index):
+    store, embedder = _store(tmp_path, monkeypatch)
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "a.txt").write_text("First indexed document", encoding="utf-8")
+    (root / "b.txt").write_text("Second indexed document", encoding="utf-8")
+
+    def update(**kwargs):
+        if full_index:
+            return store.index(str(root), workspace="ws", **kwargs)
+        return store.index_paths_step(str(root), workspace="ws", paths=["a.txt", "b.txt"], **kwargs)
+
+    assert update(document_languages={"a.txt": "cs", "b.txt": "en"})["success"]
+    with closing(store._connect()) as con:
+        before = tuple(con.execute(
+            "SELECT text,embedding,embedding_space FROM chunks WHERE workspace='ws' AND path='a.txt'"
+        ).fetchone())
+    assert before[1]
+    monkeypatch.setattr(
+        "local_ai_hub.model_capability_matrix.current_embedding_retrieval_route",
+        lambda config, *, operation, language=None: _route(config, operation=operation, language=language)
+        if language != "cs" else None,
+    )
+    (root / "a.txt").write_text("Updated Czech document", encoding="utf-8")
+    (root / "b.txt").write_text("Updated qualified document", encoding="utf-8")
+    embedder.languages.clear()
+
+    result = update()
+
+    assert result["success"] is True, result
+    assert result["degraded"] is True
+    assert result["unqualified_paths"] == ["a.txt"]
+    assert embedder.languages == ["en"]
+    with closing(store._connect()) as con:
+        assert tuple(con.execute(
+            "SELECT text,embedding,embedding_space FROM chunks WHERE workspace='ws' AND path='a.txt'"
+        ).fetchone()) == before
+        newer = con.execute(
+            "SELECT text,embedding FROM chunks WHERE workspace='ws' AND path='b.txt'"
+        ).fetchone()
+        assert newer[0] == "Updated qualified document"
+        assert newer[1]
+    assert result["remaining_changed_paths"] == ["a.txt"]
+
+
+def test_full_index_keeps_original_space_until_all_stored_vectors_can_be_replaced(tmp_path, monkeypatch):
+    store, embedder = _store(tmp_path, monkeypatch)
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "a.txt").write_text("First indexed document", encoding="utf-8")
+    (root / "b.txt").write_text("Second indexed document", encoding="utf-8")
+    assert store.index(str(root), workspace="ws", document_languages={"a.txt": "cs", "b.txt": "en"})["success"]
+    monkeypatch.setattr(
+        "local_ai_hub.model_capability_matrix.current_embedding_retrieval_route",
+        lambda config, *, operation, language=None: _route(config, operation=operation, language=language)
+        if language != "cs" else None,
+    )
+    embedder.space_id = f"space:{_digest('fr')}"
+    embedder.languages.clear()
+
+    result = store.index(str(root), workspace="ws", document_languages={"b.txt": "fr"})
+
+    assert result["success"] is False, result
+    assert result["index_preserved"] is True
+    assert result["preserved_paths"] == ["a.txt"]
+    assert embedder.languages == []
+    with closing(store._connect()) as con:
+        spaces = {row[0] for row in con.execute("SELECT DISTINCT embedding_space FROM chunks WHERE workspace='ws'")}
+    assert spaces == {f"space:{_digest('en')}"}
+
+
 def test_language_change_without_route_preserves_existing_vectors_and_fts(tmp_path, monkeypatch):
     store, _embedder = _store(tmp_path, monkeypatch)
     root = tmp_path / "repo"
@@ -430,6 +502,96 @@ def test_language_change_without_route_preserves_existing_vectors_and_fts(tmp_pa
     assert a != ""
     assert b != ""
     assert fts == "first document"
+
+
+def test_unqualified_embedding_does_not_block_lexical_index_of_new_path(tmp_path, monkeypatch):
+    store, _embedder = _store(tmp_path, monkeypatch)
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "a.txt").write_text("qualified document", encoding="utf-8")
+    assert store.index_paths_step(
+        str(root), workspace="ws", paths=["a.txt"], document_languages={"a.txt": "en"},
+    )["success"]
+    monkeypatch.setattr(
+        "local_ai_hub.model_capability_matrix.current_embedding_retrieval_route",
+        lambda *_args, **_kwargs: None,
+    )
+    (root / "b.txt").write_text("new lexical document", encoding="utf-8")
+
+    result = store.index_paths_step(str(root), workspace="ws", paths=["a.txt", "b.txt"])
+
+    assert result["success"] is True
+    assert result["degraded"] is True
+    assert result["processed_paths"] == ["b.txt"]
+    assert result["remaining_changed_paths"] == ["a.txt"]
+    with closing(store._connect()) as con:
+        a = con.execute(
+            "SELECT embedding FROM chunks WHERE workspace='ws' AND path='a.txt'"
+        ).fetchone()[0]
+        b = con.execute(
+            "SELECT embedding FROM chunks WHERE workspace='ws' AND path='b.txt'"
+        ).fetchone()[0]
+        lexical = con.execute(
+            "SELECT text FROM chunk_fts WHERE workspace='ws' AND path='b.txt'"
+        ).fetchone()[0]
+    assert a != ""
+    assert b == ""
+    assert lexical == "new lexical document"
+
+
+def test_qualification_requeues_lexical_document_with_known_language(tmp_path, monkeypatch):
+    store, embedder = _store(tmp_path, monkeypatch, route=lambda *_args, **_kwargs: None)
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "guide.txt").write_text("First guide for the indexing example.", encoding="utf-8")
+    (root / "unknown.txt").write_text("Document with unspecified language.", encoding="utf-8")
+    result = store.index_paths_step(
+        str(root), workspace="ws", paths=["guide.txt", "unknown.txt"],
+        document_languages={"guide.txt": "en"},
+    )
+    assert result["success"] and result["retrieval_mode"] == "lexical_only"
+    assert store.paths_needing_reindex(str(root), workspace="ws") == []
+
+    monkeypatch.setattr("local_ai_hub.model_capability_matrix.current_embedding_retrieval_route", _route)
+    paths = store.paths_needing_reindex(str(root), workspace="ws")
+    assert paths == ["guide.txt"]
+    assert store.index_paths_step(str(root), workspace="ws", paths=paths)["embedded_chunks"] == 1
+    assert embedder.languages == ["en"]
+    assert store.paths_needing_reindex(str(root), workspace="ws") == []
+
+
+def test_project_language_requeues_unlabeled_document_for_preprocessing(tmp_path, monkeypatch):
+    store, embedder = _store(tmp_path, monkeypatch)
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "guide.txt").write_text("First guide for the indexing example.", encoding="utf-8")
+    (root / "unknown.txt").write_text("Document with unspecified language.", encoding="utf-8")
+    result = store.index_paths_step(str(root), workspace="ws", paths=["guide.txt", "unknown.txt"])
+    assert result["success"] and result["embedded_chunks"] == 0
+
+    (root / ".local-ai.toml").write_text(
+        '[preprocess.document_languages]\n"guide.txt" = "en"\n', encoding="utf-8",
+    )
+    pending = store.paths_needing_reindex(str(root), workspace="ws")
+    assert pending == ["guide.txt"]
+    result = store.index_paths_step(str(root), workspace="ws", paths=pending)
+    assert result["success"] and result["embedded_chunks"] == 1
+    assert embedder.languages == ["en"]
+    assert store.paths_needing_reindex(str(root), workspace="ws") == []
+
+
+def test_explicit_index_language_overrides_project_language(tmp_path, monkeypatch):
+    store, embedder = _store(tmp_path, monkeypatch)
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "guide.txt").write_text("První návod k projektu.", encoding="utf-8")
+    (root / ".local-ai.toml").write_text(
+        '[preprocess.document_languages]\n"guide.txt" = "en"\n', encoding="utf-8",
+    )
+
+    result = store.index(str(root), workspace="ws", document_languages={"guide.txt": "cs"})
+    assert result["success"] and result["embedded_chunks"] == 1
+    assert embedder.languages == ["cs"]
 
 
 def test_mixed_routes_with_different_digests_fail_before_index_publish(tmp_path, monkeypatch):

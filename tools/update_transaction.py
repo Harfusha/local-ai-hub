@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
-import hashlib
 import fnmatch
+import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import tempfile
+import tomllib
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
@@ -26,6 +29,9 @@ PAYLOAD_FILES = (
 # Reports written by the retired web-dashboard updater contain no operator settings.
 # Move them into the update backup atomically, then discard them after activation.
 RETIRED_INSTALL_FILES = ("auto-update-dashboard.json",)
+_LEGACY_RELEASE_ASSETS = Path(__file__).with_name("legacy_release_assets.json")
+_RELEASE_ASSET_BASELINE = ".local-ai-hub-release-assets.json"
+_ASSET_DIRS = ("skills", "plugins")
 
 
 def legacy_dashboard_manifests(install_dir: Path) -> tuple[tuple[str, ...], dict[str, str]]:
@@ -198,8 +204,68 @@ def _file_digest(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _read_release_asset_marker(install_dir: Path) -> bytes | None:
+    path = install_dir / _RELEASE_ASSET_BASELINE
+    if _has_link_component(path):
+        raise ValueError("bundled asset baseline contains a link; update refused")
+    if not path.exists():
+        return None
+    if not path.is_file():
+        raise ValueError("bundled asset baseline is not a regular file; update refused")
+    with path.open("rb") as stream:
+        data = stream.read(1024 * 1024 + 1)
+    if len(data) > 1024 * 1024:
+        raise ValueError("bundled asset baseline exceeds the supported size; update refused")
+    return data
+
+
+def _release_asset_digests(install_dir: Path, marker: bytes | None) -> dict[str, str]:
+    if marker is not None:
+        document = json.loads(marker)
+    else:
+        project = install_dir / "pyproject.toml"
+        if _has_link_component(project):
+            return {}
+        try:
+            version = tomllib.loads(project.read_text(encoding="utf-8"))["project"]["version"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return {}
+        if not isinstance(version, str):
+            return {}
+        legacy = json.loads(_LEGACY_RELEASE_ASSETS.read_bytes())
+        document = {"schema_version": 1, **legacy["releases"].get(version, {"files": {}})}
+    files = document.get("files") if isinstance(document, dict) else None
+    if (not isinstance(files, dict) or type(document.get("schema_version")) is not int
+            or document["schema_version"] != 1):
+        raise ValueError("bundled asset baseline is invalid; update refused")
+    for name, digest in files.items():
+        path = PurePosixPath(name)
+        if (len(path.parts) < 2 or path.parts[0] not in _ASSET_DIRS
+                or path.as_posix() != name or ".." in path.parts or "\\" in name
+                or not isinstance(digest, str) or re.fullmatch(r"[a-f0-9]{64}", digest) is None):
+            raise ValueError("bundled asset baseline contains an invalid entry; update refused")
+    if marker is None:
+        lf_files = document.get("lf_files", {})
+        if not isinstance(lf_files, dict):
+            raise ValueError("bundled asset baseline is invalid; update refused")
+        for name, digest in lf_files.items():
+            if name not in files or not isinstance(digest, str) or re.fullmatch(r"[a-f0-9]{64}", digest) is None:
+                raise ValueError("bundled asset baseline contains an invalid entry; update refused")
+            path = install_dir.joinpath(*PurePosixPath(name).parts)
+            if not _has_link_component(path) and path.is_file() and _file_digest(path) == digest:
+                files[name] = digest
+    return files
+
+
+def _bundled_asset_paths(root: Path) -> Iterator[Path]:
+    for dirname in _ASSET_DIRS:
+        yield from (path for path in (root / dirname).rglob("*") if path.is_file())
+
+
 def _preserve_skills_plugins_payload(
-    install_dir: Path, payload_root: Path, *, incoming_verified: bool = False,
+    install_dir: Path, payload_root: Path, *, incoming_verified: bool,
+    release_baseline: dict[str, str],
+    checked_replacements: dict[str, str],
 ) -> bool:
     """Preserve managed and extra files without overwriting unowned data."""
     manifest_path = install_dir / "generated" / "capability-generation.json"
@@ -233,7 +299,7 @@ def _preserve_skills_plugins_payload(
                     or not isinstance(digest, str) or len(digest) != 64
                     or any(char not in "0123456789abcdef" for char in digest)):
                 raise ValueError("managed generation manifest is invalid; payload update refused")
-            if relative.parts[0] not in {"skills", "plugins"}:
+            if relative.parts[0] not in _ASSET_DIRS:
                 continue
             current = install_dir.joinpath(*relative.parts)
             if _has_link_component(current) or not current.is_file():
@@ -257,7 +323,7 @@ def _preserve_skills_plugins_payload(
     # These trees are replaced wholesale. Preserve unowned additions and
     # same-path data when provenance does not prove that the installed bytes
     # belong to the incoming release.
-    for root_name in ("skills", "plugins"):
+    for root_name in _ASSET_DIRS:
         installed_root = install_dir / root_name
         staged_root = payload_root / root_name
         if _has_link_component(installed_root):
@@ -302,11 +368,15 @@ def _preserve_skills_plugins_payload(
             if staged.exists():
                 if not staged.is_file():
                     raise ValueError(f"incoming {root_name} path conflicts with existing file; payload update refused")
-                if _file_digest(current) != _file_digest(staged):
+                current_digest = _file_digest(current)
+                if (current_digest != _file_digest(staged)
+                        and release_baseline.get(relative) != current_digest):
                     raise ValueError(
                         f"unowned {relative} differs from incoming payload and has no recorded old-release baseline; "
                         "update refused to protect existing data"
                     )
+                if incoming_verified:
+                    checked_replacements[relative] = current_digest
                 continue
             staged.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(current, staged)
@@ -424,7 +494,7 @@ def replace_install_payload(
     retired_files: tuple[str, ...] = (),
     retired_file_digests: dict[str, str] | None = None,
     incoming_verified: bool = False,
-    ignored: tuple[str, ...] = ("__pycache__", "*.pyc", ".pytest_cache", "target"),
+    ignored: tuple[str, ...] = ("__pycache__", "*.pyc", ".pytest_cache", "target", "fixtures"),
     before_commit: Callable[[], tuple[bool, str]] | None = None,
     after_swap: Callable[[], tuple[bool, str]] | None = None,
     before_rollback: Callable[[], tuple[bool, str]] | None = None,
@@ -472,7 +542,9 @@ def replace_install_payload(
             entries.append((runtime_config_source, target, False))
 
     for source, target, is_tree in entries:
-        if target.parent != install_dir or target.name in {".venv", "state", "models", ".local-ai-hub-skill-ownership.json"}:
+        if target.parent != install_dir or target.name in {
+            ".venv", "state", "models", ".local-ai-hub-skill-ownership.json", _RELEASE_ASSET_BASELINE,
+        }:
             return False, f"unsafe update target rejected: {target}"
         if _is_link(target):
             return False, f"update target is a link; update refused: {target}"
@@ -538,12 +610,39 @@ def replace_install_payload(
                 if source_digests[source] != _file_digest(staged):
                     raise OSError(f"staged file verification failed: {source}")
 
+        replaced_asset_roots = {target.name for _, target, is_tree in entries if is_tree and target.name in _ASSET_DIRS}
+        records_release_assets = incoming_verified and bool(replaced_asset_roots)
+        marker = _read_release_asset_marker(install_dir) if records_release_assets else None
+        release_baseline = _release_asset_digests(install_dir, marker) if records_release_assets else {}
+        shipped_assets = (
+            {path.relative_to(payload_root).as_posix(): _file_digest(path)
+             for path in _bundled_asset_paths(payload_root)}
+            if records_release_assets else {}
+        )
+        checked_replacements: dict[str, str] = {}
         if _preserve_skills_plugins_payload(
             install_dir, payload_root, incoming_verified=incoming_verified,
+            release_baseline=release_baseline, checked_replacements=checked_replacements,
         ):
             for source, _target, is_tree in entries:
-                if is_tree and source.name in {"skills", "plugins"}:
+                if is_tree and source.name in _ASSET_DIRS:
                     source_digests[source] = _tree_digest(payload_root / source.name, ignored)
+
+        if records_release_assets:
+            # Record only files whose staged bytes still match the incoming release.
+            files = {
+                name: digest for name, digest in release_baseline.items()
+                if name.split("/", 1)[0] not in replaced_asset_roots
+            }
+            files.update({
+                name: digest for name, digest in shipped_assets.items()
+                if _file_digest(payload_root / name) == digest
+            })
+            baseline_path = payload_root / _RELEASE_ASSET_BASELINE
+            baseline = json.dumps({"schema_version": 1, "files": files}, sort_keys=True, indent=2)
+            baseline_path.write_text(baseline + "\n", encoding="utf-8")
+            source_digests[baseline_path] = _file_digest(baseline_path)
+            entries.append((baseline_path, install_dir / _RELEASE_ASSET_BASELINE, False))
 
         # A killed process must leave an identifiable recovery boundary before
         # stopping the service or moving the first live file.
@@ -556,6 +655,12 @@ def replace_install_payload(
                 retain_stage = False
                 return False, f"update blocked before live install swap or service start: {stop_detail}"
             runtime_stopped = True
+        if records_release_assets and _read_release_asset_marker(install_dir) != marker:
+            raise OSError("bundled asset baseline changed during update staging")
+        for name, expected in checked_replacements.items():
+            path = install_dir / name
+            if _has_link_component(path) or not path.is_file() or _file_digest(path) != expected:
+                raise OSError(f"bundled asset changed during update staging: {name}")
         install_dir_created = not install_dir.exists()
         install_dir.mkdir(parents=True, exist_ok=True)
         if _is_link(install_dir):

@@ -26,6 +26,69 @@ def _cfg(tmp_path: Path):
     return load_config(str(p))
 
 
+def test_deterministic_batch_replaces_legacy_fts_rows_through_path_index(tmp_path, monkeypatch):
+    cfg = _cfg(tmp_path)
+    root = tmp_path / "repo"
+    root.mkdir()
+    target = root / "target.py"
+    target.write_text("def current_symbol():\n    return 'fresh'\n", encoding="utf-8")
+
+    seed = DeterministicEngine(cfg, RepositoryTools(cfg))
+    database = seed.db_path
+    seed.close()
+    with closing(sqlite3.connect(database)) as con, con:
+        con.execute("DROP TABLE IF EXISTS fact_fts_path_rows")
+        con.execute("DROP TABLE IF EXISTS fact_fts_path_rows_state")
+        con.execute(
+            "INSERT INTO files(root,path,content_hash,language,is_test,updated_at) VALUES(?,?,?,?,?,?)",
+            (str(root), "target.py", "old-hash", "python", 0, time.time()),
+        )
+        con.execute(
+            "INSERT INTO fact_fts(root,path,kind,name,value) VALUES(?,?,?,?,?)",
+            (str(root), "target.py", "function", "old_symbol", "legacy-token"),
+        )
+
+    engine = DeterministicEngine(cfg, RepositoryTools(cfg))
+    statements = []
+    connect = engine._connect
+
+    def traced_connect(*args, **kwargs):
+        con = connect(*args, **kwargs)
+        con.set_trace_callback(statements.append)
+        return con
+
+    monkeypatch.setattr(engine, "_connect", traced_connect)
+    try:
+        result = engine.update_files_batch(str(root), [("target.py", "new-hash")])
+        assert result["updated"] == 1
+        assert any("FACT_FTS_PATH_ROWS" in sql.upper() for sql in statements)
+        assert not any(
+            "DELETE FROM FACT_FTS WHERE ROOT" in sql.upper()
+            for sql in statements
+        )
+        with closing(connect()) as con:
+            lookup_plan = con.execute(
+                "EXPLAIN QUERY PLAN SELECT fts_rowid FROM fact_fts_path_rows WHERE root=? AND path=?",
+                (str(root), "target.py"),
+            ).fetchall()
+            assert con.execute(
+                "SELECT COUNT(*) FROM fact_fts WHERE root=? AND path=? AND value='legacy-token'",
+                (str(root), "target.py"),
+            ).fetchone()[0] == 0
+            indexed = con.execute(
+                "SELECT fts_rowid FROM fact_fts_path_rows WHERE root=? AND path=?",
+                (str(root), "target.py"),
+            ).fetchall()
+            actual = con.execute(
+                "SELECT rowid FROM fact_fts WHERE root=? AND path=?",
+                (str(root), "target.py"),
+            ).fetchall()
+        assert {int(row[0]) for row in indexed} == {int(row[0]) for row in actual}
+        assert any("idx_fact_fts_path_rows_root_path" in str(row[-1]) for row in lookup_plan)
+    finally:
+        engine.close()
+
+
 class _Rag:
     index_reset = False
 
@@ -332,6 +395,31 @@ def test_battery_preprocess_pause_resumes_only_when_battery_policy_owns_pause(tm
         assert pre.pause_marker.exists()
     finally:
         pre.resume()
+        pre.close()
+
+
+def test_idle_maintenance_prunes_missing_roots_before_full_interval(tmp_path: Path):
+    cfg = _cfg(tmp_path)
+    repo_tools = RepositoryTools(cfg)
+    pre = ProjectPreprocessor(cfg, _Noop(), None, _IdleScheduler(), _Noop(), repo_tools)
+    removed = tmp_path / "removed-project"
+    removed.mkdir()
+    removed.rmdir()
+    try:
+        now = time.time()
+        with pre._db_lock, closing(pre._connect()) as con:
+            con.execute(
+                "INSERT INTO projects(root,workspace,status,phase,registered_at,updated_at,paused) "
+                "VALUES(?,?,?,?,?,?,1)",
+                (str(removed), "removed-workspace", "error", "inventory", now, now),
+            )
+            con.commit()
+        pre._last_db_maintenance = now
+
+        assert pre._run_idle_database_maintenance() is True
+        with closing(pre._connect()) as con:
+            assert con.execute("SELECT 1 FROM projects WHERE root=?", (str(removed),)).fetchone() is None
+    finally:
         pre.close()
 
 
@@ -1128,7 +1216,7 @@ def test_rag_phase_removes_deleted_files_instead_of_spinning(tmp_path: Path):
         pre.close()
 
 
-def test_deterministic_prune_removes_stale_facts_and_fts_rows(tmp_path: Path):
+def test_deterministic_prune_hides_stale_fts_rows(tmp_path: Path):
     cfg = _cfg(tmp_path)
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -1169,9 +1257,10 @@ def test_deterministic_prune_removes_stale_facts_and_fts_rows(tmp_path: Path):
         try:
             assert con.execute(
                 "SELECT 1 FROM fact_fts WHERE root=? AND path=?", (root, "gone.py")
-            ).fetchone() is None
+            ).fetchone() is not None
         except sqlite3.OperationalError as exc:
             assert "no such table: fact_fts" in str(exc).lower()
+    assert engine._facts(root, terms=["gone"]) == []
 
 
 def test_malformed_npm_metadata_is_skipped_with_safe_diagnostic(tmp_path: Path, caplog):

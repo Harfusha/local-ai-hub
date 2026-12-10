@@ -34,7 +34,7 @@ def test_history_search_uses_two_bounded_literal_searches_and_deduplicates(tmp_p
     commit = b"a" * 40
     record = (
         commit + b"\0A+B [Ops]\\Name\0" + b"2026-01-10T12:00:00+00:00"
-        + b"\0needle subject\0\n"
+        + b"\0needle subject\0needle body\0\n"
     )
     literal_author = "A+B [Ops]\\Name <a+b@example.com>"
 
@@ -61,13 +61,14 @@ def test_history_search_uses_two_bounded_literal_searches_and_deduplicates(tmp_p
     assert result["complete"] is True
     assert result["count"] == 1
     assert result["commits"][0]["match_type"] == "message, diff_content"
+    assert result["commits"][0]["message"] == "needle body"
 
 
 def test_history_search_reports_partial_git_failure_as_incomplete(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     repo.mkdir()
     commit = b"b" * 40
-    record = commit + b"\0Ada\0" + b"2026-01-10T12:00:00+00:00" + b"\0needle\0\n"
+    record = commit + b"\0Ada\0" + b"2026-01-10T12:00:00+00:00" + b"\0needle\0\0\n"
     responses = iter((
         SimpleNamespace(returncode=0, stdout=record, stdout_truncated=False, stderr_truncated=False),
         SimpleNamespace(returncode=128, stdout=b"", stdout_truncated=False, stderr_truncated=False),

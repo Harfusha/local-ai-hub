@@ -1585,6 +1585,117 @@ def test_project_policy_identity_prunes_confirmed_missing_path(tmp_path):
     assert remaining == 0
 
 
+def test_project_policy_identity_batches_fts_pruning(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    root = tmp_path / "policy-batch-project"
+    root.mkdir()
+    config_path = root / ".local-ai.toml"
+    config_path.write_text('exclude_paths = ["initial/**"]\n', encoding="utf-8")
+    workspace = "policy-batch-workspace"
+    initial = store.project_context(root)
+    assert initial is not None
+    store._sync_workspace_project_policy_identity(root, workspace, initial)
+
+    paths = [f"files/{index}.py" for index in range(431)]
+    for rel in paths:
+        candidate = root / rel
+        candidate.parent.mkdir(exist_ok=True)
+        candidate.write_text("indexed source\n", encoding="utf-8")
+    chunks = [
+        (workspace, paths[index % len(paths)], index // len(paths), "hash", "indexed text", "[]", "space")
+        for index in range(6804)
+    ]
+    with closing(store._connect()) as con:
+        con.executemany(
+            "INSERT INTO files (workspace,path,mtime_ns,size,content_hash) VALUES(?,?,?,?,?)",
+            [
+                (workspace, rel, (root / rel).stat().st_mtime_ns, 14, "hash")
+                for rel in paths
+            ],
+        )
+        con.executemany("INSERT INTO chunks VALUES(?,?,?,?,?,?,?)", chunks)
+        store._insert_chunk_fts_rows(
+            con, [(workspace, row[1], row[2], row[4]) for row in chunks]
+        )
+        con.commit()
+
+    config_path.write_text('exclude_paths = ["files/**"]\n', encoding="utf-8")
+    updated = store.project_context(root)
+    assert updated is not None
+    original_connect = store._connect
+    fts_deletes = []
+
+    class _CountingConnection:
+        def __init__(self, connection):
+            self._connection = connection
+
+        def execute(self, sql, *args):
+            if sql.lstrip().lower().startswith("delete from chunk_fts where"):
+                fts_deletes.append((sql, args[0]))
+            return self._connection.execute(sql, *args)
+
+        def close(self):
+            self._connection.close()
+
+        def __getattr__(self, name):
+            return getattr(self._connection, name)
+
+    monkeypatch.setattr(
+        store, "_connect", lambda: _CountingConnection(original_connect())
+    )
+    assert store._sync_workspace_project_policy_identity(root, workspace, updated) == len(paths)
+    assert len(fts_deletes) == 2
+    assert all(len(params) <= 401 for _sql, params in fts_deletes)
+    with closing(original_connect()) as con:
+        assert con.execute(
+            "SELECT COUNT(*) FROM files WHERE workspace=?", (workspace,)
+        ).fetchone()[0] == 0
+        assert con.execute(
+            "SELECT COUNT(*) FROM chunks WHERE workspace=?", (workspace,)
+        ).fetchone()[0] == 0
+        assert con.execute(
+            "SELECT COUNT(*) FROM chunk_fts WHERE workspace=?", (workspace,)
+        ).fetchone()[0] == 0
+
+
+def test_chunk_fts_path_rows_migrate_and_delete_by_index(tmp_path):
+    store = _store(tmp_path)
+    workspace = "legacy-fts-workspace"
+    with closing(store._connect()) as con:
+        con.execute(
+            "INSERT INTO chunk_fts(workspace,path,chunk_no,text) VALUES(?,?,?,?)",
+            (workspace, "old.py", 0, "legacy source"),
+        )
+        con.execute(
+            "DELETE FROM rag_meta WHERE key='chunk_fts_path_rows_version'"
+        )
+        con.commit()
+
+    migrated = _store(tmp_path)
+    with closing(migrated._connect()) as con:
+        mapping = con.execute(
+            "SELECT fts_rowid,workspace,path FROM chunk_fts_path_rows"
+        ).fetchone()
+        assert tuple(mapping) == (1, workspace, "old.py")
+        plan = [str(row[3]) for row in con.execute(
+            "EXPLAIN QUERY PLAN SELECT fts_rowid FROM chunk_fts_path_rows "
+            "WHERE workspace=? AND path IN (?)",
+            (workspace, "old.py"),
+        )]
+        assert any("idx_chunk_fts_path_rows_path" in detail for detail in plan)
+        delete_plan = [str(row[3]) for row in con.execute(
+            "EXPLAIN QUERY PLAN DELETE FROM chunk_fts WHERE rowid IN "
+            "(SELECT fts_rowid FROM chunk_fts_path_rows WHERE workspace=? AND path IN (?))",
+            (workspace, "old.py"),
+        )]
+        assert any("VIRTUAL TABLE INDEX 0:=" in detail for detail in delete_plan)
+        migrated._delete_chunk_fts_paths(con, workspace, ["old.py"])
+        con.commit()
+        assert con.execute(
+            "SELECT COUNT(*) FROM chunk_fts WHERE workspace=?", (workspace,)
+        ).fetchone()[0] == 0
+
+
 def test_project_policy_identity_rejects_workspace_bound_to_another_root(tmp_path):
     store = _store(tmp_path)
     root_a = tmp_path / "root-a"

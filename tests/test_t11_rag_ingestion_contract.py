@@ -286,6 +286,28 @@ def test_document_ingest_reports_real_embedding_success(tmp_path):
     assert result["embedded_chunks"] == result["chunks_ingested"]
     assert result["embedding_status"] == "embedded"
     assert result["degraded"] is False
+    found = store.search("embedded", workspace="specs", language="en", use_reranker=False, semantic_only=True)
+    assert found["success"] is True
+    assert found.get("degraded") is not True
+    assert found["results"][0]["path"] == "doc:Embedded"
+
+
+@pytest.mark.parametrize("stored_version", [None, "obsolete-chunker"])
+def test_document_ingest_does_not_relabel_existing_stale_workspace(tmp_path, stored_version):
+    store = _store(tmp_path)
+    workspace = "specs"
+    assert store.ingest_document(root=str(tmp_path), title="Old", workspace=workspace, content="old content")["success"] is True
+    key = store._workspace_chunker_version_key(workspace)
+    with closing(store._connect()) as con, con:
+        con.execute("DELETE FROM rag_meta WHERE key=?", (key,))
+        if stored_version is not None:
+            con.execute("INSERT INTO rag_meta(key,value) VALUES(?,?)", (key,stored_version))
+
+    assert store.ingest_document(root=str(tmp_path), title="New", workspace=workspace, content="new content")["success"] is True
+
+    with closing(store._connect()) as con:
+        assert store._stored_workspace_chunker_version(con, workspace) == stored_version
+        assert not store._workspace_chunker_index_is_current(con, workspace)
 
 
 def test_document_ingest_replay_replaces_one_stable_document_snapshot(tmp_path):

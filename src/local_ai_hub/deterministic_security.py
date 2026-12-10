@@ -695,7 +695,6 @@ def test_{sym}_regression_edge_cases():
             "targets_count": len(seen_symbols),
             "modified_targets": modified_targets,
             "target_modules": target_mods,
-            "generated_test_code": test_code,
             "test_skeleton": test_code,
             "complete": False,
             "requires_review": bool(seen_symbols),

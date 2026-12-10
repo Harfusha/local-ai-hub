@@ -72,8 +72,9 @@ def test_document_ingest_maps_explicit_content_on_first_call(monkeypatch, tmp_pa
     )
 
     assert result["success"] is True
-    assert len(client.calls) == 1
-    path, payload, _timeout = client.calls[0]
+    ingest_calls = [call for call in client.calls if call[0] == "/api/rag/ingest_document"]
+    assert len(ingest_calls) == 1
+    path, payload, _timeout = ingest_calls[0]
     assert path == "/api/rag/ingest_document"
     assert payload == {
         "root": str(tmp_path.resolve()),

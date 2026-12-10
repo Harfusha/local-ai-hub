@@ -89,6 +89,33 @@ def test_rag_reindex_removes_file_newly_excluded_by_project_policy(tmp_path: Pat
     assert "backups/private.py" not in _stored_paths(store, workspace)
 
 
+def test_policy_prunes_large_fts_path_set(tmp_path: Path) -> None:
+    root, config = _project(tmp_path)
+    bulk = root / "bulk"
+    bulk.mkdir()
+    for index in range(401):
+        (bulk / f"doc-{index}.py").write_text(f"value = {index}\n", encoding="utf-8")
+
+    store = RAGStore(config, services=RecordingEmbedder())
+    workspace = store.workspace_id(str(root))
+    assert store.index(root=str(root), workspace=workspace)["success"] is True
+
+    (root / ".local-ai.toml").write_text(
+        'exclude_paths = ["general.py", "bulk/**"]\n'
+        'force_include_paths = ["general.py"]\n',
+        encoding="utf-8",
+    )
+    assert store.index(root=str(root), workspace=workspace)["success"] is True
+
+    with closing(store._connect()) as con:
+        for table in ("files", "chunks", "rag_documents", "chunk_fts"):
+            count = con.execute(
+                f"SELECT COUNT(*) FROM {table} WHERE workspace=? AND path LIKE 'bulk/%'",
+                (workspace,),
+            ).fetchone()[0]
+            assert count == 0, table
+
+
 @pytest.mark.parametrize("entrypoint", ["index", "index_step", "index_paths_step"])
 def test_rag_skip_phase_is_respected_by_each_ingest_entrypoint(tmp_path: Path, entrypoint: str) -> None:
     root, config = _project(tmp_path, skip_rag=True)

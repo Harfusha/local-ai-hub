@@ -67,13 +67,13 @@ for pinned artifacts and [configuration](CONFIGURATION.md) for overrides.
 
 | Profile | `background_code` | `fast_code` | `heavy_code` | `reasoning` | `general` | `vision` |
 | --- | --- | --- | --- | --- | --- | --- |
-| `cpu` | `qwen2.5-coder:3b` | `qwen2.5-coder:3b` | `qwen2.5-coder:7b` | `qwen3.5:9b` | `qwen2.5-coder:7b` | `qwen3-vl:4b` |
-| `integrated` | `qwen2.5-coder:3b` | `qwen2.5-coder:3b` | `qwen2.5-coder:7b` | `qwen3.5:9b` | `qwen2.5-coder:7b` | `qwen3-vl:4b` |
-| `low` | `qwen2.5-coder:3b` | `qwen2.5-coder:3b` | `qwen2.5-coder:7b` | `qwen3.5:9b` | `qwen2.5-coder:7b` | `qwen3-vl:4b` |
-| `balanced` | `qwen2.5-coder:3b` | `qwen2.5-coder:3b` | `qwen2.5-coder:7b` | `qwen3.5:9b` | `qwen2.5-coder:7b` | `minicpm-v:8b` |
-| `medium` | `qwen2.5-coder:3b` | `qwen2.5-coder:7b` | `qwen2.5-coder:7b` | `qwen3.5:9b` | `qwen3.5:9b` | `minicpm-v:8b` |
-| `high` | `qwen2.5-coder:3b-instruct-q4_K_M` | `qwen2.5-coder:7b-instruct-q4_K_M` | `qwen2.5-coder:14b-instruct-q4_K_M` | `qwen3.5:9b-q4_K_M` | `qwen3.5:9b-q4_K_M` | `minicpm-v:8b` |
-| `max` | `qwen2.5-coder:7b-instruct-q4_K_M` | `qwen2.5-coder:7b-instruct-q4_K_M` | `qwen2.5-coder:14b-instruct-q4_K_M` | `qwen3.5:9b-q4_K_M` | `qwen3.5:9b-q4_K_M` | `minicpm-v:8b` |
+| `cpu` | `qwen2.5-coder:3b` | `qwen2.5-coder:3b` | `qwen2.5-coder:7b` | `mimo-v2.6:9b-q4_K_M` | `qwen2.5-coder:7b` | `qwen3-vl:4b` |
+| `integrated` | `qwen2.5-coder:3b` | `qwen2.5-coder:3b` | `qwen2.5-coder:7b` | `mimo-v2.6:9b-q4_K_M` | `qwen2.5-coder:7b` | `qwen3-vl:4b` |
+| `low` | `qwen2.5-coder:3b` | `qwen2.5-coder:3b` | `qwen2.5-coder:7b` | `mimo-v2.6:9b-q4_K_M` | `qwen2.5-coder:7b` | `qwen3-vl:4b` |
+| `balanced` | `qwen2.5-coder:3b` | `qwen2.5-coder:3b` | `qwen2.5-coder:7b` | `mimo-v2.6:9b-q4_K_M` | `qwen2.5-coder:7b` | `mimo-v2.6:9b-q4_K_M` |
+| `medium` | `qwen2.5-coder:3b` | `qwen2.5-coder:7b` | `qwen2.5-coder:7b` | `mimo-v2.6:9b-q4_K_M` | `mimo-v2.6:9b-q4_K_M` | `mimo-v2.6:9b-q4_K_M` |
+| `high` | `qwen2.5-coder:3b-instruct-q4_K_M` | `qwen2.5-coder:7b-instruct-q4_K_M` | `qwen2.5-coder:14b-instruct-q4_K_M` | `mimo-v2.6:9b-q4_K_M` | `mimo-v2.6:9b-q4_K_M` | `mimo-v2.6:9b-q4_K_M` |
+| `max` | `qwen2.5-coder:7b-instruct-q4_K_M` | `qwen2.5-coder:7b-instruct-q4_K_M` | `qwen2.5-coder:14b-instruct-q4_K_M` | `mimo-v2.6:9b-q4_K_M` | `mimo-v2.6:9b-q4_K_M` | `mimo-v2.6:9b-q4_K_M` |
 
 These model maps come from `hardware.PROFILE_OVERRIDES`. The `max` heavy-code
 route upgrades to `qwen2.5-coder:32b-instruct-q4_K_M` only when one detected GPU
@@ -88,6 +88,17 @@ The preprocessing route keys are `cpu=qwen2.5-coder-prep-v3:1.5b`,
 These are separate trained preprocessing models. Draft/refiner roles also
 remain separate from the foreground model map. A profile named `cpu` does not guarantee acceptable latency for every
 configured foreground model.
+
+File-card generation uses prompt contract `file-card-v8` with output schema
+`preprocess.file-card.v7`. The prompt asks for a source-grounded description
+of the file's behavior and a supporting quotation. Qualification must use the
+current prompt contract and exact prompt text.
+
+Semantic RAG uses both a reviewed retrieval route for the document or query
+language and an embedding execution qualification for the corresponding
+`document` or `query` purpose. If a reviewed document route still lacks its
+execution qualification, background preprocessing stays queued for a later
+retry and keeps any existing vectors.
 
 ## Capability ceilings
 

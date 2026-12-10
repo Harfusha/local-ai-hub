@@ -100,7 +100,7 @@ enabled=false
         assert status == 200 and mode.get("preprocessing_ready") is True, mode
         # The mode gate rejects the POST before accepting a request body.
         status, blocked = _request(base, "/api/search", method="POST")
-        assert status == 423 and blocked.get("mode") == "preprocessing", blocked
+        assert status == 423 and blocked.get("operational_mode") == "preprocessing", blocked
         # One bounded observation window; this is a real isolated server, with
         # model inference disabled, not evidence of model quality or throughput.
         time.sleep(3)
@@ -118,7 +118,7 @@ enabled=false
             proc.kill()
             proc.wait(timeout=2)
 @pytest.mark.skipif(os.environ.get("LOCAL_AI_TEST_PREPROCESS_CPU") != "1", reason="explicit isolated CPU model test required")
-def test_isolated_http_mode_enriches_two_projects_with_real_model(tmp_path: Path):
+def test_isolated_http_mode_keeps_unqualified_file_card_model_fail_closed(tmp_path: Path):
     root = Path(__file__).resolve().parents[1]
     def free_port():
         with socket.socket() as sock:
@@ -220,8 +220,8 @@ enabled=false
         diagnostics.append({key: gpu.get(key) for key in ("model", "ready", "last_error", "stats", "cpu_fallback")})
         if {row[0] for row in rows} != {str(project) for project in projects}:
             raise AssertionError(json.dumps({"rows": rows, "diagnostics": diagnostics}))
-        assert all(row[1] == "qwen2.5-coder:3b" for row in rows), rows
-        assert all(any(term in row[2].lower() for term in ("invent", "product", "quantit", "stock")) for row in rows), rows
+        assert all(row[1] != "qwen2.5-coder:3b" for row in rows), rows
+        assert all(json.loads(row[2]).get("epistemic_class") == "deterministic_fact" for row in rows), rows
         if {row[0] for row in project_rows if row[1] == "complete" and row[2] == "complete"} != {str(project) for project in projects}:
             raise AssertionError(json.dumps({"projects": project_rows, "diagnostics": diagnostics}))
         status, mode = _request(base, "/api/admin/mode", {"mode": "active"})

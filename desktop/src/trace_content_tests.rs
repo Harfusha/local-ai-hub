@@ -144,6 +144,71 @@ fn trace_index_opens_vision_review_in_the_current_project() {
 }
 
 #[test]
+fn selected_trace_has_one_refresh_and_f5_reloads_that_trace() {
+    for size in [egui::vec2(800.0, 600.0), egui::vec2(1200.0, 760.0)] {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let mut app = app_with_content("Stored content", 14);
+        app.trace_workspace.close_content();
+        app.trace_workspace.follow = false;
+        app.trace_workspace.cursor = 23;
+        let render = |app: &mut Desktop, events| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            )
+        };
+        render(&mut app, Vec::new());
+        let output = render(&mut app, Vec::new());
+        let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+        let labels: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| {
+                (node.role() == egui::accesskit::Role::Button)
+                    .then(|| node.label())
+                    .flatten()
+            })
+            .collect();
+        assert_eq!(
+            labels
+                .iter()
+                .filter(|&&name| name == "Refresh trace")
+                .count(),
+            1
+        );
+        assert!(!labels.contains(&"Refresh"));
+        assert!(!labels.contains(&"Vision review"));
+        assert!(labels.contains(&"Trace tools"));
+
+        render(
+            &mut app,
+            vec![egui::Event::Key {
+                key: egui::Key::F5,
+                physical_key: Some(egui::Key::F5),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert_eq!(app.operations.len(), 1);
+        assert_eq!(app.operations[0].label, "Trace detail");
+        let read = &app.trace_workspace.reads[&app.operations[0].request_id];
+        assert_eq!(read.trace_id, "trace_exact");
+        assert_eq!(read.scope_id, app.scope_id);
+        assert_eq!((read.after, read.before), (23, 0));
+        assert_eq!(app.snapshot_view, "Trace detail");
+        assert!(!app.trace_workspace.follow);
+    }
+}
+
+#[test]
 fn retained_unicode_windows_cover_the_server_page_without_skips_or_extra_reads() {
     let text = "č秘密😀\n".repeat(10_000);
     let total = text.chars().count() as u64 + 300;
@@ -373,6 +438,28 @@ fn retained_reader_controls_fit_small_windows_and_page_without_losing_the_trace(
 }
 
 #[test]
+fn retained_reader_offers_no_copy_for_an_empty_field() {
+    let size = egui::vec2(1200.0, 800.0);
+    let mut app = app_with_content("", 0);
+    let ctx = egui::Context::default();
+    theme::install(&ctx);
+    ctx.enable_accesskit();
+    frame(&ctx, &mut app, vec![], size);
+    let output = frame(&ctx, &mut app, vec![], size);
+    let tree = output.platform_output.accesskit_update.unwrap();
+    let labels: Vec<_> = tree
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+        .collect();
+    assert!(
+        labels.contains(&"No captured characters in this field."),
+        "{labels:?}"
+    );
+    assert!(!labels.contains(&"Copy this page"));
+}
+
+#[test]
 fn full_compact_window_reserves_visible_retained_text_even_when_updates_fail() {
     let size = egui::vec2(800.0, 600.0);
     let identity = "0123456789ab0123456789ab01234567";
@@ -522,10 +609,74 @@ fn full_compact_window_reserves_visible_retained_text_even_when_updates_fail() {
 }
 
 #[test]
+fn compact_trace_input_displays_both_captured_previews_before_the_fold() {
+    let size = egui::vec2(800.0, 600.0);
+    let mut app = app_with_content("First page", 10);
+    app.trace_workspace.close_content();
+    app.trace_workspace.tab = Tab::Input;
+    let ctx = egui::Context::default();
+    theme::install(&ctx);
+    ctx.enable_accesskit();
+    let render = |app: &mut Desktop| {
+        crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        )
+    };
+    render(&mut app);
+    let input = render(&mut app);
+    for text in ["Captured input", "Effective input"] {
+        assert!(
+            input.shapes.iter().any(|entry| {
+                let egui::Shape::Text(shape) = &entry.shape else {
+                    return false;
+                };
+                shape.galley.text().contains(text)
+                    && !shape.galley.job.justify
+                    && shape.galley.rows.iter().any(|row| {
+                        entry
+                            .clip_rect
+                            .contains_rect(row.rect().translate(shape.pos.to_vec2()))
+                    })
+            }),
+            "Missing visible preview: {text}"
+        );
+    }
+    let original = button(&input, "Copy Original request");
+    let effective = button(&input, "Copy Effective model input");
+    assert!(
+        original.max.x < effective.min.x && original.max.y < size.y && effective.max.y < size.y
+    );
+    for label in ["Read full input", "Read full effective input"] {
+        assert!(button(&input, label).max.y < size.y, "{label}");
+    }
+    assert!(!input
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .any(|(_, node)| node.label() == Some("First event page")));
+    app.trace_workspace.tab = Tab::Events;
+    let events = render(&mut app);
+    button(&events, "First event page");
+    button(&events, "Next event page");
+}
+
+#[test]
 fn full_input_and_thinking_event_reads_are_discoverable_and_exact() {
     let size = egui::vec2(1000.0, 1000.0);
     for (tab, label, expected) in [
-        (Tab::Overview, "Read full effective input", "effective_payload"),
+        (
+            Tab::Overview,
+            "Read full effective input",
+            "effective_payload",
+        ),
         (Tab::Input, "Read full input", "request"),
         (Tab::Input, "Read full effective input", "effective_payload"),
         (Tab::Thinking, "Read full event", "event:1"),
@@ -577,6 +728,45 @@ fn full_input_and_thinking_event_reads_are_discoverable_and_exact() {
         assert!(
             app.latest_view_read.is_none(),
             "An auxiliary read must not own the primary trace response"
+        );
+    }
+}
+
+#[test]
+fn missing_original_request_keeps_other_recorded_inputs_separate() {
+    let size = egui::vec2(1000.0, 1000.0);
+    for has_effective_input in [true, false] {
+        let mut app = app_with_content("First page", 10);
+        app.trace_workspace.close_content();
+        app.trace_workspace.tab = Tab::Input;
+        let snapshot = app.snapshot.as_mut().unwrap();
+        snapshot["session"]["request"] = Value::Null;
+        if !has_effective_input {
+            snapshot["session"]["effective_payload"] = Value::Null;
+        }
+        snapshot["events"] = json!([
+            {"seq":1,"event_type":"tool_call","payload":{"arguments":"Observed tool argument"}}
+        ]);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        frame(&ctx, &mut app, vec![], size);
+        let output = frame(&ctx, &mut app, vec![], size);
+        let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+        let labels: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        assert!(labels.contains(&"Original request"));
+        assert!(labels.contains(&"The original request was not captured."));
+        assert!(!labels.contains(&"Read full input"));
+        assert_eq!(
+            labels.contains(&"Read full effective input"),
+            has_effective_input
+        );
+        assert_eq!(
+            labels.contains(&"Recorded input preview"),
+            !has_effective_input
         );
     }
 }

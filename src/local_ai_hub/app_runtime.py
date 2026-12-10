@@ -62,6 +62,7 @@ from .app import (
     _new_status_dependency_executor as _new_status_dependency_executor,
     _prewarm_admission_state as _prewarm_admission_state,
     _prewarm_route_is_eligible as _prewarm_route_is_eligible,
+    _prewarm_scheduler_route_is_qualified as _prewarm_scheduler_route_is_qualified,
     _record_startup_prewarm_failure as _record_startup_prewarm_failure,
     _wait_for_prewarm_backend as _wait_for_prewarm_backend,
     configure_logging as configure_logging,
@@ -371,6 +372,10 @@ class AppRuntimeMixin:
                 if model and not _prewarm_route_is_eligible(self.runtime, str(model)):
                     self.logger.warning("prewarm skipped: model route unavailable on this host: %s", model)
                     self.telemetry.record_system("prewarm_skipped_route_unavailable", model=str(model))
+                    return
+                if model and not _prewarm_scheduler_route_is_qualified(self.scheduler, str(model)):
+                    self.logger.info("prewarm skipped: model route is unqualified or unavailable: %s", model)
+                    self.telemetry.record_system("prewarm_skipped_unqualified_route", model=str(model))
                     return
                 # Prewarm is opportunistic but persistent: if startup is busy, retry
                 # during later idle windows instead of silently giving up forever.

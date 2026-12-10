@@ -79,6 +79,26 @@ def test_scheduler_timeout_response_preserves_authentic_job_identity(tmp_path):
     assert "quality_score_pct" not in result
 
 
+@pytest.mark.parametrize("terminal", [True, False])
+def test_t12_stream_error_preserves_backend_completion_and_uncertainty(tmp_path, terminal):
+    transport = {"error": "model output repetition loop detected"}
+    transport.update({"_lah_backend_completed": True} if terminal else {"outcome_unknown": True})
+    observed = {}
+
+    class Scheduler:
+        def submit(self, *_args, execute, **_kwargs):
+            observed.update(execute())
+            return observed
+
+    runtime = SimpleNamespace(request_stream=lambda *_args, **_kwargs: transport)
+    runner = HardwareBenchmarkRunner(tmp_path / "benchmark.json", runtime=runtime, scheduler=Scheduler())
+    result = runner.run_t12_case(task="preprocess", model="example", prompt="x", num_tokens=4,
+                                 expected={}, evidence_paths=[])
+    assert result["success"] is False
+    assert observed.get("_lah_backend_completed") is (True if terminal else None)
+    assert observed.get("outcome_unknown") is (None if terminal else True)
+
+
 def test_scheduler_in_progress_is_not_reported_as_finished(tmp_path):
     class Scheduler:
         def submit(self, *args, **kwargs):

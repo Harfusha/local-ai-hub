@@ -380,11 +380,11 @@ def test_dataset_exports_only_scoped_tasks_and_optional_task_id(store: TaskStore
     )
 
     rows = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()]
-    assert result["count"] == 1
+    assert result["dataset_count"] == 1
     assert [row["task_id"] for row in rows] == ["match-2"]
     all_root_tasks = store.curate_training_dataset(".local-ai-hub/local/exports/all.jsonl", repo_root=root)
     all_rows = [json.loads(line) for line in (root / ".local-ai-hub/local/exports/all.jsonl").read_text(encoding="utf-8").splitlines()]
-    assert all_root_tasks["count"] == 3
+    assert all_root_tasks["dataset_count"] == 3
     assert {row["task_id"] for row in all_rows} == {"match-1", "match-2", "same-root-peer"}
 
 
@@ -435,7 +435,7 @@ def test_laya_candidate_file_import_is_retired_from_task_export(store: TaskStore
     root = tmp_path / "repo"
     root.mkdir()
     legacy = store.curate_training_dataset("legacy.jsonl", repo_root=root)
-    assert legacy["count"] == 0
+    assert legacy["dataset_count"] == 0
     with pytest.raises(ValueError, match="state_dir candidate lifecycle"):
         store.curate_training_dataset(
             "candidate.jsonl", repo_root=root, candidate_file_path="candidates.jsonl"

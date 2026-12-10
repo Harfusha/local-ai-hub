@@ -45,4 +45,4 @@ def test_incomplete_source_pair_is_rejected_before_dispatch(tmp_path, monkeypatc
     monkeypatch.setattr(mcp_server, 'CLIENT', SimpleNamespace(post=lambda *a, **kw: calls.append(a)))
     result = mcp_server.local_ai_repo(action='semantic_diff', root=str(tmp_path), old_code='value = 1')
     assert result['success'] is False
-    assert calls == []
+    assert all(path != '/api/repo/call_graph_diff' for path, *_ in calls)

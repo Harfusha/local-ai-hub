@@ -62,17 +62,18 @@ def compute_file_sha256(path: Path | str) -> str:
 
 
 def is_ollama_model_present(model_name: str, endpoint: str = "http://127.0.0.1:11434") -> bool:
+    # A tag can remain listed after its GGUF blob is gone.
     try:
-        req = urllib.request.Request(f"{endpoint}/api/tags", headers={"User-Agent": "local-ai-hub"})
+        req = urllib.request.Request(
+            f"{endpoint.rstrip('/')}/api/show",
+            data=json.dumps({"model": model_name}).encode("utf-8"),
+            headers={"User-Agent": "local-ai-hub", "Content-Type": "application/json"},
+        )
         with urllib.request.urlopen(req, timeout=3.0) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            for m in data.get("models", []):
-                name = m.get("name", "")
-                if name == model_name or name == f"{model_name}:latest":
-                    return True
-    except Exception:
-        pass
-    return False
+            data = json.loads(resp.read(1024 * 1024))
+        return isinstance(data, dict) and not data.get("error") and bool(data.get("model_info"))
+    except (OSError, ValueError):
+        return False
 
 
 def build_modelfile(gguf_path: Path) -> str:

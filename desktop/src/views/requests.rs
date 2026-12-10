@@ -114,7 +114,7 @@ impl Desktop {
                 .replace("{}", &self.background_results.len().to_string()),
             translations::text(
                 self.locale,
-                "Operations that finished while you were elsewhere.",
+                "Showing up to eight recent results. Open Operations in the status bar to review more.",
             ),
         );
         egui::ScrollArea::vertical()
@@ -381,8 +381,7 @@ impl Desktop {
                     .clicked();
                 });
                 if open_settings {
-                    let (page, view) = view_destination("Settings").unwrap();
-                    self.open_destination(ctx, page, view);
+                    self.open_telemetry_settings(ctx);
                     return;
                 }
             } else {
@@ -1083,6 +1082,8 @@ impl Desktop {
             ui.horizontal_wrapped(|ui| {
                 egui::ComboBox::from_label(translations::text(self.locale, "Request status"))
                     .selected_text(match self.request_status.as_str() {
+                        "all" => translations::text(self.locale, "All"),
+                        "failed" => translations::text(self.locale, "Failed"),
                         "outcome_unknown" => translations::text(self.locale, "Outcome unknown"),
                         status => status,
                     })
@@ -1091,10 +1092,13 @@ impl Desktop {
                             ui.selectable_value(
                                 &mut self.request_status,
                                 status.into(),
-                                if status == "outcome_unknown" {
-                                    translations::text(self.locale, "Outcome unknown")
-                                } else {
-                                    status
+                                match status {
+                                    "all" => translations::text(self.locale, "All"),
+                                    "failed" => translations::text(self.locale, "Failed"),
+                                    "outcome_unknown" => {
+                                        translations::text(self.locale, "Outcome unknown")
+                                    }
+                                    _ => status,
                                 },
                             );
                         }
@@ -1110,7 +1114,10 @@ impl Desktop {
                     .unwrap_or_default();
                 egui::ComboBox::from_label(translations::text(self.locale, "Actions on this page"))
                     .selected_text(if self.request_action.is_empty() {
-                        format!("All actions ({request_count})")
+                        format!(
+                            "{} ({request_count})",
+                            translations::text(self.locale, "All actions")
+                        )
                     } else {
                         self.request_action.clone()
                     })
@@ -1118,7 +1125,10 @@ impl Desktop {
                         ui.selectable_value(
                             &mut self.request_action,
                             String::new(),
-                            format!("All actions ({request_count})"),
+                            format!(
+                                "{} ({request_count})",
+                                translations::text(self.locale, "All actions")
+                            ),
                         );
                         for (action, count) in &action_counts {
                             ui.selectable_value(
@@ -1128,19 +1138,34 @@ impl Desktop {
                             );
                         }
                     });
-                ui.label(translations::text(self.locale, "Time period"));
-                egui::ComboBox::from_label(translations::text(self.locale, "Request period"))
-                    .selected_text(records::request_period_label(&self.request_period))
+            });
+            ui.horizontal_wrapped(|ui| {
+                egui::ComboBox::from_label(translations::text(self.locale, "Time period"))
+                    .selected_text(translations::text(
+                        self.locale,
+                        records::request_period_label(&self.request_period),
+                    ))
                     .show_ui(ui, |ui| {
                         for (period, label) in records::REQUEST_PERIODS {
-                            ui.selectable_value(&mut self.request_period, period.into(), label);
+                            ui.selectable_value(
+                                &mut self.request_period,
+                                period.into(),
+                                translations::text(self.locale, label),
+                            );
                         }
                     });
                 egui::ComboBox::from_label(translations::text(self.locale, "Request sort"))
-                    .selected_text(&self.request_sort)
+                    .selected_text(records::localized_column_label(
+                        self.locale,
+                        &self.request_sort,
+                    ))
                     .show_ui(ui, |ui| {
                         for key in ["created_at", "duration_ms", "status_code", "action"] {
-                            ui.selectable_value(&mut self.request_sort, key.into(), key);
+                            ui.selectable_value(
+                                &mut self.request_sort,
+                                key.into(),
+                                records::localized_column_label(self.locale, key),
+                            );
                         }
                     });
                 ui.checkbox(
@@ -1171,14 +1196,6 @@ impl Desktop {
                     .clicked()
                 {
                     self.open_request_trace_search(ctx, self.entity.clone());
-                }
-                if ui
-                    .button(translations::text(self.locale, "Apply request filters"))
-                    .clicked()
-                {
-                    self.reset_telemetry_paging();
-                    self.clear_response();
-                    self.refresh(ctx);
                 }
             });
         }
@@ -1290,9 +1307,7 @@ impl Desktop {
                 telemetry_settings = theme::quiet_button(ui, translations::text(self.locale, "Telemetry settings")).clicked();
             });
             if telemetry_settings {
-                let (page, view) =
-                    view_destination("Settings").expect("telemetry settings destination");
-                self.open_destination(ctx, page, view);
+                self.open_telemetry_settings(ctx);
                 return;
             }
             ui.horizontal_wrapped(|ui| {

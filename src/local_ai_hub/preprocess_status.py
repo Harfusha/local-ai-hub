@@ -343,10 +343,10 @@ def format_status_details(
 ) -> tuple[bool, str, str, str, str, float, bool]:
     """Derive waiting state, waiting reason, and active detail string for a project row."""
     last_err = str(row["last_error"] or "")
-    last_err_short = last_err.strip().splitlines()[0][:90] if last_err else ""
+    last_err_short = last_err.strip().partition("\n")[0].rstrip("\r")[:90]
     retry_after_val = float(row["retry_after"] or 0)
     is_paused_row = bool(row["paused"])
-    is_slot_waiting = status_str == "waiting" and not is_paused_row
+    is_project_waiting = status_str == "waiting" and not is_paused_row
     is_model_waiting = bool(
         status_str == "running"
         and phase_str == "files"
@@ -357,15 +357,15 @@ def format_status_details(
     )
     is_scheduler_waiting = status_str == "running" and phase_str == "rag" and not bg_allowed
     is_queue_waiting = status_str == "queued" and not is_paused_row
-    is_waiting_row = is_slot_waiting or is_model_waiting or is_scheduler_waiting or is_queue_waiting
+    is_waiting_row = is_project_waiting or is_model_waiting or is_scheduler_waiting or is_queue_waiting
 
     waiting_reason = ""
-    if is_paused_row:
-        waiting_reason = "Project is paused"
-    elif is_slot_waiting:
-        waiting_reason = f"Waiting for preprocessing slot (max {project_limit})"
-    elif status_str == "error":
+    if status_str == "error":
         waiting_reason = f"Error: {last_err_short}" if last_err_short else "Project encountered an error"
+    elif is_paused_row:
+        waiting_reason = "Project is paused"
+    elif is_project_waiting:
+        waiting_reason = last_err_short or f"Waiting for preprocessing slot (max {project_limit})"
     elif retry_after_val > time.time():
         waiting_reason = f"Cooldown ({int(retry_after_val - time.time())}s remaining)"
     elif status_str == "complete":
@@ -387,7 +387,9 @@ def format_status_details(
             waiting_reason = "Queued for worker execution"
 
     active_detail = ""
-    if status_str == "complete" or phase_str == "complete" or overall_progress >= 100.0:
+    if status_str == "error":
+        active_detail = waiting_reason
+    elif status_str == "complete" or phase_str == "complete" or overall_progress >= 100.0:
         active_detail = (
             f"Index complete · {pending_stub_cards} awaiting enrichment"
             if pending_stub_cards
@@ -395,8 +397,8 @@ def format_status_details(
         )
     elif is_paused_row:
         active_detail = "Project is paused"
-    elif is_slot_waiting:
-        active_detail = f"Waiting for preprocessing slot (max {project_limit})"
+    elif is_project_waiting:
+        active_detail = waiting_reason
     elif is_model_waiting:
         active_detail = (
             f"{waiting_reason}: {effective_file_cards}/{total_files} files "
@@ -407,8 +409,6 @@ def format_status_details(
             f"{waiting_reason}: RAG-synced files {rag_files}/{total_files} "
             f"({phase_pct}%)"
         )
-    elif status_str == "error":
-        active_detail = f"Error: {last_err_short}" if last_err_short else "Error during processing"
     elif phase_str == "inventory":
         active_detail = f"Discovering file inventory ({total_files} files)"
     elif phase_str == "hash":
@@ -468,6 +468,8 @@ def format_global_diagnostic(
         return "Preprocessing is GLOBALLY PAUSED."
     if not projects:
         return "No projects registered. Register a repository path to start background preprocessing."
+    if all(p["status"] == "missing" for p in projects):
+        return "Registered project folders are unavailable."
     if any(p["status"] == "error" for p in projects):
         err_names = [p["project"] for p in projects if p["status"] == "error"]
         return f"Errors detected in project(s): {', '.join(err_names)}."
@@ -475,6 +477,16 @@ def format_global_diagnostic(
         return f"All {len(projects)} registered project(s) are 100% indexed and up to date."
     if not bg_allowed:
         return "Background processing is waiting for scheduler capacity."
+    if any(project.get("status") == "queued" for project in projects):
+        return "Background preprocessing is queued for worker execution."
+    if any(project.get("waiting") for project in projects):
+        if len(projects) == 1 and projects[0]["status"] == "waiting":
+            reason = projects[0].get("last_error_short")
+            if reason:
+                return reason
+        return "Background preprocessing is waiting for worker or model resources."
+    if not any(project.get("status") == "running" for project in projects):
+        return "No preprocessing projects are currently running."
     return "Background preprocessing is actively running."
 
 
@@ -492,7 +504,8 @@ def derive_preprocess_status(
     )
     if not hasattr(preprocessor, "_status_cache"):
         preprocessor._status_cache = {}
-    cached = preprocessor._status_cache.get(key)
+    status_cache = preprocessor._status_cache
+    cached = status_cache.get(key)
     if cached and cached.get("mode_paused") == mode_paused and now_mono - cached["time"] < _STATUS_CACHE_TTL_SECONDS:
         return dict(cached["data"])
 
@@ -559,10 +572,14 @@ def derive_preprocess_status(
         )
 
         projects: list[dict[str, Any]] = []
-        bg_allowed = (
+        scheduler_background_allowed = (
             preprocessor._scheduler_background_allowed()
             if hasattr(preprocessor, "_scheduler_background_allowed")
             else True
+        )
+        bg_allowed = not mode_paused and (
+            scheduler_background_allowed
+            or getattr(preprocessor, "cpu_runs_during_foreground", False) is True
         )
         project_limit = (
             preprocessor._project_limit()
@@ -783,9 +800,16 @@ def derive_preprocess_status(
             else:
                 project_stats = {}
 
+            root_available = project_directory_available(row["root"])
+            if root_available is False:
+                status_str = "missing"
+                waiting_reason = active_detail = "Project folder is unavailable"
+                is_waiting_row = False
+                speed_str, eta_str = "idle", "—"
+
             projects.append({
                 "root": row["root"], "project": Path(row["root"]).name, "workspace": row["workspace"],
-                "root_available": project_directory_available(row["root"]),
+                "root_available": root_available,
                 "git_common_dir": git_common_dir, "is_worktree": is_worktree,
                 "status": status_str, "phase": phase_str,
                 "paused": is_paused_row, "waiting": is_waiting_row, "last_error": last_err, "last_error_short": last_err_short,
@@ -822,7 +846,7 @@ def derive_preprocess_status(
     enabled = getattr(preprocessor, "enabled", True)
     global_diagnostic = format_global_diagnostic(
         enabled=enabled,
-        is_paused=is_paused,
+        is_paused=is_paused or mode_paused,
         projects=projects,
         bg_allowed=bg_allowed,
     )
@@ -833,9 +857,10 @@ def derive_preprocess_status(
     res = {
         "success": True, "enabled": enabled, "paused": is_paused or mode_paused,
         "phases": list(phases), "projects": projects,
-        "scheduler_background_allowed": bg_allowed,
+        "scheduler_background_allowed": scheduler_background_allowed,
+        "cpu_background_allowed": bool(enabled and not is_paused and bg_allowed),
         "global_diagnostic": global_diagnostic,
         "ingestion_reuse_rate": reuse_rate,
     }
-    preprocessor._status_cache[key] = {"time": now_mono, "data": dict(res), "mode_paused": mode_paused}
+    status_cache[key] = {"time": now_mono, "data": dict(res), "mode_paused": mode_paused}
     return res

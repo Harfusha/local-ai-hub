@@ -110,6 +110,7 @@ def test_project_tool_agent_cancels_running_generation_without_sharing_cache(tmp
     policy = SimpleNamespace(profile=lambda *a, **k: SimpleNamespace(cache_scope=lambda: {}),
                              apply_payload=lambda model, payload, **kwargs: (payload, None))
     services = SimpleNamespace(config={}, model_policy=policy, runtime=Runtime(), scheduler=Scheduler(),
+        _battery_context_budget_factor=lambda: 1.0,
         repo_tools=SimpleNamespace(_root=lambda root: root), _repo_cache_state=lambda root: {"fingerprint": "1"},
         generation_cache=Cache())
     preprocessor = SimpleNamespace(touch_if_registered=lambda root: None,

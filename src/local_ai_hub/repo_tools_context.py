@@ -45,15 +45,21 @@ class RepoToolsContextMixin:
         return {"success": True, "root": str(base), "stale": stale > 0, "stale_count": stale, "checked": checked}
 
     def git_diff(self, root: str, base: str = "HEAD", staged: bool = False, max_tokens: int = 10000,
-                 *, rev1: str | None = None, rev2: str | None = None, path: str | None = None,
+                 *, rev1: str | None = None, rev2: str | None = None,
+                 path: str | tuple[str, ...] | list[str] | None = None,
                  include_snapshot_metadata: bool = True) -> dict[str, Any]:
         repo = self._root(root)
         revision_mode = rev1 is not None or rev2 is not None
         if revision_mode and (staged or rev1 is None or rev2 is None):
             return {"success": False, "error": "rev1 and rev2 must be supplied together and cannot be combined with staged",
                     "terminal": True, "retryable": False}
-        if path is not None and (not isinstance(path, str) or "\0" in path or len(path) > 4096):
-            return {"success": False, "error": "invalid diff path", "terminal": True, "retryable": False}
+        if path is not None and not (
+            isinstance(path, str) and "\0" not in path and len(path) <= 4096
+            or isinstance(path, (tuple, list)) and 1 <= len(path) <= 64
+            and all(isinstance(item, str) and item and "\0" not in item and len(item) <= 4096 for item in path)
+        ):
+            return {"success": False, "error": "invalid diff paths", "terminal": True, "retryable": False}
+        scoped_paths = tuple(path) if isinstance(path, (tuple, list)) else ((path,) if path else ())
         pinned: list[str] = []
         try:
             probe = subprocess.run(
@@ -89,7 +95,7 @@ class RepoToolsContextMixin:
             if not isinstance(base, str) or base.startswith("-") or "\0" in base or len(base) > 1024:
                 return {"success": False, "error": "invalid diff base", "terminal": True, "retryable": False}
             selectors.append(base)
-        pathspec = ["--", ":(literal)" + path] if path else ["--"]
+        pathspec = ["--", *(":(literal)" + item for item in scoped_paths)]
         cmd = ["git", "-C", str(repo), "diff", "--no-ext-diff", "--no-textconv", "--unified=3", *selectors, *pathspec]
         budget_chars = max(1, chars_for_tokens(max_tokens))
         def bounded_process(command: list[str], retain_limit: int, on_stdout_chunk: Any = None, digest_output: bool = False) -> dict[str, Any]:
@@ -255,15 +261,18 @@ class RepoToolsContextMixin:
         changed_files = list(dict.fromkeys(path_names + changed))
         changed_paths = (
             changed_files
-            if revision_mode or path or snapshot is None
+            if revision_mode or scoped_paths or snapshot is None
             else list(dict.fromkeys(changed_files + list(snapshot.changed_paths)))
         )
         untracked: list[str] = []
         if snapshot is not None and not staged and not revision_mode:
-            path_filter = path.replace("\\", "/").rstrip("/") if path else ""
             untracked = sorted(
-                item for item, state in snapshot.status.items()
-                if state == "untracked" and (not path_filter or item == path_filter or item.startswith(path_filter + "/"))
+                item for item, state in snapshot.status.items() if state == "untracked" and (
+                    not scoped_paths or any(
+                        item == path_filter or item.startswith(path_filter + "/")
+                        for path_filter in (value.replace("\\", "/").rstrip("/") for value in scoped_paths)
+                    )
+                )
             )
         return {
             "success": True, "root": str(repo), "diff": text, "changed_files": changed_files,

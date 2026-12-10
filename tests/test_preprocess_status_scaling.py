@@ -7,7 +7,19 @@ from contextlib import closing
 from pathlib import Path
 
 from local_ai_hub.preprocess import ProjectPreprocessor
+from local_ai_hub.preprocess_status import format_global_diagnostic
 from local_ai_hub.rag import RAGStore
+
+
+def test_global_diagnostic_reports_queued_work_as_queued() -> None:
+    result = format_global_diagnostic(
+        enabled=True,
+        is_paused=False,
+        projects=[{"status": "queued", "waiting": True}],
+        bg_allowed=True,
+    )
+
+    assert result == "Background preprocessing is queued for worker execution."
 
 
 class _CountingIndex:
@@ -153,6 +165,26 @@ def test_queued_project_reports_waiting_when_scheduler_denies_background(tmp_pat
     assert project["waiting_reason"] == "Waiting for scheduler background capacity"
 
 
+def test_cpu_preprocessing_queue_is_available_when_gpu_scheduler_denies_background(tmp_path: Path) -> None:
+    pre, roots, _ = _status_preprocessor(tmp_path, project_count=2)
+    with closing(pre._connect()) as con:
+        con.execute("UPDATE projects SET status='queued',phase='rag' WHERE root=?", (roots[1],))
+        con.commit()
+    pre.scheduler.background_allowed = lambda: False
+    pre.cpu_runs_during_foreground = True
+
+    result = pre.status(root=roots[1])
+    assert result["projects"][0]["waiting_reason"] == "Queued for worker execution"
+    assert result["global_diagnostic"] == "Background preprocessing is queued for worker execution."
+    assert result["scheduler_background_allowed"] is False
+    assert result["cpu_background_allowed"] is True
+
+    pre._background_work_allowed = lambda: False
+    paused = pre.status(root=roots[1])
+    assert paused["paused"] is True
+    assert paused["cpu_background_allowed"] is False
+
+
 def test_running_rag_project_reports_scheduler_wait(tmp_path: Path) -> None:
     pre, roots, _ = _status_preprocessor(tmp_path, project_count=2)
     with closing(pre._connect()) as con:
@@ -223,13 +255,62 @@ def test_status_batches_registered_project_counts_and_reuses_index_connections(t
 
 def test_status_keeps_missing_folders_registered(tmp_path: Path) -> None:
     pre, roots, _ = _status_preprocessor(tmp_path)
+    with closing(pre._connect()) as con:
+        con.execute("UPDATE projects SET status='error', paused=1 WHERE root=?", (roots[1],))
+        con.commit()
     Path(roots[1]).rmdir()
 
-    by_root = {row["root"]: row for row in pre.status()["projects"]}
+    result = pre.status()
+    by_root = {row["root"]: row for row in result["projects"]}
 
     assert len(by_root) == len(roots)
     assert by_root[roots[0]]["root_available"] is True
     assert by_root[roots[1]]["root_available"] is False
+    assert by_root[roots[1]]["status"] == "missing"
+    assert by_root[roots[1]]["active_detail"] == "Project folder is unavailable"
+    assert "Errors detected" not in result["global_diagnostic"]
+    with closing(pre._connect()) as con:
+        assert con.execute("SELECT status FROM projects WHERE root=?", (roots[1],)).fetchone()[0] == "error"
+
+
+def test_paused_rag_error_explains_why_preprocessing_stopped(tmp_path: Path) -> None:
+    pre, roots, _ = _status_preprocessor(tmp_path, project_count=2)
+    reason = "semantic embedding evidence is unavailable; existing vector index was preserved"
+    with closing(pre._connect()) as con:
+        con.execute(
+            "UPDATE projects SET status='error', phase='rag', paused=1, last_error=? WHERE root=?",
+            (reason, roots[1]),
+        )
+        con.commit()
+
+    project = pre.status(root=roots[1])["projects"][0]
+
+    assert project["paused"] is True
+    assert project["status"] == "error"
+    assert reason in project["waiting_reason"]
+    assert reason in project["active_detail"]
+
+
+def test_waiting_rag_project_reports_retry_reason(tmp_path: Path) -> None:
+    pre, roots, _ = _status_preprocessor(tmp_path, project_count=2)
+    reason = "semantic embedding evidence is unavailable; existing vector index was preserved"
+    with closing(pre._connect()) as con:
+        con.execute("UPDATE projects SET status='waiting', phase='rag', paused=0")
+        con.execute(
+            "UPDATE projects SET last_error=?, retry_after=? WHERE root=?",
+            (reason, time.time() + 60, roots[1]),
+        )
+        con.commit()
+
+    status = pre.status()
+    by_root = {row["root"]: row for row in status["projects"]}
+    blocked = by_root[roots[1]]
+    assert blocked["waiting"] is True
+    assert blocked["waiting_reason"] == reason
+    assert blocked["active_detail"] == reason
+    assert by_root[roots[0]]["waiting_reason"].startswith("Waiting for preprocessing slot")
+    assert status["global_diagnostic"] == "Background preprocessing is waiting for worker or model resources."
+    assert pre.status(root=roots[1])["global_diagnostic"] == reason
 
 
 def test_status_snapshot_cache_avoids_reopening_large_indexes_for_three_seconds(tmp_path: Path) -> None:

@@ -1,5 +1,7 @@
 """Tests for AST symbol-level granular chunking."""
 
+import json
+
 from src.local_ai_hub.preprocess_ast import (
     AstSymbolChunk,
     diff_ast_symbols,
@@ -65,3 +67,31 @@ def test_enrich_card_with_ast_symbols():
     assert "process" in enriched["symbols"]
     assert "ast_symbol_chunks" in enriched
     assert len(enriched["ast_symbol_chunks"]) == 1
+
+
+def test_grounded_file_card_accepts_only_locally_attached_ast_chunks(monkeypatch):
+    from local_ai_hub.preprocess import ProjectPreprocessor
+
+    preprocessor = ProjectPreprocessor.__new__(ProjectPreprocessor)
+    source = "def process():\n    return 42\n"
+    raw = {
+        "purpose": "Return the value 42.",
+        "symbols": ["process"],
+        "dependencies": [],
+        "side_effects": [],
+        "risks": [],
+        "tests": [],
+        "keywords": [],
+    }
+    assert preprocessor._valid_enriched_file_card(raw)
+    grounded = preprocessor._ground_card_data(raw.copy(), "proc.py", source)
+
+    assert grounded["ast_symbol_chunks"][0]["name"] == "process"
+    monkeypatch.setattr(preprocessor, "_content_card_key", lambda _hash: "generated-card")
+    stored = {"content_hash": "source-hash", "card_key": "generated-card", "model": "prep:3b",
+              "card_json": json.dumps(grounded)}
+    assert preprocessor._reusable_file_card(stored, {"prep:3b"})
+    assert preprocessor._valid_grounded_file_card(grounded)
+    assert not preprocessor._valid_enriched_file_card(grounded)
+    assert not preprocessor._valid_grounded_file_card({**grounded, "ast_symbol_chunks": "invalid"})
+    assert not preprocessor._valid_grounded_file_card({**grounded, "unknown": True})

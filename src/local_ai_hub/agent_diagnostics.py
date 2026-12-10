@@ -187,16 +187,23 @@ def agent_diagnostics_enabled(config: dict[str, Any], arguments: dict[str, Any] 
 
 
 def agent_response_budget_enabled(arguments: dict[str, Any] | None, diagnostics_enabled: bool) -> bool:
-    return bool(
-        diagnostics_enabled
-        and isinstance(arguments, dict)
-        and str(arguments.get("response_profile") or "").strip().lower() == "debug"
+    if not diagnostics_enabled or not isinstance(arguments, dict):
+        return False
+    if str(arguments.get("response_profile") or "").strip().lower() == "debug":
+        return True
+    action = str(arguments.get("action") or "").strip().lower()
+    extra_fields = arguments.get("extra_fields")
+    return (
+        action.startswith("task_")
+        or action == "plan_list"
+        or action == "context" and isinstance(extra_fields, (list, tuple, set))
+        and "response_budget" in extra_fields
     )
 
 
 def project_agent_response(
     value: Any, *, enabled: bool, _aggregate: bool = False,
-    extra_fields: Any = None, _top_level: bool = True, include_response_budget: bool = False,
+    extra_fields: Any = None, _top_level: bool = True, include_response_budget: bool | None = None,
 ) -> Any:
     """Remove internal observations without changing outcomes or caller documents."""
     if isinstance(value, list):
@@ -217,7 +224,8 @@ def project_agent_response(
     requested_extra = set(extra_fields) if isinstance(extra_fields, (set, list, tuple)) else set()
     projected = {}
     for key, item in value.items():
-        if _top_level and key == "response_budget" and not include_response_budget:
+        if (_top_level and key == "response_budget"
+                and not (enabled if include_response_budget is None else include_response_budget)):
             if isinstance(item, dict):
                 if item.get("truncated") is True:
                     projected.setdefault("truncated", True)
@@ -450,7 +458,33 @@ def project_aggregate_response(value: Any, *, enabled: bool, **kwargs: Any) -> A
 def project_status_response(value: Any, *, enabled: bool, **kwargs: Any) -> Any:
     """Keep operational health; component internals are opt-in detail."""
     projected = project_agent_response(value, enabled=enabled, **kwargs)
-    if enabled or not isinstance(projected, dict):
+    if not isinstance(projected, dict):
+        return projected
+    if isinstance(value, dict):
+        raw_observability = value.get("observability")
+        safe_observability = projected.get("observability")
+        if isinstance(raw_observability, dict) and isinstance(safe_observability, dict):
+            for name in ("active_requests", "recent_http"):
+                raw_rows = raw_observability.get(name)
+                safe_rows = safe_observability.get(name)
+                if not isinstance(raw_rows, list) or not isinstance(safe_rows, list) or len(raw_rows) != len(safe_rows):
+                    continue
+                for raw, safe in zip(raw_rows, safe_rows):
+                    request_id = raw.get("request_id") if isinstance(raw, dict) else None
+                    if not isinstance(safe, dict):
+                        continue
+                    # A full-length ID is safe only when live telemetry proves it was unchanged.
+                    valid = (isinstance(request_id, str) and bool(request_id)
+                             and len(request_id) <= 96
+                             and (len(request_id) < 96 or (name == "active_requests" and raw.get("request_id_exact") is True))
+                             and (name != "active_requests" or raw.get("request_id_exact") is True)
+                             and not any(marker in request_id.casefold() for marker in ("<token>", "<path>", "<redacted>", "[redacted]"))
+                             and not any(ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F for c in request_id))
+                    if valid and not enabled and name == "active_requests":
+                        safe["request_id"] = request_id
+                    elif not valid:
+                        safe.pop("request_id", None)
+    if enabled:
         return projected
     for field in _STATUS_DETAIL_FIELDS:
         if field in {"status_age_ms", "snapshot_cached", "snapshot_stale"} and (

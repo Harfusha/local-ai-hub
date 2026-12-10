@@ -25,11 +25,12 @@ from .budget import estimate_tokens
 from .execution_admission import admit_transport, qualification_boundary
 from .file_locks import exclusive_file_update, replace_with_windows_retry
 from .model_capability_matrix import (
-    ASSIST_KINDS, ASSIST_OUTPUT_SCHEMAS, SCHEMA_VERSION, capability_evidence_path, current_hardware_fingerprint, current_host_identity,
+    ASSIST_KINDS, ASSIST_OUTPUT_SCHEMAS, ASSIST_PROMPT_CONTRACT_ID, SCHEMA_VERSION, capability_evidence_path, current_hardware_fingerprint, current_host_identity,
     execution_identity, execution_settings_identity, execution_settings_parameters, load_execution_manifest,
 )
 from .model_quality import aggregate_metrics, evaluate_case, quality_floor_failures
 from .monotonic_deadline import MonotonicDeadline
+from .preprocess_contract import FILE_CARD_OUTPUT_SCHEMA_ID, FILE_CARD_PROMPT_VERSION, FILE_CARD_SYSTEM
 from .request_budget import ExecutionBudget, execution_budget_scope
 
 
@@ -46,18 +47,34 @@ def _validated_suite(suite: Any, max_calls: int) -> tuple[dict[str, Any], list[d
     if not isinstance(suite, dict) or suite.get("schema") != "task_qualification_suite.v1":
         raise ValueError("a versioned task_qualification_suite.v1 is required")
     scope = suite.get("scope")
-    if not isinstance(scope, dict) or scope.get("task_kind") not in ASSIST_KINDS:
-        raise ValueError("the live adapter supports exact bounded assist tasks")
+    if not isinstance(scope, dict) or scope.get("task_kind") not in (*ASSIST_KINDS, "preprocess"):
+        raise ValueError("the live adapter supports bounded assist and file-card preprocessing")
     scope = dict(scope)
-    if scope.get("output_schema_id") != ASSIST_OUTPUT_SCHEMAS[scope["task_kind"]]:
-        raise ValueError("the exact bounded-assist output schema is required")
+    task_kind = scope["task_kind"]
+    expected_schema = FILE_CARD_OUTPUT_SCHEMA_ID if task_kind == "preprocess" else ASSIST_OUTPUT_SCHEMAS[task_kind]
+    if scope.get("output_schema_id") != expected_schema:
+        raise ValueError("the exact task output schema is required")
+    expected_prompt_id = FILE_CARD_PROMPT_VERSION if task_kind == "preprocess" else ASSIST_PROMPT_CONTRACT_ID
+    if scope.get("prompt_contract_id", expected_prompt_id) != expected_prompt_id:
+        raise ValueError("the exact task prompt contract is required")
+    scope["prompt_contract_id"] = expected_prompt_id
+    if task_kind == "preprocess" and (
+        scope.get("purpose") != "file_card" or scope.get("domain") != "code"
+        or scope.get("modality", "text") != "text"
+        or scope.get("prompt_contract_id") != FILE_CARD_PROMPT_VERSION
+        or scope.get("system") != FILE_CARD_SYSTEM
+    ):
+        raise ValueError("file-card qualification requires the exact production prompt contract")
     for key in ("purpose", "language", "domain"):
         if type(scope.get(key)) is not str or not scope[key].strip() or scope[key] == "*":
             raise ValueError(f"explicit {key} required")
-    if scope.get("domain") != "general" or scope.get("modality", "text") != "text":
+    if ((task_kind != "preprocess" and scope.get("domain") != "general")
+            or scope.get("modality", "text") != "text"):
         raise ValueError("bounded assist currently uses the general text contract")
-    if type(scope.get("max_output_tokens")) is not int or not 64 <= scope["max_output_tokens"] <= 512:
-        raise ValueError("assist output budget must be 64-512 tokens")
+    max_output_tokens = scope.get("max_output_tokens")
+    max_output_limit = 4096 if task_kind == "preprocess" else 512
+    if type(max_output_tokens) is not int or not 64 <= max_output_tokens <= max_output_limit:
+        raise ValueError(f"task output budget must be 64-{max_output_limit} tokens")
     if "latency_budget_ms" in scope:
         value = scope["latency_budget_ms"]
         try:
@@ -77,22 +94,31 @@ def _validated_suite(suite: Any, max_calls: int) -> tuple[dict[str, Any], list[d
             raise ValueError("each held-out case requires a unique id")
         if type(case.get("group")) is not str or not case["group"]:
             raise ValueError("each case requires a repository/task group")
-        if type(case.get("text")) is not str or not 1 <= len(case["text"]) <= 8192:
+        text_limit = 18000 if task_kind == "preprocess" else 8192
+        if type(case.get("text")) is not str or not 1 <= len(case["text"]) <= text_limit:
             raise ValueError("cases must use bounded text")
+        if task_kind == "preprocess" and (
+            "FILE: " not in case["text"] or "CURRENT SOURCE (authority):" not in case["text"]
+            or not isinstance(case.get("evidence_paths"), list)
+            or not case["evidence_paths"]
+            or any(type(path) is not str or not path.strip() for path in case["evidence_paths"])
+        ):
+            raise ValueError("file-card cases require production prompts and source paths")
         if not isinstance(case.get("expected"), dict) or not case["expected"]:
             raise ValueError("each case needs a labelled expected output before execution")
-        if scope["task_kind"] == "classify":
+        if task_kind == "classify":
             labels = case.get("labels")
             if (not isinstance(labels, list) or not 2 <= len(labels) <= 12
                     or any(type(label) is not str or not label for label in labels)
                     or len(set(labels)) != len(labels)):
                 raise ValueError("classification cases need 2-12 distinct labels")
-        if scope["task_kind"] == "extract":
+        if task_kind == "extract":
             fields = case.get("fields")
             if (not isinstance(fields, dict) or not 1 <= len(fields) <= 8
                     or any(kind not in {"string", "integer", "number", "boolean"} for kind in fields.values())):
                 raise ValueError("extraction cases need 1-8 typed fields")
-        source = _hash({key: case.get(key) for key in ("text", "labels", "fields", "expected")})
+        source_fields = ("text",) if task_kind == "preprocess" else ("text", "labels", "fields")
+        source = _hash({key: case.get(key) for key in source_fields})
         if source in sources:
             raise ValueError("repeated prompts are timing observations, not independent task cases")
         ids.add(case["id"])
@@ -228,6 +254,7 @@ def _host_observations(rows: list[dict[str, Any]], inventory: dict[str, Any], *,
             "model": inventory["model"], **execution_identity(inventory),
             "task_kind": scope["task_kind"], "purpose": scope["purpose"],
             "language": scope["language"], "output_schema_id": scope["output_schema_id"],
+            "prompt_contract_id": scope["prompt_contract_id"],
             "receipt_id": receipt_id, "qualification_receipt_id": receipt_id,
             "host_id": inventory["host_id"], "device": device,
             "hardware_fingerprint": hardware_fingerprint,
@@ -261,7 +288,8 @@ class _PreparedRuntime:
 
     def __init__(self, runtime: Any, *, system: str, prompt: str, output_tokens: int,
                  deadline: MonotonicDeadline, budget: ExecutionBudget, calibrate_cold: bool = True,
-                 native_identity: Mapping[str, Any] | None = None, cpu_threads: int | None = None):
+                 native_identity: Mapping[str, Any] | None = None, cpu_threads: int | None = None,
+                 output_format: Any = "json"):
         self.runtime, self.system, self.prompt = runtime, system, prompt
         self.output_tokens, self.deadline = output_tokens, deadline
         self.calibrate_cold = calibrate_cold
@@ -270,6 +298,7 @@ class _PreparedRuntime:
         self.payload: dict[str, Any] = {}
         self.native_identity = dict(native_identity) if native_identity else None
         self.cpu_threads = cpu_threads
+        self.output_format = output_format
         self.native_load_state = ""
         self.native_load_wall_ms: float | None = None
 
@@ -331,7 +360,7 @@ class _PreparedRuntime:
         self.deadline.check("task qualification")
         if endpoint != "/api/generate" or payload.get("prompt") != self.prompt:
             raise ValueError("qualification runtime received an unexpected operation")
-        requested = {**payload, "system": self.system, "think": False, "format": "json"}
+        requested = {**payload, "system": self.system, "think": False, "format": self.output_format}
         if self.calibrate_cold:
             # Ollama unloads after this request completes, under the existing
             # scheduler's execution ownership; no external reservation is reset.
@@ -487,13 +516,19 @@ def run_task_cases(
     for case in cases:
         if deadline.remaining_seconds < 0.05:
             break
-        system, prompt = build_assist_prompt(
-            kind=scope["task_kind"], purpose=scope["purpose"], language=scope["language"],
-            text=case["text"], labels=case.get("labels"), fields=case.get("fields"),
-        )
+        if scope["task_kind"] == "preprocess":
+            from .preprocess import CARD_SCHEMA
+            system, prompt, output_format = scope["system"], case["text"], CARD_SCHEMA
+        else:
+            system, prompt = build_assist_prompt(
+                kind=scope["task_kind"], purpose=scope["purpose"], language=scope["language"],
+                text=case["text"], labels=case.get("labels"), fields=case.get("fields"),
+            )
+            output_format = "json"
         prepared = _PreparedRuntime(runtime, system=system, prompt=prompt,
                                     output_tokens=scope["max_output_tokens"], deadline=deadline, budget=budget,
-                                    calibrate_cold=calibrate_cold, native_identity=native, cpu_threads=cpu_threads)
+                                    calibrate_cold=calibrate_cold, native_identity=native, cpu_threads=cpu_threads,
+                                    output_format=output_format)
         cfg = deepcopy(runner.config)
         cfg.setdefault("server", {})["request_timeout_seconds"] = deadline.remaining_seconds
         gpus = runner.config.get("_hardware", {}).get("gpus", [])
@@ -522,7 +557,9 @@ def run_task_cases(
                 "tokenizer_digest": native["tokenizer_digest"] if native else _hash({"artifact": digest, "metadata": {
                     key: value for key, value in model_info.items() if "tokenizer" in key}}),
                 "template_digest": native["template_digest"] if native else hashlib.sha256(details["template"].encode()).hexdigest(),
-                "prompt_contract": BOUNDED_ASSIST_PROMPT_CONTRACT, "recipe_version": "direct-v1",
+                "prompt_contract": (hashlib.sha256(system.encode("utf-8")).hexdigest()
+                                     if scope["task_kind"] == "preprocess" else BOUNDED_ASSIST_PROMPT_CONTRACT),
+                "recipe_version": "direct-v1",
                 "stop_contract": "bounded-json-abstention-v1",
                 "execution_settings_hash": execution_settings_identity(payload),
                 "execution_parameters": execution_settings_parameters(payload),
@@ -540,11 +577,17 @@ def run_task_cases(
             output = json.loads("".join(prepared.raw_text))
         except (ValueError, TypeError):
             output = None
-        validated = _validate_answer(scope["task_kind"], output, text=case["text"],
-                                     labels=case.get("labels", []), fields=case.get("fields", {}))
+        if scope["task_kind"] == "preprocess":
+            from .preprocess_controls import PreprocessControlsMixin
+            validated = output if PreprocessControlsMixin._valid_enriched_file_card(output) else None
+        else:
+            validated = _validate_answer(scope["task_kind"], output, text=case["text"],
+                                         labels=case.get("labels", []), fields=case.get("fields", {}))
         rows.append({
             "id": case["id"], "group": case["group"],
-            "source_hash": _hash({key: case.get(key) for key in ("text", "labels", "fields", "expected")}),
+            "source_hash": _hash({key: case.get(key) for key in (
+                ("text",) if scope["task_kind"] == "preprocess" else ("text", "labels", "fields")
+            )}),
             "expected": case["expected"], "output": output, "evidence_paths": case.get("evidence_paths", []),
             "execution": execution_identity(execution) if execution else None,
             "measurement_kind": "live", "success": observed.get("success") is True,
@@ -633,7 +676,8 @@ def evaluate_task_qualification(run: Mapping[str, Any], *, reviewed: bool) -> di
         "critical_failures": critical_failures, "case_count": len(rows),
         "case_ids": sorted(ids), "group_count": len(groups), "metrics": metrics,
         **{key: scope.get(key, "text" if key == "modality" else "general" if key == "domain" else "")
-           for key in ("task_kind", "purpose", "language", "domain", "modality", "output_schema_id")},
+           for key in ("task_kind", "purpose", "language", "domain", "modality", "output_schema_id",
+                       "prompt_contract_id")},
         "max_input_tokens": input_limit, "max_output_tokens": scope.get("max_output_tokens", 0),
         "max_context_tokens": context_limit,
     }
@@ -648,7 +692,7 @@ def evaluate_task_qualification(run: Mapping[str, Any], *, reviewed: bool) -> di
         if largest:
             receipt[key] = largest
     return {"qualification": receipt, "quality_eligible": eligible,
-            "host_qualified": False, "model_quality_verified": eligible,
+            "host_qualified": False,
             "scope": "reviewed_structured_held_out_cases" if eligible else "unverified"}
 
 

@@ -67,6 +67,30 @@ These are acceptance gaps or externally limited checks, not an independent task 
 - **Model/router evidence:** qualify installed model identity and exact source revisions for each claimed tier/capability, bilingual retrieval on a gold set, FP4/Q4 only under matched provenance/conditions, actual GPU admission/inference/unload/OOM recovery and paired token/latency measurement. Laya shadow data needs consent, provenance, separation of human labels from model proposals, scope deletion and split-safe export. Do not infer qualification from configuration or synthetic data.
 - **Authorization and release:** preserve current consent, scope, privacy, fencing, command and data boundaries. No unapproved downloads, training, inference, external provider APIs, live browser actions, client restart, real user data migration or GPU lease release; historical consent is not new permission. Run targeted local checks; reuse valid exact-revision results and expand checks when justified by the changed scope. Required CI checks and release provenance for the exact integrated candidate remain necessary. Mark externally unavailable evidence honestly as blocked/unverified.
 
+## Checkpoint: opravy endpointů a preprocessingu (2026-12-10)
+
+Tento dodatek zachycuje otevřenou práci z aktuálního chatu. Stav úkolu a jeho akceptace zůstávají v aktivním [plánu `plan_3a1fdfc49ddf`](../.local-ai-hub/plans/plan_3a1fdfc49ddf.plan.json), úkol `task_endpoint_reliability_audit`; nejde o další task board.
+
+### Ověřeno a změněno
+
+- Běžný běh už nevyžaduje novou kvalifikaci přesného existujícího BGE pinu `Harfusha/local-ai-hub-bge-small-en-v1-5-code`, revize `7bdcdf89c776fadc557b189c42b754d89d7832d1`, SHA-256 `1498c33b81574971cbbd14fb29a6a4936db2a87729fb417744055ea33ea79851`. Kvalifikace zůstává pro nový či změněný modelový pin.
+- V RAG databázi bylo 1 312 souborů s jazykem `NULL`. Přesný existující BGE pin nyní při nevyplněném jazyce použije výchozí `en`; explicitní jazyk se nemění.
+- Aktuální konfigurace Hubu vrací běžnou dokumentovou embedding trasu pro tento BGE pin. Supervisor po restartu hlásil `running` a `hub_ready=true`.
+- Cílené sady: **13 průchodů**. Capability/model matrix: 9; RAG/reindexace: 4. Full suite spuštěna nebyla.
+
+### Zbývající práce
+
+1. **Dokončit preprocessing a ověřit vektory.** Poslední odpověď `preprocess_resume` zařadila projekt do fronty (`queued`), nedoložila dokončení. Poslední detailní progress před frontou: `31.8%` celkem, RAG `371/2198` souborů (`16.9%`), 13 691 chunků a 7 nejistých čtení; existující index byl zachován. Ověřit jeden čerstvý výsledek po zpracování, vytvořené vektory, chyby a úplnost. Starší text `semantic embedding evidence is unavailable` je poslední chyba z neúspěšného pokusu; zatím není doloženo, že po opravě zmizela.
+2. **Ověřit skutečnou inferenci embeddingů.** Běžná route je dostupná, ale po změně ještě nebyl doložen průchod reálným query i document embeddingem přes Hub a RAG index.
+3. **Znovu projít desktopové stránky a chyby.** Dřívější kontrola zobrazila Home, Projects, Work, Knowledge, Models a Diagnostics; obrazovka Recent errors tehdy ukázala 0 záznamů. Settings nebylo ověřeno a stránky je třeba zkontrolovat po posledním restartu. Požadavek „stránky končí chybou“ není pro každou stránku reprodukován ani uzavřen.
+4. **Dokončit endpoint audit.** Zdravotní kontrola Hubu byla úspěšná před poslední změnou; po ní supervisor hlásil připravený Hub. Chybí čerstvé ověření route-level chyb, telemetrie a MCP/HTTP chování pro konkrétní selhávající stránky.
+5. **Prověřit prewarm a modelové role.** Po posledním startu log hlásil přesně `prewarm skipped: model route is unqualified or unavailable: qwen3.5:9b-q4_K_M`. Ověřit, zda je tento 9B model zamýšlený; porovnat s uživatelovou preferencí vlastních modelů 0.5B/1.5B/3B a FP4/Q4 a s aktuální instalací. Uživatel uvedl, že potřebné modely už stáhl opakovaně; před dalším stahováním nejprve ověřit místní instalaci.
+6. **Uzavřít práci na přesné revizi.** Změny zdrojů a cílené testy jsou pouze v pracovním stromu; commit, úplné ověření ani dokončení aktivního plánu neproběhly. Pracovní strom má mnoho nesouvisejících změn a předem staged `tests/test_preprocess_draft_cascade.py`; nepoužívat hromadné stage, reset ani cleanup.
+
+### Pokračovací postup
+
+Navázat aktivním plánem výše. Nevyžadovat tréninkový důkaz pro běžný běh nezměněného modelu. Použít cílené testy; nechat frontu preprocessingu doběhnout a ověřit čerstvý výsledek. Potom opakovat stránkový/endpoint průchod a ponechat nevysvětlené chyby jako otevřené, dokud nebudou reprodukovány a opraveny. Zachovat všechny existující změny pracovního stromu.
+
 ### Signing prerequisite snapshot (2026-12-07)
 
 The tagged Windows signing workflows reference GitHub secrets

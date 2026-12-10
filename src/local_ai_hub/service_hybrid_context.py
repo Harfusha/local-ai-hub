@@ -385,7 +385,17 @@ def adaptive_context_pack(self, request: ConsistencyRequest, *, mode: str = "ada
     mappings, mapping_warnings = guard.build_contract_mappings(request, evidence)
     diff: Any = None
     try:
-        diff = self.repo_tools.git_diff(request.root, base=request.base, staged=request.staged, max_tokens=request.token_budget)
+        diff_options = {}
+        diff_budget = request.token_budget
+        if request.changed_paths:
+            diff_options = {"path": request.changed_paths, "include_snapshot_metadata": False}
+            diff_budget = max(diff_budget, 10_000)
+        diff = self.repo_tools.git_diff(
+            request.root, base=request.base, staged=request.staged,
+            max_tokens=diff_budget, **diff_options,
+        )
+        if isinstance(diff, dict) and diff.get("success") is True and not diff.get("revision") and revision:
+            diff = {**diff, "revision": revision}
         if since_hash and isinstance(diff, dict):
             diff = {**diff, "diff_sha256": since_hash}
     except Exception as exc:

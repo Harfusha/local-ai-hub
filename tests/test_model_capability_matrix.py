@@ -11,7 +11,7 @@ from local_ai_hub.model_capability_matrix import (
     EXECUTION_IDENTITY_FIELDS, TASK_ACTIONS, effective_context_envelope,
     load_assist_manifest, load_execution_manifest, resolve_assist_manifest,
     resolve_bounded_assist_manifest, resolve_execution_manifest, select_assist_route, select_task_route,
-    RERANKER_EVALUATION_ID, RERANKER_PURPOSE, host_fingerprint, select_assist_route,
+    RERANKER_EVALUATION_ID, RERANKER_PURPOSE, _qualification_reason, host_fingerprint, select_assist_route,
 )
 
 
@@ -58,6 +58,22 @@ def _bounded_perf(**changes):
             "prompt_contract_id": ASSIST_PROMPT_CONTRACT_ID,
             "qualification_receipt_id": "reviewed-case-set", "valid_until": "2099-01-01T00:00:00Z",
             "host_fingerprint": host_fingerprint(hardware), **changes}
+
+
+def test_preprocess_q4_receipt_does_not_require_quantization_in_model_tag():
+    import hashlib
+
+    from local_ai_hub.preprocess_contract import FILE_CARD_OUTPUT_SCHEMA_ID, FILE_CARD_PROMPT_VERSION, FILE_CARD_SYSTEM
+
+    qualification = {
+        **receipt(), "model": "qwen2.5-coder-prep-v4:3b", "task_kind": "preprocess",
+        "purpose": "file_card", "domain": "code", "output_schema_id": FILE_CARD_OUTPUT_SCHEMA_ID,
+        "prompt_contract_id": FILE_CARD_PROMPT_VERSION,
+        "prompt_contract": hashlib.sha256(FILE_CARD_SYSTEM.encode("utf-8")).hexdigest(),
+    }
+
+    assert qualification["quantization"] == "Q4_K_M"
+    assert _qualification_reason(qualification) is None
 
 
 def reranker_config():

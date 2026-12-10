@@ -109,7 +109,7 @@ def test_find_dead_code_uses_indexed_archive_filter_without_sqlite_callback(
     result = index.find_dead_code(str(root), limit=10)
 
     assert result["success"] is True, result
-    names = {symbol["name"] for symbol in result["dead_symbols"]}
+    names = {symbol["name"] for symbol in result["dead_code"]}
     assert "archive_notes" in names
     assert "target" in names
     assert "Archived" not in names
@@ -139,6 +139,6 @@ def test_dead_code_preserves_live_reference_in_archive_named_source(tmp_path: Pa
         connection.commit()
     result = index.find_dead_code(str(root), limit=10)
     assert result["success"] is True, result
-    names = {symbol["name"] for symbol in result["dead_symbols"]}
+    names = {symbol["name"] for symbol in result["dead_code"]}
     assert "orphan_function" in names
     assert "used_function" not in names

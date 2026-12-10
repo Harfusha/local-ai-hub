@@ -50,7 +50,7 @@ def test_browser_capture_artifacts_keep_full_dom_and_binary(tmp_path, monkeypatc
     assert len(result["dom_snapshot"]) <= 6000
     assert result["dom_preview_truncated"]
     assert store.get_binary(result["screenshot_artifact_id"])["success"]
-    assert store.get(result["dom_artifact_id"], max_chars=len(dom) + 1)["text"] == dom
+    assert store.get(result["raw_dom_artifact_id"], max_chars=len(dom) + 1)["text"] == dom
 
 
 def test_browser_capacity_failure_releases_slot(tmp_path, monkeypatch):

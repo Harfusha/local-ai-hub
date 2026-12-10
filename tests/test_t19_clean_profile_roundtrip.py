@@ -58,6 +58,7 @@ def _roundtrip(source_root: Path, scratch: Path) -> dict:
         # Windows USERNAME and MultiGravity discovery can escape a patched
         # HOME/USERPROFILE. This test owns exactly one synthetic home.
         patch.object(setup, "get_user_homes", return_value=[home]),
+        patch.object(setup, "_http_mcp_ready", return_value=True),
         patch.object(hardware, "detect_hardware", return_value={"profile": "balanced"}),
         patch.object(platform, "node", return_value="t19-portable-fixture-host"),
         patch.object(platform, "system", return_value="fixture-os"),
@@ -158,9 +159,7 @@ def _roundtrip(source_root: Path, scratch: Path) -> dict:
         assert codex_data["user_fixture"] == {"note": "keep"}
         assert codex_data["mcp_servers"]["external"] == {"command": "keep"}
         entry = codex_data["mcp_servers"]["local-ai"]
-        assert entry["env"]["LOCAL_AI_CONFIG"] == str(installed_config)
-        assert entry["env"]["PYTHONPATH"] == str(install / "src")
-        assert entry["cwd"] == str(install)
+        assert entry["url"] == "http://127.0.0.1:11436/mcp"
         hosts = {
             ".claude.json": "mcpServers", ".gemini/settings.json": "mcpServers",
             ".gemini/config/mcp_config.json": "mcpServers", ".cursor/mcp.json": "mcpServers",

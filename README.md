@@ -14,10 +14,12 @@ Local AI Hub **8.2.1** is a local service for coding agents. It indexes reposito
 | --- | --- | --- |
 | Understand a repository | Deterministic facts, text search, AST/symbol relationships, optional Serena and semantic retrieval | [Code index](docs/CODE_INDEX.md) |
 | Build useful agent context | Bounded, revision-aware context packs and exact source/artifact slices | [MCP and agents](docs/MCP_AND_AGENTS.md) |
-| Keep work resumable | Repository-backed plans, Agent OS tasks, checkpoints, memory and evidence-backed completion | [Verified execution](docs/VERIFIED_EXECUTION.md) |
+| Keep work resumable | Repository-backed plans, Agent OS tasks, checkpoints, memory and evidence-backed completion | [Desktop task and plan walkthrough](docs/DESKTOP.md#understand-a-task) · [verified execution](docs/VERIFIED_EXECUTION.md) |
 | Review and organize changes | Git snapshots, logical groups, staging previews and verified commit sequences | [Git Change Intelligence](docs/GIT_CHANGE_INTELLIGENCE.md) |
 | Run local models | Hardware-profile routing, configured inference backends, embeddings and reranking | [Model capabilities](docs/MODEL_CAPABILITIES.md) |
-| Inspect the service | Native desktop for projects, tasks, requests, captured traces, logs, models and settings | [Desktop](docs/DESKTOP.md) |
+| Inspect the service | Select registered projects by name with Ctrl/Cmd+L, inspect index metadata or search knowledge records, view loaded models or trace a request into service logs | [Project selector](docs/DESKTOP.md#find-your-work) · [models and benchmarks](docs/DESKTOP.md#models-and-benchmarks) · [request walkthrough](docs/DESKTOP.md#follow-a-request) · [dashboard feature parity](docs/DESKTOP_PARITY.md) |
+| Maintain the installation | Review an update, transfer a project index or export encrypted diagnostics from the desktop | [Updates and transfers](docs/DESKTOP.md#updates-and-transfers) |
+| Review a browser tab | Local current-tab capture with privacy-redacted, screenshot-only and explicit full-capture modes | [Capture extension](browser_bridge/README.md) |
 | Reduce repeated context | Indexed reuse, bounded output and token accounting against measured baselines | [Token economy](docs/TOKEN_ECONOMY.md) |
 
 Capabilities depend on enabled features, the hardware profile, installed models and the selected backend. A configured route is not proof that a model is installed, that inference succeeded, or that its output meets a quality target. See [FEATURES.md](FEATURES.md) for scope and limitations.
@@ -72,6 +74,10 @@ cargo build --manifest-path desktop/Cargo.toml --release --locked
 ```
 
 See [Desktop build and launch](docs/DESKTOP.md#build-and-launch) for installation paths, platform dependencies and current acceptance limits.
+
+To search repository knowledge in the desktop, select a registered project in the toolbar and open **Project knowledge**. **Index inventory** shows per-project index metadata; **Search project knowledge** opens Knowledge for the selected project and stays disabled on aggregate scope. See the [project and Knowledge walkthrough](docs/DESKTOP.md#find-your-work) and [Knowledge details](docs/DESKTOP.md#knowledge).
+
+For copyable Projects→Knowledge, Request→Trace/log and model-inspection walkthroughs, see the [native desktop workflow examples](docs/examples/native-desktop-workflows.md). Each example marks which steps were visually exercised and which still need candidate acceptance.
 
 ## Configuration and local models
 

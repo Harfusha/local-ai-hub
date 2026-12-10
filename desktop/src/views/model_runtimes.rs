@@ -900,7 +900,7 @@ impl Desktop {
         ui.horizontal_wrapped(|ui| {
             for (title, target) in if view == "Search runtimes" {
                 [
-                    ("Search indexes", "Search workspaces"),
+                    ("Index inventory", "Search workspaces"),
                     ("Accelerators", "GPU"),
                     ("Optimization", "Optimization"),
                 ]

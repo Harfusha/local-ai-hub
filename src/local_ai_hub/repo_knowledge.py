@@ -471,8 +471,8 @@ class RepoKnowledgeStore:
         def fence() -> bool:
             try:
                 return authorize_write() is True and self.manifest()[1] == manifest_revision
-            except (OSError, RepoPlanValidationError):
-                return False
+            except (OSError, RepoPlanValidationError) as exc:
+                raise RepoPlanConflictError("Repository write authorization could not be verified") from exc
 
         return self.storage.save_knowledge_file(
             rel, data, expected_revision=expected_revision, owner=owner,

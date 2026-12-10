@@ -440,7 +440,8 @@ impl Desktop {
                 ));
             }
         });
-        if !self.knowledge_workflow.editor.loaded {
+        if !self.knowledge_workflow.editor.loaded && self.knowledge_workflow.editor.draft.is_none()
+        {
             theme::empty_state(ui, translations::text(self.locale, "Declarations not loaded"), translations::text(self.locale, "Load the catalog to select or write a declaration. Find repository setup under Advanced."));
         }
         if let Some(notice) = &self.knowledge_workflow.editor.notice {
@@ -455,7 +456,7 @@ impl Desktop {
             .records
             .iter()
             .enumerate()
-            .filter(|(_, item)| editor::Editor::can_edit(item))
+            .filter(|(_, item)| self.knowledge_workflow.editor.can_select_record(item))
             .map(|(index, item)| {
                 (
                     index,
@@ -739,7 +740,41 @@ impl Desktop {
         ui.small(translations::text(self.locale, "Finding reviews and JSON imports are available under Advanced. Generated records keep their original provenance."));
     }
 
+    fn knowledge_browse_pending(&self) -> Option<&'static str> {
+        self.operations.iter().find_map(|operation| {
+            if operation.scope_id != self.scope_id {
+                return None;
+            }
+            match operation.label.as_str() {
+                "Knowledge query" => Some("Searching declarations…"),
+                "Knowledge catalog" => Some("Loading declaration catalog…"),
+                _ => None,
+            }
+        })
+    }
+
     fn knowledge_catalog_results(&mut self, ui: &mut egui::Ui) {
+        if let Some(message) = self.knowledge_browse_pending() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(translations::text(self.locale, message));
+            });
+            return;
+        }
+        if let Some(message) = &self.knowledge_workflow.browse_error {
+            theme::empty_state(
+                ui,
+                translations::text(self.locale, "Could not load declarations"),
+                translations::text(
+                    self.locale,
+                    "Run another search or choose Browse all to load the catalog.",
+                ),
+            );
+            if !message.is_empty() {
+                ui.label(message);
+            }
+            return;
+        }
         let can_select = !self.knowledge_editor_busy()
             && !self.knowledge_workflow.editor.recovery_ready()
             && self
@@ -748,18 +783,6 @@ impl Desktop {
                 .pending_selection_title()
                 .is_none();
         let search = self.knowledge_workflow.search_result.as_ref();
-        if search.is_some_and(|result| result["success"] == false || !result["records"].is_array())
-        {
-            theme::empty_state(
-                ui,
-                translations::text(self.locale, "Search results unavailable"),
-                translations::text(
-                    self.locale,
-                    "Run another search or choose Browse all to load the catalog.",
-                ),
-            );
-            return;
-        }
         let rows = if let Some(search) = search {
             search["records"].as_array().cloned().unwrap_or_default()
         } else {
@@ -885,28 +908,22 @@ impl Desktop {
                     ui.add(egui::Label::new(display).wrap());
                     if long
                         && ui
-                            .small_button(if expanded {
-                                "Show less"
-                            } else {
-                                "Read full statement"
-                            })
+                            .small_button(translations::text(
+                                self.locale,
+                                if expanded {
+                                    "Show less"
+                                } else {
+                                    "Read full statement"
+                                },
+                            ))
                             .clicked()
                     {
                         expanded = !expanded;
                         ui.data_mut(|data| data.insert_temp(expansion_id, expanded));
                     }
                     knowledge_sources(self.locale, ui, record, item["freshness"].as_str());
-                    if let Some(index) =
-                        self.knowledge_workflow
-                            .editor
-                            .records
-                            .iter()
-                            .position(|candidate| {
-                                candidate["record"]["id"] == record["id"]
-                                    && candidate["record"]["kind"] == record["kind"]
-                                    && candidate["revision"] == item["revision"]
-                                    && editor::Editor::can_edit(candidate)
-                            })
+                    if self.knowledge_workflow.editor.mode != "read_only"
+                        && self.knowledge_workflow.editor.can_select_record(item)
                     {
                         if ui
                             .add_enabled(
@@ -934,7 +951,7 @@ impl Desktop {
                             )
                             .clicked()
                         {
-                            self.knowledge_workflow.editor.select(index);
+                            self.knowledge_workflow.editor.select_record(item);
                             self.knowledge_workflow.section = Section::Records;
                         }
                     }
@@ -1309,6 +1326,7 @@ impl Desktop {
     }
 
     fn knowledge_search(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let ready = self.knowledge_browse_pending().is_none() && self.can_navigate();
         let mut enter = false;
         let mut clicked = false;
         ui.horizontal(|ui| {
@@ -1326,7 +1344,9 @@ impl Desktop {
             enter = query.enabled()
                 && query.lost_focus()
                 && ui.input(|input| input.key_pressed(egui::Key::Enter));
-            clicked = self.knowledge_button(
+            clicked = ui
+                .add_enabled_ui(ready, |ui| {
+                    self.knowledge_button(
                 ui,
                 ctx,
                 "Search knowledge",
@@ -1334,7 +1354,9 @@ impl Desktop {
                 json!({"query":self.knowledge_query,"limit":self.knowledge_limit.to_string()}),
                 !self.knowledge_query.trim().is_empty()
                     && self.knowledge_query.chars().count() <= 2000,
-            );
+            )
+                })
+                .inner;
         });
         let query_valid =
             !self.knowledge_query.trim().is_empty() && self.knowledge_query.chars().count() <= 2000;
@@ -1349,7 +1371,7 @@ impl Desktop {
             true,
         )
         .is_none();
-        if enter && !clicked && can_search {
+        if enter && !clicked && can_search && ready {
             self.run_operator_operation(
                 ctx,
                 "Knowledge query",
@@ -1366,7 +1388,9 @@ impl Desktop {
             );
         }
         ui.horizontal_wrapped(|ui| {
-            self.knowledge_button(ui, ctx, "Browse all", "Knowledge catalog", json!({}), true);
+            ui.add_enabled_ui(ready, |ui| {
+                self.knowledge_button(ui, ctx, "Browse all", "Knowledge catalog", json!({}), true);
+            });
             ui.menu_button(translations::text(self.locale, "Search options"), |ui| {
                 ui.horizontal(|ui| {
                     let label = ui.label(translations::text(self.locale, "Result limit"));
@@ -1437,6 +1461,19 @@ impl Desktop {
         self.knowledge_workflow
             .ensure_scope(self.scope_id, &self.repo);
         if self.operator_catalog.is_empty() {
+            if self.operations.iter().any(|operation| {
+                operation.scope_id == self.scope_id
+                    && operation.key.starts_with("operator_catalog:")
+            }) {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(translations::text(
+                        self.locale,
+                        "Loading knowledge actions…",
+                    ));
+                });
+                return;
+            }
             ui.label(translations::text(
                 self.locale,
                 "Knowledge actions have not been loaded.",
@@ -1816,6 +1853,36 @@ mod tests {
     use crate::knowledge_workflow::{ExportPreview, Outcome, ResumePreview};
 
     #[test]
+    fn knowledge_catalog_shows_loading_only_for_its_current_scope() {
+        let mut app = Desktop::new();
+        let (_sender, receiver) = mpsc::channel();
+        app.operations.push(RunningOperation {
+            request_id: 1,
+            scope_id: app.scope_id,
+            key: "operator_catalog:{}".into(),
+            conflict_scope: app.repo.clone(),
+            label: "Operator catalog".into(),
+            mutating: false,
+            lifecycle_restart: false,
+            receiver,
+        });
+        let ctx = egui::Context::default();
+        let frame = |app: &mut Desktop| {
+            crate::run_ui_frame(&ctx, egui::RawInput::default(), |ui| {
+                app.knowledge(ui, &ctx)
+            })
+        };
+        let loading = rendered_text(&frame(&mut app));
+        assert!(loading.contains("Loading knowledge actions…"));
+        assert!(!loading.contains("Load knowledge actions"));
+
+        app.scope_id += 1;
+        let idle = rendered_text(&frame(&mut app));
+        assert!(idle.contains("Load knowledge actions"));
+        assert!(!idle.contains("Loading knowledge actions…"));
+    }
+
+    #[test]
     fn known_knowledge_enums_have_ui_copy_and_unknown_values_stay_raw() {
         for (group, raw, expected) in [
             (KnowledgeEnum::RecordKind, "requirement", "Requirement"),
@@ -2010,6 +2077,83 @@ mod tests {
     }
 
     #[test]
+    fn browse_replaces_previous_hits_during_loading_and_after_failure() {
+        let mut app = browse_fixture();
+        let ctx = egui::Context::default();
+        let frame = |app: &mut Desktop| {
+            rendered_text(&crate::run_ui_frame(
+                &ctx,
+                egui::RawInput::default(),
+                |ui| app.knowledge_catalog_results(ui),
+            ))
+        };
+        let mut hit = app.knowledge_workflow.editor.records[0].clone();
+        hit["record"]["payload"]["title"] = json!("Previous search hit");
+        let query = "Knowledge query";
+        let catalog = "Knowledge catalog";
+        let observe = |app: &mut Desktop, label: &str, body: Value| {
+            app.knowledge_workflow
+                .observe(app.scope_id, &app.repo, label, &body);
+        };
+        let search =
+            |records: Vec<Value>| json!({"success":true,"complete":true,"records":records});
+        observe(&mut app, query, search(vec![hit]));
+        assert!(frame(&mut app).contains("Previous search hit"));
+
+        for (operation, loading) in [
+            (query, "Searching declarations…"),
+            (catalog, "Loading declaration catalog…"),
+        ] {
+            let (_sender, receiver) = std::sync::mpsc::channel();
+            app.operations.push(crate::RunningOperation {
+                request_id: 1,
+                scope_id: app.scope_id,
+                key: operation.into(),
+                conflict_scope: app.repo.clone(),
+                label: operation.into(),
+                mutating: false,
+                lifecycle_restart: false,
+                receiver,
+            });
+            let text = frame(&mut app);
+            assert!(text.contains(loading) && !text.contains("Previous search hit"));
+            app.operations.clear();
+        }
+
+        app.knowledge_workflow
+            .observe_error(app.scope_id, &app.repo, query, "Read interrupted");
+        let failed = frame(&mut app);
+        assert!(
+            failed.contains("Could not load declarations") && failed.contains("Read interrupted")
+        );
+        assert!(!failed.contains("Previous search hit"));
+        observe(&mut app, query, search(vec![]));
+        let empty = frame(&mut app);
+        assert!(empty.contains("No matching declarations") && !empty.contains("Read interrupted"));
+
+        observe(
+            &mut app,
+            catalog,
+            json!({"success":false,"error":"Catalog unavailable"}),
+        );
+        let failed = frame(&mut app);
+        assert!(
+            failed.contains("Catalog unavailable") && !failed.contains("Repository declarations")
+        );
+        let records = app.knowledge_workflow.editor.records.clone();
+        observe(
+            &mut app,
+            catalog,
+            json!({"success":true,"project_id":"41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb","mode":"shared","complete":true,"records":records}),
+        );
+        let catalog = frame(&mut app);
+        assert!(
+            catalog.contains("Repository declarations") && !catalog.contains("Catalog unavailable")
+        );
+        assert_eq!(app.knowledge_workflow.editor.records, records);
+    }
+
+    #[test]
     fn search_enter_preserves_exact_query_scope_and_catalog_authority() {
         for registered in [true, false] {
             let mut app = browse_fixture();
@@ -2099,7 +2243,25 @@ mod tests {
 
     #[test]
     fn equal_title_result_actions_select_the_exact_record_and_revision() {
+        for search in [false, true] {
+            assert_equal_title_result_action(search);
+        }
+    }
+
+    fn assert_equal_title_result_action(search: bool) {
         let mut app = browse_fixture();
+        if search {
+            let editor = std::mem::take(&mut app.knowledge_workflow.editor);
+            app.knowledge_workflow.observe(
+                app.scope_id,
+                &app.repo,
+                "Knowledge query",
+                &json!({"success":true,"complete":true,"project_id":editor.project_id,
+                    "mode":editor.mode,"records":editor.records}),
+            );
+            assert!(!app.knowledge_workflow.editor.loaded);
+            assert!(app.knowledge_workflow.editor.records.is_empty());
+        }
         let ctx = egui::Context::default();
         theme::install(&ctx);
         ctx.enable_accesskit();
@@ -2159,6 +2321,7 @@ mod tests {
             .expect("Selected declaration");
         assert_eq!(draft.record["id"], "second");
         assert_eq!(draft.revision, "b".repeat(64));
+        assert_eq!(app.knowledge_workflow.editor.mode, "shared");
         assert!(app.knowledge_workflow.section == Section::Records);
         assert!(app.operations.is_empty() && app.pending.is_none());
     }

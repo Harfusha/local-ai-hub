@@ -583,6 +583,31 @@ def create_session(
                 (canonical_root,),
             ).fetchone()[0]
             if active >= MAX_SESSIONS_PER_ROOT:
+                stale_ids = [row[0] for row in con.execute(
+                    """SELECT session_id FROM change_snapshot_sessions WHERE canonical_root=?
+                       AND state IN ('capturing','revalidating')
+                       AND (snapshot_fingerprint<>? OR worktree_id<>?)""",
+                    (canonical_root, snapshot_fingerprint, worktree_id),
+                ).fetchall()]
+            else:
+                stale_ids = []
+            if stale_ids:
+                placeholders = ",".join("?" for _ in stale_ids)
+                con.execute(
+                    f"UPDATE change_snapshot_sessions SET state='stale',cursor_digest='',updated_at=? "
+                    f"WHERE session_id IN ({placeholders})",
+                    (now, *stale_ids),
+                )
+                con.execute(
+                    f"DELETE FROM change_snapshot_finalization WHERE session_id IN ({placeholders})",
+                    stale_ids,
+                )
+                con.execute(
+                    f"DELETE FROM change_snapshot_graph_records WHERE session_id IN ({placeholders})",
+                    stale_ids,
+                )
+                active -= len(stale_ids)
+            if active >= MAX_SESSIONS_PER_ROOT:
                 raise ValueError("Git snapshot session limit reached for this repository")
             total = con.execute("SELECT COALESCE(SUM(payload_bytes),0) FROM change_snapshot_sessions").fetchone()[0]
             if total + size > MAX_TOTAL_SESSION_BYTES:

@@ -12,14 +12,15 @@ from local_ai_hub.client import HubClient
 def test_client_uses_tokenless_loopback_http_transport(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(config={"security": {}}))
 
-    observed: list[tuple[str, str, str, bool]] = []
+    observed: list[tuple[str, str, str, bool, str]] = []
 
     class AuthHandler(http_server.Handler):
         def do_POST(self):
             token_header = self.headers.get("X-LocalAI-Token", "")
             authorization = self.headers.get("Authorization", "")
+            request_id = self.headers.get("X-LocalAI-Request-ID", "")
             allowed = self._authorized()
-            observed.append((self.path, token_header, authorization, allowed))
+            observed.append((self.path, token_header, authorization, allowed, request_id))
             body = json.dumps({"authorized": allowed}).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -46,9 +47,9 @@ def test_client_uses_tokenless_loopback_http_transport(tmp_path, monkeypatch) ->
             clients.append(client)
             assert client.post("/api/memory/get", {"key": "item"}) == {"authorized": True}
         memory_reads = [row for row in observed if row[0] == "/api/memory/get"]
-        assert len(memory_reads) == 2, observed
+        assert len({row[4] for row in memory_reads}) == 2, observed
         assert all(token == authorization == "" and allowed is True
-                   for _path, token, authorization, allowed in observed)
+                   for _path, token, authorization, allowed, _request_id in observed)
     finally:
         for client in clients:
             client.close()

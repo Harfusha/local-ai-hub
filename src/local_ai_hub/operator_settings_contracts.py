@@ -72,5 +72,13 @@ def operator_settings_provenance(
             source = "defaults"
         else:
             source = "hardware profile" if key.startswith("features.") else "active runtime"
-        entries.append({"key": key, "default": default, "effective": current, "source": source})
+        entry = {"key": key, "default": default, "effective": current, "source": source}
+        if in_runtime:
+            try:
+                operator_settings_patch({key: runtime_value})
+            except ValueError:
+                pass
+            else:
+                entry["saved_override"] = runtime_value
+        entries.append(entry)
     return {"available": True, "entries": entries}

@@ -74,7 +74,7 @@ def test_vision_request_plan_preserves_multimodal_payload_and_token_clamp() -> N
     assert '"findings"' not in plan.prompt_context
     assert policy.call is not None
     assert policy.call[0] == "local-vl"
-    assert policy.call[2] == {"role": "vision", "output_tokens": 128}
+    assert policy.call[2] == {"role": "vision", "output_tokens": 128, "context_budget_factor": 1.0}
     assert plan.payload["format"] == schema
 
 

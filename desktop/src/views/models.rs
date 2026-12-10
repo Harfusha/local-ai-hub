@@ -151,7 +151,7 @@ const MODEL_WORKSPACES: &[ModelWorkspace] = &[
         "Search & retrieval",
         "Inspect repository indexes and the cache layers supporting search.",
         &[
-            ("Search workspaces", "Search workspaces"),
+            ("Index inventory", "Search workspaces"),
             ("Search runtimes", "Search runtimes"),
             ("Cache layers", "Cache layers"),
         ],
@@ -309,6 +309,7 @@ impl Desktop {
                     ui.small(if snapshot.is_some() { translations::text(self.locale, "Last observed") } else { translations::text(self.locale, "Not loaded") })
                         .on_hover_text(translations::text(self.locale, "Refresh to load runtime activity. A dash means the Hub has not reported this value."));
                 });
+                ui.small(translations::text(self.locale, "Active request count covers the current Hub process."));
             });
         ui.add_space(12.0);
         let count = if ui.available_width() >= 620.0 { 2 } else { 1 };
@@ -338,6 +339,25 @@ impl Desktop {
             return;
         }
         if self.current() == "Search workspaces" {
+            let can_search_project = !self.repo.trim().is_empty() && self.can_navigate();
+            let search_project = ui
+                .add_enabled(
+                    can_search_project,
+                    egui::Button::new(translations::text(self.locale, "Search project knowledge")),
+                )
+                .on_disabled_hover_text(translations::text(
+                    self.locale,
+                    if self.repo.trim().is_empty() {
+                        "Select a registered project in the toolbar first."
+                    } else {
+                        "Resolve the open prompt before navigating."
+                    },
+                ));
+            if search_project.clicked() {
+                let (page, view) = view_destination("Knowledge").expect("Knowledge view");
+                self.open_destination(ctx, page, view);
+                return;
+            }
             let inventory = self
                 .snapshot
                 .as_ref()
@@ -348,12 +368,12 @@ impl Desktop {
                     if self.current_read_is_pending() {
                         ui.horizontal(|ui| {
                             ui.spinner();
-                            ui.label(translations::text(self.locale, "Loading search indexes…"));
+                            ui.label(translations::text(self.locale, "Loading index inventory…"));
                         });
                     } else {
                         theme::empty_state(
                             ui,
-                            translations::text(self.locale, "Search indexes not loaded"),
+                            translations::text(self.locale, "Index inventory not loaded"),
                             translations::text(
                                 self.locale,
                                 "Use Refresh to check the Hub’s index inventory.",
@@ -383,22 +403,32 @@ impl Desktop {
                     let data = inventory.as_ref().unwrap();
                     let workspaces = data["workspaces"].as_array().unwrap();
                     let total = data["total"].as_u64().map(|value| value as usize);
+                    if total == Some(0) && workspaces.is_empty() {
+                        self.workspace_page_offset = 0;
+                        ui.label(translations::text(self.locale, "No RAG workspaces are reported."));
+                        return;
+                    }
                     if let Some(total) = total {
                         if total > 0 && self.workspace_page_offset >= total {
                             ui.colored_label(
                                 ui.visuals().warn_fg_color,
                                 translations::text(self.locale, "This page is beyond the current inventory. Use Previous to return."),
                             );
-                        } else {
+                        } else if !workspaces.is_empty() {
                             let (first, last) = workspace_page_bounds(
                                 self.workspace_page_offset,
                                 workspaces.len(),
                                 total,
                             );
+                            let range = if first == last {
+                                first.to_string()
+                            } else {
+                                format!("{first}–{last}")
+                            };
                             ui.label(format!(
-                                "{} {first}–{last} {} {total}",
-                                translations::text(self.locale, "Showing"),
-                                translations::text(self.locale, "of workspaces")
+                                "{} {range} {} {total}",
+                                translations::text(self.locale, "Workspaces"),
+                                translations::text(self.locale, "of")
                             ));
                         }
                     } else {
@@ -410,7 +440,7 @@ impl Desktop {
                         ));
                     }
                     ui.horizontal_wrapped(|ui| {
-                        let label = ui.label(translations::text(self.locale, "Search this page"));
+                        let label = ui.label(translations::text(self.locale, "Filter indexes on this page"));
                         ui.text_edit_singleline(&mut self.filter)
                             .labelled_by(label.id);
                         egui::ComboBox::from_label(translations::text(
@@ -453,9 +483,7 @@ impl Desktop {
                         })
                         .collect();
                     if rows.is_empty() {
-                        ui.label(if workspaces.is_empty() && total == Some(0) {
-                            translations::text(self.locale, "No RAG workspaces are reported.")
-                        } else if workspaces.is_empty() {
+                        ui.label(if workspaces.is_empty() {
                             translations::text(self.locale, "No workspaces are returned on this page. Refresh to update the inventory.")
                         } else {
                             translations::text(self.locale, "No workspaces match these filters.")
@@ -575,7 +603,7 @@ impl Desktop {
                     "Review which models and providers serve each kind of work.",
                 ),
             );
-            ui.small(translations::text(self.locale, "These are redacted configuration values and model defaults. Hardware selection can change the active route; installed and resident models are shown separately."));
+            ui.small(translations::text(self.locale, "Read-only configuration snapshot. Change supported operator settings in Settings; model and provider internals are not editable here. Values are redacted, and installed and resident models are shown separately."));
             if let Some(snapshot) = self
                 .snapshot
                 .as_ref()
@@ -657,19 +685,10 @@ impl Desktop {
         if self.current() != "Benchmark" {
             return;
         }
-        theme::section_heading(
-            ui,
-            translations::text(self.locale, "Benchmarks and evaluations"),
-            translations::text(
-                self.locale,
-                "Measure speed, inspect quality and compare your model routes.",
-            ),
-        );
-        self.benchmark_operation_chooser(ui);
         theme::card(ui).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(egui::RichText::new(super::benchmark_results::operation_title(self.locale, &self.benchmark_operation)).size(18.0).strong());
-        ui.add_space(6.0);
+        self.benchmark_operation_chooser(ui);
+        ui.separator();
         match self.benchmark_operation.as_str() {
             "Hardware benchmark" => {
                 ui.small(translations::text(self.locale, "The prompt is sent to the configured model provider after confirmation."));
@@ -677,9 +696,10 @@ impl Desktop {
                 ui.add(egui::TextEdit::singleline(&mut self.benchmark_model).char_limit(160).desired_width(f32::INFINITY).hint_text(translations::text(self.locale, "Configured default")))
                     .labelled_by(label.id);
                 let label = ui.label(translations::text(self.locale, "Prompt sent to the benchmark model"));
-                ui.add(egui::TextEdit::multiline(&mut self.benchmark_prompt).char_limit(12000).desired_rows(5).desired_width(f32::INFINITY))
+                ui.add(egui::TextEdit::multiline(&mut self.benchmark_prompt).char_limit(12000).desired_rows(3).desired_width(f32::INFINITY))
                     .labelled_by(label.id);
-                ui.horizontal_wrapped(|ui| {
+                let enabled = self.can_edit_context() && !self.benchmark_prompt.trim().is_empty();
+                let run = ui.horizontal_wrapped(|ui| {
                     let label = ui.label(translations::text(self.locale, "Output token limit"));
                     ui.add(egui::DragValue::new(&mut self.benchmark_num_tokens).range(1..=1000))
                         .labelled_by(label.id);
@@ -689,13 +709,10 @@ impl Desktop {
                             .range(4096..=32768),
                     )
                     .labelled_by(label.id);
-                });
+                    ui.add_enabled(enabled, egui::Button::new(translations::text(self.locale, "Run hardware benchmark"))).clicked()
+                }).inner;
                 ui.small(translations::text(self.locale, "The Hub checks the requested context against its current memory budget."));
-                let enabled = self.can_edit_context() && !self.benchmark_prompt.trim().is_empty();
-                if ui
-                    .add_enabled(enabled, egui::Button::new(translations::text(self.locale, "Run hardware benchmark")))
-                    .clicked()
-                {
+                if run {
                     self.confirm(
                         translations::text(self.locale, "Run hardware benchmark"),
                         request(

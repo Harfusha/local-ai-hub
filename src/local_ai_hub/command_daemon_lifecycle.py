@@ -75,7 +75,6 @@ class CommandDaemonLifecycleMixin:
                     "daemon_id": daemon_id,
                     "status": "running",
                     "running": True,
-                    "alive": True,
                     "process_tree_stopped": False,
                     "pid": info["pid"],
                     "tree_control_capability": info.get("tree_control_capability", "unsupported"),
@@ -91,7 +90,6 @@ class CommandDaemonLifecycleMixin:
                     "daemon_id": daemon_id,
                     "status": "cleanup_unconfirmed",
                     "running": False,
-                    "alive": False,
                     "process_tree_stopped": False,
                     "pid": info["pid"],
                     "tree_control_capability": info.get("tree_control_capability", "unsupported"),
@@ -124,7 +122,6 @@ class CommandDaemonLifecycleMixin:
                 "daemon_id": daemon_id,
                 "status": "stopped",
                 "running": False,
-                "alive": False,
                 "process_tree_stopped": True,
                 "exit_code": proc.poll(),
             }
@@ -159,7 +156,6 @@ class CommandDaemonLifecycleMixin:
                 return {
                     "success": True,
                     "daemon_id": daemon_id,
-                    "alive": alive,
                     "running": alive,
                     "pid": info["pid"],
                     "tree_control_capability": info.get("tree_control_capability", "unsupported"),
@@ -193,7 +189,6 @@ class CommandDaemonLifecycleMixin:
                         self._release_daemon_slot(info)
                 items.append({
                     "daemon_id": d_id,
-                    "alive": alive,
                     "running": alive,
                     "pid": info["pid"],
                     "tree_control_capability": info.get("tree_control_capability", "unsupported"),

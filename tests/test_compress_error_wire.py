@@ -22,7 +22,7 @@ def test_unqualified_compress_is_rejected_with_compact_error_over_mcp(tmp_path):
         + state_dir.as_posix() + '"\n', encoding="utf-8"
     )
     env = {key: value for key, value in os.environ.items()
-           if not key.upper().startswith("GIT_") and key not in {"LOCAL_AI_TENANT", "LOCAL_AI_HUB_TOKEN"}}
+           if not key.upper().startswith(("GIT_", "LOCAL_AI_"))}
     env.update(LOCAL_AI_CONFIG=str(config),
                PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"),
                PYTHONDONTWRITEBYTECODE="1")
@@ -82,7 +82,7 @@ def test_invalid_compress_input_returns_actionable_compact_error_over_mcp(tmp_pa
         host.update(model=model_name, host_id=host_id, hardware_fingerprint=hardware_fingerprint)
     (state_dir / "model-capability-evidence.json").write_text(json.dumps(capability), encoding="utf-8")
     env = {key: value for key, value in os.environ.items()
-           if not key.upper().startswith("GIT_") and key not in {"LOCAL_AI_TENANT", "LOCAL_AI_HUB_TOKEN"}}
+           if not key.upper().startswith(("GIT_", "LOCAL_AI_"))}
     env.update(LOCAL_AI_CONFIG=str(config),
                PYTHONPATH=os.pathsep.join((str(tmp_path), str(Path(__file__).resolve().parents[1] / "src"))),
                PYTHONDONTWRITEBYTECODE="1")

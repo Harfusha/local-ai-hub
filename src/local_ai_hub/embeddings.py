@@ -8,6 +8,7 @@ import hashlib
 import logging
 import math
 import os
+import platform
 import shutil
 import tempfile
 import threading
@@ -36,6 +37,19 @@ from .auxiliary_execution import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def embedding_runtime_identity(backend: str, device: str) -> dict[str, Any]:
+    packages = ("sentence-transformers", "transformers", "torch")
+    if backend == "openvino":
+        packages += ("openvino", "optimum-intel")
+    elif backend != "sentence-transformers":
+        return {}
+    try:
+        versions = {name: importlib.metadata.version(name) for name in packages}
+    except importlib.metadata.PackageNotFoundError:
+        return {}
+    return {"backend": backend, "device": device, "python": platform.python_version(), "packages": versions}
 
 
 _QUALIFIED_SNAPSHOT_MAX_FILES = 20_000
@@ -214,7 +228,18 @@ def _pin_windows_snapshot(source: Path, expected_digest: str, *, deadline: float
             relative = module.get("path") if isinstance(module, dict) else None
             if not isinstance(relative, str):
                 raise RuntimeError("qualified embedding module path is missing")
-            module_path = (staged / relative).resolve(strict=True)
+            module_path = (staged / relative).resolve(strict=False)
+            # Hub snapshots omit empty directories; the built-in Normalize has no weights.
+            if (module.get("type") in (
+                    "sentence_transformers.sentence_transformer.modules.normalize.Normalize",
+                    "sentence_transformers.models.Normalize",
+                )
+                    and module_path.parent == staged_root and module_path.name == relative
+                    and not module_path.exists()):
+                directory_count += 1
+                if directory_count > _QUALIFIED_SNAPSHOT_MAX_DIRECTORIES:
+                    raise RuntimeError("qualified embedding snapshot exceeds its directory limit")
+                module_path.mkdir()
             if (module_path != staged_root and staged_root not in module_path.parents) or not module_path.is_dir():
                 raise RuntimeError("qualified embedding module path escapes its snapshot")
 
@@ -394,6 +419,11 @@ def _limit_embedding_cpu_threads(backend: Any, device: Any) -> None:
 class EmbeddingModel:
     """Lazy local embeddings with GPU acceleration, CPU fallback and cross-workspace persistent cache."""
 
+    @staticmethod
+    def runtime_fingerprint(backend: str, device: str) -> str | None:
+        identity = embedding_runtime_identity(backend, device)
+        return stable_hash(identity) if identity else None
+
     def __init__(self, config: dict[str, Any]):
         cfg = config if isinstance(config, dict) else {}
         self.config = cfg
@@ -495,6 +525,7 @@ class EmbeddingModel:
     def encode_qualified(
         self, texts: list[str], *, expected_model_digest: str, query: bool = False,
         priority: int = 3, wait_timeout_seconds: float | None = None, cancel_event: Any = None,
+        expected_backend: str | None = None, expected_device: str | None = None, language: str = "en",
     ) -> dict[str, Any]:
         """Use a route-digest-bound Windows snapshot without changing ordinary loads."""
         if not isinstance(expected_model_digest, str) or len(expected_model_digest) != 64:
@@ -516,22 +547,68 @@ class EmbeddingModel:
                 if self._model is not None and (pin is None or pin.digest != expected_model_digest.lower()):
                     return {"success": False, "error_code": "qualified_embedding_model_unavailable",
                             "error": "a different embedding model is already active"}
-                if self.backend not in {"sentence-transformers", "openvino"}:
+                if self.backend not in {"sentence-transformers", "openvino", "auto"} or (
+                    self.backend == "auto" and (expected_backend is None or expected_device is None)
+                ):
                     return {"success": False, "error_code": "qualified_embedding_backend_unavailable",
                             "error": "qualified snapshots require SentenceTransformers/OpenVINO"}
+                candidates = self._candidate_specs()
+                requested = (expected_backend, expected_device)
+                candidate = requested if expected_backend is not None or expected_device is not None else (
+                    candidates[0] if candidates else (None, None)
+                )
+                if candidate[0] not in {"sentence-transformers", "openvino"} or candidate not in candidates:
+                    return {"success": False, "error_code": "qualified_embedding_backend_unavailable",
+                            "error": "qualified backend and device are not configured runtime candidates"}
+                if self._model is not None and (self.active_backend, self.active_device) != candidate:
+                    return {"success": False, "error_code": "qualified_embedding_backend_unavailable",
+                            "error": "a different embedding backend or device is already active"}
                 self._execution_local.qualified_pin_digest = expected_model_digest.lower()
                 self._execution_local.qualified_pin_deadline = deadline
                 self._execution_local.qualified_cancel_event = cancel_event
+                self._execution_local.qualified_candidate = candidate
+                self._execution_local.qualified_language = language
                 try:
                     loaded_here = self._model is None
-                    if loaded_here and not self._ensure_st_model():
-                        return {"success": False, "error_code": "qualified_embedding_model_unavailable",
-                                "error": "qualified immutable model snapshot could not be loaded"}
-                    if cancel_event is not None and cancel_event.is_set() or time.monotonic() >= deadline:
+                    if loaded_here:
+                        if _uses_gpu_route(*candidate):
+                            reservation = self._claim_embedding_gpu()
+                            if not isinstance(reservation, tuple):
+                                return {"success": False, "error_code": "gpu_reserved",
+                                        "error": "GPU admission is unavailable",
+                                        "operation_not_started": True, "retryable": True}
+                            cleanup_confirmed = False
+                            try:
+                                with self._gpu_reservation_store.keepalive(*reservation) as lost:
+                                    loaded = not lost.is_set() and self._ensure_st_model()
+                                    if loaded and lost.is_set():
+                                        cleanup_confirmed = self.release()
+                                        loaded = False
+                                    else:
+                                        cleanup_confirmed = "cleanup unconfirmed" not in (self._load_error or "")
+                            finally:
+                                if cleanup_confirmed:
+                                    self._release_embedding_gpu(reservation)
+                        else:
+                            loaded = self._ensure_st_model()
+                        if not loaded:
+                            return {"success": False, "error_code": "qualified_embedding_model_unavailable",
+                                    "error": "qualified immutable model snapshot could not be loaded"}
+                    cancelled = cancel_event is not None and cancel_event.is_set()
+                    timed_out = time.monotonic() >= deadline
+                    if cancelled or timed_out:
                         cleanup = self.release() if loaded_here else True
-                        return {"success": False, "cancelled": cancel_event is not None and cancel_event.is_set(),
-                                "timed_out": time.monotonic() >= deadline,
-                                "operation_not_started": True, "cleanup_confirmed": cleanup}
+                        return {
+                            "success": False,
+                            "error_code": "embedding_cancelled" if cancelled else "qualified_embedding_load_timed_out",
+                            "error": (
+                                "Qualified embedding was cancelled before encoding."
+                                if cancelled else "Qualified embedding model setup exceeded its deadline before encoding."
+                            ),
+                            "cancelled": cancelled, "timed_out": timed_out,
+                            "operation_not_started": True, "cleanup_confirmed": cleanup,
+                            "retryable": timed_out and not cancelled and cleanup,
+                        }
                     pin = self._snapshot_pin
                     if pin is None or pin.digest != expected_model_digest.lower():
                         return {"success": False, "error_code": "qualified_embedding_model_unavailable",
@@ -548,6 +625,8 @@ class EmbeddingModel:
                     self._execution_local.qualified_pin_digest = None
                     self._execution_local.qualified_pin_deadline = None
                     self._execution_local.qualified_cancel_event = None
+                    self._execution_local.qualified_candidate = None
+                    self._execution_local.qualified_language = None
         except (OverflowError, TypeError, ValueError) as exc:
             return {"success": False, "error_code": "qualified_embedding_model_unavailable",
                     "error": f"invalid qualified embedding deadline: {exc}"}
@@ -893,7 +972,7 @@ class EmbeddingModel:
                     cancel_event=qualified_cancel_event,
                 )
                 resolved_model_name = str(snapshot_pin.path)
-            if self.model_name == "Harfusha/local-ai-hub-bge-small-en-v1-5-code":
+            if snapshot_pin is None and self.model_name == "Harfusha/local-ai-hub-bge-small-en-v1-5-code":
                 from .trained_models import download_trained_model
                 resolved_model_name = str(download_trained_model(
                     self.model_name,
@@ -975,7 +1054,7 @@ class EmbeddingModel:
                         max_length=self.max_seq_length,
                         allow_downloads=(resolved_model_name == self.model_name
                                          and self.config.get("models", {}).get("allow_hf_downloads") is True))
-                    loaded_model_name = model.model_name
+                    loaded_model_name = self.model_name if snapshot_pin is not None else model.model_name
                     return model
                 try:
                     model, export_cache_path, loaded_from_export_cache = _load_openvino_or_source(self.model_name, kwargs)
@@ -1039,6 +1118,11 @@ class EmbeddingModel:
             if self._model is not None:
                 return True
             candidates = self._candidate_specs(ollama_fallback=ollama_fallback)
+            qualified_candidate = getattr(self._execution_local, "qualified_candidate", None)
+            if qualified_candidate is not None:
+                return qualified_candidate in candidates and self._load_candidate(
+                    candidates.index(qualified_candidate), ollama_fallback=ollama_fallback,
+                )
             if getattr(self._execution_local, "qualified_pin_digest", None) is not None:
                 candidates = candidates[:1]
             start = max(0, self._st_candidate_index + 1) if self._st_candidates == candidates else 0
@@ -1191,6 +1275,8 @@ class EmbeddingModel:
                         "error_code": "embedding_backend_failed", "terminal": True,
                         "retryable": False, "cleanup_unconfirmed": "cleanup unconfirmed" in str(exc),
                         "outcome_unknown": "cleanup unconfirmed" in str(exc)}) from exc
+                if getattr(self, "_snapshot_pin", None) is not None:
+                    return None, backend
                 # OpenVINO may discover an NPU but reject a particular model/shape
                 # at first inference. Advance to iGPU/CPU instead of poisoning RAG.
                 if self.backend == "openvino" and self.active_backend == "openvino":
@@ -1438,6 +1524,7 @@ class EmbeddingModel:
             )
         decision = admit_auxiliary(self.config, kind="embedding", model=model_name,
             purpose="query" if query else "document", payload=payload, execution=execution,
+            language=getattr(self._execution_local, "qualified_language", None) or "en",
             input_tokens=self._embedding_input_tokens(texts, query), resource_counts={"items": len(texts)})
         self._execution_local.qualification_id = decision["qualification"].get("qualification_id", "")
         return decision
@@ -1447,7 +1534,9 @@ class EmbeddingModel:
         self, texts: list[str], query: bool = False, priority: int = 3,
         wait_timeout_seconds: float | None = None,
     ) -> dict[str, Any]:
-        if current_execution_budget() is None:
+        # A qualified caller holds the lock that pins the verified snapshot
+        # through inference. Its worker cannot acquire that same lock.
+        if current_execution_budget() is None or getattr(self._execution_local, "qualified_pin_digest", None):
             return self._encode_owned(texts, query=query, priority=priority, wait_timeout_seconds=wait_timeout_seconds)
         if not texts:
             return {"success": True, "model": self.model_name, "embeddings": []}
@@ -1489,7 +1578,10 @@ class EmbeddingModel:
         self._execution_local.gpu_admission_reason = None
         backend = getattr(self, "backend", "")
         device = getattr(self, "device", None)
-        candidate_specs: list[tuple[str, str]] | None = None
+        pinned = getattr(self, "_snapshot_pin", None) is not None
+        if pinned:
+            backend, device = self.active_backend, self.active_device
+        candidate_specs: list[tuple[str, str]] | None = [(backend, device)] if pinned else None
 
         def get_candidate_specs() -> list[tuple[str, str]]:
             nonlocal candidate_specs
@@ -1498,6 +1590,8 @@ class EmbeddingModel:
             return candidate_specs
 
         def run_flight(key: str, operation: Any) -> tuple[Any, bool]:
+            if getattr(self._execution_local, "qualified_pin_digest", None):
+                return operation(), False
             if wait_timeout_seconds is None:
                 return self.flight_group.do(key, operation)
             return self.flight_group.do(
@@ -1558,7 +1652,7 @@ class EmbeddingModel:
         if reservation is False:
             candidates = get_candidate_specs()
             openvino_cfg = self.config.get("openvino") if isinstance(self.config, dict) else None
-            cpu_fallback_enabled = (
+            cpu_fallback_enabled = not pinned and (
                 (self.backend == "auto" and str(self.device).strip().lower() == "auto")
                 or (self.backend == "openvino" and (
                     not isinstance(openvino_cfg, dict) or openvino_cfg.get("cpu_fallback", True)
@@ -1776,7 +1870,9 @@ class EmbeddingModel:
             # Auto uses Ollama for tag-style names; Hugging Face IDs use the
             # local accelerator candidates directly instead of being fenced by
             # a predictable Ollama "model not found" response.
-            if self.backend == "ollama" or (self.backend == "auto" and "/" not in self.model_name):
+            if getattr(self, "_snapshot_pin", None) is None and (
+                self.backend == "ollama" or (self.backend == "auto" and "/" not in self.model_name)
+            ):
                 all_ollama_vectors: list[list[float]] = []
                 failed = False
                 for start in range(0, len(missing_texts), self.batch_size):

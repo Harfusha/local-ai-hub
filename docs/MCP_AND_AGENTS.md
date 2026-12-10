@@ -234,9 +234,11 @@ measured baseline; see [token economy](TOKEN_ECONOMY.md).
 
 Ordinary MCP and HTTP responses omit the `response_budget` accounting object,
 including when a request sets `max_response_tokens` or lists that name in
-`extra_fields`. Explicit debug diagnostics may include it. Hard-quota and retry
-state remain in top-level error fields; same-named data nested in user documents
-is preserved.
+`extra_fields`. With detailed diagnostics enabled, task actions and `plan_list`
+include it; context responses include it when `extra_fields` explicitly requests
+`response_budget`. Other actions require the explicit `debug` response profile.
+Hard-quota and retry state remain in top-level error fields; same-named data
+nested in user documents is preserved.
 
 - Reuse `cache_hit` and `coalesced` results; do not submit duplicate work.
 - `in_progress`, a timed-out wait or acknowledged cancellation is not a terminal

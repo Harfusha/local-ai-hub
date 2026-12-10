@@ -490,7 +490,8 @@ def test_repo_search_and_evidence_get_bind_routes_in_real_evidence_store(tmp_pat
 
 
 @pytest.mark.parametrize("capture_fails", [True, False])
-def test_typed_laya_decision_reports_and_records_capture_status(monkeypatch, tmp_path, capture_fails):
+@pytest.mark.parametrize("session_id", ["session-1", None])
+def test_typed_laya_decision_reports_and_records_capture_status(monkeypatch, tmp_path, capture_fails, session_id):
     app = LocalAIApp.__new__(LocalAIApp)
     observations = []
     eligibility = []
@@ -515,7 +516,7 @@ def test_typed_laya_decision_reports_and_records_capture_status(monkeypatch, tmp
     evidence_id = "E" + "a" * 20
     task = SimpleNamespace(
         task_id="task-1",
-        context=SimpleNamespace(session_id="session-1"),
+        context=SimpleNamespace(session_id=session_id),
         checkpoint=SimpleNamespace(evidence_ids=(evidence_id,)),
     )
 
@@ -526,7 +527,7 @@ def test_typed_laya_decision_reports_and_records_capture_status(monkeypatch, tmp
 
         @staticmethod
         def _session_for_task(_task):
-            return "session-1"
+            return session_id
 
         @staticmethod
         def _candidate_input(candidate):
@@ -600,8 +601,9 @@ def test_typed_laya_decision_reports_and_records_capture_status(monkeypatch, tmp
         "suggestion": "ready",
         "evidence_id": evidence_id,
     }
-    assert result["capture_status"] == ("failed" if capture_fails else "captured")
-    assert result["capture_error_type"] == ("OSError" if capture_fails else None)
+    expected_capture = "not_eligible" if session_id is None else ("failed" if capture_fails else "captured")
+    assert result["capture_status"] == expected_capture
+    assert result["capture_error_type"] == ("OSError" if capture_fails and session_id is not None else None)
     assert len(eligibility) == 1
     assert eligibility[0]["mode"] == "advisory"
     assert eligibility[0]["category"] == "completion_gap"
@@ -611,14 +613,17 @@ def test_typed_laya_decision_reports_and_records_capture_status(monkeypatch, tmp
     assert decisions[0][0]["queue_wait_ms"] == 3.0
     assert decisions[0][0]["backend"] == "torch"
     assert decisions[0][0]["fallback_used"] is False
-    if not capture_fails:
+    if not capture_fails and session_id is not None:
         assert result["candidate"]["candidate_id"] == "laya-1"
-    expected_event = {
-        "action": "laya_capture",
-        "stage": "failed" if capture_fails else "captured",
-        "bypass_reason": "capture_exception" if capture_fails else "runtime_outcome",
-        "success": not capture_fails,
-    }
-    if capture_fails:
-        expected_event["error_type"] = "OSError"
-    assert observations == [expected_event]
+    if session_id is None:
+        assert observations == []
+    else:
+        expected_event = {
+            "action": "laya_capture",
+            "stage": "failed" if capture_fails else "captured",
+            "bypass_reason": "capture_exception" if capture_fails else "runtime_outcome",
+            "success": not capture_fails,
+        }
+        if capture_fails:
+            expected_event["error_type"] = "OSError"
+        assert observations == [expected_event]

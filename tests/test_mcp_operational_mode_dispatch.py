@@ -54,7 +54,7 @@ def test_gaming_policy_keeps_repo_search_lightweight_and_blocks_inference(monkey
     assert requires_heavy_work is False
     assert read_rejection is None
     assert inference["success"] is False
-    assert inference["mode"] == "gaming"
+    assert inference["operational_mode"] == "gaming"
     assert inference["error"] == "hub paused: gaming mode active"
     assert calls == []
 
@@ -78,6 +78,6 @@ def test_maintenance_mcp_dispatch_blocks_inference(monkeypatch) -> None:
     )
 
     assert result["success"] is False
-    assert result["mode"] == "maintenance"
+    assert result["operational_mode"] == "maintenance"
     assert result["error"] == "hub paused: maintenance mode active"
     assert calls == []

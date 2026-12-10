@@ -936,7 +936,13 @@ class AppBundleMixin:
                     "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunk_fts'"
                 ).fetchone() is not None
                 if has_fts:
-                    con.execute("DELETE FROM chunk_fts WHERE workspace=?", (workspace,))
+                    fts_paths = [
+                        str(row[0]) for row in con.execute(
+                            "SELECT DISTINCT path FROM chunk_fts_path_rows WHERE workspace=?",
+                            (workspace,),
+                        ).fetchall()
+                    ]
+                    self.rag._delete_chunk_fts_paths(con, workspace, fts_paths)
                 con.execute("DELETE FROM chunks WHERE workspace=?", (workspace,))
                 con.execute("DELETE FROM files WHERE workspace=?", (workspace,))
                 con.execute("DELETE FROM rag_documents WHERE workspace=?", (workspace,))
@@ -953,14 +959,17 @@ class AppBundleMixin:
                          f.get("source_hash"), f.get("language"), f.get("route_id"),
                          int(f.get("chunk_count", -1))),
                     )
+                fts_rows = []
                 for c in rows("rag_chunks"):
                     con.execute("INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) VALUES(?,?,?,?,?,?,?)",
                                 (workspace, str(c.get("path", "")), int(c.get("chunk_no", 0) or 0), str(c.get("content_hash", "")), str(c.get("text", "")), c.get("embedding", ""), str(c.get("embedding_space", ""))))
                     if has_fts:
-                        con.execute(
-                            "INSERT INTO chunk_fts(workspace,path,chunk_no,text) VALUES(?,?,?,?)",
-                            (workspace, str(c.get("path", "")), int(c.get("chunk_no", 0) or 0), str(c.get("text", ""))),
-                        )
+                        fts_rows.append((
+                            workspace, str(c.get("path", "")),
+                            int(c.get("chunk_no", 0) or 0), str(c.get("text", "")),
+                        ))
+                if has_fts:
+                    self.rag._insert_chunk_fts_rows(con, fts_rows)
                 for document in rows("rag_documents"):
                     con.execute(
                         "INSERT INTO rag_documents(workspace,path,language,route_id,content_hash) VALUES(?,?,?,?,?)",

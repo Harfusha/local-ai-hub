@@ -74,15 +74,11 @@ class RAGMaintenanceMixin:
             con.commit()
         return policy_removed + len(deleted)
 
-    @staticmethod
-    def _delete_rag_path_rows(con: sqlite3.Connection, workspace: str, path: str) -> None:
+    def _delete_rag_path_rows(self, con: sqlite3.Connection, workspace: str, path: str) -> None:
         con.execute("DELETE FROM chunks WHERE workspace=? AND path=?", (workspace, path))
         con.execute("DELETE FROM files WHERE workspace=? AND path=?", (workspace, path))
         con.execute("DELETE FROM rag_documents WHERE workspace=? AND path=?", (workspace, path))
-        try:
-            con.execute("DELETE FROM chunk_fts WHERE workspace=? AND path=?", (workspace, path))
-        except sqlite3.Error:
-            pass
+        self._delete_chunk_fts_paths(con, workspace, [path])
 
     def remove_project(
         self, root: str, *, workspace: str, preserve_paths: set[str] | None = None
@@ -134,10 +130,7 @@ class RAGMaintenanceMixin:
                 con.execute("DELETE FROM chunks WHERE workspace=? AND path=?", (workspace, rel))
                 con.execute("DELETE FROM files WHERE workspace=? AND path=?", (workspace, rel))
                 con.execute("DELETE FROM rag_documents WHERE workspace=? AND path=?", (workspace, rel))
-                try:
-                    con.execute("DELETE FROM chunk_fts WHERE workspace=? AND path=?", (workspace, rel))
-                except Exception:
-                    pass
+                self._delete_chunk_fts_paths(con, workspace, [rel])
                 con.execute(
                     "DELETE FROM project_file_owners WHERE workspace=? AND path=?",
                     (workspace, rel),
@@ -187,6 +180,7 @@ class RAGMaintenanceMixin:
             requested_deleted.append("/".join(parts))
         requested_deleted = sorted(set(requested_deleted))
         project_context = self.project_context(root_path)
+        document_languages = {**self._project_document_languages(project_context), **document_languages}
         if not self._project_phase_allowed(project_context, "rag"):
             return {
                 "success": True, "workspace": workspace, "skipped": True,
@@ -390,27 +384,22 @@ class RAGMaintenanceMixin:
                 }
             embedding_route = next(iter(qualified_routes.values()), None)
             lexical_only = embedding_route is None
-            deferred_paths: list[str] = []
-            if lexical_only:
-                with closing(self._connect()) as con:
-                    existing_vectors = con.execute(
-                        """SELECT 1 FROM chunks WHERE workspace=? AND embedding IS NOT NULL
-                           AND length(embedding)>0
-                           AND NOT (typeof(embedding)='text' AND trim(embedding)='[]')
-                           AND NOT (typeof(embedding)='blob' AND embedding=X'5B5D') LIMIT 1""",
-                        (workspace,),
-                    ).fetchone()
-                # Deleting paths removed by an explicit workspace/policy change
-                # needs no embedding route. Preserve vectors only when the
-                # current files would otherwise need semantic refresh.
-                if existing_vectors is not None and file_data:
+            preserved_vectors = self._paths_with_stored_vectors(
+                workspace, [item["rel"] for item in file_data if item["route"] is None],
+            )
+            deferred_paths = sorted(preserved_vectors)
+            if deferred_paths:
+                file_data = [item for item in file_data if item["rel"] not in preserved_vectors]
+                if not file_data and not deleted_unique:
                     return {
                         "success": False, "workspace": workspace, "degraded": True,
                         "error_code": "embedding_retrieval_unavailable_index_preserved",
                         "error": "semantic embedding evidence is unavailable; existing vector index was preserved",
-                        "index_preserved": True, "request_not_sent": True,
-                        "retryable": False, "fallback": "embedding_qualification_unavailable",
+                        "index_preserved": True, "preserved_paths": deferred_paths,
+                        "request_not_sent": True, "retryable": False,
+                        "fallback": "embedding_qualification_unavailable",
                     }
+            if lexical_only:
                 if stored_space is not None:
                     embedding_space = stored_space
             else:
@@ -758,16 +747,7 @@ class RAGMaintenanceMixin:
                         con.execute(f"DELETE FROM files WHERE workspace=? AND path IN ({placeholders})", (workspace, *batch_rels))
                         con.execute(f"DELETE FROM rag_documents WHERE workspace=? AND path IN ({placeholders})", (workspace, *batch_rels))
                     if fts_exists and all_rels:
-                        con.execute("CREATE TEMP TABLE rag_publish_paths(path TEXT PRIMARY KEY)")
-                        con.executemany(
-                            "INSERT OR IGNORE INTO rag_publish_paths(path) VALUES(?)",
-                            ((rel,) for rel in all_rels),
-                        )
-                        con.execute(
-                            "DELETE FROM chunk_fts WHERE workspace=? AND path IN "
-                            "(SELECT path FROM rag_publish_paths)",
-                            (workspace,),
-                        )
+                        self._delete_chunk_fts_paths(con, workspace, all_rels)
                     _check_rag_publish_budget(
                         started_at=publish_started, stage="delete_old_rows",
                         budget_seconds=publish_budget_seconds,
@@ -781,8 +761,8 @@ class RAGMaintenanceMixin:
                         budget_seconds=publish_budget_seconds,
                     )
                     if fts_exists:
-                        con.executemany(
-                            "INSERT INTO chunk_fts(workspace,path,chunk_no,text) VALUES(?,?,?,?)",
+                        self._insert_chunk_fts_rows(
+                            con,
                             [(c[0], c[1], c[2], c[4]) for c in chunks_to_insert],
                         )
                     _check_rag_publish_budget(
@@ -906,10 +886,10 @@ class RAGMaintenanceMixin:
         language_reindex_required = sorted(
             item["rel"] for item in file_data if item["provenance_changed"] and item["route"] is None
         )
-        unqualified_paths = sorted(
+        unqualified_paths = sorted(preserved_vectors | {
             item["rel"] for item in file_data
             if item["route"] is None and any(not record["embedding"] for record in item["records"])
-        )
+        })
         return {
             "success": True, "workspace": workspace, "preempted": False,
             "embedding_space_id": embedding_space,

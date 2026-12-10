@@ -980,7 +980,6 @@ def compact_sqlite_database(
     return {
         **result,
         "success": verified,
-        "verified": verified,
         "integrity_check": integrity,
         "row_counts_before": row_counts_before,
         "row_counts_after": row_counts_after,

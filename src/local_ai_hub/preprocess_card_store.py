@@ -9,6 +9,11 @@ if TYPE_CHECKING:
 
 ENRICHABLE_DETERMINISTIC_MODELS = ("deterministic", "deterministic-stub", "deterministic-barrel")
 ENRICHABLE_MODEL_PLACEHOLDERS = ",".join("?" for _ in ENRICHABLE_DETERMINISTIC_MODELS)
+FILE_CARD_ENRICHMENT_BLOCKED = """(
+    (e.status='running' AND e.lease_until>?)
+    OR (COALESCE(e.last_error,'')!='no_qualified_route_within_envelope'
+        AND (e.attempts>=3 OR e.retry_after>?))
+)"""
 DETERMINISTIC_FILE_CARD_MODELS = frozenset({
     *ENRICHABLE_DETERMINISTIC_MODELS,
     "deterministic-oversized",
@@ -201,7 +206,7 @@ class PreprocessCardStoreMixin:
                 row["analyzer_version"] == services_module.PREPROCESS_ANALYZER_VERSION
                 and data.get("epistemic_class") == "deterministic_fact"
             )
-        return True if deterministic else self._valid_enriched_file_card(data)
+        return True if deterministic else self._valid_grounded_file_card(data)
 
     def _claim_file_card_enrichment(self, content_hash: str, model: str) -> _FileCardClaim | None:
         from . import preprocess as services_module
@@ -212,16 +217,15 @@ class PreprocessCardStoreMixin:
             now = services_module.time.time()
             lease_until = now + 900.0
             cur = con.execute(
-                """INSERT INTO file_card_enrichment(
+                f"""INSERT INTO file_card_enrichment AS e(
                        content_hash,model,pipeline_version,status,attempts,retry_after,lease_until,claim_id,last_error,updated_at
                    ) VALUES(?,?,?,'running',1,0,?,?,NULL,?)
                    ON CONFLICT(content_hash,model,pipeline_version) DO UPDATE SET
-                       status='running',attempts=file_card_enrichment.attempts+1,
+                       status='running',attempts=CASE
+                           WHEN e.last_error='no_qualified_route_within_envelope' THEN 1
+                           ELSE e.attempts+1 END,
                        lease_until=excluded.lease_until,claim_id=excluded.claim_id,last_error=NULL,updated_at=excluded.updated_at
-                   WHERE file_card_enrichment.status!='complete'
-                     AND file_card_enrichment.attempts<3
-                     AND file_card_enrichment.retry_after<=?
-                     AND (file_card_enrichment.status!='running' OR file_card_enrichment.lease_until<=?)""",
+                   WHERE e.status!='complete' AND NOT {FILE_CARD_ENRICHMENT_BLOCKED}""",
                 (*identity, lease_until, claim.claim_id, now, now, now),
             )
             if cur.rowcount == 1:
@@ -350,9 +354,7 @@ class PreprocessCardStoreMixin:
                 )) AND NOT EXISTS (
                     SELECT 1 FROM file_card_enrichment e
                     WHERE e.content_hash=file_refs.content_hash AND e.model=? AND e.pipeline_version=?
-                      AND e.status!='complete'
-                      AND (e.attempts>=3 OR e.retry_after>?
-                           OR (e.status='running' AND e.lease_until>?))
+                      AND e.status!='complete' AND {FILE_CARD_ENRICHMENT_BLOCKED}
                 )"""
                 selection_params: tuple[Any, ...] = (
                     root, *ENRICHABLE_DETERMINISTIC_MODELS, background_model,
@@ -741,7 +743,7 @@ class PreprocessCardStoreMixin:
             elif valid and model and row["model"] not in DETERMINISTIC_FILE_CARD_MODELS:
                 valid = (
                     row["analyzer_version"] == services_module.PREPROCESS_ANALYZER_VERSION
-                    and self._valid_enriched_file_card(data)
+                    and self._valid_grounded_file_card(data)
                 )
             if not valid:
                 damaged.append((row["root"], row["path"], row["content_hash"], row["card_key"]))

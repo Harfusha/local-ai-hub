@@ -201,7 +201,6 @@ class RepoToolsFilesMixin:
             "is_dir": is_dir,
             "size_bytes": size_bytes,
             "line_count": line_count,
-            "modified": target.stat().st_mtime,
             "mtime": target.stat().st_mtime,
         }
 

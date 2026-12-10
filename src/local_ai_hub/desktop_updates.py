@@ -111,6 +111,7 @@ class DesktopUpdates:
         self._lock = threading.Lock()
         self._check: dict = {"status": "not_checked"}
         self._checked = 0.0
+        self._check_started_at = 0.0
         self._queued_at = 0.0
         self._thread: threading.Thread | None = None
 
@@ -139,6 +140,12 @@ class DesktopUpdates:
             return True
         return report.get("status") == "installing" and now - stamp < 3600
 
+    def _report_supersedes_check(self, report: dict) -> bool:
+        return (
+            report.get("status") in ("installed", "failed")
+            and self._report_time(report) > self._check_started_at
+        )
+
     def _run_check(self) -> None:
         try:
             result = _check_checkout(self.root) if self._git_checkout else _check_release(self._command)
@@ -154,27 +161,33 @@ class DesktopUpdates:
             report = self._report() if self._eligible else {}
             busy = self._busy(report)
             elapsed = time.monotonic() - self._checked
+            superseded = self._report_supersedes_check(report)
             if check and not busy and (self._thread is None or not self._thread.is_alive()) and (
-                not self._checked or elapsed >= (15 if refresh else _CHECK_TTL)
+                not self._checked or superseded or elapsed >= (15 if refresh else _CHECK_TTL)
             ):
                 self._check = {"status": "checking"}
                 self._checked = time.monotonic()
+                self._check_started_at = time.time()
+                superseded = False
                 self._thread = threading.Thread(target=self._run_check, name="desktop-release-check", daemon=True)
                 self._thread.start()
+            observed = {"status": "not_checked"} if superseded and self._check.get("status") != "checking" else self._check
             return {"success": True, "eligible": self._eligible, "git_checkout": self._git_checkout,
-                    "check": dict(self._check), "report": report, "busy": busy}
+                    "check": dict(observed), "report": report, "busy": busy}
 
     def install(self, version: str, revision: str) -> dict:
         if not self._eligible:
             raise ValueError("Desktop updates require a managed installation.")
         with self._lock:
-            if self._busy(self._report()):
+            report = self._report()
+            if self._busy(report):
                 raise ValueError("An update is already running or queued.")
             if (
                 not isinstance(version, str) or not _VERSION.fullmatch(version)
                 or not isinstance(revision, str) or not _REVISION.fullmatch(revision)
                 or self._check.get("status") != "update_available"
                 or self._check.get("target_version") != version or self._check.get("revision") != revision
+                or self._report_supersedes_check(report)
                 or time.monotonic() - self._checked >= _CHECK_TTL
             ):
                 raise ValueError("Check for updates and review the current candidate before installing.")

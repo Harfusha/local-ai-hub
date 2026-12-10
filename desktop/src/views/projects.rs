@@ -20,7 +20,9 @@ fn project_status_color(ui: &egui::Ui, state: &str) -> egui::Color32 {
         "error" | "failed" | "missing" => ui.visuals().error_fg_color,
         "running" | "indexing" => theme::accent(ui),
         "ready" | "complete" | "completed" | "idle" => theme::status_color(ui, Some(true)),
-        "waiting" | "queued" | "paused" | "degraded" | "unavailable" => ui.visuals().warn_fg_color,
+        "waiting" | "queued" | "paused" | "degraded" | "unavailable" | "stale" => {
+            ui.visuals().warn_fg_color
+        }
         _ => theme::muted(ui),
     }
 }
@@ -36,6 +38,7 @@ fn project_status_display(
         "degraded" => Some("Degraded"),
         "unavailable" => Some("Unavailable"),
         "missing" => Some("Folder missing"),
+        "stale" => Some("Indexing status stale"),
         "paused" => Some("Paused"),
         "waiting" => Some("Waiting"),
         "queued" => Some("Queued"),
@@ -114,12 +117,7 @@ impl Desktop {
             self.project_configuration(ui, ctx);
             return;
         }
-        if self.project_library_toolbar(ui) {
-            let (page, view) =
-                view_destination("Search workspaces").expect("Search workspaces view");
-            self.open_destination(ctx, page, view);
-            return;
-        }
+        self.project_library_toolbar(ui);
         let snapshot = self
             .snapshot
             .as_ref()
@@ -179,27 +177,53 @@ impl Desktop {
             }
             return;
         };
+        let status_stale =
+            self.response_error.is_some() || records::preprocessing_status_stale(&snapshot);
+        if !status_stale {
+            ctx.data_mut(|data| {
+                data.insert_temp(
+                    egui::Id::unique("registered_project_inventory"),
+                    projects.clone(),
+                );
+            });
+        }
         let running = projects
             .iter()
             .filter(|project| records::project_state(project) == "running")
             .count();
         let errors = projects
             .iter()
-            .filter(|project| records::project_state(project) == "error")
+            .filter(|project| !status_stale && records::project_state(project) == "error")
             .count();
         let missing = projects
             .iter()
             .filter(|project| project_is_missing(project))
             .count();
         ui.horizontal_wrapped(|ui| {
+            let count_label = if projects.len() == 1 {
+                "{projects} project loaded · {running} indexing · {errors} need attention"
+            } else {
+                "{projects} projects loaded · {running} indexing · {errors} need attention"
+            };
             ui.small(
-                translations::text(
-                    locale,
-                    "{projects} projects loaded · {running} indexing · {errors} need attention",
-                )
-                .replace("{projects}", &projects.len().to_string())
-                .replace("{running}", &running.to_string())
-                .replace("{errors}", &errors.to_string()),
+                translations::text(locale, count_label)
+                    .replace("{projects}", &projects.len().to_string())
+                    .replace(
+                        "{running}",
+                        &if status_stale {
+                            "—".into()
+                        } else {
+                            running.to_string()
+                        },
+                    )
+                    .replace(
+                        "{errors}",
+                        &if status_stale {
+                            "—".into()
+                        } else {
+                            errors.to_string()
+                        },
+                    ),
             );
             if missing > 0
                 && ui
@@ -339,6 +363,12 @@ impl Desktop {
             .filter(|project| {
                 self.project_status_filter == "all"
                     || (self.project_status_filter == "missing" && project_is_missing(project))
+                    || (self.project_status_filter == "error"
+                        && !status_stale
+                        && records::project_state(project) == "error")
+                    || (self.project_status_filter == "unknown"
+                        && status_stale
+                        && records::project_state(project) == "error")
                     || records::project_state(project) == self.project_status_filter
             })
             .cloned()
@@ -463,9 +493,9 @@ impl Desktop {
         }
     }
 
-    fn project_library_toolbar(&mut self, ui: &mut egui::Ui) -> bool {
+    fn project_library_toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            if theme::primary_button(ui, translations::text(self.locale, "Choose project…")).clicked() {
+            if theme::quiet_button(ui, translations::text(self.locale, "Open folder…")).clicked() {
                 self.choose_repository();
             }
             ui.menu_button(translations::text(self.locale, "Indexing controls"), |ui| {
@@ -527,11 +557,7 @@ impl Desktop {
                     }
                 }
             });
-            ui.add_enabled(self.can_navigate(), egui::Button::new(translations::text(self.locale, "Search indexes")))
-                .on_hover_text(translations::text(self.locale, "View indexed files and search chunks across all workspaces."))
-                .clicked()
-        })
-        .inner
+        });
     }
 
     fn project_entry(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, project: &Value) {
@@ -544,14 +570,25 @@ impl Desktop {
             .as_str()
             .filter(|name| !name.is_empty())
             .unwrap_or(translations::text(self.locale, "Project"));
-        let state = records::project_state(project);
+        let reported_state = records::project_state(project);
+        let status_stale = self.response_error.is_some()
+            || self
+                .snapshot
+                .as_ref()
+                .is_some_and(records::preprocessing_status_stale);
+        let state = if status_stale {
+            "stale"
+        } else {
+            reported_state
+        };
         let phase = project["phase"]
             .as_str()
             .unwrap_or(translations::text(self.locale, "Phase not reported"));
-        let progress = (project["phase_progress_measured"].as_bool() == Some(true))
-            .then(|| project["overall_progress_pct"].as_f64())
-            .flatten()
-            .filter(|value| value.is_finite() && (0.0..=100.0).contains(value));
+        let progress = (!status_stale
+            && project["phase_progress_measured"].as_bool() == Some(true))
+        .then(|| project["overall_progress_pct"].as_f64())
+        .flatten()
+        .filter(|value| value.is_finite() && (0.0..=100.0).contains(value));
         ui.push_id(&root, |ui| {
             theme::card(ui).inner_margin(9).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
@@ -569,14 +606,14 @@ impl Desktop {
                             if let Some(detail) = detail {
                                 badge.on_hover_text(detail);
                             }
-                            if project["paused"] == true && state != "paused" {
+                            if !status_stale && project["paused"] == true && state != "paused" {
                                 theme::badge(
                                     ui,
                                     translations::text(self.locale, "Paused"),
                                     ui.visuals().warn_fg_color,
                                 );
                             }
-                            if project["waiting"] == true && state != "waiting" {
+                            if !status_stale && project["waiting"] == true && state != "waiting" {
                                 theme::badge(
                                     ui,
                                     translations::text(self.locale, "Waiting"),
@@ -643,14 +680,14 @@ impl Desktop {
                 }
                 ui.horizontal_wrapped(|ui| {
                     for (label, key) in [
-                        ("files", "files"),
-                        ("file summaries", "file_cards"),
-                        ("searchable files", "rag_indexed_files"),
-                        ("search chunks", "rag_chunks"),
+                        ("Files", "files"),
+                        ("File summaries", "file_cards"),
+                        ("Searchable files", "rag_indexed_files"),
+                        ("Search chunks", "rag_chunks"),
                     ] {
                         if let Some(count) = project[key].as_u64() {
                             ui.small(format!(
-                                "{count} {}",
+                                "{}: {count}",
                                 translations::text(self.locale, label)
                             ));
                         }
@@ -670,36 +707,35 @@ impl Desktop {
                             ));
                         }
                     }
+                    let can_open_knowledge = !project_is_missing(project) && self.can_navigate();
+                    let knowledge_label = translations::text(self.locale, "Project knowledge");
+                    let knowledge = ui
+                        .add_enabled(can_open_knowledge, egui::Button::new(knowledge_label).frame(false))
+                        .on_hover_text(&root);
+                    knowledge.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::Role::Button,
+                            can_open_knowledge,
+                            format!("{knowledge_label}: {name} — {root}"),
+                        )
+                    });
+                    if knowledge.clicked() {
+                        self.open_project_view(ctx, root.clone(), "Knowledge");
+                    }
                 });
-                if let Some(detail) = project["active_detail"]
-                    .as_str()
-                    .filter(|value| !value.is_empty())
-                {
-                    ui.add(egui::Label::new(detail).wrap());
-                }
-                for (key, prefix, color) in [
-                    ("waiting_reason", "Waiting", ui.visuals().warn_fg_color),
-                    (
-                        "last_error_short",
-                        "Last indexing error",
-                        if state == "error" {
-                            ui.visuals().error_fg_color
+                if !status_stale {
+                    if let Some((label, detail)) = records::project_current_detail(project) {
+                        let text = if matches!(label, "" | "Waiting") {
+                            detail.to_owned()
                         } else {
-                            theme::muted(ui)
-                        },
-                    ),
-                ] {
-                    if let Some(value) = project[key].as_str().filter(|value| !value.is_empty()) {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(format!(
-                                    "{}: {value}",
-                                    translations::text(self.locale, prefix)
-                                ))
-                                .color(color),
-                            )
-                            .wrap(),
-                        );
+                            format!("{}: {detail}", translations::text(self.locale, label))
+                        };
+                        let color = match label {
+                            "Waiting" => ui.visuals().warn_fg_color,
+                            "Last indexing error" => ui.visuals().error_fg_color,
+                            _ => theme::muted(ui),
+                        };
+                        ui.add(egui::Label::new(egui::RichText::new(text).color(color)).wrap());
                     }
                 }
                 if !wide {
@@ -718,21 +754,33 @@ impl Desktop {
         root: &str,
     ) {
         ui.horizontal_wrapped(|ui| {
-            let available = project["root_available"] != false;
+            let available = !project_is_missing(project);
+            let status_stale = self.response_error.is_some()
+                || self
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(records::preprocessing_status_stale);
+            let can_select = available && self.can_navigate();
             let response = ui
-                .add_enabled_ui(available, |ui| {
+                .add_enabled_ui(can_select, |ui| {
                     theme::primary_button(ui, translations::text(self.locale, "Open project"))
                 })
                 .inner
                 .on_hover_text(root)
                 .on_disabled_hover_text(translations::text(
                     self.locale,
-                    "This registered folder is missing.",
+                    if available {
+                        "Resolve the open prompt before switching projects."
+                    } else if status_stale {
+                        "Folder was last reported missing. Refresh projects to check again."
+                    } else {
+                        "This registered folder is missing."
+                    },
                 ));
             response.widget_info(|| {
                 egui::WidgetInfo::labeled(
                     egui::Role::Button,
-                    ui.is_enabled(),
+                    can_select,
                     format!(
                         "{}: {name} — {root}",
                         translations::text(self.locale, "Open project")
@@ -755,9 +803,17 @@ impl Desktop {
                 ] {
                     if ui
                         .add_enabled(
-                            available,
+                            can_select,
                             egui::Button::new(translations::text(self.locale, label)),
                         )
+                        .on_disabled_hover_text(translations::text(
+                            self.locale,
+                            if available {
+                                "Resolve the open prompt before switching projects."
+                            } else {
+                                "This registered folder is missing."
+                            },
+                        ))
                         .clicked()
                     {
                         self.open_project_view(ctx, root.into(), target);
@@ -767,6 +823,17 @@ impl Desktop {
                 ui.separator();
                 ui.menu_button(translations::text(self.locale, "Indexing details"), |ui| {
                     ui.set_max_width(480.0);
+                    if self.response_error.is_some()
+                        || self
+                            .snapshot
+                            .as_ref()
+                            .is_some_and(records::preprocessing_status_stale)
+                    {
+                        ui.colored_label(
+                            ui.visuals().warn_fg_color,
+                            translations::text(self.locale, "Indexing status stale"),
+                        );
+                    }
                     egui::ScrollArea::vertical()
                         .max_height(280.0)
                         .show(ui, |ui| {
@@ -1261,7 +1328,7 @@ mod project_context_tests {
     }
 
     #[test]
-    fn search_indexes_opens_live_workspace_search_in_the_selected_scope() {
+    fn index_inventory_has_one_control_and_preserves_the_selected_scope() {
         let mut app = fixture();
         let ctx = egui::Context::default();
         theme::install(&ctx);
@@ -1270,15 +1337,18 @@ mod project_context_tests {
         let _ = frame(&mut app, &ctx, size, true, vec![]);
         let output = frame(&mut app, &ctx, size, true, vec![]);
         let tree = output.platform_output.accesskit_update.unwrap();
-        let bounds = tree
+        let mut inventory_buttons = tree
             .nodes
             .iter()
-            .find(|(_, node)| {
+            .filter(|(_, node)| {
                 node.role() == egui::accesskit::Role::Button
-                    && node.label() == Some("Search indexes")
-            })
+                    && node.label() == Some("Index inventory")
+            });
+        let bounds = inventory_buttons
+            .next()
             .and_then(|(_, node)| node.bounds())
-            .expect("Search indexes button is accessible");
+            .expect("Index inventory button is accessible");
+        assert!(inventory_buttons.next().is_none());
         let pos = egui::pos2(
             ((bounds.x0 + bounds.x1) / 2.0) as f32,
             ((bounds.y0 + bounds.y1) / 2.0) as f32,
@@ -1516,6 +1586,7 @@ mod project_context_tests {
     #[test]
     fn compact_project_library_keeps_first_workspace_action_and_path_visible() {
         let mut app = fixture();
+        app.snapshot.as_mut().unwrap()["projects"][0]["files"] = json!(1);
         let ctx = egui::Context::default();
         theme::install(&ctx);
         ctx.enable_accesskit();
@@ -1523,9 +1594,12 @@ mod project_context_tests {
         let _ = frame(&mut app, &ctx, size, true, vec![]);
         let output = frame(&mut app, &ctx, size, true, vec![]);
         let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.label().or_else(|| node.value()) == Some("Files: 1")
+        }));
         for label in [
-            "Choose project…",
-            "Search indexes",
+            "current",
+            "Index inventory",
             "Open project: Shared — /repo/alpha/shared",
         ] {
             let bounds = tree
@@ -1569,7 +1643,7 @@ mod project_context_tests {
         );
         assert!(output.shapes.iter().any(|clipped| {
             matches!(&clipped.shape, egui::Shape::Text(text)
-                if text.galley.job.text == "47 search chunks"
+                if text.galley.job.text == "Search chunks: 47"
                     && clipped.clip_rect.contains_rect(text.galley.rect.translate(text.pos.to_vec2())))
         }));
         assert!(output.shapes.iter().any(|clipped| {

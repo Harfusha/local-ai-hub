@@ -21,6 +21,17 @@ def _snapshot_unobserved_paths(result: dict[str, Any]) -> list[str]:
     })
 
 
+def _snapshot_session_create_error(exc: Exception) -> dict[str, Any]:
+    capacity_limited = (
+        isinstance(exc, ValueError)
+        and str(exc) == "Git snapshot session limit reached for this repository"
+    )
+    return {
+        "success": False, "error": str(exc), "status_code": 503 if capacity_limited else 500,
+        "terminal": not capacity_limited, "retryable": capacity_limited, "commit_ready": False,
+    }
+
+
 def _snapshot_path_records(result: dict[str, Any], pending_paths: set[str]) -> Iterator[dict[str, Any]]:
     scopes: dict[str, list[dict[str, Any]]] = {}
     for item in result.get("unavailable_patch_scopes", []):
@@ -184,11 +195,14 @@ class ServiceRepositoryMixin:
     def _encode_openvino_bounded(
         self, texts: list[str], *, model: str, query: bool, priority: int, wait_timeout: float,
         expected_model_digest: str | None = None,
-        cancel_event: threading.Event | None = None,
+        expected_backend: str | None = None, expected_device: str | None = None,
+        cancel_event: threading.Event | None = None, language: str = "en",
     ) -> dict[str, Any]:
         key = stable_hash({
             "service": id(self), "embedder": id(self.embeddings), "model": model,
             "texts": texts, "query": query, "expected_model_digest": expected_model_digest,
+            "expected_backend": expected_backend, "expected_device": expected_device,
+            "language": language,
             "budget": current_execution_budget().budget_id if current_execution_budget() is not None else "",
         })
         with _EMBEDDING_LOAD_LOCK:
@@ -206,7 +220,9 @@ class ServiceRepositoryMixin:
                         if expected_model_digest is not None else self.embeddings.encode
                     )
                     encode_options = (
-                        {"expected_model_digest": expected_model_digest, "cancel_event": cancel_event}
+                        {"expected_model_digest": expected_model_digest, "cancel_event": cancel_event,
+                         "expected_backend": expected_backend, "expected_device": expected_device,
+                         "language": language}
                         if expected_model_digest is not None else {}
                     )
                     future = _EMBEDDING_LOAD_EXECUTOR.submit(
@@ -298,13 +314,32 @@ class ServiceRepositoryMixin:
                     "request_not_sent": True, "operation_not_started": True,
                     "terminal": True, "retryable": False,
                 }
+            runtime_fingerprint = getattr(self.embeddings, "runtime_fingerprint", None)
+            expected_fingerprint = qualification.get("runtime_fingerprint")
+            if (not expected_fingerprint or not callable(runtime_fingerprint)
+                    or runtime_fingerprint(qualification["backend"], qualification["device"]) != expected_fingerprint):
+                return {
+                    "success": False, "degraded": True,
+                    "error_code": "embedding_runtime_fingerprint_mismatch",
+                    "error": "embedding runtime packages do not match the qualified route",
+                    "request_not_sent": True, "operation_not_started": True,
+                    "terminal": True, "retryable": False,
+                }
         cancelled = {"success": False, "cancelled": True, "error": "embedding cancelled",
                      "terminal": True, "retryable": False}
         if cancel_event is not None and cancel_event.is_set():
             return dict(cancelled, request_not_sent=True, operation_not_started=True)
         try:
             auxiliary_preflight(self.config, kind="embedding", model=model, purpose="query" if query else "document")
-        except (AuxiliaryAdmissionError, BudgetExceededError) as error:
+        except AuxiliaryAdmissionError as error:
+            result = error.result()
+            if qualification is not None:
+                return {
+                    **result, "dependency_wait": "embedding_execution_qualification",
+                    "request_not_sent": True, "operation_not_started": True,
+                }
+            return result
+        except BudgetExceededError as error:
             return error.result()
 
         def reject_uncertain(result: Any) -> Any:
@@ -327,19 +362,21 @@ class ServiceRepositoryMixin:
                         "error": "embedding runtime cannot enforce the qualified model digest",
                         "request_not_sent": True, "terminal": True, "retryable": False,
                     }
-                if backend == "openvino":
+                if qualification["backend"] == "openvino":
                     return reject_uncertain(self._encode_openvino_bounded(
                         batch, model=model, query=query, priority=priority,
                         wait_timeout=(wait_timeout if wait_timeout is not None else _EMBEDDING_LOAD_WAIT_CAP_SECONDS),
                         expected_model_digest=str(qualification["model_digest"]),
-                        cancel_event=cancel_event,
+                        expected_backend=qualification["backend"], expected_device=qualification["device"],
+                        cancel_event=cancel_event, language=qualification["language"],
                     ))
                 options = {} if wait_timeout is None else {"wait_timeout_seconds": wait_timeout}
                 if cancel_event is not None:
                     options["cancel_event"] = cancel_event
                 return reject_uncertain(encoder(
                     batch, expected_model_digest=str(qualification["model_digest"]),
-                    query=query, priority=priority, **options,
+                    expected_backend=qualification["backend"], expected_device=qualification["device"],
+                    query=query, priority=priority, language=qualification["language"], **options,
                 ))
             if backend in {"auto", "sentence-transformers", "openvino"}:
                 from .client import CURRENT_REQUEST_CANCEL_EVENT
@@ -1719,6 +1756,9 @@ class ServiceRepositoryMixin:
             except ValueError as exc:
                 return {"success": False, "error": str(exc), "status_code": 404 if task_id else 503,
                         "terminal": True, "retryable": False}
+            except RuntimeError:
+                return {"success": False, "error": "Task scope projection is temporarily unavailable",
+                        "status_code": 503, "terminal": False, "retryable": True}
             if tasks:
                 revision_before = current_task_revision(self, root)
         elif task_id:
@@ -1800,8 +1840,7 @@ class ServiceRepositoryMixin:
                             path_records=path_records,
                         )
                     except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
-                        return {"success": False, "error": str(exc), "terminal": True,
-                                "retryable": False, "commit_ready": False}
+                        return _snapshot_session_create_error(exc)
                     return {"success": True, "session_id": session["session_id"], "continuation_token": cursor,
                             "continuation_state": session["state"], "continuation_sequence": 0}
 
@@ -1853,8 +1892,7 @@ class ServiceRepositoryMixin:
                     session_id=session["session_id"], limit=MAX_PAGE_PATHS,
                 )
             except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
-                return {"success": False, "error": str(exc), "terminal": True,
-                        "retryable": False, "commit_ready": False}
+                return _snapshot_session_create_error(exc)
             _snapshot_records_result(result, first_page)
             result["continuation_token"] = cursor
             result["continuation_state"] = session["state"]
@@ -2268,17 +2306,22 @@ class ServiceRepositoryMixin:
         return self.deterministic_operation("package-audit", root, {"lockfile": lockfile_path}, lambda: self.deterministic.package_audit(root, lockfile_path))
 
     def structural_search(self, root: str, pattern: str, path: str | None = None, max_results: int = 30, *, file_offset: int = 0, match_offset: int = 0, expected_revision: str | None = None) -> dict[str, Any]:
-        return self.deterministic_operation(
-            "structural-search", root,
-            {"pattern": pattern, "path": path, "max_results": max_results,
-             "file_offset": file_offset, "match_offset": match_offset, "expected_revision": expected_revision},
-            lambda: self.deterministic.structural_search(
-                root, pattern, path=path, max_results=max_results, file_offset=file_offset, match_offset=match_offset,
-                expected_revision=expected_revision,
-            ),
-            # Never serve cached search pages whose revision guard may be stale.
-            cache_results=False,
-        )
+        try:
+            return self.deterministic_operation(
+                "structural-search", root,
+                {"pattern": pattern, "path": path, "max_results": max_results,
+                 "file_offset": file_offset, "match_offset": match_offset, "expected_revision": expected_revision},
+                lambda: self.deterministic.structural_search(
+                    root, pattern, path=path, max_results=max_results, file_offset=file_offset, match_offset=match_offset,
+                    expected_revision=expected_revision,
+                ),
+                # Never serve cached search pages whose revision guard may be stale.
+                cache_results=False,
+            )
+        except MemoryError:
+            return {"success": False, "error": "Structural search exceeded available memory",
+                    "error_code": "resource_exhausted", "status_code": 503,
+                    "terminal": False, "retryable": True}
 
     def context_budget(self, root: str, files: list[str] | None = None, max_tokens: int = 4000) -> dict[str, Any]:
         return self.deterministic_operation("context-budget", root, {"files": files, "max_tokens": max_tokens}, lambda: self.deterministic.context_budget(root, files=files, max_tokens=max_tokens))

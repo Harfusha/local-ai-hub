@@ -11,7 +11,7 @@ use std::sync::mpsc::{Sender, TryRecvError};
 #[cfg(not(target_os = "linux"))]
 use tray_icon::TrayIcon;
 use tray_icon::{
-    menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
+    menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu},
     Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent,
 };
 
@@ -37,6 +37,18 @@ pub(super) fn format_metric(metric: Metric<String>, locale: crate::settings::Loc
     }
 }
 
+fn compact_tooltip_value(value: &str, limit: usize) -> String {
+    if value.chars().count() <= limit {
+        value.to_owned()
+    } else {
+        value
+            .chars()
+            .take(limit.saturating_sub(1))
+            .chain(std::iter::once('…'))
+            .collect()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct TraySnapshot {
     pub(super) locale: crate::settings::Locale,
@@ -50,6 +62,7 @@ pub(super) struct TraySnapshot {
     pub shared_backend: Metric<String>,
     pub active_tasks: Option<usize>,
     pub preprocessing: Option<String>,
+    pub preprocessing_tooltip: Option<String>,
     pub(super) idle: bool,
     pub(super) hub_online: bool,
     pub(super) hub_available: bool,
@@ -57,7 +70,74 @@ pub(super) struct TraySnapshot {
     pub(super) restarting: bool,
 }
 
+#[derive(Clone, Copy)]
+enum TrayActivity {
+    Checking,
+    Offline,
+    OfflineStale,
+    Degraded,
+    Idle,
+    Unknown,
+    Working,
+    Restarting,
+}
+
+impl TrayActivity {
+    fn label(self, locale: crate::settings::Locale) -> &'static str {
+        match self {
+            Self::Checking => localized(locale, "Checking", "Ověřuji"),
+            Self::Offline => localized(locale, "Offline", "Offline"),
+            Self::OfflineStale => {
+                localized(locale, "Offline · last known", "Offline · poslední známé")
+            }
+            Self::Degraded => localized(locale, "Degraded", "Degradovaný"),
+            Self::Idle => localized(locale, "Idle", "Klid"),
+            Self::Unknown => localized(locale, "Unknown", "Neznámý"),
+            Self::Working => localized(locale, "Working", "Pracuje"),
+            Self::Restarting => localized(locale, "Restarting", "Restartuje se"),
+        }
+    }
+
+    fn badge_color(self) -> [u8; 4] {
+        match self {
+            Self::Checking => [59, 130, 246, 255],
+            Self::Offline | Self::OfflineStale => [220, 53, 69, 255],
+            Self::Idle => [46, 160, 67, 255],
+            Self::Unknown => [128, 128, 128, 255],
+            Self::Degraded | Self::Working | Self::Restarting => [245, 166, 35, 255],
+        }
+    }
+}
+
 impl TraySnapshot {
+    fn activity(&self) -> TrayActivity {
+        if self.restarting {
+            TrayActivity::Restarting
+        } else if self.status == localized(self.locale, "Checking Hub", "Ověřuji Hub") {
+            TrayActivity::Checking
+        } else if self.status == localized(self.locale, "Offline · stale", "Offline · zastaralé")
+        {
+            TrayActivity::OfflineStale
+        } else if !self.hub_online {
+            TrayActivity::Offline
+        } else if !self.hub_available
+            || self.status == localized(self.locale, "Degraded", "Degradovaný")
+        {
+            TrayActivity::Degraded
+        } else if self.idle {
+            TrayActivity::Idle
+        } else if self.active_tasks.is_none()
+            || self
+                .preprocessing
+                .as_deref()
+                .is_none_or(|value| value == "N/A")
+        {
+            TrayActivity::Unknown
+        } else {
+            TrayActivity::Working
+        }
+    }
+
     pub(super) fn mark_restarting(&mut self) {
         self.status = localized(self.locale, "Restarting", "Restartuje se").into();
         self.hub_available = false;
@@ -79,9 +159,15 @@ impl TraySnapshot {
     }
 
     pub(super) fn menu_lines(&self) -> Vec<String> {
+        let last_known =
+            if self.status == localized(self.locale, "Offline · stale", "Offline · zastaralé") {
+                localized(self.locale, " (last known)", " (poslední známé)")
+            } else {
+                ""
+            };
         vec![
             format!("{}: {}", localized(self.locale, "Status", "Stav"), self.status),
-            format!("{}: {}", localized(self.locale, "Mode", "Režim"), self.mode),
+            format!("{}{last_known}: {}", localized(self.locale, "Mode", "Režim"), self.mode),
             format!(
                 "{}: {}",
                 localized(self.locale, "CPU (Hub process tree)", "CPU (strom procesů Hubu)"),
@@ -116,41 +202,67 @@ impl TraySnapshot {
             .into(),
             format!(
                 "{}: {}",
-                localized(self.locale, "Active tasks", "Aktivní úlohy"),
+                format!("{}{last_known}", localized(self.locale, "Active tasks", "Aktivní úlohy")),
                 self.active_tasks
                     .map_or_else(|| "N/A".into(), |count| count.to_string())
             ),
             format!(
                 "{}: {}",
-                localized(self.locale, "Preprocessing", "Předzpracování"),
+                format!("{}{last_known}", localized(self.locale, "Preprocessing", "Předzpracování")),
                 self.preprocessing.as_deref().unwrap_or("N/A")
             ),
         ]
     }
 
-    #[cfg(any(not(target_os = "linux"), test))]
-    pub(super) fn tooltip(&self) -> String {
-        let full = format!(
-            "{}: {} · {}: {} · CPU {} · RAM {} · GPU {} · VRAM {} · {} {} · {}: {}",
-            localized(self.locale, "Status", "Stav"),
-            self.status,
+    pub(super) fn menu_summary(&self) -> String {
+        let task_count = self
+            .active_tasks
+            .map_or_else(|| "N/A".into(), |count| count.to_string());
+        format!(
+            "{} · {}: {} · {}: {}",
+            self.activity().label(self.locale),
             localized(self.locale, "Mode", "Režim"),
             self.mode,
-            format_metric(self.cpu.clone(), self.locale),
-            format_metric(self.ram.clone(), self.locale),
-            format_metric(self.gpu.clone(), self.locale),
-            format_metric(self.vram.clone(), self.locale),
-            localized(self.locale, "tasks", "úlohy"),
-            self.active_tasks
-                .map_or_else(|| "N/A".into(), |count| count.to_string()),
-            localized(self.locale, "Preprocessing", "Předzpracování"),
-            self.preprocessing.as_deref().unwrap_or("N/A")
-        );
-        if full.chars().count() <= 120 {
-            full
-        } else {
-            full.chars().take(119).chain(std::iter::once('…')).collect()
+            localized(self.locale, "Active tasks", "Aktivní úlohy"),
+            task_count
+        )
+    }
+
+    #[cfg(any(not(target_os = "linux"), test))]
+    pub(super) fn tooltip(&self) -> String {
+        let mut parts = vec![
+            self.activity().label(self.locale).to_owned(),
+            compact_tooltip_value(&display_mode(&self.mode, self.locale), 7),
+            self.preprocessing_tooltip
+                .as_deref()
+                .unwrap_or("N/A")
+                .to_owned(),
+        ];
+        if let Some(count) = self.active_tasks.filter(|count| *count > 0) {
+            parts.push(format!(
+                "{} {count}",
+                localized(self.locale, "Tasks", "Úlohy")
+            ));
         }
+        for (label, metric) in [
+            ("CPU", &self.cpu),
+            ("RAM", &self.ram),
+            ("VRAM", &self.vram),
+            ("GPU", &self.gpu),
+        ] {
+            if matches!(metric, Metric::Unavailable) {
+                continue;
+            }
+            let part = format!(
+                "{label} {}",
+                compact_tooltip_value(&format_metric(metric.clone(), self.locale), 6)
+            );
+            if parts.join(" · ").chars().count() + part.chars().count() + 3 > 120 {
+                break;
+            }
+            parts.push(part);
+        }
+        compact_tooltip_value(&parts.join(" · "), 120)
     }
 }
 
@@ -183,6 +295,7 @@ pub(super) enum TrayCommand {
     Resources,
     Tasks,
     Logs,
+    Settings,
     SetMode(&'static str),
     PausePreprocessing,
     ResumePreprocessing,
@@ -198,6 +311,7 @@ impl TrayCommand {
             "resources" => Self::Resources,
             "tasks" => Self::Tasks,
             "logs" => Self::Logs,
+            "settings" => Self::Settings,
             "mode-active" => Self::SetMode("active"),
             "mode-gaming" => Self::SetMode("gaming"),
             "mode-maintenance" => Self::SetMode("maintenance"),
@@ -225,6 +339,7 @@ pub(super) struct Runtime {
     action_items: Vec<MenuItem>,
     #[cfg(target_os = "linux")]
     status_updates: Sender<TraySnapshot>,
+    refresh_status: mpsc::SyncSender<()>,
 }
 
 impl Runtime {
@@ -235,6 +350,7 @@ impl Runtime {
     ) -> Result<Self, String> {
         let (sender, commands) = mpsc::channel();
         let (snapshot_sender, snapshots) = mpsc::channel();
+        let (refresh_status, refresh_receiver) = mpsc::sync_channel(1);
 
         #[cfg(not(target_os = "linux"))]
         let (icon, status_items, action_items) = {
@@ -242,7 +358,7 @@ impl Runtime {
             let (menu, status_items, action_items) = build_menu(locale, &initial)?;
             let icon = TrayIconBuilder::new()
                 .with_menu(Box::new(menu))
-                .with_icon(app_icon()?)
+                .with_icon(app_icon(&initial)?)
                 .with_tooltip(initial.tooltip())
                 .build()
                 .map_err(|error| error.to_string())?;
@@ -264,15 +380,23 @@ impl Runtime {
                         let (menu, status_items, action_items) = build_menu(locale, &initial)?;
                         let icon = TrayIconBuilder::new()
                             .with_menu(Box::new(menu))
-                            .with_icon(app_icon()?)
+                            .with_icon(app_icon(&initial)?)
                             .build()
                             .map_err(|error| error.to_string())?;
+                        let status_icon = icon.clone();
                         install_event_handlers(tray_ctx, sender);
                         gtk::glib::timeout_add_local(Duration::from_secs(1), move || {
                             loop {
                                 match status_receiver.try_recv() {
                                     Ok(snapshot) => {
-                                        update_status_items(&status_items, &action_items, &snapshot)
+                                        update_status_items(
+                                            &status_items,
+                                            &action_items,
+                                            &snapshot,
+                                        );
+                                        if let Ok(updated_icon) = app_icon(&snapshot) {
+                                            let _ = status_icon.set_icon(Some(updated_icon));
+                                        }
                                     }
                                     Err(TryRecvError::Empty) => break,
                                     Err(TryRecvError::Disconnected) => {
@@ -336,9 +460,14 @@ impl Runtime {
                     previous = Some((snapshot.clone(), now));
                 }
                 let idle = snapshot.idle;
-                let _ = snapshot_sender.send(snapshot);
+                if snapshot_sender.send(snapshot).is_err() {
+                    break;
+                }
                 snapshot_ctx.request_repaint();
-                thread::sleep(Duration::from_secs(if idle { 60 } else { 30 }));
+                let interval = Duration::from_secs(if idle { 60 } else { 30 });
+                if !wait_for_refresh_or_poll(&refresh_receiver, interval) {
+                    break;
+                }
             })
             .map_err(|error| error.to_string())?;
 
@@ -355,10 +484,15 @@ impl Runtime {
             action_items,
             #[cfg(target_os = "linux")]
             status_updates,
+            refresh_status,
         })
     }
     pub(super) fn drain_commands(&self) -> impl Iterator<Item = TrayCommand> + '_ {
         self.commands.try_iter()
+    }
+
+    pub(super) fn request_refresh(&self) {
+        let _ = self.refresh_status.try_send(());
     }
 
     pub(super) fn drain_snapshots(&self) -> impl Iterator<Item = TraySnapshot> + '_ {
@@ -386,7 +520,31 @@ impl Runtime {
         update_status_items(&self.status_items, &self.action_items, &snapshot);
         #[cfg(not(target_os = "linux"))]
         let _ = self._icon.set_tooltip(Some(snapshot.tooltip()));
+        #[cfg(not(target_os = "linux"))]
+        if let Ok(icon) = app_icon(&snapshot) {
+            let _ = self._icon.set_icon(Some(icon));
+        }
     }
+}
+
+pub(super) fn wait_for_refresh_or_poll(receiver: &Receiver<()>, interval: Duration) -> bool {
+    match receiver.recv_timeout(interval) {
+        Ok(()) => {
+            while receiver.try_recv().is_ok() {}
+            true
+        }
+        Err(mpsc::RecvTimeoutError::Timeout) => true,
+        Err(mpsc::RecvTimeoutError::Disconnected) => false,
+    }
+}
+
+pub(super) fn should_refresh_after_action(
+    operation_key: &str,
+    result: &Result<serde_json::Value, String>,
+) -> bool {
+    (operation_key.starts_with("mutation:mode:")
+        || operation_key.starts_with("mutation:preprocessing:"))
+        && matches!(result, Ok(value) if value["success"] == true)
 }
 
 fn initial_snapshot(locale: crate::settings::Locale) -> TraySnapshot {
@@ -402,6 +560,7 @@ fn initial_snapshot(locale: crate::settings::Locale) -> TraySnapshot {
         shared_backend: Metric::Unavailable,
         active_tasks: None,
         preprocessing: Some("N/A".into()),
+        preprocessing_tooltip: Some("N/A".into()),
         idle: false,
         hub_online: false,
         hub_available: false,
@@ -423,71 +582,80 @@ fn build_menu(
     initial: &TraySnapshot,
 ) -> Result<(Menu, Vec<MenuItem>, Vec<MenuItem>), String> {
     let menu = Menu::new();
-    let status_items: Vec<_> = initial
+    let summary = MenuItem::with_id("status-summary", initial.menu_summary(), false, None);
+    menu.append(&summary).map_err(|error| error.to_string())?;
+    let open = menu_item(
+        "open",
+        localized(locale, "Open Local AI Hub", "Otevřít Local AI Hub"),
+    );
+    menu.append(&open).map_err(|error| error.to_string())?;
+    let details = Submenu::new(localized(locale, "Hub status", "Stav Hubu"), true);
+    let detail_items: Vec<_> = initial
         .menu_lines()
         .iter()
         .enumerate()
         .map(|(index, line)| MenuItem::with_id(format!("status-{index}"), line, false, None))
         .collect();
-    for item in &status_items {
-        menu.append(item).map_err(|error| error.to_string())?;
+    for item in &detail_items {
+        details.append(item).map_err(|error| error.to_string())?;
     }
-    menu.append(&PredefinedMenuItem::separator())
-        .map_err(|error| error.to_string())?;
-    let open = menu_item(
-        "open",
-        localized(locale, "Open Local AI Hub", "Otevřít Local AI Hub"),
-    );
+    menu.append(&details).map_err(|error| error.to_string())?;
+    let mut status_items = vec![summary];
+    status_items.extend(detail_items);
     let resources = menu_item(
         "resources",
         localized(locale, "Open resources", "Otevřít zdroje"),
     );
     let tasks = menu_item("tasks", localized(locale, "Open tasks", "Otevřít úlohy"));
     let logs = menu_item("logs", localized(locale, "Open logs", "Otevřít logy"));
+    let settings = menu_item("settings", localized(locale, "Settings", "Nastavení"));
     let mut action_items = Vec::with_capacity(8);
-    menu.append(&PredefinedMenuItem::separator())
-        .map_err(|error| error.to_string())?;
+    let modes = Submenu::new(localized(locale, "Mode", "Režim"), true);
     for (id, label) in [
-        (
-            "mode-active",
-            localized(locale, "Mode: Active", "Režim: Aktivní"),
-        ),
-        (
-            "mode-gaming",
-            localized(locale, "Mode: Gaming", "Režim: Hraní"),
-        ),
+        ("mode-active", localized(locale, "Active", "Aktivní")),
+        ("mode-gaming", localized(locale, "Gaming", "Hraní")),
         (
             "mode-maintenance",
-            localized(locale, "Mode: Maintenance", "Režim: Údržba"),
+            localized(locale, "Maintenance", "Údržba"),
         ),
         (
             "mode-preprocessing",
-            localized(locale, "Mode: Preprocessing", "Režim: Indexování"),
+            localized(locale, "Preprocessing", "Indexování"),
         ),
     ] {
         let item = menu_item_enabled(id, label, false);
-        menu.append(&item).map_err(|error| error.to_string())?;
+        modes.append(&item).map_err(|error| error.to_string())?;
         action_items.push(item);
     }
+    menu.append(&modes).map_err(|error| error.to_string())?;
+    let preprocessing = Submenu::new(localized(locale, "Preprocessing", "Předzpracování"), true);
     let pause = menu_item_enabled(
         "preprocessing-pause",
-        localized(locale, "Pause all preprocessing", "Pozastavit indexování"),
+        localized(locale, "Pause all", "Pozastavit vše"),
         false,
     );
     let resume = menu_item_enabled(
         "preprocessing-resume",
-        localized(
-            locale,
-            "Resume all preprocessing",
-            "Pokračovat v indexování",
-        ),
+        localized(locale, "Resume all", "Pokračovat v indexování"),
         false,
     );
-    menu.append(&pause).map_err(|error| error.to_string())?;
-    menu.append(&resume).map_err(|error| error.to_string())?;
-    action_items.extend([pause, resume]);
-    menu.append(&PredefinedMenuItem::separator())
+    preprocessing
+        .append(&pause)
         .map_err(|error| error.to_string())?;
+    preprocessing
+        .append(&resume)
+        .map_err(|error| error.to_string())?;
+    action_items.extend([pause, resume]);
+    menu.append(&preprocessing)
+        .map_err(|error| error.to_string())?;
+    let open_menu = Submenu::with_items(
+        localized(locale, "More views…", "Další pohledy…"),
+        true,
+        &[&resources, &tasks, &logs, &settings],
+    )
+    .map_err(|error| error.to_string())?;
+    menu.append(&open_menu).map_err(|error| error.to_string())?;
+    let hub_controls = Submenu::new(localized(locale, "Hub controls…", "Ovládání Hubu…"), true);
     let restart = menu_item_enabled(
         "hub-restart",
         localized(locale, "Restart Hub…", "Restartovat Hub…"),
@@ -498,21 +666,22 @@ fn build_menu(
         localized(locale, "Stop Hub…", "Zastavit Hub…"),
         false,
     );
-    menu.append(&restart).map_err(|error| error.to_string())?;
+    hub_controls
+        .append(&restart)
+        .map_err(|error| error.to_string())?;
     action_items.push(restart);
-    menu.append(&stop).map_err(|error| error.to_string())?;
+    hub_controls
+        .append(&stop)
+        .map_err(|error| error.to_string())?;
     action_items.push(stop);
+    menu.append(&hub_controls)
+        .map_err(|error| error.to_string())?;
     menu.append(&PredefinedMenuItem::separator())
         .map_err(|error| error.to_string())?;
     let exit = menu_item(
         "desktop-exit",
         localized(locale, "Exit desktop", "Ukončit desktop"),
     );
-    for item in [&open, &resources, &tasks, &logs] {
-        menu.append(item).map_err(|error| error.to_string())?;
-    }
-    menu.append(&PredefinedMenuItem::separator())
-        .map_err(|error| error.to_string())?;
     menu.append(&exit).map_err(|error| error.to_string())?;
     Ok((menu, status_items, action_items))
 }
@@ -522,7 +691,10 @@ fn update_status_items(
     action_items: &[MenuItem],
     snapshot: &TraySnapshot,
 ) {
-    for (item, line) in status_items.iter().zip(snapshot.menu_lines()) {
+    if let Some(summary) = status_items.first() {
+        summary.set_text(snapshot.menu_summary());
+    }
+    for (item, line) in status_items.iter().skip(1).zip(snapshot.menu_lines()) {
         item.set_text(line);
     }
     for (item, enabled) in action_items.iter().zip(snapshot.action_enablement()) {
@@ -559,9 +731,9 @@ fn install_event_handlers(ctx: egui::Context, sender: mpsc::Sender<TrayCommand>)
 fn preprocessing_summary(
     value: &serde_json::Value,
     locale: crate::settings::Locale,
-) -> (String, bool) {
+) -> (String, String, bool, bool) {
     let Some(projects) = value["projects"].as_array() else {
-        return ("N/A".into(), false);
+        return ("N/A".into(), "N/A".into(), false, false);
     };
     let mut active = 0;
     let mut waiting = 0;
@@ -570,18 +742,13 @@ fn preprocessing_summary(
     let mut errors = 0;
     let mut unknown = 0;
     for project in projects {
-        let status = project["status"].as_str().unwrap_or("");
-        if project["paused"] == true {
-            paused += 1;
-        } else if project["waiting"] == true || matches!(status, "queued" | "waiting") {
-            waiting += 1;
-        } else {
-            match status {
-                "running" => active += 1,
-                "complete" => complete += 1,
-                "error" => errors += 1,
-                _ => unknown += 1,
-            }
+        match crate::records::project_state(project) {
+            "paused" => paused += 1,
+            "waiting" | "queued" => waiting += 1,
+            "running" => active += 1,
+            "ready" => complete += 1,
+            "error" => errors += 1,
+            _ => unknown += 1,
         }
     }
     let globally_paused = value["paused"] == true;
@@ -602,11 +769,48 @@ fn preprocessing_summary(
     } else {
         localized(locale, "idle", "nečinné")
     };
+    let mut compact = vec![format!(
+        "{} {}",
+        projects.len(),
+        if projects.len() == 1 {
+            localized(locale, "project", "projekt")
+        } else {
+            localized(locale, "projects", "projektů")
+        }
+    )];
+    if errors > 0 {
+        compact.push(format!(
+            "{} {}",
+            errors,
+            if errors == 1 {
+                localized(locale, "error", "chyba")
+            } else {
+                localized(locale, "errors", "chyb")
+            }
+        ));
+    }
+    if active > 0 {
+        compact.push(format!(
+            "{} {}",
+            active,
+            localized(locale, "active", "běží")
+        ));
+    }
+    if waiting > 0 {
+        compact.push(format!(
+            "{} {}",
+            waiting,
+            localized(locale, "queued", "čeká")
+        ));
+    }
+    if paused > 0 || globally_paused {
+        compact.push(localized(locale, "paused", "pozastaveno").into());
+    }
+    let compact = compact.join(", ");
     let mut summary = format!(
-        "{}: {} {} · {} · {} {} · {} {} · {} {} · {} {} · {} {}",
+        "{}: {} · {} · {} {} · {} {} · {} {} · {} {} · {} {}",
         localized(locale, "Projects", "Projekty"),
         projects.len(),
-        localized(locale, "registered", "registrováno"),
         state,
         active,
         localized(locale, "active", "aktivní"),
@@ -619,14 +823,12 @@ fn preprocessing_summary(
         errors,
         localized(locale, "errors", "chyb"),
     );
-    let current = projects.iter().find(|project| {
-        project["status"] == "running" && project["paused"] != true && project["waiting"] != true
-    });
-    let waiting_project = projects.iter().find(|project| {
-        project["paused"] != true
-            && (project["waiting"] == true
-                || matches!(project["status"].as_str(), Some("queued" | "waiting")))
-    });
+    let current = projects
+        .iter()
+        .find(|project| crate::records::project_state(project) == "running");
+    let waiting_project = projects
+        .iter()
+        .find(|project| matches!(crate::records::project_state(project), "queued" | "waiting"));
     if let Some(project) = current.or(waiting_project) {
         let name = project["project"].as_str().unwrap_or("Project");
         let phase = project["phase"]
@@ -649,8 +851,8 @@ fn preprocessing_summary(
         .unwrap_or_default();
         summary.push_str(&format!(" · {name}{phase}{progress}{detail}"));
     }
-    let idle = active == 0 && (globally_paused || (waiting == 0 && unknown == 0));
-    (summary, idle)
+    let idle = errors == 0 && active == 0 && (globally_paused || (waiting == 0 && unknown == 0));
+    (summary, compact, idle, errors > 0)
 }
 
 pub(super) fn snapshot_from_value(
@@ -749,17 +951,18 @@ pub(super) fn snapshot_from_value(
     } else {
         None
     };
-    let (preprocessing, preprocessing_idle) = if online {
+    let (preprocessing, preprocessing_tooltip, preprocessing_idle, preprocessing_error) = if online
+    {
         preprocessing_summary(&status["preprocessing"], locale)
     } else {
-        ("N/A".into(), false)
+        ("N/A".into(), "N/A".into(), false, false)
     };
     let idle = healthy && active_tasks == Some(0) && preprocessing_idle;
     TraySnapshot {
         locale,
         status: if !online {
             localized(locale, "Offline", "Offline")
-        } else if status["degraded"] == true {
+        } else if status["degraded"] == true || preprocessing_error {
             localized(locale, "Degraded", "Degradovaný")
         } else {
             localized(locale, "Connected", "Připojeno")
@@ -790,6 +993,7 @@ pub(super) fn snapshot_from_value(
         shared_backend,
         active_tasks,
         preprocessing: Some(preprocessing),
+        preprocessing_tooltip: Some(preprocessing_tooltip),
         idle,
         hub_online: online,
         hub_available: healthy,
@@ -811,6 +1015,7 @@ fn unavailable_snapshot(locale: crate::settings::Locale) -> TraySnapshot {
         shared_backend: Metric::Unavailable,
         active_tasks: None,
         preprocessing: Some("N/A".into()),
+        preprocessing_tooltip: Some("N/A".into()),
         idle: false,
         hub_online: false,
         hub_available: false,
@@ -839,6 +1044,7 @@ pub(super) fn stale_snapshot(snapshot: &TraySnapshot, age: Duration) -> TraySnap
         shared_backend: stale(&snapshot.shared_backend),
         active_tasks: snapshot.active_tasks,
         preprocessing: snapshot.preprocessing.clone(),
+        preprocessing_tooltip: snapshot.preprocessing_tooltip.clone(),
         idle: false,
         hub_online: false,
         hub_available: false,
@@ -872,6 +1078,7 @@ impl Desktop {
                 TrayCommand::Resources => navigate_to(self, ctx, "Hardware"),
                 TrayCommand::Tasks => navigate_to(self, ctx, "Tasks"),
                 TrayCommand::Logs => navigate_to(self, ctx, "Service health"),
+                TrayCommand::Settings => navigate_to(self, ctx, "Settings"),
                 TrayCommand::ExitDesktop => {
                     self.request_workspace_transition(ctx, crate::drafts::Transition::Close)
                 }
@@ -976,7 +1183,7 @@ pub(super) fn mode_confirmation_label(mode: &str, locale: crate::settings::Local
     )
 }
 
-fn app_icon() -> Result<Icon, String> {
+fn app_icon(snapshot: &TraySnapshot) -> Result<Icon, String> {
     let mut rgba = vec![0; 32 * 32 * 4];
     for y in 0..32_u32 {
         for x in 0..32_u32 {
@@ -989,6 +1196,22 @@ fn app_icon() -> Result<Icon, String> {
             if (13..19).contains(&x) && (9..23).contains(&y) {
                 let index = ((y * 32 + x) * 4) as usize;
                 rgba[index..index + 4].copy_from_slice(&[255, 255, 255, 255]);
+            }
+        }
+    }
+    let badge = snapshot.activity().badge_color();
+    for y in 22..32_u32 {
+        for x in 22..32_u32 {
+            let dx = x as i32 - 27;
+            let dy = y as i32 - 27;
+            let distance = dx * dx + dy * dy;
+            if distance <= 25 {
+                let index = ((y * 32 + x) * 4) as usize;
+                rgba[index..index + 4].copy_from_slice(&[255, 255, 255, 255]);
+            }
+            if distance <= 12 {
+                let index = ((y * 32 + x) * 4) as usize;
+                rgba[index..index + 4].copy_from_slice(&badge);
             }
         }
     }

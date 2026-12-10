@@ -6,6 +6,30 @@ mod translations;
 
 const MODEL_PAGE_SIZE: usize = 50;
 
+fn model_variant_family(name: &str) -> String {
+    let Some((model, tag)) = name.rsplit_once(':') else {
+        return name.to_owned();
+    };
+    let Some((base, suffix)) = tag.split_once('-') else {
+        return name.to_owned();
+    };
+    let marker = suffix
+        .split(|character| character == '-' || character == '_')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if [
+        "128k", "256k", "512k", "it", "instruct", "chat", "q2", "q3", "q4", "q5", "q6",
+        "q8", "bf16", "f16", "fp16", "fp32", "fp8", "nvfp4", "qat", "mtp", "mlx",
+    ]
+    .contains(&marker.as_str())
+    {
+        format!("{model}:{base}")
+    } else {
+        name.to_owned()
+    }
+}
+
 fn model_identifier_valid(name: &str, limit: usize) -> bool {
     !name.is_empty()
         && name.len() <= limit
@@ -138,7 +162,8 @@ fn model_list_page<'a>(
     filter: &mut String,
     rows: &'a [Value],
     name_key: &str,
-) -> Vec<&'a Value> {
+    group_variants: bool,
+) -> Vec<(String, Vec<&'a Value>)> {
     let page_id = egui::Id::unique(("model_library_page", scope_id, view));
     let mut page = ui
         .ctx()
@@ -189,22 +214,55 @@ fn model_list_page<'a>(
             .unwrap_or_default()
             .cmp(right[name_key].as_str().unwrap_or_default())
     });
-    let count = filtered.len();
+    let mut groups: Vec<(String, Vec<&Value>)> = Vec::new();
+    for item in filtered {
+        let name = item[name_key].as_str().unwrap_or_default();
+        let family = if group_variants {
+            model_variant_family(name)
+        } else {
+            name.to_owned()
+        };
+        if let Some((_, variants)) = groups
+            .iter_mut()
+            .find(|(key, _)| key.as_str() == family)
+        {
+            variants.push(item);
+        } else {
+            groups.push((family, vec![item]));
+        }
+    }
+    groups.sort_by(|left, right| left.0.cmp(&right.0));
+    for (_, variants) in &mut groups {
+        variants.sort_by(|left, right| {
+            left[name_key]
+                .as_str()
+                .unwrap_or_default()
+                .cmp(right[name_key].as_str().unwrap_or_default())
+        });
+    }
+    let count = groups.len();
     page = page.min(count.saturating_sub(1) / MODEL_PAGE_SIZE);
     ui.horizontal_wrapped(|ui| {
-        ui.small(if count == rows.len() {
-            format!(
-                "{count} {}",
-                translations::text(locale, "models in this observation")
-            )
+        let reported_label = if group_variants {
+            "Model families · {count}"
         } else {
-            format!(
-                "{count} {} · {} {}",
-                translations::text(locale, "matching models"),
-                rows.len(),
-                translations::text(locale, "reported")
-            )
+            "Models reported · {count}"
+        };
+        let reported = translations::text(locale, reported_label)
+            .replace("{count}", &count.to_string());
+        ui.small(if needle.is_empty() {
+            reported
+        } else {
+            let matches = translations::text(locale, "Matches · {count}")
+                .replace("{count}", &count.to_string());
+            format!("{matches} / {reported}")
         });
+        if group_variants {
+            ui.small(
+                translations::text(locale, "Variants · {count}")
+                    .replace("{count}", &rows.len().to_string()),
+            );
+        }
         if count > MODEL_PAGE_SIZE {
             if ui
                 .add_enabled(
@@ -240,7 +298,7 @@ fn model_list_page<'a>(
         );
     }
     ui.ctx().data_mut(|data| data.insert_temp(page_id, page));
-    filtered
+    groups
         .into_iter()
         .skip(page * MODEL_PAGE_SIZE)
         .take(MODEL_PAGE_SIZE)
@@ -248,6 +306,200 @@ fn model_list_page<'a>(
 }
 
 impl Desktop {
+    pub(crate) fn model_detail_actions(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        record: &Value,
+    ) -> bool {
+        let resident = match self.current() {
+            "Model inventory" => false,
+            "Resident inventory" => true,
+            _ => return false,
+        };
+        let name_key = if resident { "name" } else { "id" };
+        let Some(name) = record[name_key].as_str() else {
+            return false;
+        };
+        if self.model_benchmark_button(ui, name).clicked() {
+            self.open_model_destination(ctx, "Benchmark", Some(name));
+            return true;
+        }
+        if resident {
+            self.model_residency_facts(ui, record);
+        }
+        false
+    }
+
+    fn model_benchmark_button(&self, ui: &mut egui::Ui, name: &str) -> egui::Response {
+        ui.add_enabled(
+            self.can_navigate() && model_identifier_valid(name, 160),
+            egui::Button::new(translations::text(self.locale, "Benchmark…")),
+        )
+        .on_hover_text(translations::text(
+            self.locale,
+            "Open a benchmark with this model selected. Inference starts only after review.",
+        ))
+        .on_disabled_hover_text(translations::text(
+            self.locale,
+            "This reported name cannot be used as a benchmark model identifier.",
+        ))
+    }
+
+    fn model_library_group(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        view: &str,
+        index: usize,
+        family: &str,
+        variants: &[&Value],
+        resident: bool,
+        name_key: &str,
+        destination: &mut Option<(&'static str, Option<String>)>,
+    ) {
+        let mut weight_groups: Vec<(String, Vec<&Value>)> = Vec::new();
+        for item in variants {
+            let name = item[name_key].as_str().unwrap_or_default();
+            let digest = item["digest"]
+                .as_str()
+                .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+                .map(str::to_ascii_lowercase)
+                .unwrap_or_else(|| format!("name:{name}"));
+            if let Some((_, aliases)) = weight_groups
+                .iter_mut()
+                .find(|(key, _)| key == &digest)
+            {
+                aliases.push(item);
+            } else {
+                weight_groups.push((digest, vec![item]));
+            }
+        }
+        let has_variants = variants.len() > 1 || weight_groups.len() > 1;
+        if !resident && has_variants {
+            let label = format!(
+                "{family} · {} {} · {} {}",
+                variants.len(), translations::text(self.locale, "Tags"),
+                weight_groups.len(), translations::text(self.locale, "Weight sets"),
+            );
+            egui::CollapsingHeader::new(label)
+                .id_salt((view, index, family))
+                .show(ui, |ui| {
+                    for (_, aliases) in &weight_groups {
+                        self.model_library_cards(ui, ctx, aliases, resident, name_key, destination);
+                    }
+                });
+        } else {
+            for (_, aliases) in &weight_groups {
+                self.model_library_cards(ui, ctx, aliases, resident, name_key, destination);
+            }
+        }
+        ui.add_space(6.0);
+    }
+
+    fn model_library_cards(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        variants: &[&Value],
+        resident: bool,
+        name_key: &str,
+        destination: &mut Option<(&'static str, Option<String>)>,
+    ) {
+        let Some(first) = variants.first() else { return; };
+        let name = first[name_key].as_str().unwrap_or_default();
+        ui.push_id(name, |ui| {
+                theme::card(ui).inner_margin(14).show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.add(egui::Label::new(theme::title(name, 16.0)).wrap());
+                    ui.horizontal_wrapped(|ui| {
+                        theme::badge(
+                            ui,
+                            if resident {
+                                translations::text(self.locale, "In memory")
+                            } else {
+                                translations::text(self.locale, "Reported in library")
+                            },
+                            theme::accent(ui),
+                        );
+                        if variants.len() > 1 {
+                            theme::badge(
+                                ui,
+                                &translations::text(self.locale, "Same weights · {count} tags")
+                                    .replace("{count}", &variants.len().to_string()),
+                                theme::muted(ui),
+                            );
+                        }
+                        for key in ["parameter_size", "quantization"] {
+                            if let Some(value) = first[key].as_str().filter(|value| !value.is_empty())
+                            {
+                                ui.small(value);
+                            }
+                        }
+                    });
+                    for item in variants {
+                        let name = item[name_key].as_str().unwrap_or_default();
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(name);
+                            if ui.button(translations::text(self.locale, "Copy name")).clicked() {
+                                ctx.copy_text(name.into());
+                            }
+                            if self.model_benchmark_button(ui, name).clicked() {
+                                *destination = Some(("Benchmark", Some(name.to_owned())));
+                            }
+                            if ui.button(translations::text(self.locale, "Details")).clicked() {
+                                self.record_detail = Some((**item).clone());
+                            }
+                        });
+                    }
+                    if resident {
+                        self.model_residency_facts(ui, first);
+                    }
+                });
+            });
+        ui.add_space(6.0);
+    }
+
+    fn model_residency_facts(&self, ui: &mut egui::Ui, item: &Value) {
+        let context = item["context_length"].as_u64().map_or_else(
+            || translations::text(self.locale, "Not reported").into(),
+            |tokens| format!("{tokens} {}", translations::text(self.locale, "tokens")),
+        );
+        ui.horizontal_wrapped(|ui| {
+            model_fact(
+                ui,
+                self.locale,
+                "Memory",
+                model_size_label(self.locale, &item["size_bytes"]),
+            );
+            model_fact(
+                ui,
+                self.locale,
+                "GPU memory",
+                model_size_label(self.locale, &item["vram_bytes"]),
+            );
+            model_fact(ui, self.locale, "Context", context);
+            if let Some(backend) = item["backend"].as_str() {
+                model_fact(ui, self.locale, "Runtime", backend.to_owned());
+            }
+        });
+        if let Some(share) = model_memory_share(item) {
+            ui.add(
+                egui::ProgressBar::new(share)
+                    .desired_width(ui.available_width())
+                    .text(format!(
+                        "{:.0} {}",
+                        share * 100.0,
+                        translations::text(self.locale, "% of model memory on GPU")
+                    )),
+            )
+            .on_hover_text(translations::text(
+                self.locale,
+                "Reported model memory placement, not GPU utilization.",
+            ));
+        }
+    }
+
     fn open_model_destination(&mut self, ctx: &egui::Context, target: &str, model: Option<&str>) {
         let Some((page, view)) = view_destination(target) else {
             return;
@@ -303,6 +555,10 @@ impl Desktop {
                     translations::text(self.locale, "Routing & configuration"),
                     "Model configuration",
                 ),
+                (
+                    translations::text(self.locale, "Task qualification"),
+                    "Capabilities",
+                ),
             ] {
                 if theme::quiet_button(ui, label).clicked() {
                     destination = Some((target, None));
@@ -342,6 +598,15 @@ impl Desktop {
                     translations::text(self.locale, "Refresh to check the selected runtime and retrieve a current model inventory."),
                 );
             } else {
+                if state == "Partial" {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        translations::text(
+                            self.locale,
+                            "Some runtimes could not be checked. Showing confirmed loaded models.",
+                        ),
+                    );
+                }
                 // Some backends report names before detailed memory measurements.
                 // Retain those names and leave measurements explicitly unavailable.
                 let mut rows = if resident {
@@ -364,7 +629,7 @@ impl Desktop {
                         }
                     }
                 }
-                if rows.is_empty() {
+                if rows.is_empty() && state != "Partial" {
                     theme::empty_state(
                         ui,
                         if resident {
@@ -378,7 +643,7 @@ impl Desktop {
                             translations::text(self.locale, "Open model management to download a model, or check the configured runtime.")
                         },
                     );
-                } else {
+                } else if !rows.is_empty() {
                     let name_key = if resident { "name" } else { "id" };
                     let page = model_list_page(
                         ui,
@@ -388,49 +653,20 @@ impl Desktop {
                         &mut self.filter,
                         &rows,
                         name_key,
+                        !resident,
                     );
-                    for (index, item) in page.iter().enumerate() {
-                        let name = item[name_key].as_str().unwrap_or_default();
-                        ui.push_id((view, index, name), |ui| {
-                            theme::card(ui).inner_margin(14).show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
-                                ui.add(egui::Label::new(theme::title(name, 16.0)).wrap());
-                                ui.horizontal_wrapped(|ui| {
-                                    theme::badge(ui, if resident { translations::text(self.locale, "In memory") } else { translations::text(self.locale, "Reported in library") }, theme::accent(ui));
-                                    for key in ["parameter_size", "quantization"] {
-                                        if let Some(value) = item[key].as_str().filter(|value| !value.is_empty()) {
-                                            ui.small(value);
-                                        }
-                                    }
-                                });
-                                if resident {
-                                    ui.horizontal_wrapped(|ui| {
-                                        model_fact(ui, self.locale, "Memory", model_size_label(self.locale, &item["size_bytes"]));
-                                        model_fact(ui, self.locale, "GPU memory", model_size_label(self.locale, &item["vram_bytes"]));
-                                        model_fact(ui, self.locale, "Context", item["context_length"].as_u64().map_or_else(|| translations::text(self.locale, "Not reported").into(), |tokens| format!("{tokens} {}", translations::text(self.locale, "tokens"))));
-                                    });
-                                    if let Some(share) = model_memory_share(item) {
-                                        ui.add(egui::ProgressBar::new(share).desired_width(ui.available_width()).text(format!("{:.0} {}", share * 100.0, translations::text(self.locale, "% of model memory on GPU"))))
-                                            .on_hover_text(translations::text(self.locale, "Reported model memory placement, not GPU utilization."));
-                                    }
-                                }
-                                ui.horizontal_wrapped(|ui| {
-                                    if ui.button(translations::text(self.locale, "Copy name")).clicked() {
-                                        ctx.copy_text(name.into());
-                                    }
-                                    if ui.add_enabled(model_identifier_valid(name, 160), egui::Button::new(translations::text(self.locale, "Benchmark…")))
-                                        .on_hover_text(translations::text(self.locale, "Open a benchmark with this model selected. Inference starts only after review."))
-                                        .on_disabled_hover_text(translations::text(self.locale, "This reported name cannot be used as a benchmark model identifier."))
-                                        .clicked() {
-                                        destination = Some(("Benchmark", Some(name.to_owned())));
-                                    }
-                                    if ui.button(translations::text(self.locale, "Details")).clicked() {
-                                        self.record_detail = Some((**item).clone());
-                                    }
-                                });
-                            });
-                        });
-                        ui.add_space(6.0);
+                    for (index, (family, variants)) in page.iter().enumerate() {
+                        self.model_library_group(
+                            ui,
+                            ctx,
+                            view,
+                            index,
+                            family,
+                            variants,
+                            resident,
+                            name_key,
+                            &mut destination,
+                        );
                     }
                 }
             }
@@ -526,8 +762,12 @@ impl Desktop {
                     &mut self.filter,
                     rows,
                     "name",
+                    false,
                 );
-                for (index, item) in page.iter().enumerate() {
+                for (index, (_, group)) in page.iter().enumerate() {
+                    let Some(item) = group.first() else {
+                        continue;
+                    };
                     let name = item["name"].as_str().unwrap_or_default();
                     let running = (data["running_status_available"] == true
                         && data["snapshot_stale"] != true)

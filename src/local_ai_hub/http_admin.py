@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Mapping
@@ -345,7 +346,30 @@ class HTTPAdminMixin:
                 "terminal": True, "retryable": False,
             }); return
         scope = scopes[0]
+        page_offset = None
+        if "active_offset" in query or "active_limit" in query:
+            offsets = query.get("active_offset", ["0"])
+            limits = query.get("active_limit", ["24"])
+            try:
+                if len(offsets) != 1 or len(limits) != 1:
+                    raise ValueError
+                page_offset, page_limit = int(offsets[0]), int(limits[0])
+                if not 0 <= page_offset <= 1_000_000 or not 1 <= page_limit <= 24:
+                    raise ValueError
+            except (TypeError, ValueError):
+                self._send(400, {"success": False, "error": "Invalid active request page", "terminal": True, "retryable": False})
+                return
         status = services_module.APP.realtime_status(light=light, scope=scope)
+        if page_offset is not None:
+            source = status.get("dependency_status", {}).get("telemetry.summary", {})
+            observability = status.get("observability")
+            if (isinstance(observability, dict) and observability.get("enabled") is True
+                    and not source.get("stale") and not source.get("degraded")
+                    and not status.get("snapshot_stale") and not status.get("snapshot_warming")):
+                page = services_module.APP.telemetry.active_request_page(offset=page_offset, limit=page_limit)
+                if page is not None:
+                    status = dict(status)
+                    status["observability"] = {**observability, **page}
         if isinstance(self.server, services_module.LocalAIHTTPServer):
             status["http_concurrency"] = self.server.concurrency_stats()
         self._send(200, status)
@@ -540,6 +564,8 @@ class HTTPAdminMixin:
         app = services_module.APP
         if path == "/api/models/manage":
             self._send(200, self._handle_models_list())
+        elif path == "/api/models/resident":
+            self._send(200, self._resident_model_snapshot(app.runtime))
         elif path == "/api/security_audit":
             root = (query.get("root") or ["."])[0]
             limit = int((query.get("limit") or [50])[0])
@@ -593,12 +619,58 @@ class HTTPAdminMixin:
             return False
         return True
 
+    @staticmethod
+    def _resident_model_snapshot(runtime: Any) -> dict[str, Any]:
+        # A reachable backend can confirm rows even when the inventory as a whole is incomplete.
+        inventory = runtime.loaded_model_inventory(deadline=time.monotonic() + 2.0)
+        observed_rows = inventory.get("models")
+        observed = inventory.get("backend_available") is True and isinstance(observed_rows, list)
+        available = observed and inventory.get("complete") is True
+        models = []
+        if observed:
+            for entry in observed_rows:
+                if not isinstance(entry, dict) or not isinstance(entry.get("name"), str) or not entry["name"].strip():
+                    continue
+                backend = entry.get("backend")
+                if backend != "ollama" and entry.get("status") != "loaded":
+                    continue
+                row: dict[str, Any] = {"name": entry["name"]}
+                if backend in ("ollama", "llama.cpp-cpu", "llama.cpp-cuda", "llama.cpp-sycl"):
+                    row["backend"] = backend
+                details = entry.get("details")
+                details = details if isinstance(details, dict) else {}
+                for key, source in (("parameter_size", "parameter_size"), ("quantization", "quantization_level")):
+                    value = entry.get(key) or details.get(source)
+                    if isinstance(value, str) and value:
+                        row[key] = value
+                for key, source in (
+                    ("size_bytes", "size"),
+                    ("vram_bytes", "size_vram"),
+                    ("context_length", "context_length"),
+                ):
+                    value = entry.get(source, entry.get(key))
+                    # The llama.cpp inventory uses zero placeholders for unavailable memory and context.
+                    genuine_zero = key == "vram_bytes" and backend == "ollama"
+                    if type(value) is int and (value > 0 or (value == 0 and genuine_zero)):
+                        row[key] = value
+                size = row.get("size_bytes")
+                vram = row.get("vram_bytes")
+                if size and vram is not None and vram <= size:
+                    row["gpu_fraction"] = vram / size
+                models.append(row)
+        return {
+            "success": True,
+            "loaded_models_available": available,
+            "loaded_model_inventory_partial": observed and not available,
+            "loaded_model_details": models,
+        }
+
     def _handle_models_list(self) -> dict[str, Any]:
         from . import http_server as services_module
         if services_module.APP is None:
             return {"success": False, "error": "Hub app not initialized", "models": []}
-        ollama_url = services_module.APP.config.get("ollama", {}).get("url", "http://localhost:11434")
         try:
+            ollama_url = services_module.APP.config["server"]["ollama_url"].rstrip("/")
             req = services_module.urllib.request.Request(f"{ollama_url}/api/tags")
             with services_module.urllib.request.urlopen(req, timeout=3) as resp:
                 tags_data = services_module.json.loads(resp.read().decode("utf-8"))
@@ -648,8 +720,8 @@ class HTTPAdminMixin:
             return {"success": False, "error": "model parameter required"}
         if services_module.APP is None:
             return {"success": False, "error": "Hub app not initialized"}
-        ollama_url = services_module.APP.config.get("ollama", {}).get("url", "http://localhost:11434")
         try:
+            ollama_url = services_module.APP.config["server"]["ollama_url"].rstrip("/")
             if action == "delete":
                 async_jobs = getattr(services_module.APP, "async_jobs", None)
                 begin_release = getattr(async_jobs, "begin_resource_release", None)
@@ -710,11 +782,19 @@ class HTTPAdminMixin:
                         return {"success": False, "degraded": True, "retryable": True, "error": "model pull time budget exceeded"}
                     if len(body) > services_module._MODEL_PULL_MAX_RESPONSE_BYTES:
                         return {"success": False, "error": "model pull response exceeded byte limit"}
-                    if body:
-                        payload = services_module.json_loads(body)
-                        if isinstance(payload, dict) and payload.get("error"):
+                    try:
+                        payload = services_module.json_loads(body) if body else {}
+                    except (ValueError, TypeError):
+                        payload = {}
+                    if isinstance(payload, dict):
+                        if payload.get("error"):
                             return {"success": False, "error": str(payload["error"])}
-                    return {"success": True, "pulled": model_name}
+                        if payload.get("status") == "success":
+                            return {"success": True, "pulled": model_name}
+                    return {
+                        "success": False, "outcome_unknown": True, "retryable": False,
+                        "error": "Ollama did not confirm model pull completion",
+                    }
                 finally:
                     timer.cancel()
                     response = response_holder.get("response")

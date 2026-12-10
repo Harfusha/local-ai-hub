@@ -45,7 +45,8 @@ def test_repo_search_forwards_legacy_path_before_typed_path_hints(
     captured = {}
 
     def post(path, payload, **kwargs):
-        captured.update(path=path, payload=payload, kwargs=kwargs)
+        if path == "/api/search":
+            captured.update(path=path, payload=payload, kwargs=kwargs)
         return {"success": True, "results": []}
 
     monkeypatch.setattr(mcp_server, "CLIENT", SimpleNamespace(post=post))
@@ -176,7 +177,8 @@ def test_repo_search_normalizes_absolute_hint_inside_root(monkeypatch, tmp_path)
     (tmp_path / "src").mkdir()
 
     def post(path, payload, **kwargs):
-        captured.update(path=path, payload=payload, kwargs=kwargs)
+        if path == "/api/search":
+            captured.update(path=path, payload=payload, kwargs=kwargs)
         return {"success": True, "results": []}
 
     monkeypatch.setattr(mcp_server, "CLIENT", SimpleNamespace(post=post))
@@ -238,7 +240,8 @@ def test_registered_local_ai_repo_passes_public_path_hints(monkeypatch, tmp_path
     (tmp_path / "src").mkdir()
 
     def post(path, payload, **kwargs):
-        captured.update(path=path, payload=payload, kwargs=kwargs)
+        if path == "/api/search":
+            captured.update(path=path, payload=payload, kwargs=kwargs)
         return {"success": True, "results": []}
 
     monkeypatch.setattr(mcp_server, "CLIENT", SimpleNamespace(post=post))

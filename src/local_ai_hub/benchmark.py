@@ -228,7 +228,16 @@ class HardwareBenchmarkRunner:
                     if not isinstance(response, Mapping):
                         return {"success": False, "error": "Runtime returned a non-object response"}
                     if response.get("error") or response.get("success") is False:
-                        return {"success": False, "error": str(response.get("error") or "Runtime request failed")}
+                        # The scheduler needs transport evidence to decide whether GPU work ended.
+                        return {
+                            "success": False, "error": str(response.get("error") or "Runtime request failed"),
+                            **{key: response[key] for key in (
+                                "_lah_backend_completed", "outcome_unknown", "timed_out", "cleanup_unconfirmed",
+                                "_lah_partial_response", "in_progress", "preempted", "cancelled",
+                                "operation_not_started", "output_truncated", "stop_reason", "error_code",
+                                "terminal", "retryable",
+                            ) if key in response},
+                        }
                     record_backend_metrics(response)
                     if not response_parts:
                         append_visible(response.get("response", response.get("text", "")), streamed=False)

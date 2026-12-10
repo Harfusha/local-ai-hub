@@ -5,38 +5,77 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Local AI Hub capture</title>
   <style>
-    body { width: 330px; margin: 0; padding: 16px; color: #202124; font: 14px/1.45 system-ui, sans-serif; }
-    h1 { margin: 0 0 10px; font-size: 17px; }
-    p { margin: 8px 0; }
-    label { display: block; margin-top: 12px; font-weight: 600; }
-    select, button { box-sizing: border-box; width: 100%; margin-top: 6px; padding: 8px; font: inherit; }
-    .notice { padding: 10px; border: 1px solid #b8c4d2; border-radius: 6px; background: #f4f7fb; }
-    .check { display: flex; gap: 8px; align-items: flex-start; font-weight: 400; }
-    .check input { margin-top: 4px; }
-    #captureStatus { min-height: 1.5em; }
-    button { border: 0; border-radius: 5px; background: #155eef; color: white; cursor: pointer; }
+    :root {
+      color-scheme: light;
+      font: 14px/1.5 system-ui, sans-serif;
+      color: #1f2737;
+      background: #f5f7fb;
+      --surface: #fff;
+      --muted: #5e6c81;
+      --border: #e2e7f0;
+      --accent: #315bd6;
+      --danger: #b42c3f;
+    }
+    * { box-sizing: border-box; }
+    body { width: 380px; margin: 0; padding: 18px; }
+    main { display: grid; gap: 14px; }
+    h1 { margin: 0; font-size: 21px; line-height: 1.25; }
+    h2 { margin: 0 0 4px; font-size: 14px; }
+    p { margin: 6px 0 0; }
+    .eyebrow { margin: 0 0 4px; color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+    .lead { color: var(--muted); }
+    .notice, .options, .description { border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+    .notice { padding: 12px 14px; border-color: #cbd8f4; background: #edf2ff; }
+    .notice p { color: #394965; }
+    .field label { display: block; margin-bottom: 6px; font-weight: 650; }
+    select, button { width: 100%; min-height: 40px; padding: 9px 11px; border: 1px solid var(--border); border-radius: 8px; font: inherit; }
+    select { color: inherit; background: var(--surface); }
+    .description { min-height: 50px; margin-top: 8px; padding: 10px 12px; color: var(--muted); }
+    .options { display: grid; gap: 12px; padding: 12px; }
+    .check { display: grid; grid-template-columns: 18px 1fr; gap: 9px; align-items: start; font-weight: 400; }
+    .check input { width: 16px; height: 16px; margin: 2px 0 0; accent-color: var(--accent); }
+    .check input:disabled { opacity: .55; }
+    .actions { display: grid; gap: 8px; }
+    button { cursor: pointer; font-weight: 650; }
+    #captureButton { border-color: var(--accent); background: var(--accent); color: #fff; }
+    #purgeCaptureButton { border-color: #e9c9ce; background: var(--surface); color: var(--danger); }
     button:disabled { opacity: .55; cursor: default; }
+    :focus-visible { outline: 3px solid #7e9ef3; outline-offset: 2px; }
+    #captureStatus { min-height: 1.5em; margin: 0; color: var(--muted); overflow-wrap: anywhere; }
   </style>
 </head>
 <body>
-  <h1>Capture current page</h1>
-  <div class="notice" id="privacyNotice">
-    <p>Captures stay in the Local AI Hub on this PC. Artifact retention follows the Hub’s configured lifetime. This does not verify OS or network isolation.</p>
-    <p>Before exporting or sharing an artifact, inspect its contents and confirm the disclosure yourself. Current-tab review sends data only to the loopback Hub.</p>
-  </div>
-  <label for="captureMode">Capture mode</label>
-  <select id="captureMode">
-    <option value="privacy_redacted" selected>Privacy redacted</option>
-    <option value="screenshot_only">Screenshot only</option>
-    <option value="full_local_capture">Full local capture</option>
-  </select>
-  <p id="modeDescription" aria-live="polite"></p>
-  <label class="check"><input id="noticeAccepted" type="checkbox"><span>I understand what this capture stores locally.</span></label>
-  <label class="check"><input id="fullCaptureAcknowledged" type="checkbox"><span>For full capture, I accept that unredacted page text may be stored.</span></label>
-  <label class="check"><input id="blockSensitiveOrigins" type="checkbox" checked><span>Block likely login, banking, identity, and payment origins.</span></label>
-  <button id="captureButton" type="button" disabled>Capture page</button>
-  <button id="purgeCaptureButton" type="button" hidden>Delete this capture</button>
-  <p id="captureStatus" role="status" aria-live="polite"></p>
-  <script src="popup.js"></script>
+  <main>
+    <header>
+      <p class="eyebrow">Local AI Hub · Current tab</p>
+      <h1>Capture this page</h1>
+      <p class="lead">Choose how much page evidence to keep.</p>
+    </header>
+    <section class="notice" id="privacyNotice" role="note" aria-labelledby="privacyTitle">
+      <h2 id="privacyTitle">Stored on this PC</h2>
+      <p>Artifacts follow the Hub’s configured retention. This does not verify OS or network isolation.</p>
+      <p>Inspect a capture before sharing it. Current-tab review sends data only to the loopback Hub.</p>
+    </section>
+    <section class="field" aria-labelledby="captureModeLabel">
+      <label id="captureModeLabel" for="captureMode">Capture mode</label>
+      <select id="captureMode" aria-describedby="modeDescription">
+        <option value="privacy_redacted" selected>Recommended · Privacy redacted</option>
+        <option value="screenshot_only">Screenshot only</option>
+        <option value="full_local_capture">Full local capture</option>
+      </select>
+      <p class="description" id="modeDescription" aria-live="polite"></p>
+    </section>
+    <section class="options" aria-label="Privacy options">
+      <label class="check"><input id="noticeAccepted" type="checkbox"><span>I understand what this capture stores locally.</span></label>
+      <label class="check"><input id="fullCaptureAcknowledged" type="checkbox"><span>For full capture, I accept that unredacted page text may be stored.</span></label>
+      <label class="check"><input id="blockSensitiveOrigins" type="checkbox" checked><span>Block likely login, banking, identity, and payment origins.</span></label>
+    </section>
+    <div class="actions">
+      <button id="captureButton" type="button" disabled>Capture page</button>
+      <button id="purgeCaptureButton" type="button" hidden>Delete this capture</button>
+    </div>
+    <p id="captureStatus" role="status" aria-live="polite" aria-atomic="true"></p>
+    <script src="popup.js"></script>
+  </main>
 </body>
 </html>

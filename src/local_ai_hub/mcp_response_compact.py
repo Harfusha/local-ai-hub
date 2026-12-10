@@ -154,6 +154,13 @@ def _compact(
         and 1 <= raw_value["limit"] <= 100
     ):
         compact_max_items = raw_value["limit"]
+    elif task_kind == "coord" and options.get("action") == "plan_board_view" and isinstance(raw_value, dict):
+        columns = raw_value.get("columns")
+        if isinstance(columns, dict):
+            compact_max_items = max(
+                compact_max_items,
+                min(100, sum(len(items) for items in columns.values() if isinstance(items, list))),
+            )
     if (
         task_kind == "coord"
         and options.get("action") == "plan_list"

@@ -2,13 +2,43 @@
 
 use super::*;
 
-const FRESH_FOR: Duration = Duration::from_secs(30);
+pub(super) const FRESH_FOR: Duration = Duration::from_secs(30);
 const CHECK_CHANGES_EVERY: Duration = Duration::from_secs(2);
 const MAX_PREFETCH_BYTES: usize = 2 * 1024 * 1024;
 const PREFETCH_VIEWS: &[&str] = &["Run history", "Projects", "Search workspaces", "Tasks"];
 const INVENTORY_FILES: [&str; 3] = ["preprocess.sqlite3", "rag.sqlite3", "agent_state.sqlite"];
 
 type FileStamp = Option<(std::time::SystemTime, u64, Option<(u64, u64)>)>;
+
+pub(super) fn changes_registered_projects(key: &str) -> bool {
+    matches!(
+        key,
+        "mutation:project:\"register\""
+            | "mutation:project:\"unregister\""
+            | "mutation:global_preprocess:\"cleanup_deleted\""
+    )
+}
+
+fn mark_projects_stale(view: &str, snapshot: &mut Value) {
+    let Some(fields) = snapshot.as_object_mut() else {
+        return;
+    };
+    if view == "Projects" {
+        fields.insert("snapshot_stale".into(), Value::Bool(true));
+    } else if view == "Overview" {
+        let dependencies = fields
+            .entry("dependency_status")
+            .or_insert_with(|| json!({}));
+        if let Some(dependencies) = dependencies.as_object_mut() {
+            let preprocessing = dependencies
+                .entry("preprocessing.status")
+                .or_insert_with(|| json!({}));
+            if let Some(preprocessing) = preprocessing.as_object_mut() {
+                preprocessing.insert("stale".into(), Value::Bool(true));
+            }
+        }
+    }
+}
 type CanonicalStamps = Option<
     Vec<(
         std::ffi::OsString,
@@ -133,6 +163,8 @@ pub(super) struct State {
     watch_observed: Option<InventoryStamps>,
     watch_read: Option<mpsc::Receiver<InventoryStamps>>,
     watch_refresh_pending: Option<&'static str>,
+    registry_write_fence: Option<u64>,
+    clear_registry_cache: bool,
 }
 
 #[derive(PartialEq)]
@@ -203,7 +235,7 @@ pub(super) fn valid_inventory(view: &str, value: &Value) -> bool {
         return false;
     }
     match view {
-        "Projects" => value["projects"].is_array(),
+        "Projects" => value["projects"].is_array() && !records::preprocessing_status_stale(value),
         "Search workspaces" => value["workspaces"].is_array(),
         "Tasks" | "Run history" => value["tasks"].is_array(),
         "Updates" => value["check"]["status"]
@@ -286,6 +318,49 @@ impl Desktop {
         self.inventory_loaded_at = None;
         for (_, _, cached) in &mut self.view_cache {
             cached.inventory_loaded_at = None;
+        }
+    }
+
+    pub(super) fn invalidate_project_registry(&mut self) {
+        self.invalidate_inventory_reads();
+        let state = &mut self.inventory_prefetch;
+        // A read already dispatched when this write retires may contain the old registry.
+        state.registry_write_fence = Some(self.next_request_id);
+        state.clear_registry_cache = true;
+        state.attempted.retain(|view| *view != "Projects");
+        if let Some(snapshot) = &mut self.snapshot {
+            mark_projects_stale(&self.snapshot_view, snapshot);
+        }
+        for (_, _, cached) in &mut self.view_cache {
+            if let Some(snapshot) = &mut cached.snapshot {
+                mark_projects_stale(&cached.snapshot_view, snapshot);
+            }
+        }
+    }
+
+    pub(super) fn can_seed_registry_from_overview(&self) -> bool {
+        // After a local membership change, only the Projects inventory may
+        // repopulate the chooser. A later Overview read may return a cached list.
+        self.inventory_prefetch.registry_write_fence.is_none()
+    }
+
+    pub(super) fn fence_project_registry_read(
+        &self,
+        view: &str,
+        request_id: u64,
+        value: &mut Value,
+    ) {
+        let overtaken = self
+            .inventory_prefetch
+            .registry_write_fence
+            .is_some_and(|fence| request_id <= fence);
+        if overtaken
+            || self
+                .operations
+                .iter()
+                .any(|op| changes_registered_projects(&op.key))
+        {
+            mark_projects_stale(view, value);
         }
     }
 
@@ -509,6 +584,40 @@ impl Desktop {
     }
 
     pub(super) fn prefetch_inventory_when_idle(&mut self, ctx: &egui::Context) {
+        let registry_id = egui::Id::unique("registered_project_inventory");
+        if std::mem::take(&mut self.inventory_prefetch.clear_registry_cache) {
+            ctx.data_mut(|data| {
+                data.remove::<Vec<Value>>(registry_id);
+            });
+        }
+        let mut chooser_needs_projects = self.shell.project_open
+            && ctx.data(|data| data.get_temp::<Vec<Value>>(registry_id).is_none());
+        if chooser_needs_projects {
+            let request = self.inventory_request("Projects", true);
+            let prefetched =
+                self.inventory_prefetch
+                    .ready
+                    .iter()
+                    .find_map(|(key, value, read_at, _)| {
+                        (key == &request
+                            && read_at.elapsed() < FRESH_FOR
+                            && valid_inventory("Projects", value))
+                        .then(|| (value, read_at.elapsed()))
+                    });
+            let freshest = prefetched
+                .into_iter()
+                .chain(self.home_projects_inventory())
+                .filter(|(value, age)| {
+                    *age < FRESH_FOR && !records::preprocessing_status_stale(value)
+                })
+                .min_by_key(|(_, age)| *age);
+            if let Some((value, _)) = freshest {
+                if let Some(projects) = value["projects"].as_array() {
+                    ctx.data_mut(|data| data.insert_temp(registry_id, projects.clone()));
+                    chooser_needs_projects = false;
+                }
+            }
+        }
         let state = &self.inventory_prefetch;
         if !state.enabled
             || state.running.is_some()
@@ -520,7 +629,7 @@ impl Desktop {
             return;
         }
         let eligible = |view: &&str| {
-            *view != self.current()
+            (*view != self.current() || (*view == "Projects" && chooser_needs_projects))
                 && !state.attempted.contains(view)
                 && (!needs_repository(view) || !self.repo.is_empty())
                 && !self.view_cache.iter().any(|(scope, name, cached)| {
@@ -531,9 +640,10 @@ impl Desktop {
                             .is_some_and(|time| time.elapsed() < FRESH_FOR)
                 })
         };
-        let home_projects =
-            self.current() == "Overview" && self.repo.is_empty() && eligible(&&"Projects");
-        let candidate = if home_projects {
+        let prioritize_projects = (chooser_needs_projects
+            || (self.current() == "Overview" && self.repo.is_empty()))
+            && eligible(&&"Projects");
+        let candidate = if prioritize_projects {
             Some("Projects")
         } else {
             PREFETCH_VIEWS.iter().copied().find(eligible)

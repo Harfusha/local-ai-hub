@@ -28,6 +28,36 @@ def layout(root, version):
     publish_generation(root, {}, capability_generation=f"test-layout-{version}")
 
 
+def test_update_preflight_migrates_adjacent_legacy_defaults_on_a_private_copy(tmp_path):
+    install = tmp_path / "install"
+    install.mkdir()
+    state = tmp_path / "state"
+    originals = {
+        "defaults.toml": (
+            '[local_ai_hub]\nconfig_schema_version = 1\n'
+            f'[server]\nstate_dir = "{state.as_posix()}"\n'
+            '[features]\ndashboard = true\n'
+            '[monitoring]\ndashboard_enabled = true\n'
+        ),
+        "config.toml": (
+            '[local_ai_hub]\nconfig_schema_version = 1\n'
+            f'[setup]\ninstall_dir = "{install.as_posix()}"\n'
+            '[hardware]\nprofile = "cpu"\n'
+        ),
+        "config.runtime.toml": (
+            '[local_ai_hub]\nconfig_schema_version = 1\n'
+            '[features]\ndashboard = false\n'
+        ),
+    }
+    for name, content in originals.items():
+        (install / name).write_bytes(content.encode("utf-8"))
+
+    assert update_install.configured_state(install) == state
+    assert {path.name: path.read_bytes() for path in install.iterdir()} == {
+        name: content.encode("utf-8") for name, content in originals.items()
+    }
+
+
 @pytest.mark.parametrize(
     ("staged_bytes", "expected_success"),
     [(b"verified portable snapshot", True), (b"operator edit during update staging", False)],

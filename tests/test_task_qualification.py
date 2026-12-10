@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from contextlib import nullcontext
+import hashlib
 import json
 import platform
 from types import SimpleNamespace
@@ -33,6 +34,25 @@ def suite(count=20, *, latency_budget_ms=30_000):
     }
 
 
+def preprocess_suite():
+    from local_ai_hub.preprocess_contract import FILE_CARD_OUTPUT_SCHEMA_ID, FILE_CARD_PROMPT_VERSION, FILE_CARD_SYSTEM
+    return {
+        "schema": "task_qualification_suite.v1", "suite_version": "prep-test-1",
+        "scope": {
+            "task_kind": "preprocess", "purpose": "file_card", "language": "en",
+            "domain": "code", "modality": "text", "output_schema_id": FILE_CARD_OUTPUT_SCHEMA_ID,
+            "prompt_contract_id": FILE_CARD_PROMPT_VERSION,
+            "max_output_tokens": 3072, "system": FILE_CARD_SYSTEM,
+        },
+        "cases": [{
+            "id": f"file-{index}", "group": f"repo-{index % 2}",
+            "text": f"FILE: src/module_{index}.py\n\nCURRENT SOURCE (authority):\ndef run_{index}(): return {index}",
+            "evidence_paths": [f"src/module_{index}.py"],
+            "expected": {"purpose": f"Returns {index}"},
+        } for index in range(2)],
+    }
+
+
 class FakeRuntime:
     base_url = "http://127.0.0.1:11434"
 
@@ -44,11 +64,13 @@ class FakeRuntime:
         self.calls = []
         self.installed = True
         self.digest = "a" * 64
+        self.model_name = "small:1.5b"
+        self.response = {"label": "ERROR", "spans": ["ERROR"]}
 
     def request(self, endpoint, payload=None, **_kwargs):
         self.calls.append((endpoint, payload))
         if endpoint == "/api/tags":
-            return {"models": [{"name": "small:1.5b", "digest": "sha256:" + self.digest,
+            return {"models": [{"name": self.model_name, "digest": "sha256:" + self.digest,
                                 "size": 500_000_000}] if self.installed else []}
         if endpoint == "/api/show":
             return {"template": "test actual chat template", "details": {"quantization_level": "Q4_K_M"},
@@ -59,7 +81,7 @@ class FakeRuntime:
 
     def request_stream(self, endpoint, payload, callback, **_kwargs):
         self.calls.append((endpoint, payload))
-        callback(json.dumps({"label": "ERROR", "spans": ["ERROR"]}))
+        callback(json.dumps(self.response))
         return {"success": True, "eval_count": 12, "load_duration": 200_000_000,
                 "eval_duration": 30_000_000, "prompt_eval_count": 140, "prompt_eval_duration": 2_000_000}
 
@@ -67,7 +89,7 @@ class FakeRuntime:
         return self.digest
 
     def loaded_model_details(self, **_kwargs):
-        return [{"name": "small:1.5b", "size_bytes": 600_000_000, "vram_bytes": 0}]
+        return [{"name": self.model_name, "size_bytes": 600_000_000, "vram_bytes": 0}]
 
 
 class FakeScheduler:
@@ -128,6 +150,50 @@ def test_live_adapter_runs_same_prompt_contract_through_existing_scheduler(tmp_p
     assert report["qualified"] is False
     assert report["operator_reviewed"] is False
     assert evaluate_task_qualification(report, reviewed=True)["quality_eligible"] is False
+
+
+def test_preprocess_suite_accepts_exact_model_metadata_contract():
+    scope, cases = _validated_suite(preprocess_suite(), 2)
+
+    assert scope["task_kind"] == "preprocess"
+    assert scope["output_schema_id"] == "preprocess.file-card.v7"
+    assert scope["max_output_tokens"] == 3072
+    assert len(cases) == 2
+
+
+def test_preprocess_suite_rejects_v7_prompt_contract():
+    suite = preprocess_suite()
+    suite["scope"]["prompt_contract_id"] = "file-card-v7"
+
+    with pytest.raises(ValueError, match="exact task prompt contract"):
+        _validated_suite(suite, 2)
+
+
+def test_preprocess_evaluation_uses_q4_metadata_and_production_schema_without_tag_suffix(tmp_path):
+    from local_ai_hub.preprocess import CARD_SCHEMA
+    engine = runner(tmp_path)
+    engine.runtime.model_name = "qwen2.5-coder-prep-v4:3b"
+    engine.runtime.config["model_execution"]["fast"].update(context_tokens=8192, max_context_tokens=8192)
+    engine.runtime.model_policy = ModelExecutionPolicy(engine.runtime.config)
+    engine.runtime.response = {
+        "purpose": "Returns a value", "symbols": ["run_0"], "dependencies": [],
+        "side_effects": [], "risks": [], "tests": [], "keywords": ["return"],
+        "evidence": [], "epistemic_class": "llm_enriched", "confidence": 0.9,
+    }
+    report = run_task_cases(engine, preprocess_suite(), model=engine.runtime.model_name, timeout_seconds=30, max_calls=2)
+
+    payloads = [payload for endpoint, payload in engine.runtime.calls if endpoint == "/api/generate"]
+    assert len(payloads) == 2, [(row.get("success"), row["measurement"].get("error"),
+                                row["measurement"].get("error_code"), row["measurement"].get("status"))
+                               for row in report["cases"]]
+    assert all(payload["model"] == "qwen2.5-coder-prep-v4:3b" for payload in payloads)
+    assert all(payload["format"] == CARD_SCHEMA for payload in payloads)
+    assert report["inventory"]["quantization"] == "Q4_K_M"
+    assert report["inventory"]["prompt_contract"] == hashlib.sha256(
+        report["scope"]["system"].encode("utf-8")
+    ).hexdigest()
+    assert report["scope"]["prompt_contract_id"] == "file-card-v8"
+    assert all(row["source_shape_valid"] for row in report["cases"])
 
 
 def test_call_budget_and_installed_identity_are_checked_before_inference(tmp_path):

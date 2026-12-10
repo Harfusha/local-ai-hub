@@ -27,12 +27,12 @@
         "Offline legacy migration preview is bounded, read-only, snapshot-bound, and publishes only an explicitly reviewed record.",
         "Projection rebuild CLI works on a clean project; HTTP/MCP acceptance and authorization boundaries pass, including non-critical MCP routing contract checks."
       ],
-      "blocker": "Hosted Documentation 48438638487 passed on ce7e9917; CI 48438638470 pending. PR #2 recovered missing-supervisor and stale-owner behaviors verified, offline service status fix passed 54 targeted tests. PR #3 async recovery replay/fencing and reopened terminal trace passed 4 targeted tests. Native Trace Overview now presents and opens the exact effective model payload when captured; Input still offers original and effective payloads. Red/green supplied by fresh exact-source harnesses; all 28 trace workspace tests passed. Native installed acceptance, signing, package/upgrade and broader PR acceptance stay open.",
+      "blocker": "No open PRs returned by the connected GitHub search. Three registered worktrees found; both linked worktrees have clean tracked state and only generated test artifacts. Main root has 274 modified tracked files and 4 new source files; private Agent OS state and generated audit report are excluded from Git. Archived histories contain patch-equivalent commits; direct merges produce 132-248 conflicts.",
       "clarifications": [],
       "depends_on": [],
       "description": "2026-11-30 user steering: integrate every local and remote branch, worktree change, and open GitHub PR into master, including broken changes. Preserve all content and commit worktree edits on source branches before merging; this supersedes the earlier verified-only PR #9 scope. Also retain the PR #9 v4 goal: stable Git project identity across relocated checkouts and linked worktrees, safe concurrent agents with local runtime state, and one idempotent updater migration followed by removal of legacy runtime behavior. Exercise merged PR #9 through realistic project task, memory, incident, projection, legacy migration, CLI, HTTP, and MCP workflows; repair demonstrated defects and publish verified work.",
       "kind": "code",
-      "next_action": "Verify hosted CI for the exact checkpoint. Finish selective historical PR #3 dashboard review using native installed UI workflows, including live trace, Vision Review capture and export. Keep the battery preprocess_cards draft-card change deferred pending a design preserving epistemic classification.",
+      "next_action": "Commit the curated main-root source changes; integrate unique patches from unmerged branches; run focused validation on the integrated tree; push master and record exact revisions and remaining gates.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-30-integrate-all-branches-and-prs.md",

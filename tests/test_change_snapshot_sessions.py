@@ -610,6 +610,49 @@ def test_new_session_cleanup_removes_expired_records_and_keeps_live_sessions(tmp
         assert con.execute("SELECT COUNT(*) FROM change_snapshot_paths").fetchone() == (0,)
 
 
+def test_new_snapshot_frees_per_root_slots_from_obsolete_active_sessions(tmp_path, monkeypatch):
+    import local_ai_hub.change_snapshot_sessions as sessions
+
+    database = _store(tmp_path)
+    monkeypatch.setattr(sessions, "MAX_SESSIONS_PER_ROOT", 1)
+    old, _ = create_session(
+        database, canonical_root="C:/repo", worktree_id="gitdir", snapshot_fingerprint="1" * 64,
+        payload={"page": 0},
+    )
+
+    current, _ = create_session(
+        database, canonical_root="C:/repo", worktree_id="gitdir", snapshot_fingerprint="2" * 64,
+        payload={"page": 0},
+    )
+
+    with closing(sqlite3.connect(database)) as con:
+        states = dict(con.execute("SELECT session_id,state FROM change_snapshot_sessions"))
+        active = con.execute(
+            "SELECT COUNT(*) FROM change_snapshot_sessions WHERE canonical_root=? AND state IN ('capturing','revalidating')",
+            ("C:/repo",),
+        ).fetchone()[0]
+    assert states[old["session_id"]] == "stale"
+    assert states[current["session_id"]] == "capturing"
+    assert active == 1
+
+
+def test_new_session_preserves_per_root_limit_for_same_snapshot(tmp_path, monkeypatch):
+    import local_ai_hub.change_snapshot_sessions as sessions
+
+    database = _store(tmp_path)
+    monkeypatch.setattr(sessions, "MAX_SESSIONS_PER_ROOT", 1)
+    create_session(
+        database, canonical_root="C:/repo", worktree_id="gitdir", snapshot_fingerprint="1" * 64,
+        payload={"page": 0},
+    )
+
+    with pytest.raises(ValueError, match="Git snapshot session limit reached"):
+        create_session(
+            database, canonical_root="C:/repo", worktree_id="gitdir", snapshot_fingerprint="1" * 64,
+            payload={"page": 0},
+        )
+
+
 def test_path_records_are_persisted_and_read_in_bounded_pages(tmp_path):
     database = _store(tmp_path)
     session, _ = create_session(
@@ -1430,6 +1473,34 @@ def test_split_changes_starts_server_session_for_remaining_scopes(tmp_path):
         finalized = service._continue_change_snapshot(root, finalized["continuation_token"])
     assert finalized["continuation_state"] == "finalized"
     assert finalized["git_visible_observation_complete"] is True
+
+
+def test_split_changes_reports_snapshot_capacity_as_retryable(tmp_path, monkeypatch):
+    import local_ai_hub.change_snapshot_sessions as sessions
+
+    root = str(tmp_path.resolve())
+    initial = {
+        "success": True, "root": root, "total_files": 2, "inventory_file_count": 2,
+        "snapshot_fingerprint": "a" * 64, "git_snapshot_metadata": {"git_dir": "C:/repo/.git"},
+        "clusters": [_group("a.py", "1" * 64, 1), {
+            "cluster_id": 2, "group_key": "group:b.py", "name": "b.py", "category": "implementation",
+            "files": ["b.py"], "changes": [{"path": "b.py", "status": " M", "atoms": []}],
+            "line_totals": {"unstaged": {"added": 1, "deleted": 1, "non_text_files": 0}}, "risks": [],
+        }],
+        "unavailable_patch_scopes": [{"path": "b.py", "scope": "unstaged", "reason": "analysis_budget"}],
+        "git_visible_observation_complete": False, "patch_coverage_complete": False, "commit_ready": False,
+    }
+
+    def at_capacity(*_args, **_kwargs):
+        raise ValueError("Git snapshot session limit reached for this repository")
+
+    monkeypatch.setattr(sessions, "create_session", at_capacity)
+    result = _service(tmp_path, _InitialPageEngine(initial)).split_changes(root, mode="summary")
+
+    assert result["success"] is False
+    assert result["status_code"] == 503
+    assert result["terminal"] is False
+    assert result["retryable"] is True
 
 
 def test_snapshot_continuation_captures_and_revalidates_before_complete(tmp_path):

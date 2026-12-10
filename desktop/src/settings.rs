@@ -142,6 +142,7 @@ const FLAGS: &[(&str, &str)] = &[
 
 #[derive(Clone, Default)]
 pub struct Draft {
+    active: Map<String, Value>,
     original: Map<String, Value>,
     edited: Map<String, Value>,
     provenance: Vec<(String, String, String, String)>,
@@ -158,11 +159,38 @@ pub(super) enum WriteDisposition {
 pub(super) fn write_disposition(result: &Result<Value, String>) -> WriteDisposition {
     match result {
         Err(_) => WriteDisposition::NeedsReload,
+        Ok(value) if value["outcome_unknown"] == true => WriteDisposition::NeedsReload,
         Ok(value) if value["success"] == true => WriteDisposition::Applied,
         Ok(value) if value["error_code"] == "revision_conflict" || value["retryable"] == true => {
             WriteDisposition::NeedsReload
         }
         Ok(_) => WriteDisposition::Rejected,
+    }
+}
+
+fn settings_revision(value: &Value) -> Option<&str> {
+    value.as_str().filter(|value| {
+        value.len() == 64
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    })
+}
+
+pub(super) fn save_notice(response: &Value) -> Option<&'static str> {
+    if response["success"] != true
+        || response["outcome_unknown"] == true
+        || settings_revision(&response["revision"]).is_none()
+        || (!response["settings"].is_object() && response["reset"] != true)
+    {
+        return None;
+    }
+    if response["restart_required"] == true {
+        Some("Overrides saved. Restart the Hub to load them.")
+    } else if response["applied_live"] == true {
+        Some("Server reports settings applied live.")
+    } else {
+        Some("Application status not reported; reload configuration.")
     }
 }
 
@@ -186,6 +214,7 @@ impl Draft {
                 original.insert((*key).into(), Value::Bool(value));
             }
         }
+        let active = original.clone();
         let allowed_sources = [
             "defaults",
             "runtime overrides",
@@ -224,22 +253,25 @@ impl Draft {
                 let default = display(&entry["default"])?;
                 let effective = display(&entry["effective"])?;
                 let source = entry["source"].as_str()?;
-                allowed_sources
-                    .contains(&source)
-                    .then(|| (key.to_owned(), default, effective, source.to_owned()))
+                if !allowed_sources.contains(&source) {
+                    return None;
+                }
+                if let Some(value) = entry
+                    .get("saved_override")
+                    .filter(|value| display(value).is_some())
+                {
+                    if let Some(original) = original.get_mut(key) {
+                        *original = value.clone();
+                    }
+                }
+                Some((key.to_owned(), default, effective, source.to_owned()))
             })
             .collect();
-        let revision = response["settings_provenance"]["revision"]
-            .as_str()
-            .filter(|value| {
-                value.len() == 64
-                    && value
-                        .bytes()
-                        .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-            })
+        let revision = settings_revision(&response["settings_provenance"]["revision"])
             .unwrap_or_default()
             .to_owned();
         Self {
+            active,
             edited: original.clone(),
             original,
             provenance,
@@ -255,6 +287,30 @@ impl Draft {
         self.revision.clear();
     }
 
+    pub(super) fn acknowledge_save(
+        &mut self,
+        patch: &Map<String, Value>,
+        submitted_revision: &str,
+        response: &Value,
+    ) {
+        if submitted_revision.is_empty() || self.revision != submitted_revision {
+            return;
+        }
+        let saved_revision = settings_revision(&response["revision"]).filter(|_| {
+            response["success"] == true
+                && response["outcome_unknown"] != true
+                && response["settings"].as_object() == Some(patch)
+                && patch.keys().all(|key| self.original.contains_key(key))
+        });
+        if let Some(revision) = saved_revision {
+            self.original.extend(patch.clone());
+            // Text or switches edited while saving stay in the working draft.
+            self.revision = revision.to_owned();
+        } else {
+            self.invalidate();
+        }
+    }
+
     pub(super) fn merge_observed(mut current: Self, observed: Self) -> Self {
         if current.patch().is_empty() {
             return observed;
@@ -262,6 +318,7 @@ impl Draft {
         // A fresh observation may renew authority only if the draft's exact
         // baseline is unchanged. Otherwise keep the user's edits for review.
         if current.original == observed.original {
+            current.active = observed.active;
             current.revision = observed.revision;
             current.provenance = observed.provenance;
         } else {
@@ -286,10 +343,12 @@ impl Draft {
             ));
             return false;
         }
-        ui.small(translations::text(
-            locale,
-            "Edit loaded settings. Saving writes only changed overrides; server validates the batch. Telemetry changes use separate live controls.",
-        ));
+        if self.original != self.active {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                translations::text(locale, "Saved overrides differ from active values."),
+            );
+        }
         let pane_id = ui.scope_id().with("settings_draft_pane");
         let mut show_sources = ui
             .data(|data| data.get_temp::<bool>(pane_id))
@@ -317,6 +376,30 @@ impl Draft {
                 ),
             );
         }
+        let count = self.patch().len();
+        let mut save = false;
+        ui.horizontal_wrapped(|ui| {
+            save = ui
+                .add_enabled(
+                    count > 0 && !self.revision.is_empty(),
+                    egui::Button::new(translations::text(locale, "Review and save overrides")),
+                )
+                .clicked();
+            if ui
+                .add_enabled(
+                    count > 0,
+                    egui::Button::new(translations::text(locale, "Discard edits")),
+                )
+                .clicked()
+            {
+                self.edited = self.original.clone();
+            }
+            ui.label(format!(
+                "{}: {count}",
+                translations::text(locale, "Changed fields")
+            ));
+        });
+        ui.separator();
         if show_sources {
             if self.provenance.is_empty() {
                 crate::theme::empty_state(
@@ -338,6 +421,15 @@ impl Draft {
                                 "{}: {effective}",
                                 translations::text(locale, "Effective")
                             ));
+                            if self.active.get(key) != self.original.get(key) {
+                                let saved = self.original[key]
+                                    .as_str()
+                                    .map_or_else(|| self.original[key].to_string(), str::to_owned);
+                                ui.label(format!(
+                                    "{} {saved}",
+                                    translations::text(locale, "Saved override:")
+                                ));
+                            }
                         });
                         ui.add(
                             egui::Label::new(
@@ -355,14 +447,24 @@ impl Draft {
         } else {
             if let Some(Value::String(profile)) = self.edited.get_mut("hardware.profile") {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(translations::text(locale, "Hardware profile"));
-                    egui::ComboBox::from_label(translations::text(locale, "Draft profile"))
+                    let label = ui.label(translations::text(locale, "Hardware profile"));
+                    egui::ComboBox::from_id_salt("hardware_profile_draft")
                         .selected_text(profile.as_str())
                         .show_ui(ui, |ui| {
                             for candidate in PROFILES {
                                 ui.selectable_value(profile, (*candidate).into(), *candidate);
                             }
-                        });
+                        })
+                        .response
+                        .labelled_by(label.id);
+                    if let Some(active) =
+                        self.active.get("hardware.profile").and_then(Value::as_str)
+                    {
+                        ui.small(format!(
+                            "{} {active}",
+                            translations::text(locale, "Active profile:")
+                        ));
+                    }
                 });
             } else {
                 ui.label(translations::text(locale, "Hardware profile: unavailable"));
@@ -399,53 +501,26 @@ impl Draft {
                         };
                         category == group
                     }) {
-                        if let Some(Value::Bool(value)) = self.edited.get_mut(*key) {
-                            ui.add_sized(
-                                egui::vec2(240.0_f32.min(ui.available_width()), 32.0),
-                                egui::Checkbox::new(value, translations::text(locale, label)),
-                            );
-                        } else {
-                            ui.add_sized(
-                                egui::vec2(240.0_f32.min(ui.available_width()), 32.0),
-                                egui::Label::new(
-                                    egui::RichText::new(format!(
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(240.0_f32.min(ui.available_width()), 32.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.set_min_width(240.0_f32.min(ui.available_width()));
+                                if let Some(Value::Bool(value)) = self.edited.get_mut(*key) {
+                                    ui.checkbox(value, translations::text(locale, label));
+                                } else {
+                                    ui.small(format!(
                                         "{}: {}",
                                         translations::text(locale, label),
                                         translations::text(locale, "unavailable")
-                                    ))
-                                    .small(),
-                                ),
-                            );
-                        }
+                                    ));
+                                }
+                            },
+                        );
                     }
                 });
             }
         }
-        ui.add_space(10.0);
-        ui.separator();
-        let count = self.patch().len();
-        let mut save = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.label(format!(
-                "{}: {count}",
-                translations::text(locale, "Changed fields")
-            ));
-            if ui
-                .add_enabled(
-                    count > 0,
-                    egui::Button::new(translations::text(locale, "Discard edits")),
-                )
-                .clicked()
-            {
-                self.edited = self.original.clone();
-            }
-            save = ui
-                .add_enabled(
-                    count > 0 && !self.revision.is_empty(),
-                    egui::Button::new(translations::text(locale, "Review and save overrides")),
-                )
-                .clicked();
-        });
         save
     }
 }
@@ -482,6 +557,59 @@ mod tests {
         let conflicting = Draft::merge_observed(draft, Draft::from_response(&response(false)));
         assert!(conflicting.revision().is_empty());
         assert_eq!(conflicting.patch()["preprocessing.enabled"], false);
+    }
+
+    #[test]
+    fn acknowledged_overrides_remain_editable_and_separate_from_active_settings() {
+        let response = |saved| {
+            json!({"success":true,"config":{
+                "hardware":{"profile":"auto"},"features":{"repo":true}
+            },"settings_provenance":{"revision":"c".repeat(64),"entries":[
+                {"key":"hardware.profile","effective":"auto","default":"auto",
+                    "source":"file changed since Hub load","saved_override":saved},
+                {"key":"features.repo","effective":true,"default":true,
+                    "source":"defaults","saved_override":0}
+            ]}})
+        };
+        let mut draft = Draft::from_response(&response(Value::Null));
+        draft.edited.insert("hardware.profile".into(), json!("cpu"));
+        let submitted = draft.patch();
+        let revision = draft.revision().to_owned();
+        draft.edited.insert("features.repo".into(), json!(false));
+        let receipt = json!({
+            "success":true,"revision":"d".repeat(64),"settings":submitted,"restart_required":true
+        });
+        draft.acknowledge_save(&submitted, &revision, &receipt);
+        assert_eq!(draft.original["hardware.profile"], "cpu");
+        assert_eq!(draft.active["hardware.profile"], "auto");
+        assert_eq!(draft.original["features.repo"], true);
+        assert_eq!(draft.revision(), "d".repeat(64));
+        assert_eq!(
+            draft.patch(),
+            json!({"features.repo":false}).as_object().unwrap().clone()
+        );
+        assert_eq!(
+            save_notice(&receipt),
+            Some("Overrides saved. Restart the Hub to load them.")
+        );
+
+        let refreshed = Draft::from_response(&response(json!("cpu")));
+        assert_eq!(refreshed.original, draft.original);
+        assert!(refreshed.patch().is_empty());
+        let mut retained = Draft::merge_observed(draft, refreshed);
+        retained
+            .edited
+            .insert("hardware.profile".into(), json!("auto"));
+        assert_eq!(retained.patch()["hardware.profile"], "auto");
+        assert_eq!(retained.patch()["features.repo"], false);
+        let revision = retained.revision().to_owned();
+        retained.acknowledge_save(&retained.patch(), &revision, &receipt);
+        assert!(
+            retained.revision().is_empty(),
+            "A receipt for different values cannot enable another save"
+        );
+        assert_eq!(retained.patch()["hardware.profile"], "auto");
+        assert_eq!(retained.original["hardware.profile"], "cpu");
     }
 
     #[test]

@@ -19,7 +19,26 @@ impl Desktop {
         }
         let mut payload = view_request(self.current(), &self.repo, &self.entity);
         payload["args"]["period"] = json!(self.metrics_period);
+        if self.current() == "Active requests" {
+            payload["args"]["period"] = json!("process");
+            payload["args"]["offset"] = json!(self.active_requests_offset);
+            payload["args"]["limit"] = json!(24);
+        }
         payload
+    }
+
+    pub(super) fn defer_project_registry_refresh(&mut self) {
+        let payload = self.current_read_request();
+        let (key, _) = request_operation_key(&payload);
+        self.deferred_read_refresh = Some(DeferredReadRefresh {
+            request_id: self.next_request_id,
+            scope_id: self.scope_id,
+            view_id: self.view_id,
+            key,
+            label: "Projects".into(),
+            payload,
+            ready: true,
+        });
     }
 
     pub(super) fn queue_read_refresh(&mut self, key: &str, label: &str, payload: &Value) -> bool {

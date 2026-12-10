@@ -2430,13 +2430,13 @@ def _artifact_output_variants(action: str) -> list[dict[str, Any]]:
         "type": "object",
         "required": [
             "success", "artifact_id", "kind", "mime_type", "encoding", "size_bytes",
-            "checksum", "sha256", "identity", "binary_payload",
+            "sha256", "identity", "binary_payload",
         ],
         "properties": {
             "success": {"const": True}, "artifact_id": {"type": "string"},
             "kind": {"type": "string"}, "mime_type": {"type": "string"},
             "encoding": {"type": "string"}, "size_bytes": {"type": "integer"},
-            "checksum": {"type": "string"}, "sha256": {"type": "string"},
+            "sha256": {"type": "string"},
             "identity": {"type": "object"}, "binary_payload": {"type": "string"},
         },
         "additionalProperties": True,

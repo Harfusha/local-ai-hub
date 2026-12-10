@@ -599,7 +599,7 @@ _HARDWARE_BENCHMARK_PROTECTED_KEYS = (
     "initial_vram", "final_vram", "measurement_warning",
 )
 _SECURITY_PROTECTED_KEYS = (
-    "clean", "leak_count", "real_leaks_count", "secrets_count", "test_findings_count",
+    "clean", "leak_count", "test_findings_count",
     "scanned_git_history", "git_history_status", "coverage",
     "is_clean", "findings_present", "release_blocking_findings", "triage_complete",
     "scan_complete", "limit_reached", "findings_count", "scanned_files", "eligible_files",

@@ -237,11 +237,11 @@ def test_managed_launcher_rejects_context_above_managed_launcher_ceiling(tmp_pat
 
 
 @pytest.mark.parametrize(("opencode_args", "expected_command", "acceptance_smoke", "status_call_count", "expected_result"), [
-    (["run", "say managed ok"], ["run", "--standalone", "--model", "local-ai-hub/managed", "say managed ok"], False, 0, 0),
+    (["run", "say managed ok"], ["run", "--standalone", "--model", "local-ai-hub/gemma4:12b-128k", "say managed ok"], False, 0, 0),
     ([], ["--standalone"], False, 0, 0),
-    (["run", "say managed ok"], ["run", "--standalone", "--model", "local-ai-hub/managed", "say managed ok"], True, 1, 0),
-    (["run", "say managed ok"], ["run", "--standalone", "--model", "local-ai-hub/managed", "say managed ok"], True, 0, 2),
-    (["run", "say managed ok"], ["run", "--standalone", "--model", "local-ai-hub/managed", "say managed ok"], True, 2, 2),
+    (["run", "say managed ok"], ["run", "--standalone", "--model", "local-ai-hub/gemma4:12b-128k", "say managed ok"], True, 1, 0),
+    (["run", "say managed ok"], ["run", "--standalone", "--model", "local-ai-hub/gemma4:12b-128k", "say managed ok"], True, 0, 2),
+    (["run", "say managed ok"], ["run", "--standalone", "--model", "local-ai-hub/gemma4:12b-128k", "say managed ok"], True, 2, 2),
 ])
 def test_managed_launcher_starts_hub_bridge_and_cleans_session(
     tmp_path, monkeypatch, opencode_args, expected_command, acceptance_smoke, status_call_count, expected_result,
@@ -363,11 +363,12 @@ def test_managed_launcher_starts_hub_bridge_and_cleans_session(
     assert "LOCAL_AI_HUB_API_TOKEN" not in environment
     config = session.config_at_launch
     assert "host-only-test-token" not in json.dumps(config)
-    assert config["model"] == "local-ai-hub/managed"
+    assert config["model"] == "local-ai-hub/gemma4:12b-128k"
     provider = config["providers"]["local-ai-hub"]
-    assert provider["models"]["managed"]["modelID"] == "gemma4:12b-128k"
-    assert provider["models"]["managed"]["limit"]["context"] == (8192 if acceptance_smoke else 131072)
-    assert provider["models"]["managed"]["limit"]["output"] == launcher.OPENCODE_OUTPUT_TOKEN_LIMIT
+    model = provider["models"]["gemma4:12b-128k"]
+    assert model["modelID"] == "gemma4:12b-128k"
+    assert model["limit"]["context"] == (8192 if acceptance_smoke else 131072)
+    assert model["limit"]["output"] == launcher.OPENCODE_OUTPUT_TOKEN_LIMIT
     assert provider["headers"]["X-LocalAI-Cancel-On-Disconnect"] == "1"
     assert config.get("compaction") == ({"buffer": 1024} if acceptance_smoke else None)
     plugin, goal = config["plugins"]

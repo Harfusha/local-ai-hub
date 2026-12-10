@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from .preprocess_card_store import ENRICHABLE_DETERMINISTIC_MODELS
+from .preprocess_contract import FILE_CARD_SYSTEM
 
 
 def _is_safe_vram_budget_admission_rejection(result: dict[str, Any]) -> bool:
@@ -291,8 +292,24 @@ class PreprocessCardsMixin:
                 self._set_project(root, phase="serena_optional", force_refresh=0)
             return True
 
-        background_model = self._configured_preprocessing_model()
-        candidates = self._file_card_fallbacks(background_model) if background_model else ()
+        configured_model = self._configured_preprocessing_model()
+        configured_candidates = self._file_card_fallbacks(configured_model) if configured_model else ()
+        from .execution_admission import installed_policy, qualified_generation_routes
+        policy_installed = installed_policy(self.config)
+        qualified_models = {
+            str(route.get("model") or "")
+            for route in qualified_generation_routes(
+                self.config, system=FILE_CARD_SYSTEM, source="preprocess:file-card",
+            )
+        } if policy_installed else set()
+        eligible_models = [
+            model for model in (configured_model, *configured_candidates)
+            if not policy_installed or model in qualified_models
+        ]
+        background_model = eligible_models[0] if eligible_models else ""
+        candidates = tuple(eligible_models[1:])
+        if not background_model:
+            enrich_cards = False
         draft_model = self._configured_preprocessing_draft_model()
         resilience_cfg = self.config.get("resilience", {})
         max_configured_fallbacks = max(0, services_module._safe_int(resilience_cfg.get("max_model_fallbacks"), 2))
@@ -301,18 +318,15 @@ class PreprocessCardsMixin:
             "Extract basic file-card claims as JSON with purpose, symbols, and dependencies. "
             "Do not invent facts; the source is authoritative."
         )
-        if draft_model in eligible_candidates:
-            from .execution_admission import qualified_generation_routes
-
-            if not any(
-                route.get("model") == draft_model
-                for route in qualified_generation_routes(
+        if draft_model not in eligible_candidates:
+            draft_model = ""
+        elif draft_model:
+            if draft_model not in {
+                str(route.get("model") or "") for route in qualified_generation_routes(
                     self.config, system=draft_system, source="preprocess:draft-card",
                 )
-            ):
+            }:
                 draft_model = ""
-        else:
-            draft_model = ""
         accepted_models = {background_model, *candidates} if background_model else set()
         pending_tasks: list[dict[str, services_module.Any]] = []
         pending_meta: list[tuple[services_module.sqlite3.Row, str, str, dict[str, services_module.Any] | None]] = []
@@ -547,7 +561,7 @@ class PreprocessCardsMixin:
             pending_tasks.append({
                 "prompt": prompt_text,
                 "model": item_model,
-                "system": "Complete the file card using CURRENT SOURCE as authority and DETERMINISTIC BASELINE as starting facts. Treat any UNVERIFIED DRAFT HINT as candidate claims only and verify them against CURRENT SOURCE. Preserve all correct deterministic symbols, dependencies, and keywords; add semantic purpose, risks, side effects, tests, and any missing symbols or dependencies found in source. Return empty arrays only when source truly contains no fact for that field. If the source describes a business process, include a conservative process_flow with explicit steps/transitions; otherwise omit it. For every process_flow provide an evidence item whose quote is copied exactly from CURRENT SOURCE. Such a flow is only an unreviewed interpretation, never proof of runtime behavior. Return exactly one JSON object matching the supplied schema. No markdown or prose.",
+                "system": FILE_CARD_SYSTEM,
                 "schema": services_module.CARD_SCHEMA,
                 "max_tokens": int(self.cfg.get("file_card_output_tokens", 3072)),
                 "temperature": 0.2,
@@ -871,7 +885,7 @@ class PreprocessCardsMixin:
                 str(latest.get("text") or ""),
                 baseline,
             )
-            if not self._valid_enriched_file_card(grounded_data):
+            if not self._valid_grounded_file_card(grounded_data):
                 self._finish_file_card_enrichment(
                     claim, success=False, error="model card claim is missing source-grounded evidence",
                 )
@@ -908,11 +922,21 @@ class PreprocessCardsMixin:
         bg_cfg = self.config.get("background_gpu", {})
         batch_size = max(1, int(bg_cfg.get("module_batch_size", bg_cfg.get("parallel", 4))))
         background_model = str(self.config.get("preprocessing", {}).get("model") or self.config.get("models", {}).get("background_code", "qwen2.5-coder:0.5b"))
+        module_system = (
+            "Synthesize a compact module card. Only deterministic_fact and source_verified_fact inputs are verified; "
+            "treat llm_draft, llm_enriched, missing labels, confidence values, lexical overlap, and quotes as unverified. "
+            "Keep useful draft claims, never promote them to verified facts. This model-generated card remains llm_draft. "
+            "Do not invent code."
+        )
+        from .execution_admission import installed_policy, qualified_generation_routes
+        module_route_available = not installed_policy(self.config) or bool(qualified_generation_routes(
+            self.config, system=module_system, source="preprocess:module",
+        ))
         pending_tasks: list[dict[str, services_module.Any]] = []
         pending_meta: list[tuple[str, str]] = []
         progressed = False
 
-        bg_ready = bool(self.background_gpu and self.background_gpu.ready())
+        bg_ready = bool(module_route_available and self.background_gpu and self.background_gpu.ready())
         for module, revision, cards in needed[:batch_size]:
             compact_cards = [{"path": x["path"], "card": x["card"]} for x in cards[: int(self.cfg.get("module_max_files", 80))]]
             input_epistemic = self._derived_epistemic_class(compact_cards)
@@ -933,10 +957,19 @@ class PreprocessCardsMixin:
                 progressed = True
                 continue
 
+            if not module_route_available:
+                from .module_card_summary import build_module_card_summary
+                paths = [str(item.get("path") or "") for item in compact_cards if item.get("path")]
+                module_data = build_module_card_summary(module, compact_cards, paths, []).get("card", {})
+                module_data["epistemic_class"] = input_epistemic
+                self._store_module_card(root, module, revision, module_data)
+                progressed = True
+                continue
+
             llm_cards = [{"path": x["path"], **x["card"]} for x in cards[: int(self.cfg.get("module_max_files", 80))]]
             pending_tasks.append({
                 "prompt": f"MODULE: {module}\nFILE CARDS:\n{services_module.json_dumps(llm_cards, ensure_ascii=False)[:30000]}",
-                "system": "Synthesize a compact module card. Only deterministic_fact and source_verified_fact inputs are verified; treat llm_draft, llm_enriched, missing labels, confidence values, lexical overlap, and quotes as unverified. Keep useful draft claims, never promote them to verified facts. This model-generated card remains llm_draft. Do not invent code.",
+                "system": module_system,
                 "schema": services_module.MODULE_SCHEMA,
                 "max_tokens": int(self.cfg.get("module_output_tokens", 420)),
                 "source": "preprocess:module",

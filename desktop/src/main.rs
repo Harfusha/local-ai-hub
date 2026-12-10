@@ -509,6 +509,7 @@ struct Desktop {
     project_page: usize,
     workspace_availability_filter: String,
     workspace_page_offset: usize,
+    active_requests_offset: usize,
     entity: String,
     reason: String,
     prompt: String,
@@ -582,6 +583,7 @@ struct Desktop {
     parked_plan_drafts: VecDeque<PlanDraft>,
     description: String,
     archive_path: String,
+    archive_index_observation: Option<(Instant, Value)>,
     semaphore: String,
     capacity: i64,
     semaphore_ttl_seconds: i64,
@@ -768,6 +770,7 @@ impl Desktop {
             project_page: 0,
             workspace_availability_filter: String::new(),
             workspace_page_offset: 0,
+            active_requests_offset: 0,
             entity: String::new(),
             reason: String::new(),
             prompt: String::new(),
@@ -841,6 +844,7 @@ impl Desktop {
             parked_plan_drafts: VecDeque::new(),
             description: String::new(),
             archive_path: String::new(),
+            archive_index_observation: None,
             semaphore: String::new(),
             capacity: 1,
             semaphore_ttl_seconds: 300,
@@ -1346,7 +1350,17 @@ impl Desktop {
             return;
         }
         // A new explicit operation supersedes any older queued read intent.
-        if mutating {
+        if mutating
+            && !matches!(
+                payload["op"].as_str(),
+                Some("bundle_export" | "diagnostics_export")
+            )
+        {
+            self.archive_index_observation = None;
+        }
+        if inventory_prefetch::changes_registered_projects(&key) {
+            self.invalidate_project_registry();
+        } else if mutating {
             self.invalidate_inventory_reads();
         }
         if payload["op"] != "probe" {
@@ -1527,6 +1541,9 @@ impl Desktop {
         }
         let Some((index, done)) = ready else { return };
         let operation = self.operations.remove(index);
+        if inventory_prefetch::changes_registered_projects(&operation.key) {
+            self.invalidate_project_registry();
+        }
         let trace_read = self.trace_workspace.take_request(operation.request_id);
         let trace_content_read = self
             .trace_workspace
@@ -1565,6 +1582,11 @@ impl Desktop {
             self.status = identity_mismatch_status(self.locale, &label);
             return;
         }
+        if crate::tray::should_refresh_after_action(&operation.key, &done.result) {
+            if let Some(tray) = &self.tray {
+                tray.request_refresh();
+            }
+        }
         if done.label == "Startup preference" {
             self.pending_start_at_login = None;
             match done.result {
@@ -1597,23 +1619,41 @@ impl Desktop {
             self.retain_background_result(done);
             return;
         }
-        if operation.mutating {
+        if operation.mutating && !inventory_prefetch::changes_registered_projects(&operation.key) {
             self.invalidate_inventory_reads();
         }
-        let settings_write = matches!(
-            done.label.as_str(),
-            "Save settings" | "Reset configuration overrides"
-        );
-        let settings_outcome = settings_write.then(|| settings::write_disposition(&done.result));
+        if self.current() == "Projects"
+            && inventory_prefetch::changes_registered_projects(&operation.key)
+            && !result_outcome_unknown(&done.result)
+            && done
+                .result
+                .as_ref()
+                .is_ok_and(|value| value["success"] == true)
+        {
+            self.status = format!(
+                "{}: {}",
+                done.label,
+                translations::text(self.locale, "completed successfully"),
+            );
+            self.defer_project_registry_refresh();
+            self.retain_background_result(done);
+            return;
+        }
+        let settings_reset = operation.key.starts_with("mutation:config_reset:");
+        let settings_outcome = (settings_reset
+            || operation.key.starts_with("mutation:settings_batch:"))
+        .then(|| settings::write_disposition(&done.result));
+        let plan_selection = self.plan_submission_matches_selection(operation.request_id);
         if !done.probe
-            && (!settings_write || settings_outcome == Some(settings::WriteDisposition::Applied))
+            && (settings_outcome.is_none()
+                || settings_outcome == Some(settings::WriteDisposition::Applied))
         {
             self.finish_draft_submission(
                 operation.request_id,
                 done.result.as_ref().unwrap_or(&json!({"success":false})),
             );
         }
-        if done.view_id != self.view_id && !done.probe {
+        if !done.probe && (done.view_id != self.view_id || plan_selection == Some(false)) {
             let outcome = match &done.result {
                 result if result_outcome_unknown(result) => "has unknown outcome",
                 Ok(value) if value["success"] == true => "completed successfully",
@@ -1685,14 +1725,26 @@ impl Desktop {
                 }
                 log_workspace::Receipt::Failed => {
                     self.auto_log = false;
-                    if done.result.is_ok() {
-                        self.status = translations::text(
-                            self.locale,
-                            "Log response could not be verified. Reload the latest page.",
-                        )
-                        .into();
-                        return;
+                    if self.logs.telemetry_required() {
+                        self.snapshot = None;
+                        self.snapshot_view.clear();
+                        self.rows.clear();
+                        self.visible.clear();
+                        self.detail = None;
+                        self.record_detail = None;
                     }
+                    if let Err(error) = &done.result {
+                        if error.starts_with("Hub installation not found.") {
+                            self.report_missing_install(error);
+                            return;
+                        }
+                        if error.contains("Hub is not reachable") {
+                            self.service = Some(false);
+                        }
+                    }
+                    self.response_error = None;
+                    self.status = translations::text(self.locale, "Log request failed.").into();
+                    return;
                 }
                 log_workspace::Receipt::Page => {}
             }
@@ -1742,6 +1794,7 @@ impl Desktop {
                 self.last_probe = Instant::now();
             }
             Ok(mut value) => {
+                self.fence_project_registry_read(&done.label, done.request_id, &mut value);
                 self.response_error = None;
                 if done.label == "Trace detail" {
                     if let Some(read) = trace_read.as_ref() {
@@ -1903,14 +1956,14 @@ impl Desktop {
                 }
                 if matches!(
                     done.label.as_str(),
-                    "Update plan"
-                        | "Edit plan task"
-                        | "Add plan task"
+                    "Add plan task"
                         | "Delete plan task"
                         | "Move plan task"
                         | "Archive plan"
                         | "Bind execution task"
-                ) {
+                ) || (plan_selection.is_none()
+                    && matches!(done.label.as_str(), "Update plan" | "Edit plan task"))
+                {
                     if value["success"] == true
                         && self
                             .plan_draft
@@ -1929,13 +1982,10 @@ impl Desktop {
                         settings::Draft::from_response(&value),
                     );
                 }
-                if matches!(
-                    settings_outcome,
-                    Some(
-                        settings::WriteDisposition::Applied
-                            | settings::WriteDisposition::NeedsReload
-                    )
-                ) {
+                if settings_outcome == Some(settings::WriteDisposition::NeedsReload)
+                    || (settings_outcome == Some(settings::WriteDisposition::Applied)
+                        && settings_reset)
+                {
                     self.settings_draft.invalidate();
                 }
                 if matches!(done.label.as_str(), "Run events" | "Trace index") {
@@ -1974,6 +2024,9 @@ impl Desktop {
                 }
                 self.changes.observe(&done.label, &value);
                 self.execution.observe(&done.label, &value);
+                if done.label == "Project and diagnostics archives" {
+                    self.archive_index_observation = Some((Instant::now(), value.clone()));
+                }
                 self.snapshot = Some(value);
                 self.snapshot_view = views::execution::result_view(&done.label).to_owned();
                 self.inventory_loaded_at = self.snapshot.as_ref().and_then(|value| {
@@ -2120,6 +2173,7 @@ impl Desktop {
         self.detail = None;
         self.record_detail = None;
         self.snapshot = None;
+        self.archive_index_observation = None;
         self.inventory_loaded_at = None;
         self.snapshot_view.clear();
         self.reveal_trace = false;
@@ -2136,6 +2190,7 @@ impl Desktop {
     // continuation state, not just the visible rows.
     fn reset_scope(&mut self) {
         self.scope_id = self.scope_id.wrapping_add(1);
+        self.active_requests_offset = 0;
         self.view_id = self.view_id.wrapping_add(1);
         self.history = history::History::default();
         self.shell.expanded_actions = false;
@@ -2621,6 +2676,9 @@ impl Desktop {
         )
     }
     fn refresh(&mut self, ctx: &egui::Context) {
+        if self.refresh_selected_trace(ctx) {
+            return;
+        }
         let view = self.current();
         if view == "Agent event stream" && self.stream_id.trim().is_empty() {
             self.status =
@@ -2878,11 +2936,23 @@ fn native_options(window_visible: bool) -> eframe::NativeOptions {
 }
 
 fn run_desktop() -> Result<(), Box<dyn std::error::Error>> {
-    let Some(instance) = single_instance::SingleInstance::acquire("local-ai-hub-desktop")? else {
-        return Ok(());
-    };
     let start_in_tray = !initial_window_visible(std::env::args_os().skip(1));
     let options = native_options(!start_in_tray);
+    let mut instance_name = "local-ai-hub-desktop".to_owned();
+    if let Some(path) = &options.persistence_path {
+        use std::{
+            collections::hash_map::DefaultHasher,
+            hash::{Hash, Hasher},
+        };
+
+        // Isolated desktop checks must open their own window beside the installed app.
+        let mut hasher = DefaultHasher::new();
+        path.hash(&mut hasher);
+        instance_name.push_str(&format!("-{:016x}", hasher.finish()));
+    }
+    let Some(instance) = single_instance::SingleInstance::acquire(&instance_name)? else {
+        return Ok(());
+    };
     eframe::run_native(
         "Local AI Hub",
         options,

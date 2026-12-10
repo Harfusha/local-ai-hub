@@ -1070,7 +1070,6 @@ class HTTPPostRoutesMixin:
                         "semantic_fallback": fallback_code,
                         "semantic_fallback_used": True,
                         "semantic_fallback_reason": fallback_reason,
-                        "reason": fallback_reason,
                     }
 
                 if connection is None:

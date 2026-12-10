@@ -186,11 +186,12 @@ def test_preprocess_fallback_reserves_system_and_schema(monkeypatch):
     worker.state_dir = None
     worker.background_gpu = None
     worker._gpu_yield = lambda: False
+    worker._paused = threading.Event()
     worker.scheduler = SimpleNamespace(submit=lambda _model, **kwargs: kwargs["execute"]())
     policy = ModelExecutionPolicy({"model_execution": {"background": {
         "context_tokens": 8192, "background_context_tokens": 8192,
         "large_context_tokens": 8192, "max_context_tokens": 8192, "context_reserve_tokens": 2048}}})
-    worker.services = SimpleNamespace(model_policy=policy)
+    worker.services = SimpleNamespace(model_policy=policy, _battery_context_budget_factor=lambda: 1.0)
     original_apply = policy.apply_payload
     captured = {}
     def capture(_model, payload, **kwargs):

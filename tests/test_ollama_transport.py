@@ -186,6 +186,44 @@ def test_prepare_model_checks_gpu_placement_after_zero_token_warmup() -> None:
     assert events == ["unload:target-model"]
 
 
+@pytest.mark.parametrize("vram_bytes", [0, 1])
+def test_prepare_model_verifies_owned_background_cpu_placement(vram_bytes: int) -> None:
+    runtime = _runtime()
+    runtime.config["llama_cpp"] = {"mode": "off"}
+    runtime.config["ollama"].update(llm_library="cpu", num_threads=4)
+    runtime.llama_cpp = type("LlamaCpp", (), {
+        "supports_model": lambda _self, _model: False,
+        "ensure_model": lambda _self, _model, **_kwargs: False,
+    })()
+    runtime.model_policy = type("Policy", (), {
+        "profile": lambda _self, _model, *, background: type("Profile", (), {"num_ctx": 4096})(),
+    })()
+    runtime._meta_cache = {}
+    runtime._meta_cache_at = {}
+    runtime.ensure_running = lambda: True
+    runtime._is_embedding_model = lambda _model: False
+    requests: list[dict[str, object]] = []
+    runtime.request = lambda _endpoint, payload, **_kwargs: requests.append(payload) or {"done": True}
+    runtime.loaded_model_details = lambda **_kwargs: ([{
+        "name": "target-model", "context_length": 4096, "size_bytes": 10,
+        "vram_bytes": vram_bytes, "cpu_bytes": 10 - vram_bytes,
+    }] if requests else [])
+    unloaded: list[str] = []
+    runtime.unload_model = lambda model, **_kwargs: unloaded.append(model) or True
+
+    if vram_bytes:
+        with pytest.raises(RuntimeError, match="ollama_cpu_residency_unverified"):
+            runtime.prepare_model("target-model", cpu_only=True)
+        assert unloaded == ["target-model"]
+    else:
+        assert runtime.prepare_model("target-model", cpu_only=True) == []
+        assert unloaded == []
+
+    assert requests[0]["options"] == {
+        "num_ctx": 4096, "num_predict": 0, "num_gpu": 0, "num_thread": 4,
+    }
+
+
 class _RecordingBody(BytesIO):
     def __init__(self, body: bytes):
         super().__init__(body)

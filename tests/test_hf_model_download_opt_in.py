@@ -3,7 +3,9 @@ from __future__ import annotations
 import sys
 import tomllib
 import hashlib
+import json
 import re
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -57,7 +59,10 @@ def test_download_opt_in_rejects_non_boolean_config(tmp_path, literal):
         load_config(config, probe_hardware=False)
 
 
-def test_download_default_is_on_in_source_and_packaged_defaults(tmp_path):
+def test_default_download_policy_and_trained_model_pins_are_consistent(tmp_path):
+    from local_ai_hub.model_distribution import DISTRIBUTION_REGISTRY
+    from local_ai_hub.trained_models import TRAINED_MODEL_FILES
+
     config = tmp_path / "config.toml"
     config.write_text("[local_ai_hub]\nconfig_schema_version=1\n", encoding="utf-8")
     assert load_config(config, probe_hardware=False)["models"]["allow_hf_downloads"] is True
@@ -66,8 +71,17 @@ def test_download_default_is_on_in_source_and_packaged_defaults(tmp_path):
         with path.open("rb") as source:
             defaults = tomllib.load(source)
         assert defaults["models"]["allow_hf_downloads"] is True
+        for kind in ("embedding", "reranker"):
+            assert defaults["models"][kind] in TRAINED_MODEL_FILES
+            assert re.fullmatch(r"[0-9a-f]{40}", defaults["models"][f"{kind}_revision"])
+            assert re.fullmatch(r"[0-9a-f]{64}", defaults["models"][f"{kind}_sha256"])
+        laya = defaults["laya"]["runtime"]
+        assert laya["hf_repo_id"] in TRAINED_MODEL_FILES
+        assert re.fullmatch(r"[0-9a-f]{40}", laya["hf_revision"])
         assert all(re.fullmatch(r"[0-9a-f]{64}", digest)
-                   for digest in defaults["laya"]["runtime"]["hf_sha256"].values())
+                   for digest in laya["hf_sha256"].values())
+        assert all(defaults["preprocessing"][key] in DISTRIBUTION_REGISTRY
+                   for key in ("model", "draft_model", "refiner_model"))
 
 
 @pytest.mark.parametrize("allow_download", [False, True])
@@ -122,3 +136,113 @@ def test_laya_checkpoint_resolution_obeys_global_download_opt_in(tmp_path, monke
     assert revision == "b" * 40
     assert hashes == expected
     assert requested == [(runtime["hf_repo_id"], runtime["hf_revision"], expected, allow_download)]
+
+
+@pytest.mark.parametrize("allow_download", [False, True])
+def test_trained_preprocessing_model_obeys_global_download_opt_in(tmp_path, monkeypatch, allow_download):
+    from local_ai_hub import model_distribution
+    from local_ai_hub.ollama import _ensure_trained_preprocessing_model
+
+    calls = []
+
+    def ensure(model, *, allow_download, models_dir):
+        calls.append((model, allow_download, models_dir))
+        if not allow_download:
+            return {"status": "missing", "error": "download disabled"}
+        return {"status": "ready"}
+
+    monkeypatch.setattr(model_distribution, "ensure_distribution_model", ensure)
+    runtime = SimpleNamespace(config={
+        "server": {"state_dir": str(tmp_path)},
+        "models": {"allow_hf_downloads": allow_download},
+    })
+
+    if allow_download:
+        _ensure_trained_preprocessing_model(runtime, "qwen2.5-coder-prep-v4:3b")
+    else:
+        with pytest.raises(RuntimeError, match="trained preprocessing model provisioning failed: download disabled"):
+            _ensure_trained_preprocessing_model(runtime, "qwen2.5-coder-prep-v4:3b")
+
+    assert calls == [("qwen2.5-coder-prep-v4:3b", allow_download, tmp_path / "models")]
+
+
+@pytest.mark.parametrize("has_model_blob", [False, True])
+def test_distribution_requires_readable_model_weights_even_for_a_listed_tag(monkeypatch, has_model_blob):
+    from local_ai_hub import model_distribution
+
+    tag = "qwen2.5-coder-prep-v4:3b"
+
+    def open_url(request, *, timeout):
+        if request.full_url.endswith("/api/tags"):
+            return BytesIO(json.dumps({"models": [{"name": tag}]}).encode())
+        assert request.full_url.endswith("/api/show")
+        assert request.get_method() == "POST"
+        assert json.loads(request.data)["model"] == tag
+        if not has_model_blob:
+            raise OSError("Ollama cannot open the model GGUF")
+        return BytesIO(b'{"model_info":{"general.architecture":"qwen2"}}')
+
+    monkeypatch.setattr(model_distribution.urllib.request, "urlopen", open_url)
+    assert model_distribution.is_ollama_model_present(tag) is has_model_blob
+
+
+@pytest.mark.parametrize("hash_matches", [False, True])
+@pytest.mark.parametrize("model_name", [
+    "qwen2.5-coder-prep-v4:3b",
+    "qwen2.5-coder-prep-v3:1.5b",
+    "qwen2.5-coder-prep-v3:0.5b",
+])
+def test_distribution_download_verifies_gguf_before_registration_and_reuses_cache(
+    tmp_path, monkeypatch, model_name, hash_matches,
+):
+    from local_ai_hub import model_distribution
+
+    url = "https://example.test/trained.gguf"
+    payload = b"pinned trained gguf"
+    expected_hash = hashlib.sha256(payload).hexdigest() if hash_matches else "0" * 64
+    entry = {
+        "kind": "ollama_gguf",
+        "model_name": model_name,
+        "filename": "trained.gguf",
+        "urls": [url],
+        "expected_sha256": expected_hash,
+        "size_bytes": len(payload),
+    }
+    monkeypatch.setitem(model_distribution.DISTRIBUTION_REGISTRY, model_name, entry)
+    monkeypatch.setattr(model_distribution, "is_ollama_model_present", lambda _: False)
+    downloads = []
+    registrations = []
+
+    def open_url(requested_url, *, timeout):
+        downloads.append((requested_url, timeout))
+        return BytesIO(payload)
+
+    def register(name, path):
+        registrations.append((name, path.read_bytes()))
+        return True
+
+    monkeypatch.setattr(model_distribution.urllib.request, "urlopen", open_url)
+    monkeypatch.setattr(model_distribution, "register_gguf_in_ollama", register)
+    models_dir = tmp_path / "models"
+
+    first = model_distribution.ensure_distribution_model(
+        model_name, allow_download=True, models_dir=models_dir,
+    )
+    assert downloads == [(url, 120)]
+
+    if not hash_matches:
+        assert first["status"] == "download_failed"
+        assert "SHA256 mismatch" in first["error"]
+        assert not (models_dir / "trained.gguf").exists()
+        assert registrations == []
+        return
+
+    second = model_distribution.ensure_distribution_model(
+        model_name, allow_download=True, models_dir=models_dir,
+    )
+
+    assert first["status"] == second["status"] == "registered"
+    assert first["source"] == "downloaded_gguf"
+    assert second["source"] == "local_gguf"
+    assert downloads == [(url, 120)]
+    assert registrations == [(model_name, payload), (model_name, payload)]

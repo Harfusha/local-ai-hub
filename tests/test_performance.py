@@ -287,6 +287,7 @@ class Services:
         from local_ai_hub.model_policy import ModelExecutionPolicy
         self.repo_tools = tools; self.scheduler = Scheduler(); self.runtime = Runtime(); self.generation_cache = MiniCache()
         self.model_policy = ModelExecutionPolicy(config); self.det_calls = 0; self.code_calls = 0
+    def _battery_context_budget_factor(self): return 1.0
     def _repo_cache_state(self, root): return {"fingerprint": "repo-1", "kind": "test"}
     def deterministic_query(self, root, task, limit):
         self.det_calls += 1

@@ -436,6 +436,29 @@ def test_http_git_diff_skips_unused_repository_snapshot(tmp_path: Path, monkeypa
     assert result["files"][0]["file"] == "main.py"
 
 
+def test_git_diff_accepts_multiple_literal_paths(tmp_path: Path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for name in ("a.py", "b.py", "ignored.py"):
+        (repo / name).write_text("value = 1\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.email=test@example.invalid", "-c", "user.name=Test", "commit", "-qm", "initial"],
+        check=True,
+    )
+    for name in ("a.py", "b.py", "ignored.py"):
+        (repo / name).write_text("value = 2\n", encoding="utf-8")
+
+    result = RepositoryTools(_cfg(tmp_path)).git_diff(
+        str(repo), path=("a.py", "b.py"), include_snapshot_metadata=False,
+    )
+
+    assert result["success"] is True
+    assert result["changed_paths"] == ["a.py", "b.py"]
+    assert "ignored.py" not in result["diff"]
+
+
 def test_git_diff_base_range_lists_paths_beyond_content_cap(tmp_path: Path):
     repo = tmp_path / "repo"
     repo.mkdir()

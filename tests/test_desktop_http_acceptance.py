@@ -806,9 +806,9 @@ def test_desktop_ollama_management_through_real_http_and_ipc(tmp_path, monkeypat
         "[local_ai_hub]\nconfig_schema_version = 1\n[server]\n"
         + "port = " + str(server.server_address[1])
         + "\nstate_dir = " + json.dumps(str(tmp_path / "state"))
-        + "\nauto_start_ollama = false\n[ollama]\nenabled = false\nurl = "
+        + "\nauto_start_ollama = false\nollama_url = "
         + json.dumps(f"http://127.0.0.1:{backend.server_address[1]}")
-        + "\n[smart_ollama]\nenabled = false\n[observability]\nenabled = false"
+        + "\n[ollama]\nenabled = false\n[smart_ollama]\nenabled = false\n[observability]\nenabled = false"
         + "\n[background_gpu]\nenabled = false\n[preprocessing]\nenabled = false\n"
         + _offline_runtime_config(tmp_path),
         encoding="utf-8",
@@ -853,6 +853,27 @@ def test_desktop_ollama_management_through_real_http_and_ipc(tmp_path, monkeypat
         assert pulled["ok"] and pulled["result"]["pulled"] == "fixture:new", pulled
         assert mutations == [("delete", "fixture:7b-large"), ("pull", "fixture:new")]
         assert installed == {"fixture:7b", "fixture:new"}
+
+        observed = {
+            "complete": False,
+            "backend_available": True,
+            "models": [
+                {"name": "fixture:7b", "backend": "ollama", "endpoint_id": "private-fixture-endpoint"},
+                {"name": "warming:3b", "backend": "llama.cpp-cpu", "status": "loading"},
+            ],
+        }
+        monkeypatch.setattr(app.runtime, "loaded_model_inventory", lambda **_: observed)
+        partial = call("read", view="Resident inventory")
+        assert partial["ok"] and partial["result"]["success"] is True
+        assert partial["result"]["loaded_models_available"] is False
+        assert partial["result"]["loaded_model_inventory_partial"] is True
+        assert partial["result"]["loaded_model_details"] == [{"name": "fixture:7b", "backend": "ollama"}]
+        observed["backend_available"] = False
+        unavailable = call("read", view="Resident inventory")
+        assert unavailable["ok"] and unavailable["result"]["success"] is True
+        assert unavailable["result"]["loaded_models_available"] is False
+        assert unavailable["result"]["loaded_model_inventory_partial"] is False
+        assert unavailable["result"]["loaded_model_details"] == []
     finally:
         if thread is not None:
             server.shutdown()

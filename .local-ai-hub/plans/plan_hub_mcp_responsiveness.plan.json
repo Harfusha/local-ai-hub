@@ -3,7 +3,7 @@
   "default_target_ref": "refs/heads/master",
   "description": "Fix the observed stale RAG reference cleanup transaction timeout, add focused regression coverage, then diagnose and verify the MCP status HTTP 500 and request responsiveness.",
   "id": "plan_hub_mcp_responsiveness",
-  "lifecycle": "active",
+  "lifecycle": "archived",
   "schema_version": 1,
   "spec_refs": [
     {
@@ -34,7 +34,7 @@
       "depends_on": [],
       "description": "Bound stale RAG reference metadata and FTS cleanup to small SQLite write transactions while preserving generation/hash compare-and-swap behavior.",
       "kind": "code",
-      "next_action": "Update stale-path cleanup to use eight-path write batches, add the 17-path regression case, and run targeted validation.",
+      "next_action": "Verified current source already batches stale-path writes through _MISSING_REF_WRITE_BATCH_SIZE (8), preserves root/path/content_hash compare-and-swap and guards FTS deletion while a source_index row remains. Existing 17-path regression asserts 8/8/1, stale metadata/index/FTS removal. Fresh focused module: tests/unit/test_preprocess_rag_pending.py, 21 passed in 1.66s. Managed Hub 8.2.1 is owned/running, /health and /ready pass, local_ai_status succeeds, repo find_files MCP action succeeds; no post-restart status failure observed. Current worktree contains no changes to RAG source/test files.",
       "order": 1,
       "spec_refs": [
         {
@@ -53,8 +53,8 @@
         }
       ],
       "title": "Batch stale RAG reference invalidation",
-      "work_phase": "implementation",
-      "work_status": "in_progress"
+      "work_phase": "verification",
+      "work_status": "done"
     }
   },
   "title": "Bound stale RAG cleanup and restore MCP responsiveness"

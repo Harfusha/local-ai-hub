@@ -1222,7 +1222,7 @@ def test_model_pull_has_total_deadline_and_closes_slow_response(monkeypatch):
     monkeypatch.setattr(
         http_server,
         "APP",
-        SimpleNamespace(config={"ollama": {"url": "http://ollama.test"}}),
+        SimpleNamespace(config={"server": {"ollama_url": "http://ollama.test"}}),
     )
     monkeypatch.setattr(http_server.urllib.request, "urlopen", lambda req, timeout: response)
     handler = object.__new__(http_server.Handler)
@@ -1235,6 +1235,40 @@ def test_model_pull_has_total_deadline_and_closes_slow_response(monkeypatch):
     assert result["error"] == "model pull time budget exceeded"
     assert time.monotonic() - started < 0.5
     assert closed.is_set()
+
+
+@pytest.mark.parametrize("body", [b"", b"{}", b'{"status":"pulling manifest"}'])
+def test_model_pull_requires_an_explicit_completion_status(monkeypatch, body):
+    response = SimpleNamespace(read=lambda _size: body, close=lambda: None)
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(config={"server": {"ollama_url": "http://ollama.test"}}))
+    monkeypatch.setattr(http_server.urllib.request, "urlopen", lambda req, timeout: response)
+    handler = object.__new__(http_server.Handler)
+
+    result = handler._handle_models_action("pull", "test-model")
+
+    assert result["success"] is False
+    assert result["outcome_unknown"] is True
+    assert "pulled" not in result
+
+
+def test_model_pull_can_complete_after_two_minutes(monkeypatch):
+    elapsed = 0.0
+
+    def read(_size):
+        nonlocal elapsed
+        elapsed = 150.0
+        return b'{"status":"success"}'
+
+    response = SimpleNamespace(read=read, close=lambda: None)
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(config={"server": {"ollama_url": "http://ollama.test"}}))
+    monkeypatch.setattr(http_server, "time", SimpleNamespace(monotonic=lambda: elapsed))
+    monkeypatch.setattr(http_server.urllib.request, "urlopen", lambda req, timeout: response)
+    handler = object.__new__(http_server.Handler)
+
+    assert handler._handle_models_action("pull", "test-model") == {
+        "success": True,
+        "pulled": "test-model",
+    }
 
 
 def test_telemetry_error_resolution_deadline_rolls_back(monkeypatch, tmp_path):
@@ -1820,7 +1854,7 @@ def test_pubsub_polls_durable_sequence_pages_and_reports_retention_gap(tmp_path)
     next_page = bus.poll("build", after_seq=2, limit=1)
 
     assert first_page["success"] is True
-    assert first_page["messages"][0]["seq"] == 2
+    assert first_page["messages"][0]["sequence"] == 2
     assert first_page["has_gap"] is True
     assert first_page["gap"] == {
         "reason": "retention",
@@ -1828,7 +1862,7 @@ def test_pubsub_polls_durable_sequence_pages_and_reports_retention_gap(tmp_path)
         "first_retained_seq": 2,
         "last_seq": 3,
     }
-    assert next_page["messages"][0]["seq"] == 3
+    assert next_page["messages"][0]["sequence"] == 3
     assert next_page["has_more"] is False
 
 

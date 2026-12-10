@@ -9,14 +9,14 @@
     {
       "path": "docs/superpowers/plans/2026-11-23-hf-model-auto-provisioning.md",
       "revision": {
-        "content_sha256": "411ddb0e64566cbccbe90d3c533a683f57e2fd50393db51e5498d566ea21640d",
+        "content_sha256": "80c355aa170c51cbf83ad19d8073baff35e7ea3f39ee6ae06e16b141e010842b",
         "kind": "working"
       }
     },
     {
       "path": "docs/superpowers/specs/2026-11-23-huggingface-model-auto-provisioning-design.md",
       "revision": {
-        "content_sha256": "1238275d925c44ad94d36aba9c2213903e1e9579c4e0eb8b71871ba6d124e403",
+        "content_sha256": "b8263332321e4c75e438ff4fe2f5f10e071d01123a04ad9392b65200924019f8",
         "kind": "working"
       }
     }
@@ -24,13 +24,29 @@
   "tasks": {
     "task_lazy": {
       "acceptance_criteria": [
-        "Clean defaults name the selected trained models.",
-        "First use downloads only the requested model; later use reuses cache.",
-        "Wrong hash or missing private authentication fails closed.",
-        "The configured BAAI/bge-small-en-v1.5 immutable revision resolves to a bert config and OpenVINO embedding warmup succeeds on the NPU."
+        "Clean defaults reference the selected Harfusha model repositories with immutable revisions and expected SHA-256 values consistent with the current design spec.",
+        "With models.allow_hf_downloads=false, trained preprocessing first use never enables a Hugging Face network download and fails clearly when the verified artifact is unavailable.",
+        "With models.allow_hf_downloads=true, first use provisions only the requested selected model family; verified artifacts are reused from cache on later use.",
+        "Missing network, authorization, revision, or hash verification fails closed with a clear error and never silently substitutes a base model."
       ],
-      "blocker": null,
-      "clarifications": [],
+      "blocker": "Clean-cache first-use download remains unverified; existing selected artifacts are complete and hash-verified. Runtime inference/qualification awaits safe preprocessing idle.",
+      "clarifications": [
+        {
+          "adoption": "adopted",
+          "id": "change_hf_spec_alignment_2026_12_08",
+          "spec_refs": [
+            {
+              "path": "docs/superpowers/specs/2026-11-23-huggingface-model-auto-provisioning-design.md",
+              "revision": {
+                "content_sha256": "b8263332321e4c75e438ff4fe2f5f10e071d01123a04ad9392b65200924019f8",
+                "kind": "working"
+              }
+            }
+          ],
+          "summary": "Current design spec and both defaults select Harfusha/local-ai-hub-bge-small-en-v1-5-code with pinned revision and SHA-256. Prior task acceptance for BAAI/bge-small-en-v1.5 and OpenVINO NPU is stale; align validation with the selected artifact spec.",
+          "supersedes": []
+        }
+      ],
       "depends_on": [
         {
           "plan_id": "plan_hf_model_provision_20261123",
@@ -39,9 +55,10 @@
       ],
       "description": "Use exact HF commits and SHA-256, cache verified files, and keep explicit user overrides.",
       "kind": "code",
-      "next_action": "Replace the nonexistent BAAI embedding revision pin with verified commit 5c38ec7c405ec4b44b94cc5a9bb96e735b38267a in both defaults files; then run bounded setup/runtime checks for NPU warmup, clean-cache download and cache reuse.",
+      "next_action": "User authorized model pulls, but no pull needed: selected BGE embedding, reranker and Laya snapshots are already present at configured pinned revisions with matching SHA-256; preprocessing Qwen 0.5B, 1.5B and 3B Ollama models are installed with Q4_K_M metadata. Verify effective-backend inference when safe; do not delete caches to simulate clean-cache first use.",
       "order": 2,
       "title": "Wire pinned first-use downloads",
+      "work_phase": "verification",
       "work_status": "in_progress"
     },
     "task_publish": {
@@ -74,7 +91,7 @@
         "Only selected model weights/config/tokenizer and aggregate model cards are staged.",
         "Preprocessing artifacts load through the existing Ollama provider."
       ],
-      "blocker": null,
+      "blocker": "Live Ollama high-profile inventory contains trained preprocessing tags but no inference receipt. GPU admission reports reservation_fence_without_owner_metadata; explicit operator confirmation for release is pending. Verified official NVFP4 9B config digest 5722a374… and safetensors format, distinct from the installed Q4 GGUF tag. Catalog disables incompatible Windows auto-selection; doctor separately reports the MLX-only configured override and absent 7B/vision tags. Four-worker model/config/doctor cohort passed 77/77. In-memory validation confirmed the high-profile 14B heavy_code correction as the only settings change; provisioning the 7B, 14B and vision tags (19.2 GB total public sizes) and applying that correction await operator approval.",
       "clarifications": [],
       "depends_on": [],
       "description": "Create safe model-only payloads, merge/convert selected preprocessing adapters, exclude training data and raw benchmark cases.",

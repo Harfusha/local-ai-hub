@@ -572,6 +572,29 @@ def test_http_task_checkpoint_fails_closed_when_snapshot_unavailable_or_changed(
 
         monkeypatch.setattr(project_identity, "repository_snapshot_id", snapshot_id)
 
+        from local_ai_hub.repo_knowledge import RepoKnowledgeStore
+        from local_ai_hub.repo_plan.schema_validation import RepoPlanValidationError
+
+        save = RepoKnowledgeStore.save
+
+        def save_with_unavailable_authorization(store, record, **kwargs):
+            def authorize_write():
+                raise RepoPlanValidationError("Cannot verify repository checkout generation (symbolic-ref timed out)")
+
+            return save(store, record, **{**kwargs, "authorize_write": authorize_write})
+
+        with monkeypatch.context() as during_publication:
+            during_publication.setattr(RepoKnowledgeStore, "save", save_with_unavailable_authorization)
+            status, failed = _post(base_url, "/api/agent-state/tasks", {
+                "action": "checkpoint", "root": str(root), "task_id": task_id,
+                "checkpoint": {"phase": "implementation", "next_action": "write with unavailable authority"},
+            })
+        assert status == 409, failed
+        assert failed["error_code"] == "task_repository_publication_conflict"
+        assert failed["error"] == "Repository write authorization could not be verified"
+        assert failed["terminal"] is True and failed["retryable"] is False
+        assert app.agent_tasks.get(task_id).checkpoint.phase == created["task"]["checkpoint"]["phase"]
+
         subprocess.run(["git", "-C", str(root), "switch", "agent-two"], check=True, capture_output=True)
         status, checkpoint = _post(base_url, "/api/agent-state/tasks", {
             "action": "checkpoint", "root": str(root), "task_id": task_id,

@@ -553,6 +553,7 @@ pub fn records<'a>(view: &str, response: &'a Value) -> Option<Records<'a>> {
             &["/loaded_model_details"],
             &[
                 "name",
+                "backend",
                 "context_length",
                 "parameter_size",
                 "quantization",
@@ -620,7 +621,12 @@ pub fn records<'a>(view: &str, response: &'a Value) -> Option<Records<'a>> {
         ),
         _ => return None,
     };
-    if view == "Resident inventory" && crate::summary::resident_inventory(response) != "Loaded" {
+    if view == "Resident inventory"
+        && !matches!(
+            crate::summary::resident_inventory(response),
+            "Loaded" | "Partial"
+        )
+    {
         return None;
     }
     let values = paths
@@ -856,27 +862,33 @@ pub fn event_matches_filters(
     source_filter.is_empty() || source.contains(&source_filter.trim().to_ascii_lowercase())
 }
 
+pub fn preprocessing_status_stale(snapshot: &Value) -> bool {
+    let status = &snapshot["dependency_status"]["preprocessing.status"];
+    snapshot["snapshot_stale"] == true || status["stale"] == true || status["degraded"] == true
+}
+
 pub fn project_state(project: &Value) -> &'static str {
     let status = project["status"].as_str().unwrap_or_default();
-    if project["root_available"] == false {
+    if project["root_available"] == false || status == "missing" {
         "missing"
-    } else if matches!(status, "error" | "failed") {
-        "error"
     } else if project["paused"] == true || status == "paused" {
         "paused"
     } else if project["waiting"] == true || status == "waiting" {
         "waiting"
+    } else if matches!(status, "running" | "indexing") {
+        "running"
+    } else if matches!(status, "queued" | "pending") {
+        "queued"
     } else if status == "degraded" {
         "degraded"
     } else if status == "unavailable" {
         "unavailable"
-    } else if status == "running" {
-        "running"
-    } else if project["phase"] == "complete" || matches!(status, "complete" | "completed" | "ready")
+    } else if matches!(status, "error" | "failed") {
+        "error"
+    } else if (status.is_empty() && project["phase"] == "complete")
+        || matches!(status, "complete" | "completed" | "ready")
     {
         "ready"
-    } else if status == "queued" {
-        "queued"
     } else if status.is_empty()
         && project["last_error"]
             .as_str()
@@ -885,6 +897,27 @@ pub fn project_state(project: &Value) -> &'static str {
         "error"
     } else {
         "unknown"
+    }
+}
+
+pub fn project_current_detail(project: &Value) -> Option<(&'static str, &str)> {
+    let nonempty = |key| {
+        project[key]
+            .as_str()
+            .filter(|value| !value.trim().is_empty())
+    };
+    match project_state(project) {
+        "error" => nonempty("last_error_short")
+            .or_else(|| nonempty("active_detail"))
+            .or_else(|| nonempty("last_error"))
+            .map(|detail| ("Last indexing error", detail)),
+        "waiting" => nonempty("waiting_reason")
+            .or_else(|| nonempty("active_detail"))
+            .map(|detail| ("Waiting", detail)),
+        "running" | "degraded" | "unavailable" => {
+            nonempty("active_detail").map(|detail| ("", detail))
+        }
+        _ => None,
     }
 }
 
@@ -1684,9 +1717,23 @@ mod tests {
             "paused"
         );
         assert_eq!(project_state(&json!({"phase":"complete"})), "ready");
+        assert_eq!(
+            project_current_detail(&json!({
+                "status":"ready",
+                "phase":"complete",
+                "last_error_short":"old preprocessing failure",
+                "last_error":"old preprocessing failure details"
+            })),
+            None,
+            "a recovered project must not show its retained historical error"
+        );
         assert_eq!(project_state(&json!({"status":"queued"})), "queued");
         assert_eq!(
             project_state(&json!({"status":"future_backend_state"})),
+            "unknown"
+        );
+        assert_eq!(
+            project_state(&json!({"status":"future_backend_state","phase":"complete"})),
             "unknown"
         );
         assert_eq!(project_state(&json!({})), "unknown");

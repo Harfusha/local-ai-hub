@@ -356,7 +356,7 @@ def dispatch_state(bridge: Any, control: Any, op: str, args: dict[str, Any]) -> 
             incidents = [row for row in incidents if row.get("resolved") is False]
         elif status == "ignored":
             incidents = [row for row in incidents if row.get("ignored") is True]
-        return {**result, "incidents": incidents, "negative_knowledge": incidents}
+        return {**result, "incidents": incidents}
 
     if op == "incident_find":
         query = bridge.text_field(args, "query", 2000)

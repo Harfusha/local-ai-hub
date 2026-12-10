@@ -102,8 +102,20 @@ class PreprocessControlsMixin:
     def _file_card_enrichment_enabled(self) -> bool:
         if bool(self.cfg.get("disable_llm_card_synthesis", False)):
             return False
-        if not self._configured_preprocessing_model():
+        model = self._configured_preprocessing_model()
+        if not model:
             return False
+        from .execution_admission import installed_policy, qualified_generation_routes
+        if installed_policy(self.config):
+            from .preprocess_contract import FILE_CARD_SYSTEM
+            qualified_models = {
+                str(route.get("model") or "")
+                for route in qualified_generation_routes(
+                    self.config, system=FILE_CARD_SYSTEM, source="preprocess:file-card",
+                )
+            }
+            if not qualified_models.intersection({model, *self._file_card_fallbacks(model)}):
+                return False
         exclusive = self.cfg.get("exclusive", {})
         if (self._exclusive_mode_active() and isinstance(exclusive, dict)
                 and exclusive.get("enrich_stub_cards", True) is False):
@@ -183,6 +195,14 @@ class PreprocessControlsMixin:
             ):
                 return False
         return populated
+
+    def _valid_grounded_file_card(self, data: Any) -> bool:
+        if isinstance(data, dict) and "ast_symbol_chunks" in data:
+            chunks = data["ast_symbol_chunks"]
+            if not isinstance(chunks, list) or not all(isinstance(chunk, dict) for chunk in chunks):
+                return False
+            data = {key: value for key, value in data.items() if key != "ast_symbol_chunks"}
+        return self._valid_enriched_file_card(data)
 
     def _scheduler_background_allowed(self) -> bool:
         if self._exclusive_mode_active():

@@ -47,5 +47,5 @@ def test_maintenance_blocks_all_agent_actions_before_job_dispatch(tmp_path, monk
     assert blocked["terminal"] is False
     assert blocked["retryable"] is True
     assert status["success"] is False
-    assert status["mode"] == "maintenance"
+    assert status["operational_mode"] == "maintenance"
     assert calls == []

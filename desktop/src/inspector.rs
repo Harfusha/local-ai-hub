@@ -110,7 +110,7 @@ struct DetailSection {
 }
 
 #[derive(Debug, PartialEq)]
-struct RecordDetail {
+pub(super) struct RecordDetail {
     title: String,
     kind: String,
     status: String,
@@ -349,7 +349,13 @@ fn projection(view: &str, record: &Value) -> RecordDetail {
     };
     let full_title = title.clone();
     let title = bounded_text(&title, 220);
-    let status = if view == "Requests" {
+    let status = if view == "Model inventory" && safe["id"].as_str().is_some() {
+        "Reported in library".into()
+    } else if view == "Resident inventory" && safe["name"].as_str().is_some() {
+        "In memory at last refresh".into()
+    } else if view == "Active requests" && safe["age_ms"].as_u64().is_some() {
+        "Active at last refresh".into()
+    } else if view == "Requests" {
         crate::records::request_outcome(&safe)
     } else {
         first(&safe, &["/work_status", "/status", "/state", "/lifecycle"])
@@ -412,6 +418,7 @@ fn projection(view: &str, record: &Value) -> RecordDetail {
         ("Updated", &["/updated_at", "/last_seen"]),
         ("Created", &["/created_at", "/started_at"]),
         ("Expires", &["/expires_at"]),
+        ("Age (ms)", &["/age_ms"]),
         ("Duration (ms)", &["/duration_ms"]),
         ("Duration (seconds)", &["/duration_seconds"]),
         ("Wait (ms)", &["/wait_ms"]),
@@ -482,12 +489,8 @@ fn projection(view: &str, record: &Value) -> RecordDetail {
                 value.as_str().map(str::to_owned).unwrap_or_else(|| {
                     serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
                 })
-            } else if title == "Task input" {
-                "Not in this Activity record. Open the linked trace, then choose Stored content to check for saved input."
-                    .into()
             } else {
-                "Not in this Activity record. Open the linked trace, then choose Stored content to check for saved output."
-                    .into()
+                "Unavailable in this Activity record.".into()
             };
             sections.push(DetailSection {
                 title,
@@ -613,28 +616,50 @@ pub(super) fn render_record(
     view: &str,
     record: &Value,
 ) {
+    let detail = render_record_header(ui, locale, view, record);
+    render_record_body(ui, locale, record, &detail);
+}
+
+pub(super) fn render_record_header(
+    ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
+    view: &str,
+    record: &Value,
+) -> RecordDetail {
     let detail = projection(view, record);
-    ui.set_max_width(ui.available_width().min(1040.0));
-    ui.horizontal_wrapped(|ui| {
-        crate::theme::section(ui, translations::display(locale, &detail.kind));
-        let status_color = crate::theme::state_color(ui, &detail.status);
-        crate::theme::badge(
-            ui,
-            translations::display(locale, &detail.status),
-            status_color,
-        );
-        if let Some(verification) = detail.verification {
-            let color = if verification == "Verified" {
-                crate::theme::status_color(ui, Some(true))
-            } else {
-                crate::theme::muted(ui)
-            };
-            crate::theme::badge(ui, translations::text(locale, verification), color);
-        }
+    ui.scope(|ui| {
+        ui.set_max_width(ui.available_width().min(1040.0));
+        ui.add(egui::Label::new(crate::theme::title(&detail.title, 24.0)).wrap());
+        ui.add_space(3.0);
+        ui.horizontal_wrapped(|ui| {
+            crate::theme::section(ui, translations::display(locale, &detail.kind));
+            let status_color = crate::theme::state_color(ui, &detail.status);
+            crate::theme::badge(
+                ui,
+                translations::display(locale, &detail.status),
+                status_color,
+            );
+            if let Some(verification) = detail.verification {
+                let color = if verification == "Verified" {
+                    crate::theme::status_color(ui, Some(true))
+                } else {
+                    crate::theme::muted(ui)
+                };
+                crate::theme::badge(ui, translations::text(locale, verification), color);
+            }
+        });
     });
-    ui.add_space(3.0);
-    ui.add(egui::Label::new(crate::theme::title(&detail.title, 24.0)).wrap());
     ui.add_space(8.0);
+    detail
+}
+
+pub(super) fn render_record_body(
+    ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
+    record: &Value,
+    detail: &RecordDetail,
+) {
+    ui.set_max_width(ui.available_width().min(1040.0));
     let is_next_step = |section: &&DetailSection| {
         matches!(section.title, "Needs attention" | "Blockers" | "Next step")
             && !section.items.is_empty()
@@ -838,8 +863,7 @@ fn render_section(ui: &mut egui::Ui, locale: crate::settings::Locale, section: &
 
 fn localize_section_item(locale: crate::settings::Locale, item: &str) -> &str {
     match item {
-        "Not in this Activity record. Open the linked trace, then choose Stored content to check for saved input."
-        | "Not in this Activity record. Open the linked trace, then choose Stored content to check for saved output."
+        "Unavailable in this Activity record."
         | "Details are available in the technical record below." => {
             translations::display(locale, item)
         }
@@ -901,16 +925,11 @@ mod tests {
             .any(|section| section.title == "Task input"));
 
         let missing = projection("Home", &json!({"action":"local_ai_task"}));
-        assert!(missing.sections.iter().any(|section| {
-            section.title == "Task input"
-                && section.items[0].contains("Open the linked trace")
-                && section.items[0].contains("saved input")
-        }));
-        assert!(missing.sections.iter().any(|section| {
-            section.title == "Task output"
-                && section.items[0].contains("Open the linked trace")
-                && section.items[0].contains("saved output")
-        }));
+        for title in ["Task input", "Task output"] {
+            assert!(missing.sections.iter().any(|section| {
+                section.title == title && section.items[0] == "Unavailable in this Activity record."
+            }));
+        }
         assert!(task_payload_missing(
             "Activity",
             &json!({"action":"local_ai_task"})

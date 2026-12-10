@@ -204,6 +204,50 @@ mod tests {
     }
 
     #[test]
+    fn tray_exit_is_not_blocked_by_a_pending_hub_request() {
+        let mut app = app();
+        app.pending = Some(Pending {
+            label: "Running request".into(),
+            payload: json!({"op":"status"}),
+        });
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+
+        app.request_workspace_transition(&ctx, Transition::Close);
+
+        assert!(
+            app.pending.is_some(),
+            "exit must not cancel the Hub request"
+        );
+        assert!(app.drafts.allow_close);
+        let out = frame(&mut app, &ctx, vec![]);
+        assert!(out.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .contains(&egui::ViewportCommand::Close));
+    }
+
+    #[test]
+    fn tray_exit_still_prompts_before_discarding_drafts_during_a_pending_request() {
+        let mut app = app();
+        dirty_plan(&mut app);
+        app.pending = Some(Pending {
+            label: "Running request".into(),
+            payload: json!({"op":"status"}),
+        });
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+
+        app.request_workspace_transition(&ctx, Transition::Close);
+
+        assert!(app.drafts.pending.is_some());
+        assert_eq!(app.draft_inventory().len(), 1);
+        click(&mut app, &ctx, "Keep working");
+        assert!(app.drafts.pending.is_none());
+        assert_eq!(app.draft_inventory().len(), 1);
+        assert!(app.pending.is_some());
+    }
+
+    #[test]
     fn installation_change_and_review_drafts_do_not_discard_or_dispatch() {
         let mut app = app();
         dirty_plan(&mut app);
@@ -460,7 +504,7 @@ mod tests {
     }
 
     #[test]
-    fn plan_receipt_clears_duplicate_submitted_drafts_but_preserves_later_edits() {
+    fn plan_receipt_updates_cached_baseline_but_preserves_later_edits() {
         let mut app = app();
         dirty_plan(&mut app);
         let submitted = app.plan_draft.as_ref().unwrap().clone();
@@ -478,16 +522,21 @@ mod tests {
         let mut later = submitted;
         later.edited.insert("title".into(), json!("Typed later"));
         app.plan_draft = Some(later);
-        app.finish_draft_submission(1, &json!({"success":true}));
+        app.finish_draft_submission(
+            1,
+            &json!({"success":true,"plan_id":"plan_work","task_id":"task_ui",
+                "file_revision":"rev2","task":{"title":"Keep my work","description":"Review the app"}}),
+        );
         assert_eq!(
             app.plan_draft.as_ref().unwrap().edited["title"],
             "Typed later"
         );
         assert!(app.parked_plan_drafts.is_empty());
-        assert!(app
-            .view_cache
-            .iter()
-            .all(|(_, _, cached)| cached.plan_draft.is_none()));
+        let (_, _, cached) = app.view_cache.iter().find(|(_, view, _)| view == "Plans").unwrap();
+        let saved = cached.plan_draft.as_ref().unwrap();
+        assert!(saved.matches("plan_work", "task_ui", "rev2"));
+        assert!(saved.patch().is_empty());
+        assert_eq!(cached.revision, "rev2");
         assert_eq!(app.draft_inventory().len(), 1);
     }
 
@@ -908,11 +957,20 @@ impl Desktop {
         }
     }
 
+    pub(super) fn plan_submission_matches_selection(&self, request_id: u64) -> Option<bool> {
+        let Submission::Plan(draft) = self.drafts.submissions.get(&request_id)? else {
+            return None;
+        };
+        Some(self.entity == draft.plan_id && self.plan_task == draft.task_id)
+    }
+
     pub(super) fn finish_draft_submission(&mut self, request_id: u64, value: &Value) {
         let Some(submission) = self.drafts.submissions.remove(&request_id) else {
             return;
         };
-        if value["success"] != true || value["outcome_unknown"] == true {
+        if (value["success"] != true || value["outcome_unknown"] == true)
+            && !matches!(submission, Submission::Plan(_))
+        {
             if matches!(submission, Submission::ProjectConfig(_)) {
                 self.project_config_revision.clear();
             }
@@ -994,26 +1052,39 @@ impl Desktop {
                     draft.matches(&submitted.plan_id, &submitted.task_id, &submitted.revision)
                         && draft.edited == submitted.edited
                 };
-                if self.plan_draft.as_ref().is_some_and(matches) {
-                    self.plan_draft = None;
-                }
-                for (scope, _, cached) in &mut self.view_cache {
-                    if *scope == self.scope_id && cached.plan_draft.as_ref().is_some_and(matches) {
-                        cached.plan_draft = None;
+                let saved = submitted.acknowledge_save(value);
+                if submitted.matches(&self.entity, &self.plan_task, &self.revision) {
+                    if let Some(saved) =
+                        saved.as_ref().filter(|_| self.plan_draft.as_ref().is_some_and(matches))
+                    {
+                        self.revision.clone_from(&saved.revision);
+                        self.plan_draft = Some(saved.clone());
+                    } else {
+                        // Later edits keep their base revision and require review.
+                        self.revision.clear();
                     }
                 }
-                self.parked_plan_drafts.retain(|draft| !matches(draft));
+                if let Some(saved) = saved {
+                    for (scope, _, cached) in &mut self.view_cache {
+                        if *scope == self.scope_id
+                            && submitted.matches(&cached.entity, &cached.plan_task, &cached.revision)
+                            && cached.plan_draft.as_ref().is_some_and(matches)
+                        {
+                            cached.revision.clone_from(&saved.revision);
+                            cached.plan_draft = Some(saved.clone());
+                        }
+                    }
+                    self.parked_plan_drafts.retain(|draft| !matches(draft));
+                }
             }
             Submission::Settings { patch, revision } => {
-                let matches = |draft: &settings::Draft| {
-                    draft.revision() == revision && draft.patch() == patch
-                };
-                if matches(&self.settings_draft) {
-                    self.settings_draft = settings::Draft::default();
-                }
+                self.settings_draft
+                    .acknowledge_save(&patch, &revision, value);
                 for (scope, _, cached) in &mut self.view_cache {
-                    if *scope == self.scope_id && matches(&cached.settings_draft) {
-                        cached.settings_draft = settings::Draft::default();
+                    if *scope == self.scope_id {
+                        cached
+                            .settings_draft
+                            .acknowledge_save(&patch, &revision, value);
                     }
                 }
             }
@@ -1425,7 +1496,9 @@ impl Desktop {
         ctx: &egui::Context,
         transition: Transition,
     ) {
-        if self.pending.is_some() || self.drafts.pending.is_some() {
+        if self.drafts.pending.is_some()
+            || (self.pending.is_some() && !matches!(&transition, Transition::Close))
+        {
             return;
         }
         if self.draft_inventory().is_empty() {
@@ -1461,6 +1534,9 @@ impl Desktop {
                 self.installation_prompted = true;
                 self.status = "Checking the selected Hub installation…".into();
                 self.reset_scope();
+                ctx.data_mut(|data| {
+                    data.remove::<Vec<Value>>(egui::Id::unique("registered_project_inventory"));
+                });
                 self.operator_catalog.clear();
                 self.repo.clear();
                 self.installation_open = false;

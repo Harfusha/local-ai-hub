@@ -208,6 +208,7 @@ class FakeServices:
         self.delegate_requests = []
         self.verify_calls = 0
 
+    def _battery_context_budget_factor(self): return 1.0
     def repo_profile(self, root): return {"success": True, "validation_commands": ["git diff --check"]}
     def repo_map(self, root, max_symbols=80): return {"success": True, "files": ["a.txt"]}
     def test_matrix(self, root): return {"success": True, "commands": ["git diff --check"]}

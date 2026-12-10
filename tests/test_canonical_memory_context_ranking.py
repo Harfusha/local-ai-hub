@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from local_ai_hub import agent_context as context_module
+from local_ai_hub import agent_context as context_module, agent_task_memory
 from local_ai_hub.agent_context import ContextCompiler, ContextRequest, _canonical_project_memory_records
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import ScopeContext
@@ -149,7 +149,8 @@ def test_stale_high_ranked_candidate_does_not_consume_the_selection_limit(projec
     assert any(warning["code"] == "memory_stale_skipped" for warning in warnings)
 
 
-def test_canonical_rules_and_task_state_survive_final_snapshot_scoring(project):
+def test_canonical_rules_and_task_state_survive_final_snapshot_scoring(project, monkeypatch):
+    monkeypatch.setattr(agent_task_memory, "_MEMORY_LOOKUP_TIMEOUT_SECONDS", 10.0)
     root, project_id, memory, publish = project
     tasks = TaskStore(memory.state_store)
     for task_id in ("current-task", "other-task"):

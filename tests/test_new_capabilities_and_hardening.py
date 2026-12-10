@@ -352,7 +352,7 @@ def test_9_secret_scanner(tmp_path: Path):
     engine = DeterministicEngine()
     res = engine.secret_scan(str(tmp_path))
     assert res["success"] is True
-    assert res["secrets_count"] >= 1
+    assert res["leak_count"] >= 1
     types = [s["secret_type"] for s in res["findings"]]
     assert any("aws" in t or "key" in t or "openai" in t for t in types)
 

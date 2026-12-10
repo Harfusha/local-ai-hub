@@ -3,7 +3,11 @@ from __future__ import annotations
 import sqlite3
 from typing import TYPE_CHECKING, Any
 
-from .preprocess_card_store import ENRICHABLE_DETERMINISTIC_MODELS, ENRICHABLE_MODEL_PLACEHOLDERS
+from .preprocess_card_store import (
+    ENRICHABLE_DETERMINISTIC_MODELS,
+    ENRICHABLE_MODEL_PLACEHOLDERS,
+    FILE_CARD_ENRICHMENT_BLOCKED,
+)
 
 if TYPE_CHECKING:
     from .preprocess import ProjectPreprocessor
@@ -186,6 +190,10 @@ class PreprocessSchedulerMixin:
             path for path in sorted(indexed_file_paths - indexed_chunk_paths)
             if self._completed_rag_path_has_content(root, path)
         )
+        if rag_allowed and not missing_paths:
+            missing_paths = [
+                path for path in self._rag_reindex_paths(root, workspace, limit=128) if path in hashes
+            ]
         interval = max(30, int(self.cfg.get("auto_recheck_seconds", 1800)))
         updated_at = services_module.time.time()
 
@@ -298,8 +306,7 @@ class PreprocessSchedulerMixin:
                          AND NOT EXISTS (
                            SELECT 1 FROM file_card_enrichment e
                            WHERE e.content_hash=f.content_hash AND e.model=? AND e.pipeline_version=?
-                             AND ((e.status='running' AND e.lease_until>?)
-                                  OR (e.status='failed' AND (e.attempts>=3 OR e.retry_after>?)))
+                             AND e.status!='complete' AND {FILE_CARD_ENRICHMENT_BLOCKED}
                          )
                      )
                    ORDER BY p.next_check_at ASC,p.updated_at ASC LIMIT 1""",

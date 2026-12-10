@@ -4,7 +4,7 @@ import hashlib
 import json
 import sqlite3
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
@@ -206,6 +206,41 @@ def test_deterministic_projection_cache_and_prune_writes_are_bounded(
     }
     for label, duration in expected.items():
         assert labels[label]["max_duration_seconds"] == duration
+
+
+def test_deterministic_prune_splits_a_timed_out_batch(engine, tmp_path, monkeypatch):
+    root = str((tmp_path / "repo").resolve())
+    paths = [f"src/{index}.py" for index in range(4)]
+    with closing(engine._connect()) as con:
+        con.executemany(
+            "INSERT INTO files(root,path,content_hash,language,is_test,updated_at) VALUES(?,?,?,?,?,?)",
+            [(root, path, "hash", "python", 0, 1.0) for path in paths],
+        )
+        con.executemany(
+            "INSERT INTO facts(root,path,kind,name,value,line,extra_json) VALUES(?,?,?,?,?,?,?)",
+            [(root, path, "function", "stale", "stale", 1, "{}") for path in paths],
+        )
+        con.commit()
+
+    timed_out = False
+    write_transaction = deterministic_module.write_transaction
+
+    @contextmanager
+    def timeout_first_prune(connection, **kwargs):
+        nonlocal timed_out
+        if kwargs.get("rollback_label") == "deterministic prune" and not timed_out:
+            timed_out = True
+            raise TimeoutError("SQLite write transaction exceeded its duration budget (deterministic prune)")
+        with write_transaction(connection, **kwargs) as transaction:
+            yield transaction
+
+    monkeypatch.setattr(deterministic_module, "write_transaction", timeout_first_prune)
+
+    assert engine.prune(root, []) == len(paths)
+    assert timed_out
+    with closing(engine._connect()) as con:
+        assert con.execute("SELECT 1 FROM files WHERE root=?", (root,)).fetchone() is None
+        assert con.execute("SELECT 1 FROM facts WHERE root=?", (root,)).fetchone() is None
 
 
 @pytest.mark.parametrize("paths", [None, []], ids=["omitted", "empty"])

@@ -242,7 +242,17 @@ def handle_context_pack(self: Any, path: str, payload: dict[str, Any]) -> None:
         context_retrieval_ms = round(
             (services_module.time.perf_counter() - context_retrieval_started) * 1000.0, 1,
         )
+        if (
+            isinstance(result, dict)
+            and result.get("stop_code") == "context_approval_required"
+            and result.get("requires_approval") is True
+        ):
+            result.update({"context": "", "evidence": [], "evidence_ids": []})
+            self._send(200, result); return
         repository_failed = isinstance(result, dict) and result.get("success") is False
+        if repository_failed and result.get("stop_code") == "context_diff_incomplete":
+            status, response = services_module._api_result_http_response(result)
+            self._send(status, response); return
         if repository_failed and (not (guarded_requested and has_task_id) or auto_injected_task):
             status_code = 503 if result.get("retryable") is True else 500
             self._send(status_code, result); return

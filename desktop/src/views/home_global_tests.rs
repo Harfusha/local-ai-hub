@@ -350,7 +350,52 @@ fn aggregate_home_project_totals_use_number_neutral_czech_labels() {
         vec![],
         false,
     );
-    assert!(labels(&output).contains(&"Registrované kořenové složky: 2 · Pracovní stromy: 1"));
+    let visible = labels(&output);
+    assert!(visible.contains(&"Registrované kořenové složky: 2 · Pracovní stromy: 1"));
+    assert!(visible.iter().any(|label| {
+        label.starts_with("Aktivní požadavky zahrnují všechny požadavky")
+            && label.contains("seznam procházet po stránkách")
+    }));
+}
+
+#[test]
+fn aggregate_home_shows_one_project_summary_when_the_registry_is_loaded() {
+    let snapshot = observed();
+    let mut desktop = app(snapshot.clone());
+    let projects = view_destination("Projects").unwrap();
+    let overview = view_destination("Overview").unwrap();
+    assert!(desktop.navigate(projects.0, projects.1));
+    desktop.snapshot_view = "Projects".into();
+    desktop.snapshot = Some(json!({
+        "success": true,
+        "projects": snapshot["preprocessing"]["projects"],
+    }));
+    desktop.inventory_loaded_at = Some(Instant::now());
+    assert!(desktop.navigate(overview.0, overview.1));
+    desktop.snapshot_view = "Overview".into();
+    desktop.snapshot = Some(snapshot);
+
+    let ctx = context();
+    let output = frame(&mut desktop, &ctx, egui::vec2(800.0, 620.0), vec![], false);
+    let visible = labels(&output);
+    assert!(
+        visible
+            .iter()
+            .any(|text| text.contains("Registered folders 3")),
+        "{visible:?}"
+    );
+    assert_eq!(
+        visible
+            .iter()
+            .filter(|label| **label == "Browse projects")
+            .count(),
+        1,
+        "{visible:?}"
+    );
+    assert!(!visible
+        .iter()
+        .any(|label| label.starts_with("Registered roots:")));
+    assert!(visible.contains(&"Active requests"), "{visible:?}");
 }
 
 #[test]
@@ -465,6 +510,7 @@ fn aggregate_home_shows_loading_only_during_initial_or_warming_load() {
                     false,
                     loading,
                     true,
+                    false,
                 );
             },
         )
@@ -536,11 +582,11 @@ fn global_home_labels_missing_status_without_root_availability() {
 #[test]
 fn global_home_localizes_degraded_and_unavailable_project_states() {
     assert_eq!(
-        project_status(&json!({"status":"degraded"})),
+        project_status(&json!({"status":"degraded"}), false),
         ("Indexing degraded", "warning")
     );
     assert_eq!(
-        project_status(&json!({"status":"unavailable"})),
+        project_status(&json!({"status":"unavailable"}), false),
         ("Indexing unavailable", "warning")
     );
     assert_eq!(
@@ -812,7 +858,8 @@ fn global_home_pages_reported_roots_without_leaving_home_or_fetching() {
     assert!(text.contains(&"Open project · /worktrees/atlas-c"));
     assert!(text.contains(&"Worktree"));
     assert!(text.contains(&"Open project · /local/ember"));
-    assert!(text.contains(&"Folder unavailable"));
+    assert!(text.contains(&"Folder last reported missing"));
+    assert!(!text.contains(&"Folder unavailable"));
     assert!(text.contains(&"Indexing disabled"));
     assert!(text
         .contains(&"Last reported · Some observations are stale. Refresh before acting on them."));
@@ -824,7 +871,8 @@ fn global_home_pages_reported_roots_without_leaving_home_or_fetching() {
         .nodes
         .iter()
         .any(|(_, node)| {
-            node.label() == Some("Open project · /local/unavailable") && node.is_disabled()
+            node.label() == Some("Open project · /local/unavailable · Folder was last reported missing. Refresh projects to check again.")
+                && node.is_disabled()
         }));
 
     click(&mut app, &ctx, "Next projects", 0);
@@ -897,7 +945,7 @@ fn aggregate_primary_action_and_counts_fit_both_native_window_sizes_without_fetc
         let output = frame(&mut app, &ctx, size, vec![], true);
         for expected in [
             "View all requests",
-            "All registered roots",
+            "Browse projects",
             "Active now",
             "Running Hub jobs",
             "Queued Hub jobs",

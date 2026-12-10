@@ -868,11 +868,14 @@ class PreprocessRegistryMixin:
                 )
             self._rebalance_processing_slots(con, preferred_root=resolved)
         self._write_retry(_register_tx, actor_priority=0)
-        if is_worktree or parent_root:
-            p_root = parent_root or (self._related_worktrees(resolved)[0] if self._related_worktrees(resolved) else None)
-            if p_root and p_root != resolved:
-                self._seed_from_parent(resolved, p_root)
-        self._register_discovered_worktrees(resolved)
+        try:
+            if is_worktree or parent_root:
+                p_root = parent_root or (self._related_worktrees(resolved)[0] if self._related_worktrees(resolved) else None)
+                if p_root and p_root != resolved:
+                    self._seed_from_parent(resolved, p_root)
+            self._register_discovered_worktrees(resolved)
+        finally:
+            self._invalidate_status_cache()
         self._wake_all()
         return self.status(resolved)
 
@@ -1106,7 +1109,16 @@ class PreprocessRegistryMixin:
         for row in rows:
             root = str(row["root"])
             workspace = str(row["workspace"])
-            if services_module.Path(root).exists():
+            root_path = Path(root)
+            if root_path.exists():
+                continue
+            if not root_path.anchor or not Path(root_path.anchor).exists():
+                now = services_module.time.time()
+                self._set_project(
+                    root, status="waiting", paused=False,
+                    last_error="preprocessing root volume is unavailable",
+                    retry_after=now + 300, next_check_at=now + 300,
+                )
                 continue
 
             cascade_ok = self._purge_project_secondary_indexes(root, workspace)

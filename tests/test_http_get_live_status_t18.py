@@ -65,6 +65,105 @@ def test_live_status_handler_preserves_query_defaults_and_200_snapshot(monkeypat
     assert responses == [(200, result), (200, result)]
 
 
+def test_live_status_handler_pages_exact_active_ids_when_diagnostics_are_off(monkeypatch) -> None:
+    status = {
+        "success": True,
+        "observability": {"enabled": True, "scope": "process", "active_requests": []},
+        "dependency_status": {"telemetry.summary": {"stale": False, "degraded": False}},
+    }
+    page = {
+        "active_requests": [{"request_id": "exact-request-24", "request_id_exact": True}],
+        "active_request_count": 30,
+        "active_requests_offset": 24,
+        "active_requests_limit": 24,
+        "active_requests_has_more": False,
+    }
+    status_calls = []
+    page_calls = []
+    monkeypatch.setattr(http_server, "detailed_diagnostics_enabled", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(
+        config={}, debug_traces=None,
+        realtime_status=lambda **kwargs: status_calls.append(kwargs) or status,
+        telemetry=SimpleNamespace(
+            active_request_page=lambda **kwargs: page_calls.append(kwargs) or page,
+        ),
+    ))
+    handler = http_server.Handler.__new__(http_server.Handler)
+    handler.server = object()
+    responses = []
+    handler._send = lambda code, body: responses.append((code, body))
+
+    handler._handle_get_live_status({"active_offset": ["24"], "active_limit": ["24"]})
+
+    assert status_calls == [{"light": True, "scope": "process"}]
+    assert page_calls == [{"offset": 24, "limit": 24}]
+    assert responses[0][0] == 200
+    assert responses[0][1]["observability"]["active_requests"][0]["request_id"] == "exact-request-24"
+    assert responses[0][1]["observability"]["active_requests"][0]["request_id_exact"] is True
+
+
+@pytest.mark.parametrize("stale_field", [
+    "snapshot_stale", "snapshot_warming", "telemetry_stale", "telemetry_degraded",
+    "telemetry_disabled",
+])
+def test_live_status_handler_does_not_overlay_active_page_on_stale_or_disabled_data(monkeypatch, stale_field) -> None:
+    status = {
+        "success": True,
+        "observability": {"enabled": True, "active_requests": [{"request_id": "stale-snapshot"}]},
+        "dependency_status": {"telemetry.summary": {"stale": False, "degraded": False}},
+    }
+    if stale_field == "telemetry_disabled":
+        status["observability"]["enabled"] = False
+    elif stale_field in {"snapshot_stale", "snapshot_warming"}:
+        status[stale_field] = True
+    else:
+        status["dependency_status"]["telemetry.summary"][stale_field.removeprefix("telemetry_")] = True
+    page_calls = []
+    monkeypatch.setattr(http_server, "detailed_diagnostics_enabled", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(
+        config={}, debug_traces=None, realtime_status=lambda **_kwargs: status,
+        telemetry=SimpleNamespace(active_request_page=lambda **kwargs: page_calls.append(kwargs)),
+    ))
+    handler = http_server.Handler.__new__(http_server.Handler)
+    handler.server = object()
+    responses = []
+    handler._send = lambda code, body: responses.append((code, body))
+
+    handler._handle_get_live_status({"active_offset": ["24"]})
+
+    assert page_calls == []
+    assert responses == [(200, status)]
+
+
+@pytest.mark.parametrize("query", [
+    {"active_offset": ["-1"]},
+    {"active_offset": ["1000001"]},
+    {"active_offset": ["1", "2"]},
+    {"active_offset": ["invalid"]},
+    {"active_limit": ["0"]},
+    {"active_limit": ["25"]},
+])
+def test_live_status_handler_rejects_invalid_active_page_before_read(monkeypatch, query) -> None:
+    calls = []
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(
+        config={}, debug_traces=None,
+        realtime_status=lambda **kwargs: calls.append(("status", kwargs)),
+        telemetry=SimpleNamespace(active_request_page=lambda **kwargs: calls.append(("page", kwargs))),
+    ))
+    handler = http_server.Handler.__new__(http_server.Handler)
+    handler.server = object()
+    responses = []
+    handler._send = lambda code, body: responses.append((code, body))
+
+    handler._handle_get_live_status(query)
+
+    assert calls == []
+    assert responses == [(400, {
+        "success": False, "error": "Invalid active request page",
+        "terminal": True, "retryable": False,
+    })]
+
+
 @pytest.mark.parametrize("scope", [["1h"], ["process", "window"], ["PROCESS"], [" window"]])
 def test_live_status_handler_rejects_noncanonical_scope_before_read(monkeypatch, scope) -> None:
     calls = []

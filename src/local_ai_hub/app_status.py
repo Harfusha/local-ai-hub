@@ -379,6 +379,7 @@ class AppStatusMixin:
                     "paused": bool(prep_status.get("paused", False)) if isinstance(prep_status, dict) else False,
                     "global_diagnostic": str(prep_status.get("global_diagnostic", "")) if isinstance(prep_status, dict) else "",
                     "scheduler_background_allowed": prep_status.get("scheduler_background_allowed", True) if isinstance(prep_status, dict) else True,
+                    "cpu_background_allowed": prep_status.get("cpu_background_allowed") if isinstance(prep_status, dict) else None,
                     "query_hit_rate": observability.get("preprocessed_query_hit_rate", 0.0),
                 },
                 "runtime_stats": runtime_stats,

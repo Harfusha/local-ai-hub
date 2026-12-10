@@ -856,7 +856,6 @@ class ArtifactStore:
             "mime_type": mime_type,
             "encoding": encoding,
             "size_bytes": len(data),
-            "checksum": checksum,
             "sha256": checksum,
             "identity": identity,
             "data_base64": base64.b64encode(data).decode("ascii"),

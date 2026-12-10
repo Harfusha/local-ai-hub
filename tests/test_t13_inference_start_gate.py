@@ -37,7 +37,10 @@ def test_queued_preprocess_rechecks_mode_before_runtime_start(tmp_path):
     pre = object.__new__(ProjectPreprocessor)
     pre._gpu_yield = lambda: False
     pre.background_gpu = None
-    pre.services = type("Services", (), {"model_policy": _Policy()})()
+    pre.services = type("Services", (), {
+        "model_policy": _Policy(),
+        "_battery_context_budget_factor": lambda self: 1.0,
+    })()
     pre.config = {"server": {"state_dir": str(state_dir)}, "ollama": {}}
     pre.runtime = runtime
     pre.cfg = {"background_scheduler_timeout_seconds": 1}

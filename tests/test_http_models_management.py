@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from io import BytesIO
 from types import SimpleNamespace
 
 from local_ai_hub import http_server
@@ -24,12 +25,35 @@ class ResourceGuard:
         self.ended = True
 
 
+def test_model_list_uses_the_configured_inference_endpoint(monkeypatch):
+    monkeypatch.setattr(
+        http_server,
+        "APP",
+        SimpleNamespace(config={"server": {"ollama_url": "http://ollama.test:12450/"}}),
+    )
+    seen = []
+
+    def open_inventory(request, timeout):
+        seen.append(request.full_url)
+        if request.full_url.endswith("/api/tags"):
+            return BytesIO(b'{"models":[{"name":"prep:3b","size":100}]}')
+        return BytesIO(b'{"models":[]}')
+
+    monkeypatch.setattr(http_server.urllib.request, "urlopen", open_inventory)
+
+    result = object.__new__(http_server.Handler)._handle_models_list()
+
+    assert result["success"] is True
+    assert result["models"][0]["name"] == "prep:3b"
+    assert seen == ["http://ollama.test:12450/api/tags", "http://ollama.test:12450/api/ps"]
+
+
 def test_model_delete_requires_fresh_verified_nonresident_inventory(monkeypatch):
     monkeypatch.setattr(
         http_server,
         "APP",
         SimpleNamespace(
-            config={"ollama": {"url": "http://ollama.test"}},
+            config={"server": {"ollama_url": "http://ollama.test"}},
             async_jobs=ResourceGuard(active=False),
         ),
     )
@@ -61,7 +85,7 @@ def test_model_delete_proceeds_only_for_exact_verified_nonresident_model(monkeyp
         http_server,
         "APP",
         SimpleNamespace(
-            config={"ollama": {"url": "http://ollama.test"}},
+            config={"server": {"ollama_url": "http://ollama.test"}},
             async_jobs=guard,
         ),
     )
@@ -106,7 +130,7 @@ def test_model_delete_waits_for_inference_admission_to_drain(monkeypatch):
         http_server,
         "APP",
         SimpleNamespace(
-            config={"ollama": {"url": "http://ollama.test"}},
+            config={"server": {"ollama_url": "http://ollama.test"}},
             async_jobs=guard,
         ),
     )

@@ -260,9 +260,12 @@ Use `python -m tools.qualify_embedding_retrieval` with an operator-attested
 held-out corpus and an existing snapshot on a local Windows fixed drive. The
 snapshot path and its contents must be free of symlinks and other reparse
 points. The candidate report binds the corpus, evaluator, embedding source,
-snapshot digest, runtime and host identity. A reviewer supplies per-language
+snapshot digest, runtime and the same host and hardware fingerprint used for
+live admission. A reviewer supplies per-language
 quality thresholds and latency and memory limits. Route activation requires
 separate admitted capability evidence and compatible host measurements.
+Before retrieval, the Hub checks the recorded runtime fingerprint against the
+current backend, device, Python and runtime package versions.
 
 ### Native CPU qualification
 

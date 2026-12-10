@@ -221,6 +221,13 @@ const CATALOG: &[(&str, &str)] = &[
         "Režim aktivity změňte na horním panelu nástrojů.",
     ),
     ("Update in progress", "Probíhá aktualizace"),
+    ("Loading update status…", "Načítá se stav aktualizací…"),
+    ("Last installation completed", "Poslední instalace byla dokončena"),
+    ("Last installation could not be verified", "Poslední instalaci se nepodařilo ověřit"),
+    ("Last installation failed", "Poslední instalace selhala"),
+    ("Update details", "Podrobnosti aktualizace"),
+    ("Update attempt directory", "Složka pokusu o aktualizaci"),
+    ("Recovery directory", "Složka pro obnovení"),
     (
         "Use Refresh to check the latest progress.",
         "Kliknutím na Obnovit zjistíte aktuální průběh.",

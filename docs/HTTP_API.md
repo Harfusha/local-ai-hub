@@ -88,7 +88,11 @@ to explicit language identifiers or `null` for unknown. Scheduled indexing
 preserves the map in its durable job. RAG search accepts optional `language` for
 the query. Semantic retrieval requires current qualification for the query and
 the recorded document route. Searches can still return lexical matches when
-that evidence is unavailable.
+that evidence is unavailable. Background reconciliation reindexes documents
+with a recorded language when a matching document route becomes qualified.
+During a partial update, files with stored vectors and an unavailable document
+route retain their last indexed contents. The response lists deferred updates
+in `remaining_changed_paths`.
 
 `POST /api/artifact/list` accepts `kind="frontend-review-bundle"` for the Vision
 Review capture chooser. Pass `limit` from 1 to 100 and return the entire
@@ -119,6 +123,14 @@ Trace detail may include the original API request, effective model prompt/payloa
 Session output and thinking are live previews of the latest 8,192 Unicode characters, read from retained content chunks. `session.content_previews.output` and `.thinking` report `offset`, `shown_chars`, `total_chars`, `has_earlier` and `storage_truncated`. Offsets count characters. With `full=1`, a long output uses a preview wrapper with `preview_position: "tail"` and its `offset`; it does not inline unlimited output. Session metadata, previews and event cursors describe one read snapshot even while generation continues. Fetch complete retained output with `full=1&content_field=output&content_offset=0` and follow `content_page.next_offset`; fetch a complete thinking event with `content_field=event:N`. These content pages keep their existing bounds and retention disclosures. An incomplete chunk store reports `trace_content_incomplete` instead of substituting empty text.
 
 The service defaults to `127.0.0.1:11435`. `/health` is a lightweight liveness endpoint. Runtime/status endpoints include `/api/status`, `/api/capabilities`, `/api/live/status`, metrics/telemetry, hardware status, models, leases and preprocessing.
+
+`GET /api/models/resident` reports models confirmed in memory. A complete
+observation sets `loaded_models_available` to true. A partial observation
+sets `loaded_model_inventory_partial` to true and returns confirmed rows
+from the runtimes that responded. An empty partial list means the responding
+runtimes confirmed no loaded models. Rows can include the runtime type,
+memory and context size. Runtime addresses and connection diagnostics stay
+out of this response.
 
 `GET /api/repair-priorities` returns a scored repair queue from current component health and rolling seven-day telemetry. Endpoint failure rates use at least 3–5 samples for P1 and at least 5 for P2; small samples remain low-confidence P3. Latency flags require at least ten observations (P3 at p95 ≥2.5 s, P2 ≥10 s, P1 ≥30 s); queue wait is scored separately. Recovered error groups are omitted; unresolved recurrence raises priority. `priority_score` orders items within a tier and `confidence` exposes sample strength. Quality checks use cohort evaluations only, require ten samples, and are not attributed to individual endpoints. Endpoint inventory is lifetime catalog data only; it never drives priority. `coverage.unobserved_routes` shows routes without telemetry in the seven-day window. Error groups are paged at 100; pass `coverage.next_error_offset` as `error_offset` to continue. `complete=false` means a source is missing, diagnostics are disabled, or error groups need another page. Detailed error groups/messages require `[telemetry].mode = "full"`; this endpoint cannot enable it. An empty queue means no issue was detected in available evidence, not proof that every component works. The route is classified `telemetry.read` in the registry; this is not a token or role authorization mechanism.
 

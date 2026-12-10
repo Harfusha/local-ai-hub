@@ -1289,9 +1289,9 @@ class LlamaCppRoutingTests(unittest.TestCase):
             "cpu": "qwen3-vl:4b",
             "integrated": "qwen3-vl:4b",
             "low": "qwen3-vl:4b",
-            "balanced": "minicpm-v:8b",
-            "high": "minicpm-v:8b",
-            "max": "minicpm-v:8b",
+            "balanced": "qwen3.5:9b-q4_K_M",
+            "high": "qwen3.5:9b-q4_K_M",
+            "max": "qwen3.5:9b-q4_K_M",
         }
         expected_general = {
             "cpu": "qwen2.5-coder:7b",

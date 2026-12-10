@@ -81,6 +81,5 @@ def find_dead_code(
         "success": True,
         "candidate_count": len(dead_candidates),
         "dead_code": dead_candidates,
-        "dead_symbols": dead_candidates,
     }
 

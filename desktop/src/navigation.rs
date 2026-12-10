@@ -142,7 +142,7 @@ pub(super) fn view_label(view: &'static str) -> &'static str {
         "Requests" => "Request history",
         "Trace index" => "Request traces",
         "Project config" => "Project settings",
-        "Search workspaces" => "Search indexes",
+        "Search workspaces" => "Index inventory",
         "Telemetry report" => "Token usage",
         "Runtime health" => "Observability",
         "Service health" => "Service logs",
@@ -193,14 +193,14 @@ pub(super) fn localized_view_description(
 pub(super) fn view_group(view: &str) -> &'static str {
     match view {
         "Tasks" | "Work Center" | "Plan execution" | "Plans" | "Plan board" | "Vision review" => {
-            "PLAN & EXECUTE"
+            "PLANS & TASKS"
         }
-        "Run history" | "Incidents" => "RUNS & INCIDENTS",
-        "Changes & commits" => "REVIEW & COMMIT",
+        "Run history" | "Incidents" => "REQUESTS & EXECUTION",
+        "Changes & commits" => "COORDINATION",
         "Active requests" | "Scheduler queue" | "Scheduler running" | "Async jobs"
-        | "Work orders" => "LIVE WORKLOAD",
+        | "Work orders" => "REQUESTS & EXECUTION",
         "Requests" | "Trace index" | "Endpoint analytics" | "Telemetry history" => {
-            "REQUEST HISTORY & INSIGHT"
+            "REQUESTS & EXECUTION"
         }
         "Semaphores" | "File leases" | "Worktrees" | "Session briefing" | "Commands"
         | "Approved actions" | "Agent swarms" | "Task blackboard" | "Managed processes" => {
@@ -210,11 +210,11 @@ pub(super) fn view_group(view: &str) -> &'static str {
         | "Model configuration"
         | "Model inventory"
         | "Resident inventory"
-        | "Ollama management"
-        | "Search runtimes" => "MODELS & SEARCH",
-        "Hardware" | "GPU" | "Benchmark" | "Laya" | "Laya capture" => "HARDWARE & EVALUATION",
+        | "Ollama management" => "MODEL LIFECYCLE",
+        "Hardware" | "GPU" | "Benchmark" => "HARDWARE & BENCHMARKING",
+        "Laya" | "Laya capture" | "Search runtimes" => "LAYA & SEARCH",
         "Telemetry report" | "Model statistics" | "Execution profiles" | "Cache layers"
-        | "Agent statistics" | "Execution routes" | "Optimization" => "UTILIZATION",
+        | "Agent statistics" | "Execution routes" | "Optimization" => "TELEMETRY & ROUTING",
         "Runtime health" | "Service health" | "Process sessions" | "Recent errors"
         | "Capabilities" => "HEALTH",
         "Workflow usage" | "Repair priorities" => "INSIGHT",
@@ -370,15 +370,44 @@ pub(super) fn search_views(query: &str) -> Vec<(usize, usize)> {
     search_views_for_locale(query, crate::settings::Locale::English)
 }
 
+fn normalized_search_text(value: &str) -> String {
+    let folded: String = value
+        .to_lowercase()
+        .chars()
+        .filter(|character| !matches!(character, '\u{0301}' | '\u{030a}' | '\u{030c}'))
+        .map(|character| match character {
+            '\u{00e1}' => 'a',
+            '\u{010d}' => 'c',
+            '\u{010f}' => 'd',
+            '\u{00e9}' | '\u{011b}' => 'e',
+            '\u{00ed}' => 'i',
+            '\u{0148}' => 'n',
+            '\u{00f3}' => 'o',
+            '\u{0159}' => 'r',
+            '\u{0161}' => 's',
+            '\u{0165}' => 't',
+            '\u{00fa}' | '\u{016f}' => 'u',
+            '\u{00fd}' => 'y',
+            '\u{017e}' => 'z',
+            other => other,
+        })
+        .collect();
+    folded
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 pub(super) fn search_views_for_locale(
     query: &str,
     locale: crate::settings::Locale,
 ) -> Vec<(usize, usize)> {
-    let query = query
-        .to_lowercase()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let query_is_blank = query.trim().is_empty();
+    let query = normalized_search_text(query);
+    if !query_is_blank && query.is_empty() {
+        return Vec::new();
+    }
     let tokens: Vec<_> = query.split_whitespace().collect();
     let mut matches = Vec::new();
     for (page, (section, views)) in PAGES.iter().enumerate() {
@@ -386,29 +415,27 @@ pub(super) fn search_views_for_locale(
             let name = views[view];
             let label = view_label(name);
             let localized_label = localized_view_label(locale, name);
-            let keywords = format!(
+            let keywords = normalized_search_text(&format!(
                 "{section} {label} {name} {} {} {} {}",
                 view_group(name),
                 localized_page_label(locale, section),
                 localized_label,
                 localized_view_group(locale, name),
-            )
-            .to_lowercase();
+            ));
             let rank = if query.is_empty()
-                || label.eq_ignore_ascii_case(&query)
-                || name.eq_ignore_ascii_case(&query)
-                || localized_label.eq_ignore_ascii_case(&query)
+                || normalized_search_text(label) == query
+                || normalized_search_text(name) == query
+                || normalized_search_text(localized_label) == query
             {
                 0
             } else if tokens.iter().all(|token| keywords.contains(token)) {
                 1
             } else {
-                let description = format!(
+                let description = normalized_search_text(&format!(
                     "{} {}",
                     view_description(name),
                     localized_view_description(locale, name)
-                )
-                .to_lowercase();
+                ));
                 if !tokens
                     .iter()
                     .all(|token| keywords.contains(token) || description.contains(token))
@@ -430,15 +457,13 @@ pub(super) fn search_views_for_locale(
 pub(super) fn ordered_view_indices(page: usize) -> Vec<usize> {
     let views = PAGES[page].1;
     let groups = [
-        "PLAN & EXECUTE",
-        "RUNS & INCIDENTS",
-        "REVIEW & COMMIT",
-        "LIVE WORKLOAD",
-        "REQUEST HISTORY & INSIGHT",
+        "REQUESTS & EXECUTION",
+        "PLANS & TASKS",
         "COORDINATION",
-        "MODELS & SEARCH",
-        "HARDWARE & EVALUATION",
-        "UTILIZATION",
+        "MODEL LIFECYCLE",
+        "HARDWARE & BENCHMARKING",
+        "TELEMETRY & ROUTING",
+        "LAYA & SEARCH",
         "HEALTH",
         "INSIGHT",
         "MAINTENANCE",
@@ -487,5 +512,89 @@ mod catalog_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn czech_global_search_matches_with_or_without_diacritics() {
+        let locale = crate::settings::Locale::Czech;
+        let active = view_destination("Active requests").unwrap();
+        for query in [
+            "Aktivn\u{00ed} po\u{017e}adavky",
+            "aktivni pozadavky",
+            "aktivni\u{0301} poz\u{030c}adavky",
+        ] {
+            assert_eq!(
+                search_views_for_locale(query, locale).first(),
+                Some(&active)
+            );
+        }
+        assert_eq!(
+            normalized_search_text("Nastaven\u{00ed} / U\u{0301}koly"),
+            "nastaveni ukoly"
+        );
+    }
+
+    #[test]
+    fn global_search_matches_compound_slash_labels() {
+        let home_overview = view_destination("Overview").unwrap();
+
+        assert_eq!(
+            search_views("Home / Overview").first(),
+            Some(&home_overview),
+        );
+        assert!(search_views("/").is_empty());
+    }
+
+    #[test]
+    fn work_and_model_destinations_use_workflow_groups() {
+        let groups = |page: &str| {
+            let views = PAGES.iter().find(|(name, _)| *name == page).unwrap().1;
+            views
+                .iter()
+                .map(|view| view_group(view))
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+
+        assert_eq!(
+            groups("Work"),
+            ["COORDINATION", "PLANS & TASKS", "REQUESTS & EXECUTION"]
+                .into_iter()
+                .collect(),
+        );
+        assert_eq!(
+            groups("Models"),
+            [
+                "HARDWARE & BENCHMARKING",
+                "LAYA & SEARCH",
+                "MODEL LIFECYCLE",
+                "TELEMETRY & ROUTING",
+            ]
+            .into_iter()
+            .collect(),
+        );
+
+        let model_page = PAGES
+            .iter()
+            .position(|(name, _)| *name == "Models")
+            .unwrap();
+        let model_views = PAGES[model_page].1;
+        let model_group_order = ordered_view_indices(model_page)
+            .into_iter()
+            .map(|index| view_group(model_views[index]))
+            .fold(Vec::new(), |mut groups, group| {
+                if groups.last() != Some(&group) {
+                    groups.push(group);
+                }
+                groups
+            });
+        assert_eq!(
+            model_group_order,
+            [
+                "MODEL LIFECYCLE",
+                "HARDWARE & BENCHMARKING",
+                "TELEMETRY & ROUTING",
+                "LAYA & SEARCH",
+            ]
+        );
     }
 }

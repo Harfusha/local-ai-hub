@@ -1159,8 +1159,12 @@ pub fn resident_inventory(snapshot: &Value) -> &'static str {
     {
         return "Stale";
     }
-    if snapshot["loaded_models_available"].as_bool() == Some(false)
-        || snapshot["model_inventory_available"].as_bool() == Some(false)
+    let partial = snapshot["success"] == true
+        && snapshot["loaded_model_inventory_partial"] == true
+        && snapshot["loaded_models_available"] == false;
+    if !partial
+        && (snapshot["loaded_models_available"] == false
+            || snapshot["model_inventory_available"] == false)
     {
         return "Unknown";
     }
@@ -1177,6 +1181,13 @@ pub fn resident_inventory(snapshot: &Value) -> &'static str {
     }) || names.is_some_and(|a| a.iter().any(|x| x.as_str().is_none_or(str::is_empty)))
     {
         return "Unknown";
+    }
+    if partial {
+        return if details.is_some() {
+            "Partial"
+        } else {
+            "Unknown"
+        };
     }
     if details.is_some_and(|a| !a.is_empty()) || names.is_some_and(|a| !a.is_empty()) {
         "Loaded"
@@ -1631,6 +1642,10 @@ pub fn render_realtime_watch_status(
                     ui.add_space(10.0);
                 }
             });
+            ui.small(translations::text(
+                locale,
+                "Active request count covers the current Hub process.",
+            ));
             if let Some(projects) = preprocessing["projects"].as_array() {
                 ui.separator();
                 ui.strong(format!(
@@ -1739,16 +1754,31 @@ fn render_health_workload(
     let (label, notes) = health(snapshot, locale);
     let mut metrics = Vec::new();
     if !overview {
-        let active = snapshot
-            .pointer("/observability/active_requests")
-            .and_then(Value::as_array)
-            .map(Vec::len);
+        let telemetry = &snapshot["dependency_status"]["telemetry.summary"];
+        let stale = metric_stale(snapshot, "telemetry.summary")
+            || aggregate_stale(snapshot)
+            || snapshot["hub_online"] == false;
+        let active = (snapshot["snapshot_warming"] != true
+            && snapshot["observability"]["enabled"] != false
+            && (telemetry["degraded"] != true || stale))
+            .then(|| {
+                snapshot
+                    .pointer("/observability/active_request_count")
+                    .and_then(Value::as_u64)
+            })
+            .flatten();
         metrics.push((
             "Active API requests",
             active
                 .map(|n| n.to_string())
-                .unwrap_or_else(|| "Unavailable".into()),
-            "Rows in the current response",
+                .unwrap_or_else(|| translations::text(locale, "Unavailable").into()),
+            if active.is_none() {
+                "No current count"
+            } else if stale {
+                "Stale · last reported"
+            } else {
+                "Server total"
+            },
         ));
         for (label, total_key, rows_key) in [
             ("Queued jobs", "pending_jobs_total", "pending_jobs"),

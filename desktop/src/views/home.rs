@@ -296,19 +296,34 @@ impl Desktop {
         let inventory = self.home_projects_inventory();
         let pending = self.home_projects_pending();
         let mut browse = false;
-        theme::card(ui).inner_margin(12).show(ui, |ui| {
+        theme::card(ui).inner_margin(10).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            theme::section_heading(
-                ui,
-                translations::text(self.locale, "Project overview"),
-                translations::text(
-                    self.locale,
-                    "Repositories and registered folders, including worktrees.",
-                ),
-            );
+            ui.horizontal_wrapped(|ui| {
+                ui.label(theme::title(
+                    translations::text(self.locale, "Project overview"),
+                    17.0,
+                ));
+                browse = ui
+                    .add_enabled(
+                        self.can_navigate(),
+                        egui::Button::new(translations::text(self.locale, "Browse projects")),
+                    )
+                    .clicked();
+            });
             let rows = inventory.and_then(|(value, _)| value["projects"].as_array());
             let Some(rows) = rows else {
-                if pending {
+                let overview = self
+                    .snapshot
+                    .as_ref()
+                    .filter(|_| self.snapshot_view == "Overview");
+                if global::project_overview_totals(ui, self.locale, overview) {
+                    if pending {
+                        ui.small(translations::text(
+                            self.locale,
+                            "Loading project inventory…",
+                        ));
+                    }
+                } else if pending {
                     ui.horizontal(|ui| {
                         ui.spinner();
                         ui.label(translations::text(
@@ -328,12 +343,6 @@ impl Desktop {
                         .wrap(),
                     );
                 }
-                browse = ui
-                    .add_enabled(
-                        self.can_navigate(),
-                        egui::Button::new(translations::text(self.locale, "Browse projects")),
-                    )
-                    .clicked();
                 return;
             };
             if inventory.is_some_and(|(_, age)| age >= std::time::Duration::from_secs(30)) {
@@ -355,12 +364,6 @@ impl Desktop {
                     self.locale,
                     "Choose a folder in Projects to register it and begin indexing.",
                 ));
-                browse = ui
-                    .add_enabled(
-                        self.can_navigate(),
-                        egui::Button::new(translations::text(self.locale, "Browse projects")),
-                    )
-                    .clicked();
                 return;
             }
             let groups = records::group_project_rows(rows.clone(), true);
@@ -390,27 +393,16 @@ impl Desktop {
                 .iter()
                 .filter(|project| project["is_worktree"] == true)
                 .count();
-            ui.horizontal_wrapped(|ui| {
-                for (label, value) in [
-                    ("Project groups", groups.len()),
-                    ("Registered folders", rows.len()),
-                    ("Worktrees", worktrees),
-                    ("Active groups", active),
-                    ("Groups needing attention", attention),
-                ] {
-                    ui.group(|ui| {
-                        ui.set_min_width(90.0);
-                        ui.small(translations::text(self.locale, label));
-                        ui.label(theme::title(value.to_string(), 18.0));
-                    });
-                }
-            });
-            browse = ui
-                .add_enabled(
-                    self.can_navigate(),
-                    egui::Button::new(translations::text(self.locale, "Browse projects")),
-                )
-                .clicked();
+            let summary = [
+                ("Project groups", groups.len()),
+                ("Registered folders", rows.len()),
+                ("Worktrees", worktrees),
+                ("Groups with indexing work", active),
+                ("Groups needing attention", attention),
+            ]
+            .map(|(label, value)| format!("{} {value}", translations::text(self.locale, label)))
+            .join(" · ");
+            ui.add(egui::Label::new(egui::RichText::new(summary).size(12.0)).wrap());
         });
         if browse {
             if let Some((page, view)) = view_destination("Projects") {
@@ -1666,7 +1658,7 @@ mod tests {
                     "Project groups",
                     "Registered folders",
                     "Worktrees",
-                    "Active groups",
+                    "Groups with indexing work",
                     "Groups needing attention",
                 ],
             ),
@@ -1676,7 +1668,7 @@ mod tests {
                     "Skupiny projektů",
                     "Registrované složky",
                     "Pracovní stromy",
-                    "Aktivní skupiny",
+                    "Skupiny s prací na indexu",
                     "Skupiny vyžadující pozornost",
                 ],
             ),
@@ -1732,13 +1724,12 @@ mod tests {
                 .iter()
                 .filter_map(|(_, node)| node.label().or_else(|| node.value()))
                 .collect();
-            for label in expected_labels {
-                assert!(labels.contains(&label));
-            }
-            for count in ["2", "3", "1"] {
+            for (label, count) in expected_labels.into_iter().zip([2, 3, 1, 1, 1]) {
                 assert!(
-                    labels.contains(&count),
-                    "overview should expose count {count}"
+                    labels
+                        .iter()
+                        .any(|text| text.contains(&format!("{label} {count}"))),
+                    "overview should expose {label} {count}: {labels:?}"
                 );
             }
         }

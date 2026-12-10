@@ -340,6 +340,28 @@ fn another_workspace_or_export_receipt_does_not_claim_index_completeness() {
 }
 
 #[test]
+fn export_receipt_keeps_only_recent_index_readiness_for_the_same_project() {
+    let status = observed(json!({"root":"/repo", "status":"complete"}));
+    for (view, root, age, service, readiness) in [
+        ("Export project", "/repo", Duration::ZERO, true, true),
+        ("Export project", "/other", Duration::ZERO, true, false),
+        ("Export project", "/repo", inventory_prefetch::FRESH_FOR, true, false),
+        ("Export project", "/repo", Duration::ZERO, false, false),
+        ("Import project", "/repo", Duration::ZERO, true, false),
+    ] {
+        let receipt = json!({"success":true, "file":"/tmp/archive.zip"});
+        let mut app = app(receipt.clone());
+        app.snapshot_view = view.into();
+        app.repo = root.into();
+        app.service = Some(service);
+        app.archive_index_observation = Some((Instant::now() - age, status.clone()));
+        let output = frame(&mut app, &context(), 800.0, vec![]);
+        assert_eq!(labels(&output).contains(&"Indexing complete"), readiness);
+        assert_eq!(app.snapshot.as_ref(), Some(&receipt));
+    }
+}
+
+#[test]
 fn archive_actions_are_visible_before_readiness_in_compact_and_full_windows() {
     for (width, height) in [(800.0, 600.0), (1280.0, 800.0)] {
         let mut app = app(observed(

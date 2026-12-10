@@ -154,10 +154,10 @@ def _merge_history_output(
         fields.pop()
     if fields and fields[-1] in {b"\n", b"\r\n"}:
         fields.pop()
-    if len(fields) % 4:
+    if len(fields) % 5:
         incomplete.add(f"{match_type}_malformed_output")
 
-    for index in range(0, len(fields) - 3, 4):
+    for index in range(0, len(fields) - 4, 5):
         if time.monotonic() >= deadline:
             incomplete.add("aggregate_deadline")
             break
@@ -166,6 +166,7 @@ def _merge_history_output(
             commit_author = fields[index + 1].decode("utf-8", "strict")
             committed_at = fields[index + 2].decode("ascii", "strict")
             subject = fields[index + 3].decode("utf-8", "strict").strip("\r\n")
+            message = fields[index + 4].decode("utf-8", "strict")
             if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", full_hash):
                 raise ValueError("invalid commit hash")
             committed_dt = _datetime.fromisoformat(committed_at.replace("Z", "+00:00"))
@@ -188,7 +189,7 @@ def _merge_history_output(
                 "author": commit_author,
                 "date": committed_dt.date().isoformat(),
                 "subject": subject,
-                "message": subject,
+                "message": message,
                 "match_type": match_type,
                 "_committed_timestamp": committed_timestamp,
                 "_match_types": [match_type],
@@ -237,7 +238,7 @@ def search_git_history(
         if remaining <= 0:
             incomplete.add("aggregate_deadline")
             break
-        fmt = "%H%x00%an%x00%cI%x00%s%x00"
+        fmt = "%H%x00%an%x00%cI%x00%s%x00%B%x00"
         argv = [
             git_exe, "-C", resolved, "--literal-pathspecs",
             "-c", "diff.external=", "-c", "core.pager=cat", "log",

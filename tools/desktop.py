@@ -71,7 +71,7 @@ VIEWS = {
     "Telemetry report": "/api/telemetry/report",
     "Capabilities": "/api/capabilities",
     "Workflow usage": "/api/adoption",
-    "Resident inventory": "/api/status?scope=process",
+    "Resident inventory": "/api/models/resident",
     "GPU": "/api/hardware/gpu",
     "Audit": "/api/audit/tail",
 }
@@ -186,6 +186,9 @@ class HubControl:
                 if type(offset) is not int or not 0 <= offset < (1 << 63):
                     raise ValueError("Trace index offset is invalid")
                 path += "&offset=" + str(offset)
+            elif view == "Active requests":
+                if type(limit) is not int or not 1 <= limit <= 24 or type(offset) is not int or not 0 <= offset <= 1_000_000:
+                    raise ValueError("Invalid active request page")
             elif view == "Search workspaces":
                 if (
                     type(limit) is not int
@@ -196,7 +199,7 @@ class HubControl:
                     raise ValueError("Invalid Search workspaces page")
                 path += "?" + urlencode({"limit": limit, "offset": offset})
             else:
-                raise ValueError("Paging limit or offset is only supported for Search workspaces and Trace index")
+                raise ValueError("Paging limit or offset is only supported for Active requests, Search workspaces and Trace index")
         if period not in {"process", "window"}:
             raise ValueError("Invalid metrics period")
         if view == "Activity":
@@ -207,6 +210,8 @@ class HubControl:
             path = "/api/live/status?" + urlencode({"scope": period})
         elif path.startswith("/api/live/status?"):
             path = "/api/live/status?" + urlencode({"light": 1, "scope": period})
+            if view == "Active requests" and limit is not None:
+                path += "&" + urlencode({"active_limit": limit, "active_offset": offset})
         elif view == "Process sessions":
             path = "/api/metrics?" + urlencode({"scope": period})
         if view in SCOPED or (view == "Endpoint analytics" and root.strip()):

@@ -120,3 +120,6 @@ MagicMock/
 
 # Native Rust build output
 /desktop/target/
+
+# Installed native desktop release binaries
+/bin/desktop/

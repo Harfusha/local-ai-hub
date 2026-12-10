@@ -382,7 +382,14 @@ class PreprocessRAGMixin:
             message = str(result.get("error", "RAG preprocessing failed"))
             error_code = result.get("error_code")
             error_code = error_code if isinstance(error_code, str) else ""
-            if result.get("retryable") is True:
+            waiting_for_qualification = (
+                result.get("dependency_wait") == "embedding_execution_qualification"
+                or (
+                    error_code == "embedding_retrieval_unavailable_index_preserved"
+                    and result.get("index_preserved") is True
+                )
+            )
+            if result.get("retryable") is True or waiting_for_qualification:
                 retry_after = result.get("retry_after_seconds", 60.0)
                 try:
                     retry_after = float(retry_after)

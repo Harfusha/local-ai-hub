@@ -10,11 +10,14 @@ def _canonical_project_incidents(root: str, query: str = "", limit: int = 100) -
     from .repo_knowledge import RepoKnowledgeStore
     from .repo_project_incidents import list_project_incidents
 
+    incidents = list_project_incidents(root)
+    if not incidents:
+        return []
     store = RepoKnowledgeStore(root)
     manifest, _ = store.manifest()
     normalized_query = query.casefold().strip()
     results: list[dict[str, Any]] = []
-    for record in list_project_incidents(root):
+    for record in incidents:
         if record.get("project_id") != manifest.get("project_id"):
             continue
         payload = record.get("payload", {})

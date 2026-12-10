@@ -303,7 +303,7 @@ def test_curate_training_dataset(tmp_path: Path):
 
     line = json.loads(out_file.read_text(encoding="utf-8").strip())
     assert line["task_id"] == task_id
-    assert "curate test" in line["prompt"]
+    assert "curate test" in line["instruction"]
 
 
 

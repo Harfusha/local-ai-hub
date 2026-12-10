@@ -23,12 +23,12 @@
         "Use only approved model downloads/conversions; user authorized all required FP4 assets and conversions for this evaluation.",
         "Record all model IDs, sources, digests, runtimes, prompts, scores, measurements, unsupported cases and recommendations in a reviewable evaluation artifact and catalog."
       ],
-      "blocker": "14B strict quantization-only comparison is unverified: a community checkpoint ilessio-aiflowlab/Qwen2.5-Coder-14B-Instruct-NVFP4-anima revision 93ea0239bcc734939d2b320b0f78c651e44df070 was converted and measured with llama.cpp against Ollama Q4_K_M. Provisional result: quality 8/8 both, median client throughput Q4 79.43 vs NVFP4 72.54 tok/s (NVFP4 8.7% slower); exact upstream revisions are missing on both artifacts. Local ModelOpt export of the pinned 14B base also failed on this Windows host. MiniCPM-V source is gated behind contact-sharing agreement. Conditional 32B exceeds 16GB VRAM; surfaced name-only candidate says INT4 weight-only, not NVFP4. Local ModelOpt 0.48 + Transformers 5.24.0 smaller-model results remain exploratory/untested combination.",
+      "blocker": "The remaining strict model comparisons require model source/download approval; no exact candidates were authorized. MiniCPM-V also requires consent to share contact information. Do not pull models or contact sources without that approval.",
       "clarifications": [],
       "depends_on": [],
       "description": "Evaluate configured Q4 model artifacts against same-source NVFP4 across every tier model-role pair. Use identical prompts and generation settings. Distinguish measured quality from cross-runtime speed; NF4 is only an optional CUDA diagnostic, not the product Q4 comparator or proof of native FP4 acceleration.",
       "kind": "code",
-      "next_action": "For a strict 14B A/B obtain both Q4 and NVFP4 tied to one exact upstream revision and rerun same-runtime evaluation. MiniCPM needs an operator-authorized source or approval of its contact-sharing gate. Conditional 32B needs a verified NVFP4 artifact and larger GPU/runtime. Keep route catalog unchanged until full all-role coverage and quality criteria pass.",
+      "next_action": "Resume only after the operator approves exact model sources and downloads; pin both Q4 and NVFP4 to one upstream revision, rerun the same-runtime evaluation, and separately resolve MiniCPM contact-sharing and conditional 32B VRAM eligibility.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-23-installer-fp4-model-audit.md",
@@ -46,7 +46,8 @@
         }
       ],
       "title": "Run all-tier FP4 versus Q4 evaluation",
-      "work_status": "in_progress"
+      "work_phase": "verification",
+      "work_status": "blocked"
     }
   },
   "title": "Pre-checked FP4 capability catalog"

@@ -5,6 +5,7 @@ import threading
 from local_ai_hub.app import (
     _prewarm_admission_state,
     _prewarm_route_is_eligible,
+    _prewarm_scheduler_route_is_qualified,
     _prewarm_should_retry,
     _runtime_is_available,
     _wait_for_prewarm_backend,
@@ -45,6 +46,18 @@ def test_prewarm_route_gate_allows_fallback() -> None:
     runtime = _ConfiguredRuntime()
     runtime.config = {"llama_cpp": {"fallback_to_ollama": True}}
     assert _prewarm_route_is_eligible(runtime, "qwen2.5-coder:7b") is True
+
+
+def test_prewarm_scheduler_gate_skips_unqualified_model() -> None:
+    class _UnqualifiedScheduler:
+        def _qualified_prewarm(self, _model: str) -> bool:
+            return False
+
+    assert _prewarm_scheduler_route_is_qualified(_UnqualifiedScheduler(), "qwen3.5:9b-nvfp4") is False
+
+
+def test_prewarm_scheduler_gate_keeps_compatible_scheduler() -> None:
+    assert _prewarm_scheduler_route_is_qualified(object(), "qwen3.5:9b-nvfp4") is True
 
 
 def test_prewarm_backend_wait_is_bounded_for_offline_runtime() -> None:
@@ -157,6 +170,7 @@ def test_prewarm_failure_is_not_reported_as_recovered(monkeypatch, tmp_path) -> 
         if component == "prewarm":
             events.append(kwargs)
     monkeypatch.setattr(AffinityScheduler, "prewarm", fail_prewarm)
+    monkeypatch.setattr(AffinityScheduler, "_qualified_prewarm", lambda _self, _model: True)
     monkeypatch.setattr(AffinityScheduler, "status", lambda _self: {"gpu_admission_state": "outcome_unknown"})
     monkeypatch.setattr(TelemetryStore, "record_error", capture_error)
     monkeypatch.setattr(app_module, "_wait_for_prewarm_backend", lambda *_args: True)

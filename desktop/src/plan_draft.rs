@@ -29,15 +29,56 @@ impl PlanDraft {
             return None;
         }
         let revision = response["file_revision"].as_str()?.to_owned();
-        if revision.is_empty() {
-            return None;
-        }
         let plan = &response["plan"];
         let source = if task_id.is_empty() {
             plan
         } else {
             plan.get("tasks")?.get(task_id)?
         };
+        let mut draft = Self::from_record(plan_id, task_id, revision, source)?;
+        draft.plan_title = plan["title"]
+            .as_str()
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_default()
+            .to_owned();
+        draft.task_choices = plan["tasks"]
+            .as_object()
+            .into_iter()
+            .flat_map(|tasks| tasks.iter())
+            .filter(|(id, _)| id.as_str() != task_id)
+            .filter_map(|(id, task)| Some((id.clone(), task["title"].as_str()?.to_owned())))
+            .collect();
+        Some(draft)
+    }
+
+    pub(super) fn acknowledge_save(&self, response: &Value) -> Option<Self> {
+        if response["success"] != true || response["outcome_unknown"] == true {
+            return None;
+        }
+        if self.task_id.is_empty() {
+            return Self::from_response(response, &self.plan_id, "");
+        }
+        if response["plan_id"].as_str() != Some(self.plan_id.as_str())
+            || response["task_id"].as_str() != Some(self.task_id.as_str())
+        {
+            return None;
+        }
+        let mut saved = Self::from_record(
+            &self.plan_id,
+            &self.task_id,
+            response["file_revision"].as_str()?.to_owned(),
+            response.get("task")?,
+        )?;
+        // A task-only edit leaves the enclosing plan metadata intact.
+        saved.plan_title.clone_from(&self.plan_title);
+        saved.task_choices.clone_from(&self.task_choices);
+        Some(saved)
+    }
+
+    fn from_record(plan_id: &str, task_id: &str, revision: String, source: &Value) -> Option<Self> {
+        if revision.is_empty() {
+            return None;
+        }
         let mut original = serde_json::Map::new();
         for key in ["title", "description"] {
             original.insert(key.into(), json!(source.get(key)?.as_str()?));
@@ -121,18 +162,8 @@ impl PlanDraft {
             revision,
             edited: original.clone(),
             original,
-            plan_title: plan["title"]
-                .as_str()
-                .filter(|title| !title.trim().is_empty())
-                .unwrap_or_default()
-                .to_owned(),
-            task_choices: plan["tasks"]
-                .as_object()
-                .into_iter()
-                .flat_map(|tasks| tasks.iter())
-                .filter(|(id, _)| id.as_str() != task_id)
-                .filter_map(|(id, task)| Some((id.clone(), task["title"].as_str()?.to_owned())))
-                .collect(),
+            plan_title: String::new(),
+            task_choices: Vec::new(),
             preserved_criteria: source["acceptance_criteria"]
                 .as_array()
                 .into_iter()

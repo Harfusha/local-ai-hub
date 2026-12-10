@@ -6,7 +6,6 @@ const CATALOG: &[(&str, &str)] = &[
     ("Refresh to read the Hub’s current status.", "Tlačítkem Obnovit načtěte aktuální stav Hubu."),
     ("Last reported values · refresh when the Hub is available.", "Poslední nahlášené hodnoty · až bude Hub dostupný, obnovte je."),
     ("The Hub is preparing its first status snapshot.", "Hub připravuje první snímek stavu."),
-    ("Search indexes", "Indexy vyhledávání"),
     ("Accelerators", "Akcelerátory"),
     ("Optimization", "Optimalizace"),
     ("Model statistics", "Statistiky modelů"),

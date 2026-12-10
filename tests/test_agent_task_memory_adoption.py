@@ -321,9 +321,13 @@ def seed_legacy_repository_memory(
     return record
 
 def _require_scoped_snapshot_after_allowed_deadline(tasks, task):
+    retry_id = uuid.uuid4().hex
     for attempt in range(3):
         snapshot = task.checkpoint.state_data["memory_context"]
-        if snapshot["items"] or snapshot["warnings"] != [{"code": "memory_lookup_deadline_exceeded"}]:
+        if snapshot["items"] or snapshot["warnings"] not in (
+            [{"code": "memory_lookup_deadline_exceeded"}],
+            [{"code": "memory_lookup_busy"}],
+        ):
             return task
         assert tasks._memory_lookup_slots.acquire(timeout=3), "memory worker did not finish after deadline"
         tasks._memory_lookup_slots.release()
@@ -334,7 +338,10 @@ def _require_scoped_snapshot_after_allowed_deadline(tasks, task):
                 task.task_id, TaskStatus.BLOCKED, actor="test", reason="retry bounded scoped lookup",
                 idempotency_key=f"memory-retry-block-{task.task_id}-{attempt}",
             )
-        task = tasks.resume(task.task_id, actor="test", idempotency_key=f"scoped-resume-{task.task_id}-{attempt}")
+        task = tasks.resume(
+            task.task_id, actor="test",
+            idempotency_key=f"scoped-resume-{task.task_id}-{retry_id}-{attempt}",
+        )
     return task
 
 
@@ -749,7 +756,8 @@ def test_stale_canonical_memory_is_excluded_from_context(tmp_path: Path):
     assert stale.record_id not in {item.element_id for item in compiled.elements}
 
 
-def test_expired_memory_is_skipped_with_bounded_warnings(tmp_path: Path):
+def test_expired_memory_is_skipped_with_bounded_warnings(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(agent_task_memory, "_MEMORY_LOOKUP_TIMEOUT_SECONDS", 10.0)
     tasks, memory, _ = build_task_store(tmp_path)
     root = tmp_path / "repo"
     root.mkdir()

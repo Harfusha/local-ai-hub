@@ -232,8 +232,14 @@ class DeterministicBuildMixin:
             expression = " OR ".join('"' + t.replace('"', '""') + '"' for t in terms[:12])
             try:
                 with self._lock, closing(self._connect()) as con:
-                    clauses = ["root=?", "fact_fts MATCH ?"]
-                    params: list[Any] = [root_s, expression]
+                    clauses = [
+                        "root=?", "fact_fts MATCH ?",
+                        "EXISTS (SELECT 1 FROM facts AS current_fact "
+                        "WHERE current_fact.root=? AND current_fact.path=fact_fts.path "
+                        "AND current_fact.kind=fact_fts.kind AND current_fact.name=fact_fts.name "
+                        "AND current_fact.value=fact_fts.value)",
+                    ]
+                    params: list[Any] = [root_s, expression, root_s]
                     if kinds:
                         clauses.append("kind IN (SELECT value FROM json_each(?))")
                         params.append(json_dumps(list(kinds)))

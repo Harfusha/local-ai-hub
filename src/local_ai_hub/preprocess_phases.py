@@ -306,7 +306,10 @@ class PreprocessPhaseMixin:
                     else:
                         progressed += int(result.get("updated", 0)) + int(result.get("cached", 0))
             except Exception as batch_exc:
-                services_module.logger.warning("Deterministic batch update failed (%s)", type(batch_exc).__name__)
+                services_module.logger.warning(
+                    "Deterministic batch update failed root=%s pending=%d progressed=%d (%s)",
+                    root, len(pending), progressed, type(batch_exc).__name__,
+                )
                 if progressed:
                     with self._stats_lock:
                         self._stats["deterministic_files"] += progressed

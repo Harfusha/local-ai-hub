@@ -38,8 +38,8 @@ Hugging Face checkpoint resolution uses the configured pinned revision and
 expected file hashes. Downloaded preprocessing GGUF files are verified against
 the registry before registration and cached under the configured model/state
 location. A checksum mismatch rejects the artifact. An already registered
-Ollama tag can be reused without re-downloading the GGUF; this shortcut does not
-independently attest the installed tag's bytes on every request.
+Ollama tag can be reused without re-downloading the GGUF when Ollama can read
+its model metadata. This check does not attest all the installed model bytes.
 
 The relevant runtime must also be installed: `local-nlp` for the configured
 embedding/reranker path and `laya-runtime` for Laya. The trained GGUF registration

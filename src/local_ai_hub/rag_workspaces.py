@@ -431,13 +431,16 @@ class RAGWorkspaceMixin:
                         if existing_vectors is not None and not provenance_changed:
                             preserved_existing_vectors = True
                             return
+                    if (self._stored_workspace_chunker_version(con, clean_ws) is None
+                            and self._workspace_chunker_index_is_current(con, clean_ws)):
+                        self._store_workspace_chunker_version(con, clean_ws)
                     con.execute("DELETE FROM chunks WHERE workspace=? AND path=?", (clean_ws, doc_path))
                     con.execute("DELETE FROM files WHERE workspace=? AND path=?", (clean_ws, doc_path))
                     fts_exists = con.execute(
                         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunk_fts'"
                     ).fetchone()
                     if fts_exists:
-                        con.execute("DELETE FROM chunk_fts WHERE workspace=? AND path=?", (clean_ws, doc_path))
+                        self._delete_chunk_fts_paths(con, clean_ws, [doc_path])
 
                     now_ns = time.time_ns()
                     con.execute(
@@ -455,8 +458,8 @@ class RAGWorkspaceMixin:
                         [(clean_ws, doc_path, r["chunk_no"], r["hash"], r["text"], r["embedding"], r["embedding_space"]) for r in records],
                     )
                     if fts_exists:
-                        con.executemany(
-                            "INSERT INTO chunk_fts(workspace,path,chunk_no,text) VALUES(?,?,?,?)",
+                        self._insert_chunk_fts_rows(
+                            con,
                             [(clean_ws, doc_path, r["chunk_no"], r["text"]) for r in records],
                         )
                     self._bump_workspace_index_generation(con, clean_ws)

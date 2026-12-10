@@ -147,7 +147,7 @@ fn native_model_workspace_keeps_details_and_management_actions_reachable() {
             assert!(app.record_detail.is_some());
             let _ = render_frame(&mut app, &ctx, 800.0, vec![], true);
             let output = render_frame(&mut app, &ctx, 800.0, vec![], true);
-            assert!(labels(&output).contains(&"Record detail"));
+            assert!(labels(&output).contains(&"exact-model:9b"));
             assert!(labels(&output).contains(&"Technical details"));
         }
         assert!(app.pending.is_none());
@@ -275,6 +275,62 @@ fn model_identifier_and_display_values_do_not_invent_valid_inputs_or_measurement
 }
 
 #[test]
+fn partial_resident_inventory_surfaces_confirmed_rows_without_claiming_an_empty_inventory() {
+    let rows = json!([{
+        "name":"confirmed:7b","backend":"ollama","vram_bytes":6442450944_u64,
+        "size_bytes":8589934592_u64,"context_length":8192,"gpu_fraction":0.75
+    }]);
+    for (details, confirmed) in [(rows, true), (json!([]), false)] {
+        let snapshot = json!({
+            "success":true, "loaded_models_available":false, "loaded_model_inventory_partial":true,
+            "loaded_model_details":details,
+        });
+        assert_eq!(model_residency_state(&snapshot), "Partial");
+        let mut app = app("Resident inventory", snapshot);
+        let output = frame(&mut app, &context(), 680.0, vec![]);
+        let labels = labels(&output);
+        assert!(labels
+            .contains(&"Some runtimes could not be checked. Showing confirmed loaded models."));
+        assert!(!labels.contains(&"No models in memory"));
+        assert_eq!(labels.contains(&"confirmed:7b"), confirmed);
+        assert_eq!(labels.contains(&"ollama"), confirmed);
+        assert_eq!(labels.contains(&"Benchmark…"), confirmed);
+        if confirmed {
+            let ctx = context();
+            let mut render_compact = || {
+                crate::run_ui_frame(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(800.0, 600.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| app.render_ui(ui),
+                )
+            };
+            render_compact();
+            let compact = render_compact();
+            for label in ["Benchmark…", "Details"] {
+                assert!(
+                    compact.shapes.iter().any(|entry| {
+                        let egui::Shape::Text(text) = &entry.shape else {
+                            return false;
+                        };
+                        text.galley.text() == label
+                            && entry
+                                .clip_rect
+                                .contains_rect(text.galley.rect.translate(text.pos.to_vec2()))
+                    }),
+                    "Action must be visible before scrolling: {label}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn named_resident_models_remain_visible_without_fabricated_memory() {
     let mut app = app(
         "Resident inventory",
@@ -396,6 +452,45 @@ fn selected_model_benchmark_preserves_prompt_and_never_starts_inference() {
     assert_eq!(app.benchmark_model, "exact-model:9b");
     assert_eq!(app.benchmark_prompt, "Keep my existing benchmark prompt");
     assert_eq!(app.benchmark_operation, "Hardware benchmark");
+    assert!(app.pending.is_none());
+    assert!(app.operations.iter().all(|operation| !operation.mutating));
+}
+
+#[test]
+fn loaded_model_detail_shows_identity_before_metrics_and_opens_exact_benchmark() {
+    let ctx = context();
+    let mut app = app(
+        "Resident inventory",
+        json!({"loaded_model_details":[{
+            "name":"selected-model:8b","backend":"ollama","context_length":8192,
+            "size_bytes":8589934592_u64,"vram_bytes":6442450944_u64
+        }]}),
+    );
+    click_in_window(&mut app, &ctx, "Details", true);
+    assert!(app.record_detail.is_some());
+    render_frame(&mut app, &ctx, 800.0, vec![], true);
+    let output = render_frame(&mut app, &ctx, 800.0, vec![], true);
+    let top = |label: &str| {
+        output.shapes
+            .iter()
+            .find_map(|entry| {
+                let egui::Shape::Text(text) = &entry.shape else {
+                    return None;
+                };
+                let bounds = text.galley.rect.translate(text.pos.to_vec2());
+                (text.galley.text() == label && entry.clip_rect.contains_rect(bounds))
+                    .then_some(bounds.min.y)
+            })
+            .unwrap_or_else(|| panic!("Missing {label}"))
+    };
+    assert!(top("selected-model:8b") < top("Benchmark…"));
+    assert!(top("selected-model:8b") < top("GPU memory"));
+    assert!(!labels(&output).contains(&"Record detail"));
+
+    click_in_window(&mut app, &ctx, "Benchmark…", true);
+    assert_eq!(app.current(), "Benchmark");
+    assert_eq!(app.benchmark_model, "selected-model:8b");
+    assert!(app.record_detail.is_none());
     assert!(app.pending.is_none());
     assert!(app.operations.iter().all(|operation| !operation.mutating));
 }

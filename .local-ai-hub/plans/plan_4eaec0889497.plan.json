@@ -8,15 +8,15 @@
     {
       "path": "docs/superpowers/specs/2026-11-07-smart-polyglot-preprocessing-design.md",
       "revision": {
-        "kind": "working",
-        "content_sha256": "2d2b0b6c9aa1ae33a320961b0b449beba79f47d966d40cf68d5871781eda9748"
+        "content_sha256": "2d2b0b6c9aa1ae33a320961b0b449beba79f47d966d40cf68d5871781eda9748",
+        "kind": "working"
       }
     },
     {
       "path": "docs/superpowers/plans/2026-11-07-smart-polyglot-preprocessing.md",
       "revision": {
-        "kind": "working",
-        "content_sha256": "5a9c30caa33ccff04660bce8dde940aa9cc1d3fa746121df83fe0e9e2bbd50cc"
+        "content_sha256": "5a9c30caa33ccff04660bce8dde940aa9cc1d3fa746121df83fe0e9e2bbd50cc",
+        "kind": "working"
       }
     }
   ],
@@ -42,26 +42,26 @@
       "depends_on": [],
       "description": "Implement fair layered multi-project preprocessing and the roadmap HUB-005 cache/index freshness contract. Foreground activity per canonical absolute root defines active projects over a rolling 24-hour window. Background preprocessing must not refresh activity. Preserve phase dependencies, durable cursors/checkpoints, cache invalidation, deduplication, path confinement, writer leases, admission and all configured limits. Active projects traverse base phases together, then RAG/files, then optional phases; inactive projects receive the same layers at lower priority with anti-starvation. For HUB-005, key cache identity by canonical repo root, normalized path, content snapshot and parser/index configuration where required; invalidate only stale dependent lexical, RAG, symbol and card data; stale races must retry boundedly or report stale, never spin. Diagnostics stays separate and disabled by default. No live DB refresh, provider/model-route change, API or data-format change.",
       "kind": "analysis",
-      "next_action": "Implement and verify HUB-005 no-watcher content changes, cross-root isolation, restart and concurrent-edit behavior within the existing preprocessing task.",
-      "title": "End-to-end preprocessing optimization and cache freshness",
-      "work_phase": "verification",
-      "work_status": "done",
+      "next_action": "Current checkout at 42667c34: 27 focused pytest tests passed with 4 workers and normal cache (tests/unit/test_hub_005_preprocess_cache_freshness.py, tests/test_preprocess_single_pass_ingest.py, tests/test_preprocess_inventory_cache_identity.py). Coverage includes edits without watcher events, root isolation, reload across preprocessor restart, concurrent edits and preventing publication of stale RAG content. Only the managed listener on 127.0.0.1:11435 remained after the run. Attach authenticated command receipts when a supported app terminal channel is available.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-07-smart-polyglot-preprocessing-design.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "2d2b0b6c9aa1ae33a320961b0b449beba79f47d966d40cf68d5871781eda9748"
+            "content_sha256": "2d2b0b6c9aa1ae33a320961b0b449beba79f47d966d40cf68d5871781eda9748",
+            "kind": "working"
           }
         },
         {
           "path": "docs/superpowers/plans/2026-11-07-smart-polyglot-preprocessing.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "5a9c30caa33ccff04660bce8dde940aa9cc1d3fa746121df83fe0e9e2bbd50cc"
+            "content_sha256": "5a9c30caa33ccff04660bce8dde940aa9cc1d3fa746121df83fe0e9e2bbd50cc",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "End-to-end preprocessing optimization and cache freshness",
+      "work_phase": "verification",
+      "work_status": "done"
     }
   },
   "title": "Preprocessing correctness and cache reuse audit"

@@ -711,7 +711,7 @@ def test_completion_audit_reports_unresolved_contract_mismatch(stores: tuple[Tas
     assert result.complete is True
     assert audit["contract_mismatches"][0]["code"] == "response_schema_mismatch"
     assert audit["unsupported_claims"] == []
-    assert audit["warnings"]
+    assert audit["drift_warnings"]
 
 
 def test_receipt_evidence_kind_does_not_infer_from_criterion_text():

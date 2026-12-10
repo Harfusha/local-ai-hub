@@ -12,7 +12,7 @@ def test_preprocessing_mode_persists_blocks_requests_and_can_be_exited(tmp_path)
     assert load_operational_mode(tmp_path) == selected
     for heavy in (False, True):
         result = operational_mode_gate_error(selected, "search", requires_heavy_work=heavy)
-        assert result["mode"] == "preprocessing"
+        assert result["operational_mode"] == "preprocessing"
         assert result["retryable"] is True
     active = set_operational_mode(tmp_path, "active")
     assert operational_mode_gate_error(active, "search") is None
@@ -30,7 +30,7 @@ def test_preprocessing_mode_blocks_mcp_repository_requests_before_dispatch(tmp_p
         "local_ai_repo", {"action": "search", "root": str(tmp_path), "query": "example"}
     ))[1]
     assert result["success"] is False
-    assert result["mode"] == "preprocessing"
+    assert result["operational_mode"] == "preprocessing"
     assert result["retryable"] is True
     assert calls == []
 

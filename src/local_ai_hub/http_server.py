@@ -59,6 +59,14 @@ def _api_result_http_response(result: Any) -> tuple[int, Any]:
     result_status = body.get("status_code")
     if isinstance(result_status, int) and not isinstance(result_status, bool) and 400 <= result_status <= 599:
         status = result_status
+    elif (
+        body.get("stop_code") == "context_approval_required"
+        and body.get("requires_approval") is True
+        and body.get("waiting") is True
+    ):
+        status = 200
+    elif body.get("stop_code") == "context_diff_incomplete":
+        status = 422
     elif body.get("error_code") == "model_output_truncated":
         status = 422
     elif body.get("error_code") == "local_model_error":
@@ -259,7 +267,7 @@ _DB_QUERY_TIMEOUT_SECONDS = 0.5
 _DB_QUERY_MAX_ROWS = 100
 _DB_QUERY_MAX_RESPONSE_BYTES = 256 * 1024
 _DB_QUERY_MAX_SQL_BYTES = 8192
-_MODEL_PULL_TIMEOUT_SECONDS = 120.0
+_MODEL_PULL_TIMEOUT_SECONDS = 600.0
 
 
 _MODEL_PULL_MAX_RESPONSE_BYTES = 1024 * 1024
@@ -445,7 +453,7 @@ HTTP_MODE_OPERATOR_GET_PATHS = frozenset({
     "/api/adoption", "/api/audit/tail", "/api/capabilities", "/api/config",
     "/api/debug-traces", "/api/hardware/gpu", "/api/hardware/system",
     "/api/live/status", "/api/logs/sources", "/api/logs/tail", "/api/metrics", "/api/mode",
-    "/api/models/manage", "/api/preprocess/projects", "/api/preprocess/status", "/api/status",
+    "/api/models/manage", "/api/models/resident", "/api/preprocess/projects", "/api/preprocess/status", "/api/status",
     "/api/telemetry/report", "/api/telemetry/timeline", "/api/repair-priorities",
     "/api/telemetry/endpoint-stats",
 })
@@ -485,6 +493,7 @@ def _http_admin_action(method: str, path: str) -> str | None:
             "/api/logs/tail": "logs.read",
             "/api/metrics": "telemetry.read",
             "/api/models/manage": "model.manage",
+            "/api/models/resident": "status.read",
             "/api/mode": "status.read",
             "/api/status": "status.read",
             "/api/managed-updates": "status.read",

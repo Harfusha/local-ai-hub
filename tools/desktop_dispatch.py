@@ -302,7 +302,7 @@ def dispatch(bridge: Any, control: Any, request: dict[str, Any], progress=None) 
         view = bridge.text_field(args, "view", 100)
         page_args = (
             {key: args[key] for key in ("limit", "offset") if key in args}
-            if view == "Search workspaces"
+            if view in {"Search workspaces", "Active requests"}
             else {"offset": args["offset"]} if view == "Trace index" and "offset" in args
             else {}
         )

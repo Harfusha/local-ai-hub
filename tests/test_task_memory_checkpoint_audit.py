@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from local_ai_hub import trace_context
+from local_ai_hub import agent_task_memory, trace_context
 from local_ai_hub.agent_context import ContextCompiler
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import AgentScope, ScopeContext
@@ -18,7 +18,8 @@ from local_ai_hub.repo_project_memory import build_project_memory_record
 
 
 @pytest.fixture
-def make_task(tmp_path):
+def make_task(tmp_path, monkeypatch):
+    monkeypatch.setattr(agent_task_memory, "_MEMORY_LOOKUP_TIMEOUT_SECONDS", 10.0)
     token = trace_context.set_context(agent="trace-agent", request_id="trace-request")
     count = 0
 

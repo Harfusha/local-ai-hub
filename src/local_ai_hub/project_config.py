@@ -102,6 +102,37 @@ def _validate_workspace_relative_path(value: object) -> str:
     return path
 
 
+def validate_document_language(value: Any) -> str | None:
+    if value is None:
+        return None
+    if (type(value) is not str or value != value.strip()
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}", value)
+            or value.casefold() in {"*", "auto", "default", "unknown", "unspecified", "none"}):
+        raise ValueError("document language must be an explicit, qualified language identifier")
+    return value
+
+
+def _preprocess_document_languages(value: Any) -> dict[str, str]:
+    if not isinstance(value, dict) or len(value) > 4096:
+        raise ProjectConfigError("invalid_config")
+    labels: dict[str, str] = {}
+    seen: set[str] = set()
+    for path, language in value.items():
+        relative = _validate_workspace_relative_path(path)
+        key = os.path.normcase(relative)
+        if relative != path or any(char in relative for char in "*?[]") or key in seen:
+            raise ProjectConfigError("invalid_config")
+        try:
+            label = validate_document_language(language)
+        except ValueError as exc:
+            raise ProjectConfigError("invalid_config") from exc
+        if label is None:
+            raise ProjectConfigError("invalid_config")
+        labels[relative] = label
+        seen.add(key)
+    return labels
+
+
 @dataclass(frozen=True)
 class CommandDefinition:
     argv: tuple[str, ...]
@@ -154,6 +185,7 @@ class ProjectSettings:
     workspace: WorkspaceSettings = field(default_factory=WorkspaceSettings)
     env: Mapping[str, str] = field(default_factory=dict, repr=False)
     shared_path_hints: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    preprocess_document_languages: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         for name in (
@@ -178,6 +210,7 @@ class ProjectSettings:
             "shared_path_hints",
             "language_overrides",
             "verified_execution_exclusions",
+            "preprocess_document_languages",
         ):
             object.__setattr__(self, name, _freeze(getattr(self, name)))
 
@@ -652,7 +685,7 @@ def _normalize(
     ):
         if not isinstance(value, dict):
             raise ProjectConfigError("invalid_config")
-    if set(preprocess) - {"exclude_paths"}:
+    if set(preprocess) - {"exclude_paths", "document_languages"}:
         raise ProjectConfigError("invalid_config")
     if set(extensions) - {"text", "binary"} or set(limits) - {"max_file_size_bytes"}:
         raise ProjectConfigError("invalid_config")
@@ -857,6 +890,7 @@ def _normalize(
         force_include_paths=_string_list(data.get("force_include_paths", [])),
         path_overrides=path_overrides,
         preprocess_exclude_paths=_string_list(preprocess.get("exclude_paths", [])),
+        preprocess_document_languages=_preprocess_document_languages(preprocess.get("document_languages", {})),
         text_extensions=text_extensions,
         binary_extensions=binary_extensions,
         max_file_size_bytes=max_bytes,
@@ -943,7 +977,10 @@ def _safe_config_file(path: Path, base: Path) -> tuple[Path, int, int] | None:
 
 
 def _digest(settings: ProjectSettings) -> str:
-    payload = json.dumps(_canonical(settings), sort_keys=True, separators=(",", ":"))
+    canonical = _canonical(settings)
+    if not settings.preprocess_document_languages:
+        canonical.pop("preprocess_document_languages")
+    payload = json.dumps(canonical, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 

@@ -263,6 +263,7 @@ def _rebuild_agent_state_projection(
         IncidentStore(local_state)
     counts = {"tasks": 0, "memory": 0, "incidents": 0}
     retained_runtime_tasks: set[str] = set()
+    preserved_runtime_memories: set[str] = set()
     now = time.time()
 
     with closing(sqlite3.connect(str(db_path))) as con:
@@ -469,6 +470,9 @@ def _rebuild_agent_state_projection(
             value_val = payload.get("value")
             # Unmarked projection rows are adopted only when their stored value text matches.
             value_str = json.dumps(value_val, ensure_ascii=False, separators=(", ", ": "))
+            canonical_digest = hashlib.sha256(
+                json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            ).hexdigest()
             runtime_sensitivity = "normal"
             provenance = json.dumps({
                 "repository_id": project_id,
@@ -486,10 +490,12 @@ def _rebuild_agent_state_projection(
             ).fetchone()
             if existing:
                 try:
-                    existing_scope = json.loads(existing[5] or "{}").get("_agent_project_scope", {})
+                    existing_provenance = json.loads(existing[5] or "{}")
+                    existing_scope = existing_provenance.get("_agent_project_scope", {})
                     existing_root = existing_scope.get("repo_root")
                     existing_project_id = existing_scope.get("project_id")
                 except (TypeError, ValueError, AttributeError):
+                    existing_provenance = {}
                     existing_scope = {}
                     existing_root = None
                     existing_project_id = None
@@ -509,7 +515,25 @@ def _rebuild_agent_state_projection(
                     and existing[4] == value_str
                     and existing_scope.get("version") == 2
                 )
-                if not owned and not matches_canonical:
+                same_project_runtime = (
+                    existing_root == str(root)
+                    and existing_project_id == project_id
+                    and existing_scope.get("version") == 2
+                )
+                conflict_digest = existing_provenance.get("_agent_canonical_conflict_hash")
+                if same_project_runtime and not matches_canonical:
+                    if conflict_digest == canonical_digest:
+                        preserved_runtime_memories.add(record_id)
+                        continue
+                    if conflict_digest is None and not owned:
+                        existing_provenance["_agent_canonical_conflict_hash"] = canonical_digest
+                        con.execute(
+                            "UPDATE agent_memory_records SET provenance=? WHERE record_id=?",
+                            (json.dumps(existing_provenance, ensure_ascii=False, separators=(",", ":")), record_id),
+                        )
+                        preserved_runtime_memories.add(record_id)
+                        continue
+                if not owned and not matches_canonical and not same_project_runtime:
                     con.rollback()
                     return {"success": False, "error": f"Memory ID belongs to unmarked runtime state and cannot be overwritten: {record_id}"}
             con.execute(
@@ -715,6 +739,7 @@ def _rebuild_agent_state_projection(
         "success": True,
         "rebuilt": counts,
         "retained_runtime_tasks": len(retained_runtime_tasks),
+        "preserved_runtime_memories": sorted(preserved_runtime_memories),
         "repo_root": str(root),
         "state_dir": str(state_dir),
     }

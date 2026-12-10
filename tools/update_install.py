@@ -52,14 +52,19 @@ def _prepared_update_config(install: Path, *, defaults_root: Path | None = None)
         # Canonicalize only our newly created temporary directory. macOS often
         # exposes its temp root through /var -> /private/var.
         prepared = Path(temporary).resolve()
-        for name in ("config.toml", "config.runtime.toml", "defaults.toml"):
+        for name in ("defaults.toml", "config.toml", "config.runtime.toml"):
             source = (defaults_root or install) / name if name == "defaults.toml" else install / name
             if _has_link_component(source):
                 raise ValueError(f"installed configuration contains a linked path: {source}")
             if source.exists():
                 if not source.is_file():
                     raise ValueError(f"installed configuration is not a regular file: {source}")
-                shutil.copy2(source, prepared / name)
+                target = prepared / name
+                shutil.copy2(source, target)
+                if name == "defaults.toml":
+                    # The probe loads adjacent defaults. Migrate their private copy
+                    # before adding the operator override files.
+                    run_config_migrations(target)
         config = prepared / "config.toml"
         if not config.is_file():
             raise ValueError("installed configuration is missing config.toml")

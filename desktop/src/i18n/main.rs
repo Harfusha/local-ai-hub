@@ -24,7 +24,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Retained content response kept in history because its trace or page changed.", "Odpověď uloženého obsahu zůstala v historii, protože se změnila stopa nebo stránka."),
     ("Log sources loaded.", "Zdroje protokolů načteny."),
     ("Log response retained because its source or page changed.", "Odpověď protokolu zůstala zachována, protože se změnil zdroj nebo stránka."),
-    ("Log response could not be verified. Reload the latest page.", "Odpověď protokolu nelze ověřit. Načtěte znovu nejnovější stránku."),
+    ("Log request failed.", "Požadavek na protokol selhal."),
     ("The response did not identify the selected trace. Refresh it to load matching data.", "Odpověď neoznačila vybranou stopu. Obnovte ji a načtěte odpovídající data."),
     ("Trace response retained because the selected trace changed or its identity could not be matched.", "Odpověď stopy zůstala zachována, protože se vybraná stopa změnila nebo její totožnost nelze ověřit."),
     ("Trace refresh failed. Live updates are paused; the last recorded content is still available.", "Obnovení stopy selhalo. Živé aktualizace jsou pozastavené; poslední zaznamenaný obsah je stále dostupný."),

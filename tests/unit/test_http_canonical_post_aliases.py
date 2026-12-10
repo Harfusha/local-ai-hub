@@ -185,3 +185,30 @@ def test_split_changes_rejects_explicit_null_page_limit_consistently() -> None:
 
     assert error == "split_changes limit must be 1 through 8 and offset 0 through 100000"
     assert ServiceRepositoryMixin.split_changes(None, ".", **arguments) == contract_error(error)
+
+
+def test_split_changes_projection_failure_maps_to_retryable_http_503(
+    monkeypatch: pytest.MonkeyPatch, tmp_path,
+) -> None:
+    from local_ai_hub.services import ServiceRepositoryMixin
+
+    class TaskStore:
+        def list_tasks(self, **_kwargs):
+            raise RuntimeError("projection database is locked")
+
+    monkeypatch.setattr("local_ai_hub.repository_scope.authorized_repository_root", lambda _config, root: root)
+
+    def service(root, paths, **kwargs):
+        return ServiceRepositoryMixin.split_changes(
+            SimpleNamespace(config={}, task_store=TaskStore()), root, paths, **kwargs,
+        )
+
+    response = _post_split_changes(monkeypatch, {"root": str(tmp_path)}, service)[0]
+
+    assert response == (503, {
+        "success": False,
+        "error": "Task scope projection is temporarily unavailable",
+        "status_code": 503,
+        "terminal": False,
+        "retryable": True,
+    })

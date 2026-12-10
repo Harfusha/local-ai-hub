@@ -100,11 +100,10 @@ class CodeIndexNavigationMixin:
                 "success": True,
                 "candidate_count": len(dead_symbols),
                 "dead_code": dead_symbols,
-                "dead_symbols": dead_symbols,
                 "indexed": True,
             }
         except Exception as exc:
-            return {"success": False, "error": str(exc), "candidate_count": 0, "dead_code": [], "dead_symbols": []}
+            return {"success": False, "error": str(exc), "candidate_count": 0, "dead_code": []}
 
     def status(self, root: str | None = None) -> dict[str, Any]:
         self._cache_generation()

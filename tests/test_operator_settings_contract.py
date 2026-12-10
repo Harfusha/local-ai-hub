@@ -56,7 +56,7 @@ def test_operator_setting_source_metadata_distinguishes_defaults_and_overrides()
     entries = {row["key"]: row for row in result["entries"]}
     assert entries["hardware.profile"] == {
         "key": "hardware.profile", "default": "auto", "effective": "high",
-        "source": "runtime overrides",
+        "source": "runtime overrides", "saved_override": "high",
     }
     assert entries["features.tasks"] == {
         "key": "features.tasks", "default": True, "effective": False,
@@ -64,6 +64,25 @@ def test_operator_setting_source_metadata_distinguishes_defaults_and_overrides()
     }
     assert entries["telemetry.mode"]["source"] == "defaults"
     assert "secret" not in json.dumps(result)
+
+
+def test_saved_override_distinguishes_pending_value_and_omits_invalid_values():
+    from local_ai_hub.operator_settings_contracts import operator_settings_provenance
+
+    active = {"hardware": {"profile": "auto"}, "features": {"tasks": True, "repo": False}}
+    result = operator_settings_provenance(
+        defaults=active,
+        user={},
+        runtime={"hardware": {"profile": "cpu"}, "features": {"tasks": 0, "repo": True}},
+        effective=active,
+    )
+    entries = {row["key"]: row for row in result["entries"]}
+    assert entries["hardware.profile"]["saved_override"] == "cpu"
+    assert entries["hardware.profile"]["effective"] == "auto"
+    assert entries["hardware.profile"]["source"] == "file changed since Hub load"
+    assert "saved_override" not in entries["features.tasks"]
+    assert entries["features.repo"]["saved_override"] is True
+    assert entries["features.repo"]["effective"] is False
 
 
 def _dispatch_settings_update(monkeypatch, tmp_path: Path, setting: str, value, *, write_error=None):

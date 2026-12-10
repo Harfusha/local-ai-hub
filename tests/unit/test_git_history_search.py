@@ -32,7 +32,8 @@ def test_merge_history_output_keeps_valid_rows_and_marks_partial_trailing_data()
     raw_output = (
         commit
         + b"\0Ada\0"
-        + b"2026-01-10T12:00:00+00:00\0needle subject\0\n"
+        + b"2026-01-10T12:00:00+00:00\0needle subject\0"
+        + b"needle subject\n\nfull commit body\n\0\n"
         + b"broken\0"
     )
     commits = {}
@@ -47,9 +48,10 @@ def test_merge_history_output_keeps_valid_rows_and_marks_partial_trailing_data()
     )
 
     assert "message_malformed_output" in incomplete
-    assert field_count == 5
+    assert field_count == 6
     assert list(commits) == [commit.decode("ascii")]
     assert commits[commit.decode("ascii")]["subject"] == "needle subject"
+    assert commits[commit.decode("ascii")]["message"] == "needle subject\n\nfull commit body\n"
 
 
 def test_prepare_history_filters_normalizes_dates_and_repository_path(tmp_path: Path) -> None:

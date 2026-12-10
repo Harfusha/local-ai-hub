@@ -154,6 +154,14 @@ fn a_running_diagnostic_operation_cannot_be_submitted_again_from_the_report() {
         lifecycle_restart: false,
         receiver,
     });
+    let report = app.snapshot.take();
+    app.snapshot_view.clear();
+    let (progress, _) = render(&mut app, 420.0);
+    assert!(progress.contains("Running checks…"));
+    assert!(!progress.contains("No data loaded"));
+    app.snapshot = report;
+    app.snapshot_view = "Diagnostics".into();
+
     let (text, output) = render(&mut app, 420.0);
     assert!(text.contains("Running checks…"));
     assert!(!text.contains("Run checks again"));

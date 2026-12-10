@@ -38,7 +38,7 @@
         "Natural capture remains local, scoped, bounded, redacted and attributable; human labels and local-model reviews remain distinct.",
         "The user's explicit request authorizes active integration; model training, benchmarks, model downloads/publication and broad rollout remain separately authorized."
       ],
-      "blocker": "Laya decision service is available, but this read-only runtime check reports model_resident=false. Existing plan evidence also says category quality is NOT_EVALUATED; active routing and actual inference still need implementation and verification.",
+      "blocker": "Hub reports no active model and all relevant model routes unqualified; Laya model_resident=false and category quality remains NOT_EVALUATED. Model download is opt-in. End-to-end inference remains unverified.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -75,7 +75,7 @@
       ],
       "description": "User explicitly steered away from a shadow-only Laya rollout and requested full active integration. Route eligible low-risk Hub decisions through the local Laya service during normal operation, apply valid typed recommendations centrally, and retain deterministic validation/fallback. Keep permission grants, host approvals, tool execution, task/receipt mutation, completion approval, and destructive actions outside Laya authority. Local review and provenance remain; training, benchmarking, downloads and publication retain separate authorization.",
       "kind": "code",
-      "next_action": "Trace current Laya decision callers and active gateway usage; wire the first eligible central route to active Laya with deterministic fallback and verify runtime status.",
+      "next_action": "2026-12-08: Source confirms app_runtime wires evaluate_laya_decision into LocalAIServices; pipeline, context, code-assist, and delegation callers consume typed advice with deterministic fallback. Six focused Laya route/contract files pass 167 tests. Next: verify end-to-end decisions once an authorized qualified Laya model is resident; preserve active routing gates and do not pull models without explicit opt-in.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-23-laya-full-provider-integration.md",
@@ -93,7 +93,7 @@
         }
       ],
       "title": "Activate Laya for eligible Hub decisions",
-      "work_phase": "implementation",
+      "work_phase": "verification",
       "work_status": "in_progress"
     },
     "task_laya_evaluation": {
@@ -159,12 +159,12 @@
         "Verified completion pass/reject captures a typed next-step shadow decision with bounded acceptance and validation context; waiver skips inference; raw command output is excluded.",
         "No synthetic inference, model installation, training, benchmark, advisory activation or data export."
       ],
-      "blocker": "Latest persisted capture snapshot in the plan (not refreshed by this source-only check) reports 136 laya_capture stages skipped (113 ValueError, 23 without error_type), 7 pending candidates, and zero snapshots/assignments. This turn verifies source behavior, not current live readiness or natural capture. Need authentic root/task/session activity and runtime evidence; no synthetic observation.",
+      "blocker": "Runtime is online at v8.2.1 but active_model is null; semantic routes remain unqualified and Laya quality is NOT_EVALUATED. Historical capture counts were not refreshed, so recurrence of the 113 ValueError cases cannot be confirmed until a real eligible inference is available.",
       "clarifications": [],
       "depends_on": [],
       "description": "Capture useful task- and evidence-scoped examples from all existing eligible shadow decision paths: context-source retrieval; automatic model route and context budget; adaptive pipeline delegation, next-step and redundant-stage decisions; task completion outcomes; and watchdog lifecycle. Add a next-step shadow decision after verified Agent OS completion validation, using bounded task acceptance context and typed passed/rejected result. Preserve the existing completion outcome event with task/session scope. Keep deterministic behavior authoritative, inference local and shadow-only, examples redacted, and source evidence verifiable. Exclude unrelated unscoped conversations, raw command output and fabricated identities.",
       "kind": "code",
-      "next_action": "Source implementation is present: agent_tasks.py emits typed passed/rejected/waived validation outcomes; app.py queues a shadow next_step after passed/rejected, bounds acceptance context to 4 KiB, and routes it through DecisionInput redaction. Fresh focused source tests passed 7 cases on dirty HEAD cc741b54dc04830900df81b5034e7f993140b3c5, including passed/rejected suggestions and waiver skip. Next verify only from a natural root-scoped task/session event; do not synthesize identity/inference, train, benchmark, export or roll out.",
+      "next_action": "Source fix for missing server-bound session is applied; all 45 focused tests across four relevant files pass and the managed service restarted. After a naturally occurring eligible Laya decision, verify fresh laya_capture telemetry and compare against the historical ValueError count; do not synthesize requests.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-10-laya-active-decision-service-training-capture.md",
@@ -200,7 +200,7 @@
         "Manifest counts included, skipped, rejected, ambiguous, and missing records without reconstructing absent data.",
         "Group-safe split and duplicate checks stay enforced."
       ],
-      "blocker": "Five scoped candidates are currently pending. Metadata inventory does not verify captured runtime provenance, human labels, or terminal outcomes. Training export remains unverified and outside current authorization.",
+      "blocker": "No candidates are visible in the current root-scoped inventory. The difference from the earlier historical count needs scope and provenance reconciliation. Human label and training export gates remain open.",
       "clarifications": [],
       "depends_on": [
         {
@@ -210,7 +210,7 @@
       ],
       "description": "Maintain scoped candidate review and export from naturally collected Laya runtime outcomes. The list remains metadata-only; get exposes one candidate under the authorized repository root while hiding Laya output and existing human labels. Per-example consent receipts are not required. Training export accepts current verified local-operator labels with group-safe provenance; any model review remains separately attributed and cannot become a human-confirmed label. Keep ordinary ZIP and diagnostics metadata-only.",
       "kind": "code",
-      "next_action": "Fresh metadata-only inventory through the root-authorized candidate list confirmed 5 pending candidates and no additional pages. Candidate payloads, labels, runtime outputs, and training export were not read or changed. Continue only with authorized local review and provenance/label verification; export remains unrun.",
+      "next_action": "Fresh metadata-only inventory through the root-authorized candidate list confirmed 5 pending candidates and no additional pages. Candidate payloads, labels, runtime outputs, and training export were not read or changed. Continue only with authorized local review and provenance/label verification; export remains unrun.\n\n2026-12-10: current root-authorized metadata list for C:\\Users\\Adam\\.local-ai-hub (req_63fcc4cc547a) returned count=0 and has_more=false. The earlier five recorded candidates are historical evidence and their relationship to the current list is unreconciled. Preserve existing candidate state and do not infer deletion or transfer between scopes. No candidate payloads, label values, review output or training export were accessed.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-10-laya-active-decision-service-training-capture.md",

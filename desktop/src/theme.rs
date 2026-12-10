@@ -271,7 +271,7 @@ pub(super) fn tab(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Respo
 }
 
 pub(super) fn section(ui: &mut egui::Ui, text: &str) {
-    ui.label(title(text, 10.5).color(ui.visuals().weak_text_color()));
+    ui.label(title(text, 11.5).color(ui.visuals().weak_text_color()));
 }
 
 pub(super) fn status_color(ui: &egui::Ui, state: Option<bool>) -> Color32 {
@@ -298,7 +298,7 @@ pub(super) fn badge(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Resp
         .corner_radius(5)
         .inner_margin(egui::Margin::symmetric(7, 3))
         .show(ui, |ui| {
-            ui.label(egui::RichText::new(text).color(color).size(11.0).strong())
+            ui.label(egui::RichText::new(text).color(color).size(12.0).strong())
         })
         .inner
 }

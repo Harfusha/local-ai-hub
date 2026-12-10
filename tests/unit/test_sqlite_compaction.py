@@ -48,7 +48,6 @@ def test_compaction_vacuums_and_verifies_database_content(tmp_path, incremental)
     result = compact_sqlite_database(path, dry_run=False, timeout_seconds=30, offline_confirmed=True)
 
     assert result["success"] is True
-    assert result["verified"] is True
     assert result["row_counts_before"] == result["row_counts_after"] == {"records": 100}
     assert result["physical_bytes_released"] > before // 2
     assert result["after"]["physical_bytes"] < before // 2

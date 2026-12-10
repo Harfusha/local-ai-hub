@@ -25,9 +25,11 @@ impl Desktop {
                     translations::text(self.locale, "Live updates pause when this window loses focus."),
                 );
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(translations::text(self.locale, "Resume after sequence"));
+                    let label =
+                        ui.label(translations::text(self.locale, "Resume after sequence"));
                     if ui
                         .add(egui::DragValue::new(&mut self.activity_after).range(0..=i64::MAX))
+                        .labelled_by(label.id)
                         .changed()
                     {
                         self.activity_follow = false;
@@ -109,6 +111,7 @@ impl Desktop {
             return;
         }
         if self.current() == "Agent event stream" {
+            let scope_ready = !self.repo.trim().is_empty() && !self.stream_id.trim().is_empty();
             theme::section_heading(
                 ui,
                 translations::text(self.locale, "Event stream"),
@@ -203,8 +206,24 @@ impl Desktop {
                     self.auto_live = false;
                     self.live_events.clear();
                 }
-                if ui.button(translations::text(self.locale, "Read history page")).clicked() { self.auto_live = false; self.live_events.clear(); self.refresh(ctx); }
-                if ui.button(translations::text(self.locale, "Collect live SSE (5 seconds)")).clicked() {
+                if ui
+                    .add_enabled(
+                        scope_ready,
+                        egui::Button::new(translations::text(self.locale, "Read history page")),
+                    )
+                    .clicked()
+                {
+                    self.auto_live = false;
+                    self.live_events.clear();
+                    self.refresh(ctx);
+                }
+                if ui
+                    .add_enabled(
+                        scope_ready,
+                        egui::Button::new(translations::text(self.locale, "Collect live SSE (5 seconds)")),
+                    )
+                    .clicked()
+                {
                     self.submit(ctx, "Agent event stream".into(), request("event_stream",
                         json!({"root": self.repo, "stream": self.stream_id, "after": self.event_cursor})));
                 }
@@ -256,5 +275,61 @@ mod tests {
         assert!(nodes
             .iter()
             .any(|(_, node)| { node.label() == Some("Follow status and events while focused") }));
+    }
+
+    #[test]
+    fn event_stream_reads_require_a_project_and_stream_id() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.locale = crate::settings::Locale::English;
+        (app.page, app.view) = crate::navigation::view_destination("Agent event stream").unwrap();
+        app.repo.clear();
+        app.stream_id.clear();
+
+        let frame = |app: &mut Desktop| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 800.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.activity(ui, &ctx),
+            )
+        };
+        let _ = frame(&mut app);
+        let tree = frame(&mut app).platform_output.accesskit_update.unwrap();
+        for label in ["Read history page", "Collect live SSE (5 seconds)"] {
+            let button = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == egui::Role::Button && node.label() == Some(label))
+                .unwrap_or_else(|| panic!("Missing {label}"));
+            assert!(
+                button.1.is_disabled(),
+                "{label} needs project and stream scope"
+            );
+        }
+
+        app.repo = "/repo".into();
+        app.stream_id = "stream-1".into();
+        let _ = frame(&mut app);
+        let tree = frame(&mut app).platform_output.accesskit_update.unwrap();
+        for label in ["Read history page", "Collect live SSE (5 seconds)"] {
+            let button = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == egui::Role::Button && node.label() == Some(label))
+                .unwrap_or_else(|| panic!("Missing {label}"));
+            assert!(
+                !button.1.is_disabled(),
+                "{label} needs an accepted project and stream"
+            );
+        }
     }
 }

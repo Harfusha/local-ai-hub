@@ -298,12 +298,14 @@ class OllamaModelsMixin:
         should_stop: Any | None = None,
         deadline: float | None = None,
         execution_admission: Mapping[str, Any] | None = None,
+        cpu_only: bool = False,
     ) -> list[str]:
         """Ensure ``model`` is resident with the execution policy's context size.
 
         The scheduler treats this as the authoritative model-switch primitive. Keep
         the method in the runtime rather than duplicating load/unload/context logic in
         scheduler/background callers so all adapters share one contract.
+        ``cpu_only`` is for the background worker after it verifies endpoint ownership.
         """
         required_device = required_inference_device()
         if required_device is not None:
@@ -337,16 +339,16 @@ class OllamaModelsMixin:
                         )
                     acquired = self._mixed_provider_lock.acquire(timeout=min(0.1, remaining))
                 return self._prepare_model_impl(model, unload_others=unload_others, post_unload_admission=post_unload_admission,
-                                                should_stop=should_stop, deadline=limit)
+                                                should_stop=should_stop, deadline=limit, cpu_only=cpu_only)
             finally:
                 if acquired:
                     self._mixed_provider_lock.release()
         return self._prepare_model_impl(model, unload_others=unload_others, post_unload_admission=post_unload_admission,
-                                        should_stop=should_stop, deadline=deadline)
+                                        should_stop=should_stop, deadline=deadline, cpu_only=cpu_only)
 
     def _prepare_model_impl(
         self, model: str, *, unload_others: bool, post_unload_admission: Any | None,
-        should_stop: Any | None, deadline: float | None,
+        should_stop: Any | None, deadline: float | None, cpu_only: bool,
     ) -> list[str]:
         model = str(model or "").strip()
         if not model:
@@ -370,17 +372,22 @@ class OllamaModelsMixin:
                     raise ModelPreparationNotStarted("model preparation deadline expired")
                 raise TimeoutError("model preparation deadline expired")
 
-        def require_full_gpu_residency(row: dict[str, Any] | None) -> None:
+        def require_model_residency(row: dict[str, Any] | None) -> None:
             try:
                 size = int(row["size_bytes"]) if row is not None else 0
                 vram = int(row["vram_bytes"]) if row is not None else 0
                 cpu = int(row["cpu_bytes"]) if row is not None else -1
             except (KeyError, TypeError, ValueError):
                 size, vram, cpu = 0, 0, -1
-            if size > 0 and vram >= size and cpu == 0:
-                return
+            if cpu_only:
+                if size > 0 and vram == 0 and cpu == size:
+                    return
+                reason = "ollama_cpu_residency_unverified"
+            else:
+                if size > 0 and vram >= size and cpu == 0:
+                    return
+                reason = "ollama_cpu_offload_forbidden" if cpu > 0 else "ollama_gpu_residency_unverified"
             unloaded = self.unload_model(model, should_stop=stopped, deadline=prepare_deadline)
-            reason = "ollama_cpu_offload_forbidden" if cpu > 0 else "ollama_gpu_residency_unverified"
             raise ModelPreparationAdmissionRejected({
                 "state": "rejected",
                 "reason": reason,
@@ -537,7 +544,7 @@ class OllamaModelsMixin:
             raise RuntimeError("Ollama is not available")
         check_active()
 
-        profile = self.model_policy.profile(model)
+        profile = self.model_policy.profile(model, background=True) if cpu_only else self.model_policy.profile(model)
         self._invalidate_loaded_cache()
         details = self.loaded_model_details(should_stop=stopped, deadline=prepare_deadline)
         check_active()
@@ -553,7 +560,7 @@ class OllamaModelsMixin:
                 check_active()
 
         if current is not None:
-            require_full_gpu_residency(current)
+            require_model_residency(current)
             if int(current.get("context_length", 0) or 0) >= profile.num_ctx:
                 return evicted
 
@@ -604,6 +611,8 @@ class OllamaModelsMixin:
                 "keep_alive": keep_alive,
                 "options": {"num_ctx": profile.num_ctx, "num_predict": 0},
             }
+            if cpu_only:
+                payload["options"].update(num_gpu=0, num_thread=int(self.config["ollama"].get("num_threads", 1)))
             result = self.request(
                 "/api/generate", payload,
                 timeout=max(0.05, min(self.timeout, prepare_deadline - time.monotonic())),
@@ -629,7 +638,7 @@ class OllamaModelsMixin:
         self._invalidate_loaded_cache()
         details = self.loaded_model_details(should_stop=stopped, deadline=prepare_deadline)
         check_active()
-        require_full_gpu_residency(next((row for row in details if str(row.get("name", "")) == model), None))
+        require_model_residency(next((row for row in details if str(row.get("name", "")) == model), None))
         return evicted
 
     def supports_post_unload_admission(self, model: str) -> bool:

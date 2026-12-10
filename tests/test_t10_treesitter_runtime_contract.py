@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import json
+import subprocess
 import sys
+from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
@@ -47,19 +50,34 @@ def test_windows_python_313_keeps_legacy_binding_fallback_disabled(monkeypatch) 
 
 def test_php_parser_emits_namespace_use_dependency_edges() -> None:
     pytest.importorskip("tree_sitter_language_pack")
-    from local_ai_hub.code_index import CodeIndex
-
     source = (
         "<?php\nnamespace App;\nuse App\\Services\\InvoiceService;\n"
         "use App\\Billing\\{Invoice as InvoiceRecord, Client};\nclass Controller {}\n"
     )
 
-    assert treesitter_parser.is_supported_language("php")
-    assert ".php" in treesitter_parser.supported_extensions()
-    _, _, edges, diagnostic = object.__new__(CodeIndex)._parse_file_content_report(source, "php")
+    script = "\n".join((
+        "import json, sys",
+        "from pathlib import Path",
+        "sys.path.insert(0, str(Path.cwd() / 'src'))",
+        "from local_ai_hub.code_index import CodeIndex",
+        "source = json.load(sys.stdin)",
+        "_, _, edges, diagnostic = object.__new__(CodeIndex)._parse_file_content_report(source, 'php')",
+        "print(json.dumps({'edges': edges, 'diagnostic': diagnostic}))",
+    ))
+    process = subprocess.run(
+        [sys.executable, "-c", script],
+        input=json.dumps(source),
+        capture_output=True,
+        cwd=Path(__file__).resolve().parents[1],
+        text=True,
+        timeout=40,
+        check=True,
+    )
+    result = json.loads(process.stdout)
+    diagnostic = result["diagnostic"]
 
     assert diagnostic["fallback_used"] is False
-    assert edges == [
+    assert result["edges"] == [
         {"src": "<module>", "dst": "App\\Services\\InvoiceService", "kind": "imports", "line": 3},
         {"src": "<module>", "dst": "App\\Billing\\Invoice", "kind": "imports", "line": 4},
         {"src": "<module>", "dst": "App\\Billing\\Client", "kind": "imports", "line": 4},

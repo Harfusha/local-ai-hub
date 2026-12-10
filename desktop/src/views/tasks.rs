@@ -369,8 +369,12 @@ fn task_inventory_text(ui: &mut egui::Ui, text: &str, heading: bool, rows: usize
 }
 
 fn task_inventory_card_fields(task: &Value) -> Value {
+    let goal = task
+        .pointer("/contract/goal")
+        .filter(|goal| goal.as_str().is_some_and(|text| !text.trim().is_empty()))
+        .or_else(|| task.get("goal"));
     inspector::sanitized_record(&json!({
-        "goal": task.get("goal"),
+        "goal": goal,
         "status": task.get("status"),
         "owner": task.get("owner"),
         "updated_at": task.get("updated_at"),
@@ -3339,7 +3343,7 @@ mod tests {
     #[test]
     fn task_inventory_cards_sanitize_only_the_fields_they_render() {
         let task = json!({
-            "goal": "Review parser",
+            "contract": {"goal": "Review parser"},
             "status": "active",
             "owner": "runtime",
             "updated_at": "2026-12-06T12:00:00Z",
@@ -3474,6 +3478,55 @@ mod tests {
         app.plan_task = "task_plan_exact".into();
         app.revision = "plan_rev_exact".into();
         app.plan_draft = Some(binding_draft());
+    }
+
+    #[test]
+    fn compact_plan_execution_chooser_scrolls_to_the_named_task_card() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let mut app = workspace_app();
+        app.entity.clear();
+        app.plan_task = "task_plan_exact".into();
+        app.revision = "plan_rev_exact".into();
+        app.plan_draft = Some(binding_draft());
+        app.snapshot_view = "Tasks".into();
+        app.snapshot = Some(json!({
+            "success": true, "root": app.repo, "tasks": [observed_task()],
+            "offset": 0, "limit": 25, "has_more": false
+        }));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 500.0));
+        let mut render = |events| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            )
+        };
+        render(vec![]);
+        render(vec![
+            egui::Event::PointerMoved(egui::pos2(600.0, 420.0)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -800.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        let result = render(vec![]);
+        assert!(result.shapes.iter().any(|entry| {
+            let egui::Shape::Text(text) = &entry.shape else {
+                return false;
+            };
+            let bounds = text.galley.rect.translate(text.pos.to_vec2());
+            text.galley.text() == "Finish the project workspace"
+                && entry.clip_rect.contains_rect(bounds)
+                && screen.contains_rect(bounds)
+        }));
     }
 
     #[test]

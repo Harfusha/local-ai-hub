@@ -1037,19 +1037,21 @@ fn workload(
     let mut selected = None;
     ui.columns(3, |columns| {
         for ((ui, (label, _, _, view)), count) in columns.iter_mut().zip(metrics).zip(&counts) {
+            let detail = count.detail(locale);
             let response = interactive_card(
                 ui,
                 ("observability_metric", view),
                 &format!(
-                    "{}: {}",
+                    "{}: {}. {}",
                     translations::text(locale, label),
-                    count.label(locale)
+                    count.label(locale),
+                    detail
                 ),
                 enabled && view_destination(view).is_some(),
                 |ui| {
                     ui.add(
                         egui::Label::new(
-                            egui::RichText::new(label)
+                            egui::RichText::new(translations::text(locale, label))
                                 .size(11.0)
                                 .color(theme::muted(ui)),
                         )
@@ -1075,17 +1077,6 @@ fn workload(
                         .truncate(),
                     )
                     .on_hover_text(count.label(locale));
-                    // This field counts the endpoint's bounded active-request
-                    // sample (currently at most 24), unlike scheduler totals.
-                    let detail = match (view, count) {
-                        ("Active requests", Count::Value(_)) => {
-                            translations::text(locale, "Reported sample · up to 24").into()
-                        }
-                        ("Active requests", Count::Stale(Some(value))) => {
-                            format!("{} {value}", translations::text(locale, "Last sample:"))
-                        }
-                        _ => count.detail(locale),
-                    };
                     ui.add(
                         egui::Label::new(
                             egui::RichText::new(&detail)
@@ -1530,7 +1521,10 @@ mod tests {
             .is_none());
         });
         let update = output.platform_output.accesskit_update.unwrap();
-        for label in ["Running jobs: 7", "Queued jobs: 11"] {
+        for label in [
+            "Running jobs: 7. Reported total",
+            "Queued jobs: 11. Reported total",
+        ] {
             assert!(
                 update
                     .nodes

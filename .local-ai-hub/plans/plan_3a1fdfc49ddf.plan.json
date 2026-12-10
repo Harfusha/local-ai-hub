@@ -63,12 +63,12 @@
         "Allow context focus and changed-path hints without task identity; preserve the real task_id requirement for explicit guarded operations.",
         "Large plan reads preserve the current file revision and return transparent useful partial data instead of an output-budget failure."
       ],
-      "blocker": "GPU admission remains unknown; no model-assisted review or inference was run. Hub was reported online at state version 13 with live MCP tools, and task_get succeeded after the projection fix. Focused context and task-contract tests were reported passing; live taskless context and checkpoint probes remain unverified to avoid triggering local model inference.",
+      "blocker": "No external blocker. Preprocessing is still queued and end-to-end embedding, desktop page, endpoint, and prewarm checks remain unverified; detailed checklist is in docs/FINAL_COMPLETION_PLAN.md.",
       "clarifications": [],
       "depends_on": [],
       "description": "Operational continuation for task_endpoint_reliability_audit. This plan is the source of truth; retain its 29 results and six acceptance criteria.\n\nHistorical audit context: an earlier working baseline had 19 modified paths; a later snapshot had 20 modified paths and one untracked test. Baselines changed during the audit, so never restore, stash, reset, clean, or overwrite user/agent changes. Earlier conflict-marker scans found no actionable conflict; current git index has n\n[... compact MCP projection ...]\n\nCheckpoint 2026-11-25: current Hub status is healthy with warnings=0 and 2 preprocessing projects still active. Recent Laya decision telemetry is recording; one ValueError at 12:26 was followed by successful records at 12:47 and 15:36. Product endpoint 5xx events stop at 13:15 in the last 24h; later 500 admin.action.result rows lack route/error details and remain unexplained. Live source fixes still need activation and endpoint probes after a safe drain.\n\nCheckpoint 2026-11-25: drained preprocessing safely (0 workers), restarted Hub to PID 38876, then resumed all 32 projects. Live /api/status is 200, v8.1.0, warnings=0. Live MCP find_files on the previously slow broad home root now returns terminal 422 repository_inventory_incomplete/time_limit in 3.8s. No product route 5xx appeared in last-hour events; one admin.action.result 500 at startup lacks route/trace detail and is not attributable.\n\nCheckpoint 2026-11-25 21:42 CET: source/runtime release parity is 8.2.1; Hub restarted and both /health and doctor report 8.2.1, warnings=0. In scope=process telemetry after restart, active session has 0 failures; 24 HTTP events all success. One-day/window telemetry still contains historical 16 HTTP errors and long tails on /api/async-jobs and /api/review (p95 about 29 s), mostly from pre-8.2.1 sessions; no exact live cause is proven. Preserve the eight unattributed admin.action.result 500s. Next: retrieve route-level trace attribution and continue only evidence-backed fixes. Codex plugin cache remains at 8.2.0 because inventory timed out and plugin add returned Access denied while the app process is active.",
       "kind": "analysis",
-      "next_action": "Continue the remaining project-wide audit separately. The agent-usability milestone was reported verified: focused tests pass, the active plan validates, Hub/MCP are live, task_get succeeds, and 128-token plan edits return truthful partial success. Confirm whether the fresh MCP schema can expose discovery/taskless context without executing retrieval; attach focused verification receipts and close only after remaining runtime criteria are proven.",
+      "next_action": "Verify queued preprocessing completion and real query/document embedding; then reproduce page/API failures, inspect installed model inventory and resolve the qwen3.5:9b prewarm warning. Use targeted checks and preserve unrelated dirty work.",
       "results": [
         {
           "evidence_id": "req_5e1b1e16884d",
@@ -319,7 +319,7 @@
         }
       ],
       "title": "Agent-facing endpoint and contract reliability audit",
-      "work_phase": "implementation",
+      "work_phase": "verification",
       "work_status": "in_progress"
     }
   },

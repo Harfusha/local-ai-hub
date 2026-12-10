@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import importlib.metadata
 import json
 import math
 import os
@@ -42,6 +41,8 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+from local_ai_hub.cache import stable_hash
 
 MAX_DATASET_BYTES = 50_000_000
 MAX_CASES = 100
@@ -177,9 +178,10 @@ def _snapshot_digest(root: Path) -> str:
 
 
 def _host_fingerprint() -> str:
-    from local_ai_hub.host_identity import host_fingerprint
+    from local_ai_hub.hardware import detect_hardware
+    from local_ai_hub.model_capability_matrix import host_fingerprint
 
-    value = host_fingerprint()
+    value = host_fingerprint(detect_hardware())
     if not value:
         raise ValueError("host fingerprint is unavailable")
     return value
@@ -369,6 +371,7 @@ def review_candidate_report(candidate_report_path: Path, dataset_path: Path,
     source = report.get("source") if isinstance(report.get("source"), dict) else {}
     model = report.get("model") if isinstance(report.get("model"), dict) else {}
     runtime = report.get("runtime") if isinstance(report.get("runtime"), dict) else {}
+    runtime_fingerprint = report.get("runtime_fingerprint")
     identity = {
         "run_id": report.get("run_id"),
         "evaluator_sha256": evaluator.get("sha256"),
@@ -403,6 +406,8 @@ def review_candidate_report(candidate_report_path: Path, dataset_path: Path,
             or any(not isinstance(key, str) or not key.strip() or not isinstance(value, str) or not value.strip()
                    for key, value in (runtime.get("packages", {}) if isinstance(runtime.get("packages"), dict) else {}).items())):
         incomplete.append("candidate_runtime_identity_missing")
+    elif runtime_fingerprint != stable_hash(runtime):
+        incomplete.append("candidate_runtime_fingerprint_mismatch")
     if runtime.get("backend") != "sentence-transformers" or runtime.get("device") != "cpu":
         incomplete.append("candidate_runtime_route_invalid")
     purposes = report.get("purpose")
@@ -577,6 +582,7 @@ def review_candidate_report(candidate_report_path: Path, dataset_path: Path,
     review["candidate_identity_claims"] = {
         "run_id": report.get("run_id"), "evaluator": evaluator, "source": source,
         "model": model, "host_fingerprint": report.get("host_fingerprint"), "runtime": runtime,
+        "runtime_fingerprint": runtime_fingerprint,
     }
     review["candidate_identity_claims"] = _review_json_safe(review["candidate_identity_claims"])
     review["observations"] = _review_json_safe({
@@ -633,14 +639,6 @@ def _reported_language_metrics_match(reported: Any, expected: dict[str, dict[str
                for language, metrics in expected.items())
 
 
-def _runtime_versions(backend: str) -> dict[str, str]:
-    packages = ("sentence-transformers", "torch") if backend == "sentence-transformers" else ("openvino",)
-    try:
-        return {package: importlib.metadata.version(package) for package in packages}
-    except importlib.metadata.PackageNotFoundError as exc:
-        raise ValueError(f"required local runtime package is not installed: {exc.name}") from exc
-
-
 def run_candidate_benchmark(dataset_path: Path, *, snapshot: Path,
                             latency_budget_ms: float, memory_budget_bytes: int) -> dict[str, Any]:
     dataset, dataset_sha256 = _read_dataset(dataset_path)
@@ -667,7 +665,11 @@ def run_candidate_benchmark(dataset_path: Path, *, snapshot: Path,
     }
     model = None
     try:
-        from local_ai_hub.embeddings import EmbeddingModel
+        from local_ai_hub.embeddings import EmbeddingModel, embedding_runtime_identity
+
+        runtime = embedding_runtime_identity("sentence-transformers", "cpu")
+        if not runtime:
+            raise ValueError("required embedding runtime metadata is unavailable")
 
         with tempfile.TemporaryDirectory(prefix="lah-embedding-candidate-") as state_dir:
             config["server"] = {"state_dir": state_dir}
@@ -727,9 +729,6 @@ def run_candidate_benchmark(dataset_path: Path, *, snapshot: Path,
                 raise ValueError("operating system peak working-set measurement is unavailable")
             if _snapshot_digest(snapshot) != snapshot_digest:
                 raise ValueError("model snapshot changed during the benchmark")
-            runtime = {"backend": "sentence-transformers", "device": "cpu",
-                       "python": platform.python_version(),
-                       "packages": _runtime_versions("sentence-transformers")}
             if hashlib.sha256(SOURCE_FILE.read_bytes()).hexdigest() != source_digest:
                 raise ValueError("embeddings.py changed during the benchmark")
             if hashlib.sha256(EVALUATOR_FILE.read_bytes()).hexdigest() != evaluator_digest:
@@ -752,6 +751,7 @@ def run_candidate_benchmark(dataset_path: Path, *, snapshot: Path,
                           "embedding_runtime_digest": documents["model_digest"],
                           "embedding_space_id": space_id, "digest_matched_by_embedding_runtime": True},
                 "host_fingerprint": _host_fingerprint(), "runtime": runtime,
+                "runtime_fingerprint": stable_hash(runtime),
                 "purpose": ["embedding_retrieval.query.v1", "embedding_retrieval.document.v1"],
                 "ranked_document_ids": ranked,
                 "retrieval_metrics": _retrieval_metrics(cases, ranked),

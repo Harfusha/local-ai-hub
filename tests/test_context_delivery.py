@@ -36,8 +36,14 @@ class _RepoTools:
     def git_snapshot(self, root):
         return _Snapshot()
 
-    def git_diff(self, root, base="HEAD", staged=False, max_tokens=10000):
-        return {"success": True, "paths_complete": True, "revision": "revision-1", "changed_paths": ["src/app.py"], "diff": ""}
+    def git_diff(self, root, base="HEAD", staged=False, max_tokens=10000, **kwargs):
+        return {
+            "success": True,
+            "paths_complete": True,
+            "revision": "revision-1",
+            "changed_paths": list(kwargs.get("paths") or ("src/app.py",)),
+            "diff": "",
+        }
 
     def context_pack(self, root, query, *, max_tokens, top_k):
         return {
@@ -230,6 +236,32 @@ def test_adaptive_context_blocks_unavailable_diff_analysis():
     assert result["analysis_status"] == "unavailable"
     assert result["context"] == ""
     assert result["evidence"] == []
+
+
+def test_guarded_context_scopes_diff_to_explicit_changed_paths():
+    guard = _ProductionDriftGuard()
+    services = _guarded_services(guard)
+    calls = []
+
+    def scoped_diff(root, base="HEAD", staged=False, max_tokens=10000, **kwargs):
+        calls.append((max_tokens, kwargs))
+        if kwargs.get("path") != ("src/claimed.py",):
+            return {"success": False, "paths_complete": False, "error": "whole-worktree-too-large"}
+        return {
+            "success": True,
+            "paths_complete": True,
+            "revision": None,
+            "changed_paths": ["src/claimed.py"],
+            "diff": "+scoped",
+        }
+
+    services.repo_tools.git_diff = scoped_diff
+    result = services.adaptive_context_pack(
+        _request(changed_paths=("src/claimed.py",)), mode="adaptive",
+    )
+
+    assert result["success"] is True
+    assert calls == [(10_000, {"path": ("src/claimed.py",), "include_snapshot_metadata": False})]
 
 
 def test_adaptive_context_blocks_partial_diff_analysis():
@@ -902,6 +934,17 @@ def test_context_http_rejects_malformed_max_tokens_and_guard_fields(tmp_path, mo
         from local_ai_hub.agent_context import CompiledContext
 
         app.services.preflight_guard_task_state = lambda _request: None
+        app.services.adaptive_context_pack = lambda *_args, **_kwargs: {
+            "success": False, "guarded": True, "context": "", "evidence": [],
+            "stop_code": "context_diff_incomplete", "terminal": True, "retryable": False,
+        }
+        status, incomplete_diff = post({
+            "root": str(tmp_path), "task_id": "task-context", "phase": "review", "max_tokens": 512,
+        })
+        assert status == 422
+        assert incomplete_diff["stop_code"] == "context_diff_incomplete"
+        assert incomplete_diff["context"] == "" and incomplete_diff["evidence"] == []
+
         app.services.adaptive_context_pack = lambda *_args, **_kwargs: {
             "success": True, "context": "repo evidence", "repo_revision": "revision-1",
             "evidence": [], "context_pack": {"context_id": "ctx-1", "evidence": []},
@@ -1864,6 +1907,27 @@ def test_context_http_preflights_guard_task_and_returns_bounded_failure(tmp_path
         assert body["retryable"] is True
         assert status == 503
         assert "task_context" not in body
+
+        approval_required = {
+            **terminal_failure,
+            "stop_code": "context_approval_required",
+            "requires_approval": True,
+            "waiting": True,
+        }
+        app.services.adaptive_context_pack = lambda *_args, **_kwargs: dict(approval_required)
+        from local_ai_hub.agent_context import CompiledContext
+        app.agent_context.compile = lambda _request: CompiledContext(
+            elements=[], estimated_tokens=0, token_budget=512, repo_revision="revision-1", stale=True,
+        )
+        status, body = post({
+            "root": str(tmp_path), "query": "bounded context", "guarded": True,
+            "task_id": "context-pack-terminal-failure", "max_tokens": 512,
+        })
+        assert status == 200, {key: body.get(key) for key in ("stop_code", "error", "requires_approval", "waiting")}
+        assert body["requires_approval"] is True
+        assert body["waiting"] is True
+        assert body["context"] == ""
+        assert body["evidence"] == []
     finally:
         server.shutdown()
         server.server_close()

@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import sqlite3
 import threading
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 from .cache import SingleFlightCache, SQLiteCache, TieredCache, stable_hash
 from .process_utils import canonical_workspace_id
@@ -18,6 +18,7 @@ from .sqlite_support import (
     initialize_index_database,
     is_busy_error,
     retry_busy,
+    sqlite_batches,
 )
 
 
@@ -318,6 +319,31 @@ class RAGStorageMixin:
                 )"""
             )
             con.execute(
+                """CREATE TABLE IF NOT EXISTS chunk_fts_path_rows (
+                    fts_rowid INTEGER PRIMARY KEY,
+                    workspace TEXT NOT NULL,
+                    path TEXT NOT NULL
+                )"""
+            )
+            con.execute(
+                "CREATE INDEX IF NOT EXISTS idx_chunk_fts_path_rows_path "
+                "ON chunk_fts_path_rows(workspace,path,fts_rowid)"
+            )
+            fts_exists = con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunk_fts'"
+            ).fetchone()
+            mapped = con.execute(
+                "SELECT value FROM rag_meta WHERE key='chunk_fts_path_rows_version'"
+            ).fetchone()
+            if fts_exists is not None and mapped is None:
+                con.execute(
+                    """INSERT OR IGNORE INTO chunk_fts_path_rows(fts_rowid,workspace,path)
+                       SELECT rowid,workspace,path FROM chunk_fts"""
+                )
+                con.execute(
+                    "INSERT INTO rag_meta(key,value) VALUES('chunk_fts_path_rows_version','1')"
+                )
+            con.execute(
                 "INSERT OR IGNORE INTO rag_meta(key,value) VALUES('index_fingerprint',?)",
                 (self.index_fingerprint,),
             )
@@ -333,6 +359,54 @@ class RAGStorageMixin:
             )
             con.commit()
 
+    def _insert_chunk_fts_rows(self, con: Any, rows: list[tuple[str, str, int, str]]) -> None:
+        for offset in range(0, len(rows), 200):
+            batch = rows[offset : offset + 200]
+            con.execute("SAVEPOINT chunk_fts_insert")
+            try:
+                con.executemany(
+                    "INSERT INTO chunk_fts(workspace,path,chunk_no,text) VALUES(?,?,?,?)",
+                    batch,
+                )
+                last_rowid = int(con.execute("SELECT last_insert_rowid()").fetchone()[0])
+                first_rowid = last_rowid - len(batch) + 1
+                con.executemany(
+                    "INSERT INTO chunk_fts_path_rows(fts_rowid,workspace,path) VALUES(?,?,?)",
+                    [
+                        (first_rowid + index, row[0], row[1])
+                        for index, row in enumerate(batch)
+                    ],
+                )
+                con.execute("RELEASE chunk_fts_insert")
+            except BaseException:
+                con.execute("ROLLBACK TO chunk_fts_insert")
+                con.execute("RELEASE chunk_fts_insert")
+                raise
+
+    def _delete_chunk_fts_paths(
+        self, con: Any, workspace: str, paths: Iterable[str],
+    ) -> None:
+        selected = list(dict.fromkeys(str(path) for path in paths if str(path)))
+        if not selected:
+            return
+        has_fts = con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunk_fts'"
+        ).fetchone() is not None
+        for offset in range(0, len(selected), 400):
+            batch = selected[offset : offset + 400]
+            placeholders = ",".join("?" for _ in batch)
+            params = (workspace, *batch)
+            if has_fts:
+                con.execute(
+                    f"DELETE FROM chunk_fts WHERE rowid IN (SELECT fts_rowid FROM chunk_fts_path_rows "
+                    f"WHERE workspace=? AND path IN ({placeholders}))",
+                    params,
+                )
+            con.execute(
+                f"DELETE FROM chunk_fts_path_rows WHERE workspace=? AND path IN ({placeholders})",
+                params,
+            )
+
     @staticmethod
     def workspace_id(root: str) -> str:
         return canonical_workspace_id(root)
@@ -345,6 +419,24 @@ class RAGStorageMixin:
             return con.execute(
                 "SELECT 1 FROM chunks WHERE workspace=? LIMIT 1", (workspace,)
             ).fetchone() is not None
+
+    def _paths_with_stored_vectors(self, workspace: str, paths: list[str]) -> set[str]:
+        """Find existing vectors even when their route is unavailable."""
+        if not paths:
+            return set()
+        found: set[str] = set()
+        with closing(self._connect()) as con:
+            for offset in range(0, len(paths), 500):
+                batch = paths[offset:offset + 500]
+                placeholders = ",".join("?" for _ in batch)
+                found.update(str(row[0]) for row in con.execute(
+                    f"""SELECT DISTINCT path FROM chunks WHERE workspace=? AND path IN ({placeholders})
+                       AND embedding IS NOT NULL AND length(embedding)>0
+                       AND NOT (typeof(embedding)='text' AND trim(embedding)='[]')
+                       AND NOT (typeof(embedding)='blob' AND embedding=X'5B5D')""",
+                    (workspace, *batch),
+                ))
+        return found
 
     def indexed_paths(self, *, workspace: str, paths: list[str]) -> set[str]:
         """Return requested paths already persisted in a workspace index."""
@@ -440,28 +532,63 @@ class RAGStorageMixin:
     def paths_needing_reindex(
         self, root: str, *, workspace: str, limit: int = 128,
     ) -> list[str]:
-        """Return this project's indexed paths whose vectors use a stale embedding space."""
+        """Return paths with stale vectors or a newly qualified document route."""
         if type(workspace) is not str or not workspace:
             raise ValueError("RAG workspace must be a non-empty string")
         if type(limit) is not int or limit < 1:
             raise ValueError("RAG reindex limit must be a positive integer")
         project_root = str(Path(root).resolve())
+        declarations = self._project_document_languages(self.project_context(project_root))
         with closing(self._connect()) as con:
             con.execute("BEGIN")
             embedding_space = self._stored_workspace_reindex_target(con, workspace)
             if not embedding_space and self._embedding_space_is_resolved():
                 embedding_space = self._embedding_space_id()
-            if not embedding_space or not self._workspace_has_stale_vectors(con, workspace, embedding_space):
-                return []
-            rows = con.execute(
-                """SELECT o.path FROM project_file_owners o WHERE o.workspace=? AND o.root=? AND EXISTS (
-                       SELECT 1 FROM chunks c WHERE c.workspace=o.workspace AND c.path=o.path
-                         AND c.embedding IS NOT NULL AND length(c.embedding)>0
-                         AND COALESCE(c.embedding_space,'')<>?
-                   ) ORDER BY o.path LIMIT ?""",
-                (workspace, project_root, embedding_space, limit),
-            ).fetchall()
-        return [str(row[0]) for row in rows]
+            paths = set()
+            if embedding_space and self._workspace_has_stale_vectors(con, workspace, embedding_space):
+                paths.update(str(row[0]) for row in con.execute(
+                    """SELECT o.path FROM project_file_owners o WHERE o.workspace=? AND o.root=? AND EXISTS (
+                           SELECT 1 FROM chunks c WHERE c.workspace=o.workspace AND c.path=o.path
+                             AND c.embedding IS NOT NULL AND length(c.embedding)>0
+                             AND COALESCE(c.embedding_space,'')<>?
+                       ) ORDER BY o.path LIMIT ?""",
+                    (workspace, project_root, embedding_space, limit),
+                ))
+            if len(paths) < limit:
+                owned_files = """FROM project_file_owners o
+                    JOIN files f ON f.workspace=o.workspace AND f.path=o.path
+                    WHERE o.workspace=? AND o.root=? AND f.chunk_count>0"""
+                qualified_languages = {}
+                for batch in sqlite_batches(sorted(declarations)):
+                    placeholders = ",".join("?" for _ in batch)
+                    for path, stored_language in con.execute(
+                        f"SELECT o.path,f.language {owned_files} AND o.path IN ({placeholders}) ORDER BY o.path",
+                        (workspace, project_root, *batch),
+                    ):
+                        language = declarations[path]
+                        if language == stored_language:
+                            continue
+                        if language not in qualified_languages:
+                            qualified_languages[language] = self._embedding_retrieval_route("document", language=language)
+                        if qualified_languages[language] is not None:
+                            paths.add(path)
+                    if len(paths) >= limit:
+                        return sorted(paths)[:limit]
+                languages = con.execute(
+                    f"SELECT DISTINCT f.language {owned_files} AND f.language IS NOT NULL ORDER BY f.language",
+                    (workspace, project_root),
+                ).fetchall()
+                for (language,) in languages:
+                    route = self._embedding_retrieval_route("document", language=language)
+                    if route is None:
+                        continue
+                    paths.update(str(row[0]) for row in con.execute(
+                        f"SELECT o.path {owned_files} AND f.language=? AND f.route_id IS NOT ? ORDER BY o.path LIMIT ?",
+                        (workspace, project_root, language, self._document_route_id(route), limit),
+                    ))
+                    if len(paths) >= limit:
+                        break
+        return sorted(paths)[:limit]
 
     def indexed_chunk_paths(self, *, workspace: str, paths: list[str]) -> set[str]:
         """Return requested paths with persisted semantic chunks."""
@@ -502,6 +629,11 @@ class RAGStorageMixin:
             return None
         state_dir = self.config.get("server", {}).get("state_dir", "state")
         return api.resolve_project_context(root, state_dir)
+
+    @staticmethod
+    def _project_document_languages(project_context: Any | None) -> Mapping[str, str]:
+        settings = getattr(project_context, "settings", None)
+        return getattr(settings, "preprocess_document_languages", {})
 
     def _project_phase_allowed(self, project_context: Any | None, phase: str) -> bool:
         if project_context is None:

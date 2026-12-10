@@ -51,7 +51,7 @@ fn export_index<'a>(root: &str, snapshot: Option<&'a Value>) -> ExportIndex<'a> 
         Some(_) => return unavailable(ExportIndexState::Unknown),
         None => root,
     };
-    let stale = snapshot["snapshot_stale"] == true || snapshot["stale"] == true;
+    let stale = records::preprocessing_status_stale(snapshot) || snapshot["stale"] == true;
     if projects.is_empty() {
         return unavailable(if stale {
             ExportIndexState::Stale
@@ -70,26 +70,16 @@ fn export_index<'a>(root: &str, snapshot: Option<&'a Value>) -> ExportIndex<'a> 
     let Some(project) = matching.next().filter(|_| matching.next().is_none()) else {
         return unavailable(ExportIndexState::Unknown);
     };
-    let status = project["status"].as_str().unwrap_or_default();
     let state = if stale || project["stale"] == true {
         ExportIndexState::Stale
-    } else if project["root_available"] == false {
-        ExportIndexState::MissingFolder
-    } else if matches!(status, "error" | "failed") {
-        ExportIndexState::NeedsAttention
-    } else if matches!(
-        status,
-        "queued" | "running" | "waiting" | "paused" | "degraded"
-    ) {
-        ExportIndexState::Partial
-    } else if status == "unavailable" {
-        ExportIndexState::Unknown
-    } else if matches!(status, "complete" | "completed" | "ready")
-        || (status.is_empty() && project["phase"] == "complete")
-    {
-        ExportIndexState::Complete
     } else {
-        ExportIndexState::Unknown
+        match crate::records::project_state(project) {
+            "missing" => ExportIndexState::MissingFolder,
+            "error" => ExportIndexState::NeedsAttention,
+            "queued" | "running" | "waiting" | "paused" | "degraded" => ExportIndexState::Partial,
+            "ready" => ExportIndexState::Complete,
+            _ => ExportIndexState::Unknown,
+        }
     };
     ExportIndex {
         state,
@@ -162,6 +152,12 @@ fn render_export_index(
     };
     ui.horizontal_wrapped(|ui| {
         theme::badge(ui, translations::text(locale, label), color);
+        if matches!(
+            index.state,
+            ExportIndexState::Stale | ExportIndexState::Unknown
+        ) {
+            return;
+        }
         if snapshot.is_some_and(|value| value["enabled"] == false) {
             theme::badge(
                 ui,
@@ -175,11 +171,11 @@ fn render_export_index(
                 ui.visuals().warn_fg_color,
             );
         } else if let Some(project) = index.project {
-            let state = match project["status"].as_str() {
-                Some("paused") => Some(translations::text(locale, "Indexing paused")),
-                Some("waiting") => Some(translations::text(locale, "Waiting to index")),
-                Some("queued") => Some(translations::text(locale, "Queued to index")),
-                Some("running") => Some(translations::text(locale, "Indexing in progress")),
+            let state = match records::project_state(project) {
+                "paused" => Some(translations::text(locale, "Indexing paused")),
+                "waiting" => Some(translations::text(locale, "Waiting to index")),
+                "queued" => Some(translations::text(locale, "Queued to index")),
+                "running" => Some(translations::text(locale, "Indexing in progress")),
                 _ => None,
             };
             if let Some(state) = state {
@@ -251,10 +247,10 @@ fn render_export_index(
                 .fill(color),
         );
     }
-    let explanation = ["last_error_short", "waiting_reason", "active_detail"]
-        .into_iter()
-        .filter_map(|key| project[key].as_str())
-        .find(|value| !value.trim().is_empty());
+    let explanation = (index.state != ExportIndexState::Stale)
+        .then(|| crate::records::project_current_detail(project))
+        .flatten()
+        .map(|(_, detail)| detail);
     if let Some(explanation) = explanation {
         let text: String = explanation.chars().take(320).collect();
         ui.add(
@@ -361,9 +357,16 @@ impl Desktop {
                     "Observed indexed data for the selected project.",
                 ),
             );
-            let snapshot = (self.snapshot_view == "Project and diagnostics archives")
-                .then_some(self.snapshot.as_ref())
-                .flatten();
+            let snapshot = match self.snapshot_view.as_str() {
+                "Project and diagnostics archives" => self.snapshot.as_ref(),
+                "Export project" | "Export encrypted diagnostics" if self.service != Some(false) => {
+                    self.archive_index_observation
+                        .as_ref()
+                        .filter(|(observed_at, _)| observed_at.elapsed() < inventory_prefetch::FRESH_FOR)
+                        .map(|(_, snapshot)| snapshot)
+                }
+                _ => None,
+            };
             let index = export_index(&self.repo, snapshot);
             render_export_index(ui, &index, snapshot, self.locale);
             ui.add_space(8.0);

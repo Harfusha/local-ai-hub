@@ -1690,8 +1690,8 @@ def test_inventory_contract_rows_include_required_machine_readable_fields(tmp_pa
     )
     assert all(row["operation_id"] and row["handler"] and row["test_ids"] for row in rows)
     contract = next(row["contract"] for row in rows if row["surface"] == "MCP tool" and row["name"] == "local_ai_repo")
-    assert contract["input_schema"]["properties"]["query"]["default"] == ""
-    assert contract["output_schema"]["properties"]["success"]["type"] == "boolean"
+    assert contract["request_payload"]["schema"]["properties"]["query"]["default"] == ""
+    assert contract["response_contract"]["properties"]["success"]["type"] == "boolean"
 
 
 def test_check_cli_preserves_coverage_until_explicit_write_doc(tmp_path):

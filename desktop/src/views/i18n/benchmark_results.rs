@@ -138,8 +138,6 @@ const CATALOG: &[(&str, &str)] = &[
     ("Change", "Změna"),
     ("Difference between reported pass rates", "Rozdíl mezi uvedenými mírami úspěšnosti"),
     ("The server compares this suite label with its previous saved summary. Previous case details and the current case outputs are not included in this response.", "Server porovnává název této sady s předchozím uloženým souhrnem. Tato odpověď neobsahuje podrobnosti předchozích případů ani aktuální výstupy."),
-    ("Choose a check", "Vyberte kontrolu"),
-    ("Start with the question you want this run to answer", "Začněte otázkou, na kterou má tento běh odpovědět"),
     ("Operation", "Operace"),
     ("Hardware benchmark", "Hardwarový benchmark"),
     ("Measure model speed", "Změřit rychlost modelu"),

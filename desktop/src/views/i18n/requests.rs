@@ -1,5 +1,6 @@
 const CATALOG: &[(&str, &str)] = &[
     ("Operations that finished while you were elsewhere.", "Operace dokončené během vaší nepřítomnosti."),
+    ("Showing up to eight recent results. Open Operations in the status bar to review more.", "Zobrazeno až osm posledních výsledků. Další najdete pod tlačítkem Operace ve stavové liště."),
     ("previous repository scope", "předchozí rozsah repozitáře"),
     ("current view", "aktuální zobrazení"),
     ("previous view", "předchozí zobrazení"),
@@ -28,6 +29,8 @@ const CATALOG: &[(&str, &str)] = &[
     ("Recovery journal period", "Období záznamu obnovy"),
     ("All time", "Celé období"),
     ("Last hour", "Poslední hodina"),
+    ("All loaded", "Vše načtené"),
+    ("Unknown period", "Neznámé období"),
     ("Last 24 hours", "Posledních 24 hodin"),
     ("Last 7 days", "Posledních 7 dní"),
     ("Last 30 days", "Posledních 30 dní"),
@@ -69,7 +72,6 @@ const CATALOG: &[(&str, &str)] = &[
     ("Request sort", "Řazení požadavků"),
     ("Selected request (click a row or enter its ID)", "Vybraný požadavek (klikněte na řádek nebo zadejte jeho ID)"),
     ("Find linked traces", "Najít propojené stopy"),
-    ("Apply request filters", "Použít filtry požadavků"),
     ("Endpoint type", "Typ koncového bodu"),
     ("HTTP endpoints", "HTTP koncové body"),
     ("MCP tools", "Nástroje MCP"),

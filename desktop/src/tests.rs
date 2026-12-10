@@ -1398,6 +1398,85 @@ fn rejected_plan_write_preserves_edits_without_authorizing_a_retry() {
 }
 
 #[test]
+fn plan_task_save_reuses_only_an_exact_receipt_without_losing_later_edits() {
+    for (scenario, title, view_changed) in [
+        ("saved", "Saved title", false),
+        ("later edit", "Typed after confirmation", false),
+        ("wrong task", "Submitted title", false),
+        ("incomplete", "Submitted title", false),
+        ("unknown", "Submitted title", false),
+        ("other selection", "Other title", true),
+    ] {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.install.root = PathBuf::from("/nonexistent-plan-save-test-installation");
+        app.repo = "/plan-save-repo".into();
+        (app.page, app.view) = view_destination("Plan board").unwrap();
+        app.entity = "plan_work".into();
+        app.plan_task = "task_card".into();
+        app.revision = "rev1".into();
+        let plan = json!({"success":true,"file_revision":"rev1","plan":{
+            "id":"plan_work","title":"Prepare the release","tasks":{
+                "task_card":{"title":"Original","description":"Plan description"},
+                "task_other":{"title":"Other title","description":"Other card"}
+            }
+        }});
+        let mut draft = PlanDraft::from_response(&plan, "plan_work", "task_card").unwrap();
+        draft.edited.insert("title".into(), json!("Submitted title"));
+        app.plan_draft = Some(draft);
+        let mut receipt = json!({"success":true,"plan_id":"plan_work","task_id":"task_card",
+            "file_revision":"rev2","task":{"title":"Saved title","description":"Plan description",
+                "next_action":"Use the saved result","acceptance_criteria":["Confirm the next step"]}});
+        match scenario {
+            "wrong task" => receipt["task_id"] = json!("task_other"),
+            "incomplete" => receipt["task"] = json!(null),
+            "unknown" => receipt["outcome_unknown"] = json!(true),
+            _ => {}
+        }
+        queue_completion(&mut app, "Edit plan task", Ok(receipt), true);
+        app.remember_draft_submission(
+            app.next_request_id,
+            &request("plan_task_edit", json!({
+                "root":app.repo,"id":"plan_work","task_id":"task_card","revision":"rev1",
+                "title":"Submitted title","confirmed":true
+            })),
+        );
+        if scenario == "later edit" {
+            app.plan_draft.as_mut().unwrap().edited.insert("title".into(), json!(title));
+        }
+        if view_changed {
+            assert!(app.select_plan_target("plan_work", "task_other", "rev1"));
+            app.plan_draft = PlanDraft::from_response(&plan, "plan_work", "task_other");
+            app.snapshot_view = "Plan board".into();
+        }
+        app.receive();
+        let draft = app.plan_draft.as_ref().unwrap();
+        assert_eq!(draft.edited["title"], title, "{scenario}");
+        assert!(app.operations.is_empty(), "{scenario}");
+        if scenario == "saved" {
+            assert!(draft.matches("plan_work", "task_card", "rev2"));
+            assert!(draft.patch().is_empty());
+            assert_eq!(draft.plan_title, "Prepare the release");
+            assert_eq!(draft.original["next_action"], "Use the saved result");
+            assert_eq!(draft.acceptance_criteria(), &["Confirm the next step"]);
+            let root = app.repo.clone();
+            let scope = app.scope_id;
+            let draft = draft.clone();
+            assert!(app.choose_plan_execution_task(&egui::Context::default(), &root, scope, draft));
+            assert_eq!(app.current(), "Tasks");
+            assert_eq!(app.revision, "rev2");
+        } else if view_changed {
+            assert_eq!(app.revision, "rev1");
+            assert_eq!(app.snapshot_view, "Plan board");
+            assert_eq!(app.background_results.len(), 1);
+        } else {
+            assert!(app.revision.is_empty(), "{scenario}");
+            assert!(draft.matches("plan_work", "task_card", "rev1"), "{scenario}");
+        }
+    }
+}
+
+#[test]
 fn ui_async_stale_view_completion_does_not_replace_current_view() {
     let mut app = Desktop::new();
     queue_completion(

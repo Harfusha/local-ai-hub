@@ -1,5 +1,6 @@
 //! An aggregate Home from the already loaded, global light status snapshot.
 use super::*;
+use crate::settings;
 
 #[path = "i18n/home_global.rs"]
 mod translations;
@@ -7,7 +8,11 @@ mod translations;
 const PROJECT_PAGE_SIZE: usize = 8;
 const REQUEST_PREVIEW: usize = 3;
 
-fn component<'a>(snapshot: Option<&'a Value>, field: &str, dependency: &str) -> Option<&'a Value> {
+pub(crate) fn component<'a>(
+    snapshot: Option<&'a Value>,
+    field: &str,
+    dependency: &str,
+) -> Option<&'a Value> {
     let snapshot = snapshot?;
     let source = &snapshot["dependency_status"][dependency];
     if snapshot["outcome_unknown"] == true
@@ -120,6 +125,35 @@ fn project_inventory(preprocessing: Option<&Value>) -> ProjectInventory<'_> {
     }
 }
 
+pub(super) fn project_overview_totals(
+    ui: &mut egui::Ui,
+    locale: settings::Locale,
+    snapshot: Option<&Value>,
+) -> bool {
+    let preprocessing = component(snapshot, "preprocessing", "preprocessing.status");
+    if preprocessing
+        .and_then(|value| value["projects"].as_array())
+        .is_none()
+    {
+        return false;
+    }
+    let projects = project_inventory(preprocessing);
+    let display =
+        |value: Option<usize>| value.map_or_else(|| "—".into(), |count| count.to_string());
+    ui.horizontal_wrapped(|ui| {
+        ui.label(translations::text(locale, "Project groups"));
+        ui.strong(display(projects.project_groups));
+        ui.separator();
+        ui.small(format!(
+            "{} · {}",
+            translations::text(locale, "Registered roots: {}")
+                .replace("{}", &display(projects.total)),
+            translations::text(locale, "Worktrees: {}").replace("{}", &display(projects.worktrees)),
+        ));
+    });
+    true
+}
+
 fn project_path_preview(root: &str) -> String {
     let mut parts = root.rsplit(['/', '\\']).filter(|part| !part.is_empty());
     let separator = root
@@ -149,26 +183,26 @@ fn project_priority(project: &Value) -> (bool, u8) {
     (!active, worktree)
 }
 
-fn project_status(project: &Value) -> (&'static str, &'static str) {
-    if project["root_available"] == false || project["status"] == "missing" {
-        return ("Folder unavailable", "error");
+fn project_status(project: &Value, stale: bool) -> (&'static str, &'static str) {
+    let state = crate::records::project_state(project);
+    if stale {
+        return if state == "missing" {
+            ("Folder last reported missing", "warning")
+        } else {
+            ("Indexing status stale", "warning")
+        };
     }
-    if matches!(project["status"].as_str(), Some("error" | "failed")) {
-        return ("Indexing needs attention", "error");
-    }
-    if project["paused"] == true || project["status"] == "paused" {
-        return ("Indexing paused", "warning");
-    }
-    if project["waiting"] == true || project["status"] == "waiting" {
-        return ("Indexing waiting", "warning");
-    }
-    match project["status"].as_str() {
-        Some("degraded") => ("Indexing degraded", "warning"),
-        Some("unavailable") => ("Indexing unavailable", "warning"),
-        Some("running" | "indexing") => ("Indexing", "running"),
-        Some("ready" | "complete" | "completed") => ("Indexed", "ready"),
-        Some("queued" | "pending") => ("Indexing queued", "queued"),
-        Some("idle") => ("Indexing idle", "unknown"),
+    match state {
+        "missing" => ("Folder unavailable", "error"),
+        "error" => ("Indexing needs attention", "error"),
+        "paused" => ("Indexing paused", "warning"),
+        "waiting" => ("Indexing waiting", "warning"),
+        "degraded" => ("Indexing degraded", "warning"),
+        "unavailable" => ("Indexing unavailable", "warning"),
+        "running" => ("Indexing", "running"),
+        "ready" => ("Indexed", "ready"),
+        "queued" => ("Indexing queued", "queued"),
+        _ if project["status"] == "idle" => ("Indexing idle", "unknown"),
         _ => ("Indexing state unreported", "unknown"),
     }
 }
@@ -195,6 +229,7 @@ fn project_row(
     locale: settings::Locale,
     project: &Value,
     can_navigate: bool,
+    status_stale: bool,
 ) -> Option<Action> {
     let root = project["root"].as_str().expect("validated project root");
     let name = project["project"]
@@ -215,7 +250,7 @@ fn project_row(
                 .truncate(),
             )
             .on_hover_text(root);
-            let (label, state) = project_status(project);
+            let (label, state) = project_status(project, status_stale);
             theme::badge(
                 ui,
                 translations::text(locale, label),
@@ -224,33 +259,54 @@ fn project_row(
             if project["is_worktree"] == true {
                 ui.small(translations::text(locale, "Worktree"));
             }
-            let enabled = can_navigate && project["root_available"] != false;
+            let missing = crate::records::project_state(project) == "missing";
+            let enabled = can_navigate && !missing;
+            let disabled_reason = translations::text(
+                locale,
+                if missing && status_stale {
+                    "Folder was last reported missing. Refresh projects to check again."
+                } else if missing {
+                    "This registered folder is missing."
+                } else {
+                    "Resolve the open prompt before switching projects."
+                },
+            );
             let response = ui
                 .add_enabled(
                     enabled,
                     egui::Button::new(translations::text(locale, "Open project")),
                 )
-                .on_hover_text(root);
+                .on_hover_text(root)
+                .on_disabled_hover_text(disabled_reason);
             response.widget_info(|| {
                 egui::WidgetInfo::labeled(
                     egui::Role::Button,
                     enabled,
-                    format!("{} · {root}", translations::text(locale, "Open project")),
+                    if enabled {
+                        format!("{} · {root}", translations::text(locale, "Open project"))
+                    } else {
+                        format!(
+                            "{} · {root} · {disabled_reason}",
+                            translations::text(locale, "Open project")
+                        )
+                    },
                 )
             });
             if response.clicked() {
                 action = Some(Action::Project(root.to_owned()));
             }
         });
-        if let Some(detail) = project["last_error_short"]
-            .as_str()
-            .filter(|detail| !detail.is_empty())
-        {
-            ui.add(
-                egui::Label::new(egui::RichText::new(detail).color(ui.visuals().warn_fg_color))
-                    .truncate(),
-            )
-            .on_hover_text(detail);
+        if !status_stale {
+            if let Some((label @ ("Last indexing error" | "Waiting"), detail)) =
+                crate::records::project_current_detail(project)
+            {
+                let text = format!("{}: {detail}", translations::text(locale, label));
+                ui.add(
+                    egui::Label::new(egui::RichText::new(&text).color(ui.visuals().warn_fg_color))
+                        .truncate(),
+                )
+                .on_hover_text(text);
+            }
         }
     });
     action
@@ -281,6 +337,7 @@ fn project_cards(
     indexing_disabled: bool,
     loading: bool,
     can_navigate: bool,
+    status_stale: bool,
 ) -> Option<Action> {
     let mut action = None;
     theme::section_heading(
@@ -338,7 +395,8 @@ fn project_cards(
     let visible = &inventory.groups[start..count.min(start + PROJECT_PAGE_SIZE)];
     for group in visible {
         if group.projects.len() == 1 {
-            action = project_row(ui, locale, group.projects[0], can_navigate).or(action);
+            action =
+                project_row(ui, locale, group.projects[0], can_navigate, status_stale).or(action);
         } else {
             let first = group.projects[0];
             let root = first["root"].as_str().expect("validated project root");
@@ -354,7 +412,7 @@ fn project_cards(
             let label = format!("{name} · {title}");
             let mut status_counts = std::collections::BTreeMap::<(&str, &str), usize>::new();
             for project in &group.projects {
-                let status = project_status(project);
+                let status = project_status(project, status_stale);
                 *status_counts.entry(status).or_default() += 1;
             }
             ui.push_id(("global_project_group", root), |ui| {
@@ -362,7 +420,7 @@ fn project_cards(
                     ui.collapsing(label, |ui| {
                         for project in &group.projects {
                             if let Some(project_action) =
-                                project_row(ui, locale, project, can_navigate)
+                                project_row(ui, locale, project, can_navigate, status_stale)
                             {
                                 action = Some(project_action);
                             }
@@ -580,6 +638,21 @@ impl Desktop {
             .as_ref()
             .filter(|_| self.snapshot_view == "Overview");
         let preprocessing = component(snapshot, "preprocessing", "preprocessing.status");
+        if let Some(projects) = preprocessing
+            .filter(|_| {
+                self.can_seed_registry_from_overview()
+                    && snapshot.is_some_and(|value| !records::preprocessing_status_stale(value))
+            })
+            .and_then(|value| value["projects"].as_array())
+        {
+            ctx.data_mut(|data| {
+                data.insert_temp(
+                    egui::Id::unique("registered_project_inventory"),
+                    projects.clone(),
+                );
+            });
+        }
+        let preprocessing_status_stale = snapshot.is_some_and(records::preprocessing_status_stale);
         let observability = component(snapshot, "observability", "telemetry.summary");
         let scheduler = component(snapshot, "scheduler", "scheduler");
         let projects = project_inventory(preprocessing);
@@ -589,15 +662,6 @@ impl Desktop {
         let mut action = None;
         let can_navigate = self.can_navigate();
         let values = [
-            (
-                translations::text(self.locale, "Project groups"),
-                projects
-                    .project_groups
-                    .map(|total| total.to_string())
-                    .unwrap_or_else(|| "—".into()),
-                translations::text(self.locale, "All registered roots"),
-                "Projects",
-            ),
             (
                 translations::text(self.locale, "Active requests"),
                 count(observability, "active_request_count"),
@@ -619,22 +683,13 @@ impl Desktop {
         ];
         ui.add_space(8.0);
         theme::card(ui).inner_margin(10).show(ui, |ui| {
-            let columns = if ui.available_width() >= 480.0 { 4 } else { 2 };
+            let columns = if ui.available_width() >= 480.0 { 3 } else { 2 };
             ui.columns(columns, |uis| {
                 for (index, (label, value, link, view)) in values.iter().enumerate() {
                     if home_metric_link(&mut uis[index % columns], self.locale, label, value, translations::text(self.locale, link)) { action = Some(Action::View(view)); }
                 }
             });
-            let root_count = projects.total.map_or_else(|| "—".into(), |count| count.to_string());
-            let worktree_count = projects.worktrees.map_or_else(|| "—".into(), |count| count.to_string());
-            let roots_summary = format!(
-                "{} · {}",
-                translations::text(self.locale, "Registered roots: {}")
-                    .replace("{}", &root_count),
-                translations::text(self.locale, "Worktrees: {}").replace("{}", &worktree_count),
-            );
-            ui.small(roots_summary);
-            ui.small(translations::text(self.locale, "Active requests: total requests currently running in this process. The request list shows up to 24 records. Running and queued jobs: scheduler totals. — means not reported."));
+            ui.small(translations::text(self.locale, "Active requests counts all requests currently running in this process. Open it to page through the list. Running and queued jobs are scheduler totals. — means not reported."));
         });
         ui.horizontal_wrapped(|ui| {
             theme::badge(
@@ -644,10 +699,6 @@ impl Desktop {
             );
             if connection.checking {
                 ui.spinner();
-            }
-            if theme::quiet_button(ui, translations::text(self.locale, "Browse projects")).clicked()
-            {
-                action = Some(Action::View("Projects"));
             }
             if theme::quiet_button(ui, translations::text(self.locale, "Performance & health"))
                 .clicked()
@@ -680,6 +731,7 @@ impl Desktop {
                     indexing_disabled,
                     inventory_loading,
                     can_navigate,
+                    preprocessing_status_stale,
                 )
                 .or(action.take());
                 action = recent_requests(&mut uis[1], self.locale, observability, can_navigate)
@@ -694,6 +746,7 @@ impl Desktop {
                 indexing_disabled,
                 inventory_loading,
                 can_navigate,
+                preprocessing_status_stale,
             )
             .or(action);
             ui.add_space(10.0);

@@ -747,7 +747,6 @@ class ToolAwareLocalAgent:
                         "terminal": loop_detected,
                         "retryable": not loop_detected,
                         "repetition_loop_detected": loop_detected,
-                        "_lah_repetition_loop_detected": loop_detected,
                     }
                 if response.get("done_reason") == "length":
                     return truncated(step + 1, response)

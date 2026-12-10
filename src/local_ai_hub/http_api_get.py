@@ -1097,8 +1097,21 @@ class HttpGetMixin:
                     self._send(200, {"success": False, "error": "deterministic engine disabled"})
                 return
             if path == "/api/models":
-                models = services_module.APP.runtime.installed_models()
-                self._send(200, {"object": "list", "data": [{"id": m, "object": "model", "owned_by": "ollama"} for m in models]}); return
+                runtime = services_module.APP.runtime
+                models = runtime.installed_models()
+                data = []
+                digest_reader = getattr(runtime, "model_digest", None)
+                for model in models:
+                    item = {"id": model, "object": "model", "owned_by": "ollama"}
+                    if callable(digest_reader):
+                        try:
+                            digest = digest_reader(model)
+                        except Exception:
+                            digest = None
+                        if isinstance(digest, str) and digest:
+                            item["digest"] = digest
+                    data.append(item)
+                self._send(200, {"object": "list", "data": data}); return
             self._send(404, {"error": "not found"})
         except (ValueError, TypeError, services_module.RequestBodyError) as exc:
             self._send(400, {"success": False, "error": str(exc), "status_code": 400, "terminal": True, "retryable": False})

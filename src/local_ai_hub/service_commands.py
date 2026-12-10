@@ -796,7 +796,6 @@ class ServiceCommandMixin:
             "partial": succeeded > 0 and failed > 0,
             **({"error": f"{failed} of {attempted} database maintenance operations failed"} if failed else {}),
             "databases_attempted": attempted,
-            "databases_succeeded": succeeded,
             "databases_failed": failed,
             "databases_optimized": succeeded,
             "total_freed_kb": bytes_freed // 1024,

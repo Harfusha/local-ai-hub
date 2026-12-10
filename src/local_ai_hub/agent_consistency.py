@@ -2124,5 +2124,4 @@ class AgentConsistencyGuard:
                 "missing_criteria": [name for name, item in criterion_audit.items() if not item["current_revision"]],
                 "stale_criteria": stale_criteria[:_MAX_ITEMS],
             },
-            "warnings": drift_warning_rows[:_MAX_ITEMS],
         }

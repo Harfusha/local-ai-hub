@@ -143,7 +143,12 @@ class PreprocessStorageMixin:
         finally:
             lock.release()
 
+    def _invalidate_status_cache(self) -> None:
+        # A status read already in flight can finish into its previous cache.
+        self._status_cache = {}
+
     def _forget_project_runtime(self, root: str) -> None:
+        self._invalidate_status_cache()
         with self._db_lock:
             getattr(self, "_rag_batch_limits", {}).pop(root, None)
             getattr(self, "_rag_batch_successes", {}).pop(root, None)
@@ -464,8 +469,7 @@ class PreprocessStorageMixin:
                 "UPDATE projects SET status='queued',phase='inventory',next_check_at=0,updated_at=? WHERE root=?",
                 (now, root),
             ))
-        if hasattr(self, "_status_cache"):
-            self._status_cache.clear()
+        self._invalidate_status_cache()
 
     def _mark_step_recovered(self, root: str) -> None:
         """Clear transient failure state after a preprocessing step succeeds or yields."""
@@ -498,8 +502,10 @@ class PreprocessStorageMixin:
             if type(retry_interval) is int and retry_interval >= 300
             else configured_maintenance_interval
         )
-        if now - self._last_db_maintenance < maintenance_interval or self._yield():
+        if self._yield():
             return False
+        if now - self._last_db_maintenance < maintenance_interval:
+            return self._cleanup_missing_projects_before_interval(now)
         next_maintenance_interval = configured_maintenance_interval
         try:
             with self._db_lock, services_module.closing(self._connect()) as con:
@@ -575,6 +581,40 @@ class PreprocessStorageMixin:
         with self._stats_lock:
             self._stats["db_maintenance_runs"] = self._stats.get("db_maintenance_runs", 0) + 1
         return True
+
+    def _cleanup_missing_projects_before_interval(self, now: float) -> bool:
+        """Prune deleted roots on an idle turn without waiting for full DB maintenance."""
+        from . import preprocess as services_module
+        if not self._db_maintenance_lock.acquire(blocking=False):
+            return False
+        try:
+            with self._db_lock, services_module.closing(self._connect()) as con:
+                roots = [str(row[0]) for row in con.execute("SELECT root FROM projects").fetchall()]
+            missing_on_available_volume = any(
+                not services_module.Path(root).exists()
+                and bool(services_module.Path(root).anchor)
+                and services_module.Path(services_module.Path(root).anchor).exists()
+                for root in roots
+            )
+            if not missing_on_available_volume:
+                return False
+            result = self.cleanup_deleted_projects()
+            self._last_db_maintenance = now
+            if not isinstance(result, dict) or result.get("success") is not True:
+                self._db_maintenance_retry_interval = 300
+                services_module.logger.warning("Deleted-project cleanup remains incomplete")
+            else:
+                self._db_maintenance_retry_interval = None
+            return True
+        except Exception as exc:
+            self._last_db_maintenance = now
+            self._db_maintenance_retry_interval = 300
+            services_module.logger.warning(
+                "Idle deleted-project cleanup failed (%s)", type(exc).__name__
+            )
+            return False
+        finally:
+            self._db_maintenance_lock.release()
 
     def lookup(
         self, root: str, query: str, limit: int = 5, *, deadline: float | None = None,

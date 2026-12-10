@@ -5,6 +5,11 @@ use super::*;
 mod translations;
 
 const MAX_PAGE_HISTORY: usize = 128;
+const DETAIL_DISABLED: &str = "detailed_diagnostics_disabled";
+
+fn requires_telemetry(error: &str) -> bool {
+    error == DETAIL_DISABLED || error.starts_with("detailed_diagnostics_disabled:")
+}
 
 #[derive(Clone, Debug)]
 struct Source {
@@ -148,6 +153,7 @@ struct Entry {
 struct Page {
     source: String,
     before: Option<String>,
+    generation: u64,
     lines: Vec<String>,
     entries: Vec<Entry>,
     next_cursor: Option<String>,
@@ -225,6 +231,13 @@ impl State {
 
     pub(super) fn sources_loaded(&self) -> bool {
         self.sources_loaded
+    }
+
+    pub(super) fn telemetry_required(&self) -> bool {
+        [self.sources_error.as_deref(), self.error.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(requires_telemetry)
     }
 
     pub(super) fn tail_request(&self, lines: i64) -> Value {
@@ -309,12 +322,17 @@ impl State {
         let value = match result {
             Ok(value) if value["success"] != false => value,
             Ok(value) => {
-                self.fail(
-                    read,
+                let message = if value["error_code"] == DETAIL_DISABLED {
+                    DETAIL_DISABLED
+                } else {
                     value["error"]
                         .as_str()
                         .or_else(|| value["message"].as_str())
-                        .unwrap_or("The log request could not be completed."),
+                        .unwrap_or("The log request could not be completed.")
+                };
+                self.fail(
+                    read,
+                    message,
                     value["reset_required"] == true || value["error_code"] == "log_cursor_stale",
                 );
                 return Receipt::Failed;
@@ -396,6 +414,7 @@ impl State {
         self.page = Some(Page {
             source: source.into(),
             before: read.before.clone(),
+            generation: read.generation,
             entries: entries(&lines),
             lines,
             next_cursor,
@@ -416,6 +435,13 @@ impl State {
     }
 
     fn fail(&mut self, read: &Read, message: &str, reset_required: bool) {
+        if requires_telemetry(message) {
+            self.generation = self.generation.wrapping_add(1);
+            self.page = None;
+            self.selected_entry = None;
+            self.sources.clear();
+            self.sources_loaded = false;
+        }
         if read.source.is_none() {
             self.sources_error = Some(message.into());
         } else {
@@ -788,6 +814,14 @@ fn format_bytes(bytes: u64) -> String {
 }
 
 impl Desktop {
+    pub(super) fn open_request_logs(&mut self, ctx: &egui::Context, request_id: &str) {
+        let (page, view) = view_destination("Service health").expect("Service logs view");
+        if self.navigate(page, view) {
+            self.filter = request_id.to_owned();
+            self.read_after_navigation(ctx);
+        }
+    }
+
     pub(super) fn log_workspace(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
@@ -876,7 +910,7 @@ impl Desktop {
                     self.logs.latest();
                     refresh = true;
                 }
-                if ui.add_enabled(editable && !self.logs.history.is_empty(), egui::Button::new(translations::text(self.locale, "Newer"))).clicked() {
+                if ui.add_enabled(editable && !self.logs.reset_required && !self.logs.history.is_empty(), egui::Button::new(translations::text(self.locale, "Newer"))).clicked() {
                     self.auto_log = false;
                     refresh |= self.logs.newer();
                 }
@@ -909,23 +943,25 @@ impl Desktop {
                 }
                 ui.checkbox(&mut self.logs.wrap, translations::text(self.locale, "Wrap"));
             });
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().interact_size.y = 24.0;
-                ui.spacing_mut().button_padding = egui::vec2(6.0, 2.0);
-                let total = self.logs.page.as_ref().map_or(0, |page| page.entries.len());
-                if ui.selectable_label(self.logs.severity.is_none(), format!("{} {total}", translations::text(self.locale, "All"))).clicked() {
-                    self.logs.severity = None;
-                }
-                for level in Level::ALL {
-                    let count = self.logs.page.as_ref().map_or(0, |page| page.entries.iter().filter(|entry| entry.level == level).count());
-                    if ui.selectable_label(
-                        self.logs.severity == Some(level),
-                        egui::RichText::new(format!("{} {count}", level.label(self.locale))).color(level.color(ui)),
-                    ).on_hover_text(translations::text(self.locale, "Filter recognized entries in this loaded page. Continuation lines stay with their entry.")).clicked() {
-                        self.logs.severity = Some(level);
+            if let Some(page) = self.logs.page.as_ref().filter(|page| page.available) {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().interact_size.y = 24.0;
+                    ui.spacing_mut().button_padding = egui::vec2(6.0, 2.0);
+                    let total = page.entries.len();
+                    if ui.selectable_label(self.logs.severity.is_none(), format!("{} {total}", translations::text(self.locale, "All"))).clicked() {
+                        self.logs.severity = None;
                     }
-                }
-            });
+                    for level in Level::ALL {
+                        let count = page.entries.iter().filter(|entry| entry.level == level).count();
+                        if ui.selectable_label(
+                            self.logs.severity == Some(level),
+                            egui::RichText::new(format!("{} {count}", level.label(self.locale))).color(level.color(ui)),
+                        ).on_hover_text(translations::text(self.locale, "Filter recognized entries in this loaded page. Continuation lines stay with their entry.")).clicked() {
+                            self.logs.severity = Some(level);
+                        }
+                    }
+                });
+            }
         });
         if refresh_sources {
             self.submit(ctx, "Log sources".into(), State::sources_request());
@@ -938,16 +974,8 @@ impl Desktop {
                 self.logs.tail_request(self.log_lines),
             );
         }
-        let requires_telemetry = |error: &str| error.starts_with("detailed_diagnostics_disabled:");
-        let telemetry_required = [
-            self.logs.sources_error.as_deref(),
-            self.logs.error.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        .any(requires_telemetry);
-        if telemetry_required
-            && theme::card(ui)
+        if self.logs.telemetry_required() {
+            let open_settings = theme::card(ui)
                 .inner_margin(10)
                 .show(ui, |ui| {
                     theme::section_heading(
@@ -961,18 +989,13 @@ impl Desktop {
                     )
                     .clicked()
                 })
-                .inner
-        {
-            let (page, view) = view_destination("Settings").unwrap();
-            self.open_destination(ctx, page, view);
+                .inner;
+            if open_settings {
+                self.open_telemetry_settings(ctx);
+            }
             return;
         }
-        if let Some(error) = self
-            .logs
-            .sources_error
-            .as_deref()
-            .filter(|error| !requires_telemetry(error))
-        {
+        if let Some(error) = self.logs.sources_error.as_deref() {
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(error)
@@ -982,12 +1005,7 @@ impl Desktop {
                 .wrap(),
             );
         }
-        if let Some(error) = self
-            .logs
-            .error
-            .as_deref()
-            .filter(|error| !requires_telemetry(error))
-        {
+        if let Some(error) = self.logs.error.as_deref() {
             ui.add_space(5.0);
             theme::card(ui).inner_margin(10).show(ui, |ui| {
                 ui.label(
@@ -996,11 +1014,13 @@ impl Desktop {
                             self.locale,
                             "Log changed on disk · load Latest to continue",
                         )
-                    } else {
+                    } else if self.logs.page.is_some() {
                         translations::text(
                             self.locale,
                             "Log read failed · the last successful page is preserved",
                         )
+                    } else {
+                        translations::text(self.locale, "Could not read the selected log")
                     })
                     .strong()
                     .color(ui.visuals().warn_fg_color),
@@ -1010,7 +1030,7 @@ impl Desktop {
         }
         ui.add_space(2.0);
         let Some(page) = &self.logs.page else {
-            if telemetry_required {
+            if self.logs.error.is_some() && !pending {
                 return;
             }
             theme::card(ui).show(ui, |ui| {
@@ -1036,30 +1056,49 @@ impl Desktop {
             })
             .sum();
         let is_filtering = !self.filter.trim().is_empty() || self.logs.severity.is_some();
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().interact_size.y = 24.0;
-                    ui.label(egui::RichText::new(format!("{} {} · {} {}{}", visible.len(), translations::text(self.locale, "entries"), visible_lines, translations::text(self.locale, "lines"), if is_filtering { format!(" {} {}", translations::text(self.locale, "of"), page.lines.len()) } else { String::new() })).strong().size(12.0));
-            let context = match (page.range_start, page.range_end, page.snapshot_end) {
-                (Some(start), Some(end), Some(snapshot)) => format!("{} · bytes {start}–{end} of {snapshot}\n{}", page.source, translations::text(self.locale, "Filters apply to this page. Follow refreshes a bounded snapshot every 5 seconds and can skip bursts between reads.")),
-                _ => translations::text(self.locale, "Filters apply to this page. Follow refreshes a bounded snapshot every 5 seconds and can skip bursts between reads.").into(),
-            };
-            ui.label(egui::RichText::new(if self.auto_log && self.logs.can_follow(self.scope_id) { translations::text(self.locale, "Following · 5s") } else if page.before.is_some() { translations::text(self.locale, "Older snapshot") } else { translations::text(self.locale, "Latest snapshot") }).size(11.0).color(theme::muted(ui))).on_hover_text(context);
-            if pending {
-                ui.spinner();
-                ui.small(translations::text(self.locale, "Reading…")).on_hover_text(translations::text(self.locale, "The previous successful page remains visible while reading."));
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add_enabled(!visible.is_empty(), egui::Button::new(translations::text(self.locale, "Copy visible")).frame(false)).on_hover_text(translations::text(self.locale, "Copy complete original lines for every visible entry, including multiline continuations.")).clicked() {
-                    ctx.copy_text(visible_text(page, &visible));
+        if page.available {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().interact_size.y = 24.0;
+                let entries_label = translations::text(self.locale, "entries");
+                let lines_label = translations::text(self.locale, "lines");
+                let mut count = format!("{} {entries_label} · {visible_lines} {lines_label}", visible.len());
+                if is_filtering {
+                    let of_label = translations::text(self.locale, "of");
+                    count.push_str(&format!(" {of_label} {}", page.lines.len()));
                 }
-                let selected = self.logs.selected_entry.filter(|index| visible.contains(index));
-                if ui.add_enabled(selected.is_some(), egui::Button::new(translations::text(self.locale, "Copy entry")).frame(false)).clicked() {
-                    if let Some(index) = selected {
-                        ctx.copy_text(visible_text(page, &[index]));
+                ui.label(egui::RichText::new(count).strong().size(12.0));
+                let guidance = translations::text(self.locale, "Filters apply to this page. Follow refreshes a bounded snapshot every 5 seconds and can skip bursts between reads.");
+                let context = match (page.range_start, page.range_end, page.snapshot_end) {
+                    (Some(start), Some(end), Some(snapshot)) => format!("{} · bytes {start}–{end} of {snapshot}\n{guidance}", page.source),
+                    _ => guidance.into(),
+                };
+                let snapshot = if self.logs.error.is_some() {
+                    "Last successful snapshot"
+                } else if self.auto_log && self.logs.can_follow(self.scope_id) {
+                    "Following · 5s"
+                } else if page.before.is_some() {
+                    "Older snapshot"
+                } else {
+                    "Latest snapshot"
+                };
+                ui.label(egui::RichText::new(translations::text(self.locale, snapshot)).size(11.0).color(theme::muted(ui))).on_hover_text(context);
+                if pending {
+                    ui.spinner();
+                    ui.small(translations::text(self.locale, "Reading…")).on_hover_text(translations::text(self.locale, "The previous successful page remains visible while reading."));
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add_enabled(!visible.is_empty(), egui::Button::new(translations::text(self.locale, "Copy visible")).frame(false)).on_hover_text(translations::text(self.locale, "Copy complete original lines for every visible entry, including multiline continuations.")).clicked() {
+                        ctx.copy_text(visible_text(page, &visible));
                     }
-                }
+                    let selected = self.logs.selected_entry.filter(|index| visible.contains(index));
+                    if ui.add_enabled(selected.is_some(), egui::Button::new(translations::text(self.locale, "Copy entry")).frame(false)).clicked() {
+                        if let Some(index) = selected {
+                            ctx.copy_text(visible_text(page, &[index]));
+                        }
+                    }
+                });
             });
-        });
+        }
         if page.source == "agent_telemetry" {
             let source = self
                 .logs
@@ -1133,10 +1172,10 @@ impl Desktop {
                     theme::section_heading(ui, translations::text(self.locale, "No matching entries in this page"), translations::text(self.locale, "Clear Search or choose All. Search and severity filters apply to the loaded page; use Older to inspect earlier content."));
                 } else {
                     egui::ScrollArea::both()
-                        .id_salt(("log_reader", &page.source, &page.before))
+                        .id_salt(("log_reader", &page.source, &page.before, page.generation))
                         .auto_shrink([false, false])
                         .max_height((reader_height - 10.0).max(50.0))
-                        .stick_to_bottom(self.auto_log && page.before.is_none())
+                        .stick_to_bottom(page.before.is_none())
                         .show(ui, |ui| {
                             ui.spacing_mut().interact_size.y = 18.0;
                             ui.spacing_mut().button_padding = egui::vec2(4.0, 1.0);
@@ -1569,12 +1608,99 @@ mod tests {
         )
     }
 
+    fn apply_log_response(app: &mut Desktop, label: &str, payload: &Value, result: Result<Value, String>) {
+        app.next_request_id += 1;
+        let request_id = app.next_request_id;
+        let scope_id = app.scope_id;
+        let view_id = app.view_id;
+        let (key, mutating) = request_operation_key(payload);
+        let (send, receiver) = mpsc::channel();
+        app.logs.record_request(request_id, scope_id, payload);
+        app.operation_views.insert(request_id, view_id);
+        app.operations.push(RunningOperation {
+            request_id,
+            scope_id,
+            key,
+            conflict_scope: app.repo.clone(),
+            label: label.into(),
+            mutating,
+            lifecycle_restart: false,
+            receiver,
+        });
+        send.send(Completed {
+            request_id,
+            scope_id,
+            view_id,
+            label: label.into(),
+            result,
+            probe: false,
+            live: false,
+        }).unwrap();
+        app.receive();
+    }
+
+    #[test]
+    fn log_read_error_keeps_sources_and_distinguishes_the_first_failure_from_retained_content() {
+        for retained in [false, true] {
+            let mut app = app();
+            if !retained {
+                app.logs.page = None;
+            }
+            apply_log_response(
+                &mut app,
+                "Log sources",
+                &State::sources_request(),
+                Ok(json!({"success":true,"sources":[{"id":"hub","label":"Hub log","available":true}]})),
+            );
+            app.auto_log = true;
+            let payload = app.logs.tail_request(250);
+            apply_log_response(&mut app, "Service health", &payload, Err("Isolated log read failure.".into()));
+            assert_eq!(app.logs.source_label(), "Hub log");
+            assert_eq!(app.logs.page.is_some(), retained);
+            assert!(app.response_error.is_none());
+            assert!(!app.auto_log);
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            ctx.enable_accesskit();
+            frame(&mut app, &ctx, vec![]);
+            let tree = frame(&mut app, &ctx, vec![]).platform_output.accesskit_update.unwrap();
+            let labels: Vec<_> = tree.nodes.iter().filter_map(|(_, node)| node.label().or_else(|| node.value())).collect();
+            assert!(labels.contains(&"Isolated log read failure."));
+            assert!(!labels.contains(&"No log page loaded"));
+            if retained {
+                assert!(labels.contains(&"Last successful snapshot"));
+                assert!(labels.iter().any(|label| label.contains("Visible failure in compact reader")));
+            } else {
+                assert!(labels.contains(&"Could not read the selected log"));
+                assert!(!labels.contains(&"All 0"));
+            }
+        }
+    }
+
     #[test]
     fn disabled_diagnostics_offers_a_route_to_telemetry_settings() {
         let mut app = app();
-        app.logs.page = None;
-        app.logs.sources_error = Some(
-            "detailed_diagnostics_disabled: Enable detailed diagnostics in Local AI Hub Desktop settings to use this operator diagnostic.".into(),
+        let payload = app.logs.tail_request(250);
+        apply_log_response(
+            &mut app,
+            "Service health",
+            &payload,
+            Ok(response("hub", None, &["Retained detailed text"])),
+        );
+        assert!(app.snapshot.is_some());
+        app.logs.record_request(99, app.scope_id, &payload);
+        apply_log_response(
+            &mut app,
+            "Log sources",
+            &State::sources_request(),
+            Err("detailed_diagnostics_disabled: Enable detailed diagnostics in desktop settings.".into()),
+        );
+        assert!(app.logs.page.is_none(), "Previously retained log text must stop rendering");
+        assert!(app.snapshot.is_none(), "The technical view must drop the old log response");
+        let late = app.logs.take_request(99).unwrap();
+        assert_eq!(
+            app.logs.observe(&late, app.scope_id, &Ok(response("hub", None, &["Late page"]))),
+            Receipt::Rejected
         );
         let ctx = egui::Context::default();
         theme::install(&ctx);
@@ -1686,14 +1812,14 @@ mod tests {
             };
             let _ = render(&mut app);
             let output = render(&mut app);
-            fn count_visible(shape: &egui::Shape, clip: egui::Rect) -> usize {
+            fn count_visible(shape: &egui::Shape, clip: egui::Rect, needle: &str) -> usize {
                 match shape {
                     egui::Shape::Text(text) => usize::from(
-                        text.galley.text().contains("Density sample")
+                        text.galley.text().contains(needle)
                             && clip.contains_rect(text.galley.rect.translate(text.pos.to_vec2())),
                     ),
                     egui::Shape::Vec(shapes) => {
-                        shapes.iter().map(|shape| count_visible(shape, clip)).sum()
+                        shapes.iter().map(|shape| count_visible(shape, clip, needle)).sum()
                     }
                     _ => 0,
                 }
@@ -1701,8 +1827,11 @@ mod tests {
             let visible: usize = output
                 .shapes
                 .iter()
-                .map(|shape| count_visible(&shape.shape, shape.clip_rect))
+                .map(|shape| count_visible(&shape.shape, shape.clip_rect, "Density sample"))
                 .sum();
+            assert!(output.shapes.iter().any(|shape| {
+                count_visible(&shape.shape, shape.clip_rect, "Density sample 29") > 0
+            }), "Latest must show the newest entry at {size:?}");
             assert!(
                 visible >= minimum,
                 "Only {visible} complete log entries at {size:?}; expected at least {minimum}"

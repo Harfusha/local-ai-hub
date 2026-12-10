@@ -640,8 +640,27 @@ class HttpAuthorizationMixin:
                 bounded_integer(payload.get("max_output_tokens", 0), "max_output_tokens", 0, 4096)
         elif path == "/api/async-jobs":
             action = text(payload.get("action", ""), "action", 32).strip().lower()
-            if action not in {"submit", "status", "wait", "result", "cancel"}:
+            if action not in {"submit", "status", "wait", "result", "cancel", "inventory"}:
                 raise services_module.RequestBodyError("unsupported async-job action")
+            if action == "inventory":
+                required_text("root", maximum=4096)
+                manager = getattr(services_module.APP, "async_jobs", None)
+                state = text(payload.get("state", ""), "state", 32)
+                job_action = text(payload.get("job_action", ""), "job_action", 32)
+                sort = text(payload.get("sort", "created_at"), "sort", 32)
+                if state and state not in getattr(manager, "TERMINAL_STATES", set()) | {"queued", "running"}:
+                    raise services_module.RequestBodyError("invalid async-job state filter")
+                if job_action and job_action not in getattr(manager, "ACTIONS", set()):
+                    raise services_module.RequestBodyError("invalid async-job action filter")
+                bounded_integer(payload.get("since_seconds", 0), "since_seconds", 0, 2592000)
+                if payload.get("since_seconds", 0) not in {0, 3600, 86400, 604800, 2592000}:
+                    raise services_module.RequestBodyError("invalid async-job time filter")
+                bounded_integer(payload.get("limit", 50), "limit", 1, 100)
+                bounded_integer(payload.get("offset", 0), "offset", 0, (1 << 31) - 1)
+                if sort not in {"created_at", "updated_at", "state", "action"}:
+                    raise services_module.RequestBodyError("invalid async-job inventory sort")
+                if type(payload.get("descending", True)) is not bool:
+                    raise services_module.RequestBodyError("descending must be boolean")
             if action == "submit":
                 job_action = text(payload.get("job_action", "reason"), "job_action", 80).strip().lower()
                 supported = getattr(getattr(services_module.APP, "async_jobs", None), "ACTIONS", None)

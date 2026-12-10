@@ -108,6 +108,7 @@ class IdleGPUWorker:
         cpu_config = copy.deepcopy(config)
         cpu_config.setdefault("server", {})["ollama_url"] = self.cpu_endpoint
         cpu_config["server"]["auto_start_ollama"] = False
+        cpu_config.setdefault("llama_cpp", {}).update(mode="off", managed_with_ollama=False)
         cpu_config.setdefault("scheduler", {})["max_parallel"] = self.cpu_parallel
         cpu_config["scheduler"]["max_loaded_models"] = 1
         cpu_ollama = cpu_config.setdefault("ollama", {})
@@ -438,7 +439,7 @@ class IdleGPUWorker:
                 self._defer_cpu_session(f"background CPU endpoint is unmanaged: {self.cpu_endpoint}")
                 return False
             try:
-                self.cpu_runtime.prepare_model(self.model, unload_others=True)
+                self.cpu_runtime.prepare_model(self.model, unload_others=True, cpu_only=True)
                 details = self.cpu_runtime.loaded_model_details()
             except Exception as exc:
                 self._defer_cpu_session(f"background CPU fallback unavailable: {exc}")

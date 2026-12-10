@@ -1327,7 +1327,7 @@ class HubClient:
         path = path.lower().split("?", 1)[0]
         if path == "/api/async-jobs":
             action = str((payload or {}).get("action", "")).strip().lower()
-            if action in {"status", "wait", "result", "cancel"}:
+            if action in {"inventory", "status", "wait", "result", "cancel"}:
                 return True
             request_id = (payload or {}).get("request_id")
             return action == "submit" and bool(str(request_id or "").strip())

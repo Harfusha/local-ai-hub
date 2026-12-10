@@ -32,7 +32,7 @@
         "Other active scoped plans are reconciled, then archived after verified transfer; retain active plans only for distinct, owner-confirmed scope and link them from this canonical plan.",
         "Do not repeat archive work for plan_a543955bee5d: current plan interface already reports archived; preserve its historical record."
       ],
-      "blocker": "Hosted exact-SHA CI is pending for latest changes, and macOS has no fresh parity receipt. Models remain unqualified and downloads are not authorized. Historical orphan pytest-temp supervisor cause and live GPU stress remain unconfirmed; fixture triage and release gates are open.",
+      "blocker": "Docs-only freeze remains active; installed 8.2.1 PID 13768 still locks the EXE. Projects Warning is unresolved: no current raw project payload or exact candidate visual is available. Source maps stale to 'Indexing status stale', error/failed to 'Needs attention', and unknown warning to muted 'State unknown'; do not call it stale or resolved.",
       "clarifications": [],
       "depends_on": [
         {
@@ -42,7 +42,7 @@
       ],
       "description": "Reconcile overlapping HUB-001–030 and 031–048 plans, later HUB-049–075, audit HUB-076–112, HUB-113–140, rounds 3–6, and prompt coverage. Carry forward only current items. plan_a543955bee5d is already archived; preserve its historical record and verify its open criteria were transferred before considering its content superseded. Preserve plan_8a8d211b8ccc as current HUB-001–030 audit detail, including HUB-002 blocked. Reconcile all other scoped plans and handoffs into this canonical plan; archive or supersede only after confirming current acceptance, ownership, and evidence.",
       "kind": "code",
-      "next_action": "2026-12-10: Found 28 tool-agent test failures caused by test fixtures missing the battery context factor. The supervisor fixture now exercises actual atomic owner publication after a failed first read; it no longer exposes partial JSON. Verified 141 focused tool/deadline/process tests and 11 memory context tests, including the operator-selected immediate memory_lookup_busy response and retained records. Earlier Windows cohorts passed (326 plan/deadline/diagnostic, 74 preprocessing, 32 download opt-in, 19 release contract); the Ubuntu compatibility cohort passed 1,486 with 22 skips and merged branch coverage. Await hosted exact-SHA and macOS results. Prior bounded security audit stopped incomplete at 1,934 scanned / 439 skipped with seven HIGH test findings.",
+      "next_action": "Continue read-only parity audit. Before classifying the Projects Warning badge, compare the exact current project-status payload with an identified candidate screenshot after the owner clears the docs-only freeze.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
@@ -67,12 +67,12 @@
         "Final integrated revision passes release, focused migration/contract/generator/provider checks, with live runtime/provider acceptance recorded separately."
       ],
       "accountable_role": "primary-agent",
-      "blocker": "Live service uses an editable checkout with 65 modified runtime paths. Service entry imports the checkout's src, and its verified Windows startup fallback also points at that entrypoint. Exact loaded revision, hosted CI, stored-state/cross-platform acceptance, signed release, and model qualification remain open. GPU fence and model downloads await consent.",
+      "blocker": "Fresh status at 2026-12-10: service running/ready, last_error empty, restarts=0; hub PID 30544 and supervisor PID 25204 match current owner markers; service.disabled absent. Last 120 log lines show identity/marker failures only before the managed restart at 15:54 local. Current health does not reproduce them; historical cause remains unverified because old event-time process/token evidence is unavailable in the current owner records.",
       "clarifications": [],
       "depends_on": [],
       "description": "New user-approved scope (2026-11-24): remove obsolete runtime compatibility and repository ballast; upgrades convert supported prior state through explicit versioned migrations; unify MCP/provider/skill/instruction surfaces and docs. Execute from docs/superpowers/plans/2026-11-24-local-ai-hub-canonical-cleanup.md; initial source findings in docs/audits/2026-11-24-local-ai-hub-canonical-cleanup.md. Preserve current user work and reconcile active scoped plans before overlapping edits.",
       "kind": "code",
-      "next_action": "2026-12-10: verified the exact 160dd9ea wheel and sdist, clean dependency install and isolated CLI/HTTP/MCP/planner smoke. Sdist rebuild matched all 604 wheel member payloads. Runtime supervisor recovered a previous exit code 1 with listener 37752 and desktop 44188 stayed live. Windows install now respects the existing alternate-config scope and uses a detached supervisor instead of touching the canonical logon registration. 104 focused service/startup/uninstall tests passed. Reconcile runtime source before a managed exact-source cutover.",
+      "next_action": "Continue read-only stability observation for the current supervisor instance and retain exact logs/owner records. Diagnose historical identity/marker failures only if event-time evidence remains available; do not change ACLs or restart service absent a proven current failure and exact safe cutover need.",
       "order": 8,
       "results": [
         {
@@ -103,7 +103,7 @@
         }
       ],
       "title": "Unify and clean Local AI Hub",
-      "work_phase": "implementation",
+      "work_phase": "verification",
       "work_status": "in_progress"
     },
     "task_features": {
@@ -173,12 +173,12 @@
         "No existing work is repeated without evidence of a new defect.",
         "Every still-open task in an active scoped plan is mapped to this canonical plan or has a verified owner and explicit evidence-backed blocker before any source plan is archived."
       ],
-      "blocker": "The current global task_list returns no Agent OS records, and plan_board_view does not expose individual owners. Do not archive active scoped plans until current ownership and acceptance evidence is available.",
+      "blocker": "Inventory remains incomplete: active plan owners and acceptance evidence across the remaining 19 plans are unreconciled. Model download/inference, training, benchmarking, and export remain separately gated; do not infer completion.",
       "clarifications": [],
       "depends_on": [],
       "description": "Crosswalk all current design specs (16 files at this checkout, including the 2026-11-19 managed-autoupdates spec), docs/superpowers/plans, audit rounds 1-6 and HUB-001-140, status/missing-work documents, all persisted plan records, and handoffs. Compare every claim with current HEAD and live task evidence. Mark DONE/OPEN/BLOCKED/SUPERSEDED with source and exact evidence. Preserve original task criteria and deduplicate overlap, especially HUB-001-030 across plan_8a8d211b8ccc and plan_a543955bee5d.",
       "kind": "code",
-      "next_action": "The plan API lists 45 records, 20 active. Map remaining open items to this canonical plan; verify owners and acceptance before archival, preserving historical receipts.",
+      "next_action": "2026-12-08: Paginated all 45 plan records; 19 remain active after verifying and archiving plan_hub_mcp_responsiveness. Continue mapping owners and current acceptance for active plans, resolve overlapping GCI and PR9/PR10 scopes, and preserve explicit model/install/training/export gates.",
       "results": [
         {
           "evidence_id": "2efbd29a9751e011906d430f5d7b4257e779f0b7ee571f9b998cc62c2236c6bb",
@@ -240,7 +240,7 @@
         "Candidate labels/reviews retain distinct provenance.",
         "No advisory activation or training before its separate gates."
       ],
-      "blocker": "Linked scoped plan plan_5edb272644b5 still has six in-progress tasks; reconcile their acceptance and evidence before closing the canonical Laya gate.",
+      "blocker": "A current qualified Laya route, fresh natural inference, capture and actual idle unload remain unverified. The current root-scoped list contained no candidates; actual operator labels, paired evaluation, export and active provider acceptance are outstanding. Inference, training, benchmarks, host handshakes and training export remain gated.",
       "clarifications": [],
       "depends_on": [
         {
@@ -250,7 +250,7 @@
       ],
       "description": "Confirm candidate inventory and stored count; link terminal outcomes and preserve root/task/session provenance. Verify lazy-load/idle unload only through natural events. Collect authentic examples and operator labels, then group-safe paired evaluation. Keep advisory blocked until category-specific quality criteria pass and later explicit approval exists.",
       "kind": "code",
-      "next_action": "Map the six active Laya tasks to current evidence and determine which remain open, blocked, or superseded. Keep advisory activation and training behind their separate gates.",
+      "next_action": "2026-12-10: mapped all six linked Laya tasks to their current evidence. The exact clean d61bcf0a Windows focused cohort passed 69 tests with four workers and normal cache, covering idle/load lifecycle, request routing boundaries, and HTTP/MCP contracts with fixtures only. Live root-authorized runtime_status reported service_available=true, model_resident=false, configured_unverified, runtime_verification=NOT_VERIFIED and 600-second idle policy. The connected MCP adapter rejected laya_decision. The clean FeatureSet reproduction confirmed that the unqualified laya_advice manifest hides the entire decision enum including its status selector, while HTTP accepts read-only status. Preserve qualification for inference and distinguish this status access issue from model activation when coordinating the in-flight MCP changes. Current root-scoped candidate metadata returned 0; reconcile the historical five with recorded scope before any review claim. None of the six tasks is complete. Receipt: desktop/target/candidate-snapshots/windows-laya-contracts-d61bcf0a-receipt.json.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
@@ -270,7 +270,7 @@
         "External platform/model/browser/GPU/host gates pass or name concrete unblock conditions.",
         "Published/release status follows required gates; no false green."
       ],
-      "blocker": "Exact-head CI run 47842817715 is pending; documentation run 47842817663 succeeded. Integrated-suite, exact-SHA receipts, installed-runtime, packaging and cross-platform acceptance remain unverified. Local tests/builds were skipped in this pass.",
+      "blocker": "Hosted CI on d97a454f remains pending, live production cutover awaits approval, and macOS, exact hosted release acceptance, v8.2.1 signed assets and native GUI parity remain open. Local Windows encrypted diagnostic and scoped project archive bridge checks passed.",
       "clarifications": [],
       "depends_on": [
         {
@@ -296,7 +296,7 @@
       ],
       "description": "Inspect fresh logs/statuses; validate quarantine database metadata only; keep detailed telemetry Off; use audit APIs for lease status and release nothing without exact new consent. Resolve trusted receipt bridge limitations. After all fixes settle, run targeted fresh tests and required release_check, compileall, critical suite, selftest, platform/CI/package/wheel/sdist provenance gates for exact final SHA.",
       "kind": "code",
-      "next_action": "Continue non-test release evidence review. Do not close gates until exact-SHA CI is terminal and required validation is authorized and complete; bind receipts to master cd1c7991.",
+      "next_action": "2026-12-08 local candidate verification: all six pytest blocks listed under fast-contract passed 824 tests, 8 platform skips, with configured 4 workers and normal pytest cache; CI synthetic Git benchmark passed (6 files/40 lines, no inference); release_check --allow-installed and compileall -q src tools tests both passed. Generate-only was attempted but correctly refused to overwrite ignored user-owned skills/local-ai-orchestrator/SKILL.md (current bytes differ from both manifest and new render); no output files changed. GitHub CI 48067824329 remains in_progress on committed a5b6ebd, whose fast-contract annotations fail. Next reconcile terminal CI results and complete independent packaging/platform/release gates; preserve the conflicting skill until a safe owner-approved refresh path is established.\n\n2026-12-10: clean hash-pinned wheel for 160dd9ea passed Windows and non-root Ubuntu 26.04.1 WSL2/Python 3.14.4. Ubuntu: no broken requirements, installed CLI 8.2.1, real isolated HTTP/MCP with 5 tools, planner schema and installed-package provenance passed. Isolated sandbox removed. Receipt: desktop/target/candidate-snapshots/python-release-160dd9ea-a9ucyejh/linux-wheel-isolated-receipt.json. Compared Git 160dd9ea..caa85e58; package sources, build metadata and smoke fixture unchanged. Reconcile hosted CI 48510929588 and macOS/signed release acceptance.\n\n2026-12-10: verified the pinned generator with the current production config in a disposable sandbox. It rendered 19 prospective outputs. 55 existing paths in the old manifest differ from its digests and the prospective candidate (including retired paths). Of those, 38 are clean versioned portable provider snapshots and 17 need local ownership review, including the ignored orchestrator skill. Compared SHA-256 without copying operator content to the receipt. Both configs and the live manifest remained byte-identical. Receipt: desktop/target/candidate-snapshots/host-generation-caa85e58-receipt.json. Preserve portable tracked files and review the local-only paths before live publication.\n\n2026-12-10: b25216a9 is published on master. Explicit 90-minute integration job timeout matches platform-smoke; preserves trigger and concurrency policy. Regression failed before the one-line fix; targeted Windows 4-worker checks passed 14, with 18 POSIX-shell cases intentionally skipped; git diff --check passed. Hosted CI 48515899257 queued, Docs 48515899825 green. Clean caa85e58 standard Windows install outside Git rendered 61 assets with service, desktop, clients and models excluded from this rehearsal. b25216a9 changes CI YAML and its regression only, so the installed runtime source remains equivalent. Receipt: desktop/target/candidate-snapshots/windows-managed-caa85e58-offline-receipt.json. Treat the earlier 19-file output as a standalone generator preview, distinct from the 61-file setup configuration.\n\n2026-12-10: the preceding Windows 3.14 job 148992337210 ultimately finished with failed tests, after 98m29s in pytest and 101m23s total. It did not hang indefinitely. Master 1c7812e3 raises the integration job limit from 90 to 120 minutes based on this measurement. Six focused CI-policy tests passed with four workers and normal cache, and the reviewed two-file commit was pushed. Exact CI 48517358688 is pending. Fresh managed Windows installation and actual test service start/duplicate prevention/stop are now covered; production activation remains separate.\n\n2026-12-10: on locally installed Windows Python 3.14.6, clean caa85e58 passed all three files referenced in the preceding Windows 3.14 failure annotations. 311 passed, 1 skipped because directory symlinks are unavailable, 551.37 seconds, four xdist workers with file grouping and normal pytest cache. Test files, project metadata and runtime sources match 1c7812e3. This is a focused Windows reproduction with a different patch release from hosted 3.14.10. Receipt: desktop/target/candidate-snapshots/windows-py314-regression-receipt.json.\n\n2026-12-10: clean source caa85e58 passed 180 Windows Python 3.14.6 migration/update tests with four workers, normal pytest cache and no skips. Matched runtime, tools, metadata and the four test files to d97a454f. The cohort covers recognized unversioned V5 through the registered chain, consecutive schema replay, verified backups, restoration before activation and reverse-order rollback after a failed V8 update. Only disposable fixture databases were used. Receipt: desktop/target/candidate-snapshots/windows-state-migration-rollback-d97a454f-receipt.json. GitHub latest stable remains v5.1.4 with no attached assets, and the v8.2.1 release endpoint returns HTTP 404. Exact d97a454f Docs 48521166479 passed; full hosted CI 48521166596 remains pending and older 1c7812e3 was superseded before running.\n\n2026-12-10: used the exact installed Windows bridge and isolated live Hub HTTP endpoint with fixture data. The default telemetry gate returned 409 without a destination file. The supported isolated settings update changed telemetry.mode to full live. Two streamed diagnostics receipts had different generated passwords; both produced bounded ZIP files of about 5.66 MB, and the first opened offline with AES-256/ZIP64, retained the canary log and redacted a fixture secret. A wrong password failed, and attempting to export over the existing file preserved its hash. Sandbox archives and their passwords were discarded. Production readiness and restart count stayed unchanged during the check. Receipt: desktop/target/candidate-snapshots/windows-diagnostics-bridge-transfer-d97a454f-receipt.json. Native reveal/copy UX is separate.\n\n2026-12-10: actual installed Windows desktop bridge exported and restored the project bundle over loopback HTTP, with three disposable projects sharing the same basename. Both transfers were HTTP 200 and restoration reported complete. The archive included the selected project's index only. Restoration replaced the target derived index while source and unrelated indexes, all source files and the ZIP bytes remained unchanged. No model inference was used. Repeated using a normal file-based Python runner that supports Windows process spawn; subprocess stderr remained clean. Receipt: desktop/target/candidate-snapshots/windows-project-bundle-bridge-d97a454f-receipt.json.",
       "results": [
         {
           "evidence_id": "44282561286",
@@ -333,7 +333,7 @@
         "RAG and enrichment acceptance pass with a fresh query and pending work cleared.",
         "Service cap and project state return to intended values after evidence."
       ],
-      "blocker": null,
+      "blocker": "Preprocessing remains paused in RAG at 43.4% because embedding retrieval evidence is unavailable; existing vectors are preserved. The 117-case corpus has no normalized query or query+label overlap with the 50-case benchmark and is not referenced by training scripts, but operator held-out attestation is still pending. No route change or qualification evidence without it.",
       "clarifications": [],
       "depends_on": [
         {
@@ -343,7 +343,7 @@
       ],
       "description": "Resolve the release-copy/source mismatch using the supported service update path. Preserve state/config/provider and Active mode. Verify actual Hub process identity, background progress, file-card enrichment, RAG embedding space and a fresh query; restore cap 7 only after progress. Recheck Klinika SQLite write-budget/selector findings and endpoint reliability on current runtime.",
       "kind": "code",
-      "next_action": "RAG cache generace a lexikální fallback opraveny v src/local_ai_hub/rag.py (102 testů prošlo). Živý dotaz vrátil 8 výsledků. Preprocessing Klinika postoupil na 71,2 % a .local-ai-hub na 71,0 %. Kandidátní patche integrovány.",
+      "next_action": "Embedding retrieval remains unqualified. Await operator confirmation that the separate 117-case manually verified corpus was held out from embedding training and tuning. Then run bounded candidate evaluation, obtain reviewer-set quality and host thresholds, and promote only reviewed exact evidence. The task projection and context approval HTTP failures now return bounded live responses.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
@@ -355,7 +355,7 @@
       ],
       "title": "Align managed Hub runtime with current preprocessing source",
       "work_phase": "verification",
-      "work_status": "done"
+      "work_status": "in_progress"
     }
   },
   "title": "Unified Local AI Hub completion plan"

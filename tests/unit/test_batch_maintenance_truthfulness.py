@@ -143,9 +143,8 @@ def test_optimize_databases_counts_busy_checkpoint_as_partial_failure(monkeypatc
     assert result["success"] is False
     assert result["partial"] is True
     assert result["databases_attempted"] == 2
-    assert result["databases_succeeded"] == 1
-    assert result["databases_failed"] == 1
     assert result["databases_optimized"] == 1
+    assert result["databases_failed"] == 1
     assert result["error"] == "1 of 2 database maintenance operations failed"
     assert result["details"][0]["success"] is False
     assert "WAL checkpoint remained busy" in result["details"][0]["error"]

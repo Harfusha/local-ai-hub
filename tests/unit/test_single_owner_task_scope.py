@@ -50,6 +50,30 @@ def test_create_pins_root_without_transport_identity(tmp_path):
     assert http_server.Handler._task_matches_request(task, str(tmp_path))
 
 
+def test_http_scoped_lookup_does_not_repeat_the_stores_snapshot_check(tmp_path, monkeypatch):
+    from local_ai_hub import agent_task_models, project_identity
+
+    project_id = _init_project(tmp_path)
+    store = TaskStore(AgentStateStore(tmp_path / "state.sqlite3"))
+    task = store.create(
+        _contract("Preserve root scope"), ScopeContext(repository_id=project_id),
+        task_id="task-one", repo_root=str(tmp_path),
+    )
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(agent_tasks=store))
+    handler = http_server.Handler.__new__(http_server.Handler)
+    snapshot_calls = []
+
+    def observe_snapshot(root):
+        snapshot_calls.append(root)
+        return repository_snapshot_id(root)
+
+    monkeypatch.setattr(project_identity, "repository_snapshot_id", observe_snapshot)
+    monkeypatch.setattr(agent_task_models, "repository_snapshot_id", observe_snapshot)
+
+    assert handler._request_task(task.task_id, str(tmp_path)) == task
+    assert snapshot_calls == [str(tmp_path.resolve()), str(tmp_path.resolve())]
+
+
 @pytest.mark.parametrize("value", [None, False, "former-owner"])
 def test_retired_metadata_never_becomes_an_owner_constant(tmp_path, value):
     task = SimpleNamespace(checkpoint=SimpleNamespace(state_data={"_agent_task_scope": {
