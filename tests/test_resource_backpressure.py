@@ -17,6 +17,12 @@ from local_ai_hub.scheduler import AffinityScheduler, QueueFullError, _host_reso
 from tests.scheduler_fixture_support import fresh_gpu_resource
 
 
+@pytest.fixture
+def isolated_gpu_platform(monkeypatch):
+    monkeypatch.setattr(gpu_monitor, "os", SimpleNamespace(**vars(gpu_monitor.os)))
+    monkeypatch.setattr(gpu_monitor, "sys", SimpleNamespace(**vars(gpu_monitor.sys)))
+
+
 class _Runtime:
     def __init__(self, resource: dict[str, object] | None = None, cache_stats: dict[str, int] | None = None) -> None:
         self.resource = fresh_gpu_resource() if resource is None else resource
@@ -123,7 +129,7 @@ def test_battery_saver_requires_known_battery_state_and_charge(power, expected) 
     assert gpu_monitor.is_battery_saver_active(power) is expected
 
 
-def test_linux_power_status_reads_battery_and_external_power(tmp_path, monkeypatch) -> None:
+def test_linux_power_status_reads_battery_and_external_power(tmp_path, monkeypatch, isolated_gpu_platform) -> None:
     supplies = tmp_path / "power_supply"
     battery = supplies / "BAT0"
     external = supplies / "AC"
@@ -141,7 +147,7 @@ def test_linux_power_status_reads_battery_and_external_power(tmp_path, monkeypat
     assert gpu_monitor.get_system_power_status() == {"on_battery": True, "battery_percent": 79}
 
 
-def test_windows_power_status_reads_system_power_fields(monkeypatch) -> None:
+def test_windows_power_status_reads_system_power_fields(monkeypatch, isolated_gpu_platform) -> None:
     def get_power_status(pointer):
         fields = ctypes.cast(pointer, ctypes.POINTER(ctypes.c_ubyte))
         fields[0] = 0
@@ -158,7 +164,7 @@ def test_windows_power_status_reads_system_power_fields(monkeypatch) -> None:
     assert gpu_monitor.get_system_power_status() == {"on_battery": True, "battery_percent": 79}
 
 
-def test_macos_power_status_reads_pmset_output(monkeypatch) -> None:
+def test_macos_power_status_reads_pmset_output(monkeypatch, isolated_gpu_platform) -> None:
     monkeypatch.setattr(gpu_monitor.os, "name", "posix")
     monkeypatch.setattr(gpu_monitor.sys, "platform", "darwin")
     monkeypatch.setattr(
@@ -367,7 +373,7 @@ def test_host_pressure_degrades_foreground_and_rejects_background_under_cpu_rout
         scheduler.close()
 
 
-def test_host_sampler_reads_live_ram_without_inventory_cache_and_keeps_cpu_unknown(monkeypatch):
+def test_host_sampler_reads_live_ram_without_inventory_cache_and_keeps_cpu_unknown(monkeypatch, isolated_gpu_platform):
     import local_ai_hub.gpu_monitor as gpu_monitor
 
     monkeypatch.setattr(gpu_monitor.os, "name", "posix")
@@ -382,7 +388,7 @@ def test_host_sampler_reads_live_ram_without_inventory_cache_and_keeps_cpu_unkno
     assert "host_cpu_utilization_pct" not in sample
 
 
-def test_linux_host_cpu_sampler_emits_only_valid_counter_deltas(monkeypatch):
+def test_linux_host_cpu_sampler_emits_only_valid_counter_deltas(monkeypatch, isolated_gpu_platform):
     import local_ai_hub.gpu_monitor as gpu_monitor
 
     monkeypatch.setattr(gpu_monitor.os, "name", "posix")
