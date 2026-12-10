@@ -145,11 +145,11 @@ def test_shell_uses_next_interpreter_when_first_lacks_venv_support(shell_bootstr
 def test_shell_uses_new_homebrew_python_without_a_path_refresh(shell_bootstrap, tmp_path: Path):
     invoke, invocation, _trace, source = shell_bootstrap
     bin_dir = tmp_path / "bin"
-    for name in ("python3.14", "python3.13"):
-        (bin_dir / name).write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
     prefix = tmp_path / "Homebrew formula"
     (prefix / "bin").mkdir(parents=True)
-    (prefix / "bin/python3.14").symlink_to(sys.executable)
+    shutil.copy2(bin_dir / "python3.14", prefix / "bin/python3.14")
+    for name in ("python3.14", "python3.13"):
+        (bin_dir / name).write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
     (bin_dir / "uname").write_text("#!/bin/sh\necho Darwin\n", encoding="utf-8")
     (bin_dir / "uname").chmod(0o755)
     (bin_dir / "brew").write_text(
@@ -161,12 +161,6 @@ def test_shell_uses_new_homebrew_python_without_a_path_refresh(shell_bootstrap, 
         encoding="utf-8",
     )
     (bin_dir / "brew").chmod(0o755)
-    (source / "tools").mkdir()
-    (source / "tools/setup.py").write_text(
-        "import json, os, pathlib, sys\n"
-        "pathlib.Path(os.environ['BOOTSTRAP_INVOCATION']).write_text(json.dumps(sys.argv))\n",
-        encoding="utf-8",
-    )
 
     completed = invoke("--non-interactive", extra_env={"BOOTSTRAP_BREW_PREFIX": str(prefix)})
 

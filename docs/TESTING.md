@@ -28,7 +28,9 @@ Keep test-result caching (`--test-result-cache`) disabled so every selected test
 runs on each invocation. Leave pytest's normal cache and invalidation enabled;
 do not use `--no-cache` or disable `cacheprovider`.
 CI collects branch coverage from all four workers with `pytest-cov` and
-exports their combined data through `tools/ci_diagnostics.py`.
+exports their combined data through `tools/ci_diagnostics.py`. Coverage runs
+pass `--cov-config=pyproject.toml` so subprocesses use the same branch coverage
+settings when a test changes their working directory.
 
 ```bash
 python -m pytest -q tests/test_git_change_intelligence.py tests/test_change_commit_preflight.py
