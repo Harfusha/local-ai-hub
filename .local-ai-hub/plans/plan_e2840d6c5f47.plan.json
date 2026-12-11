@@ -37,7 +37,7 @@
         "Install and configure the published version on AdamPC, verify runtime/MCP/model workflows and native desktop behavior, and preserve rollback plus user data.",
         "Each remaining live runtime, model, install, signing, integration, or release gate is independently verified or reported NOT_VERIFIED with its exact blocker and resolution condition."
       ],
-      "blocker": "Publication remains gated: current history has nine >5 MiB historical blobs (four downloaded WinApp files and five historical docs/API_COVERAGE.json versions; current tree has none). Do not push this ancestry. Preserve recovery ref, validate exact clean source tree over origin/master, then ordinary fast-forward. Native live acceptance remains candidate-install gate.",
+      "blocker": "Published c2f3a0fe CI is not green: lint failed, remaining hosted matrix still queued/in progress. Follow-up with local lint fix and focused tests is staged but needs push and a new exact-SHA CI. Native Windows/install acceptance remains pending.",
       "clarifications": [],
       "depends_on": [
         {
@@ -47,7 +47,7 @@
       ],
       "description": "Reconcile overlapping HUB-001–030, 031–048, 049–075, 076–112, 113–140, audit rounds 3–6, plans and handoffs. Carry forward only current items. Preserve authentic history and receipts. 11 Dec 2026 user steering supersedes earlier scope: work only in the existing master checkout, with no new branches, worktrees, stashes or PRs. Local tests must be targeted, cached, and resource-bounded. Commit verified work, prepare a clean fast-forward publication directly to origin/master after validating the exact source tree and preserving a recovery ref, then install and configure the published version. Restart is authorized when required after data backup and rollback checks. Report every remaining NOT_VERIFIED or fail-closed state with its evidence and resolution condition.",
       "kind": "code",
-      "next_action": "2026-12-11 at master 8eac24f8, inventory: 203 commits ahead of origin/master, 9 unpublished blobs >5 MiB, current tree clean before plan edit. Cached targeted Python: eval-suite low-VRAM wiring + medium project-profile and override tests, 4 passed in 1.22s with -n 0. Cached targeted Rust click/follow regression active_request_page_one_click_does_not_duplicate_due_follow passed 1/1; incremental Cargo build 0.77s, one job, one test thread. Three existing egui::Id::new deprecation warnings. Prior UI/tray, RAG/FTS receipts remain recorded. Local full suite not run. Next verify exact aggregate source diff and prepare clean candidate in the same checkout, preserving recoverable original history; do not publish contaminated ancestry.",
+      "next_action": "Published c2f3a0fe has exact local/remote SHA match, 103-file source snapshot, no binary paths or current tracked blobs >5 MiB. Documentation run 48843548929 passed; CI run 48843548975 has lint failure and remaining jobs queued/in progress. Local `pyflakes src tools` passes after the exact duplicate-import fix. Targeted cached Python set for project-config symlink, Laya MCP status discovery/forwarding and unqualified inference passed 7 cases; medium/VRAM set passed 4; desktop click/follow Rust test passed 1. Follow-up staged paths are source, test and plan only, zero large/binary files. Next: commit and normal-FF publish follow-up, verify exact-SHA CI, install only after required gates; no local full suite.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
@@ -252,7 +252,7 @@
         "Candidate labels/reviews retain distinct provenance.",
         "No advisory activation or training before its separate gates."
       ],
-      "blocker": "A current qualified Laya route, fresh natural inference, capture and actual idle unload remain unverified. The current root-scoped list contained no candidates; actual operator labels, paired evaluation, export and active provider acceptance are outstanding. Inference, training, benchmarks, host handshakes and training export remain gated.",
+      "blocker": "Source discovery/status contract is fixed, but no qualified Laya model is resident. Natural inference/capture, idle unload, human labels, paired evaluation/export and active provider acceptance remain NOT_VERIFIED. Embedding retrieval also awaits operator held-out attestation for the 117-case corpus.",
       "clarifications": [],
       "depends_on": [
         {
@@ -262,7 +262,7 @@
       ],
       "description": "Confirm candidate inventory and stored count; link terminal outcomes and preserve root/task/session provenance. Verify lazy-load/idle unload only through natural events. Collect authentic examples and operator labels, then group-safe paired evaluation. Keep advisory blocked until category-specific quality criteria pass and later explicit approval exists.",
       "kind": "code",
-      "next_action": "2026-12-10: mapped all six linked Laya tasks to their current evidence. The exact clean d61bcf0a Windows focused cohort passed 69 tests with four workers and normal cache, covering idle/load lifecycle, request routing boundaries, and HTTP/MCP contracts with fixtures only. Live root-authorized runtime_status reported service_available=true, model_resident=false, configured_unverified, runtime_verification=NOT_VERIFIED and 600-second idle policy. The connected MCP adapter rejected laya_decision. The clean FeatureSet reproduction confirmed that the unqualified laya_advice manifest hides the entire decision enum including its status selector, while HTTP accepts read-only status. Preserve qualification for inference and distinguish this status access issue from model activation when coordinating the in-flight MCP changes. Current root-scoped candidate metadata returned 0; reconcile the historical five with recorded scope before any review claim. None of the six tasks is complete. Receipt: desktop/target/candidate-snapshots/windows-laya-contracts-d61bcf0a-receipt.json.",
+      "next_action": "The MCP laya_decision/runtime_status discovery fix is in the current follow-up, with targeted coverage proving visibility without a qualified laya_advice model while unqualified inference stays gated. Cached focused cohort passed 7 cases; no model was pulled. After ordinary publication, verify the action in the installed MCP client, then continue natural inference/capture, idle-unload, labels and evaluation only when their gates are met.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
@@ -282,7 +282,7 @@
         "External platform/model/browser/GPU/host gates pass or name concrete unblock conditions.",
         "Published/release status follows required gates; no false green."
       ],
-      "blocker": "Current master is 203 commits ahead of origin/master and has 9 historical blobs >5 MiB (four downloaded WinApp artifacts and five old docs/API_COVERAGE.json versions; current tracked tree has none >5 MiB). Do not push this ancestry. Clean candidate, exact-SHA hosted CI and final package/signing evidence remain unverified. Native live acceptance must follow installation.",
+      "blocker": "Published c2f3a0fe CI is not green; only Documentation completed successfully. Its lint failure is locally fixed, but a new exact-SHA CI has not yet run. Native Windows install/tray acceptance and signing/package evidence remain unverified.",
       "clarifications": [],
       "depends_on": [
         {
@@ -308,7 +308,7 @@
       ],
       "description": "Inspect fresh logs/statuses; validate quarantine database metadata only; keep detailed telemetry Off; use audit APIs for lease status and release nothing without exact new consent. Resolve trusted receipt bridge limitations. After all fixes settle, run targeted fresh tests and required release_check, compileall, critical suite, selftest, platform/CI/package/wheel/sdist provenance gates for exact final SHA.",
       "kind": "code",
-      "next_action": "Current user goal authorizes local-only publication, install, configuration and Hub/client restarts; no PR. The exact candidate has not been assembled. First finish focused validation, inspect the aggregate current tree against origin/master, preserve the original master under a verified recovery ref, then create and verify a clean source candidate in this checkout. Publish by ordinary fast-forward only after reviewing the exact tree and confirming push-triggered CI/auth; install that exact SHA with backup/rollback.",
+      "next_action": "Follow-up fixes are staged and target-validated: no-qualified-model Laya status discovery, exact duplicate import removal for CI lint, and plan receipts. After standard commit/push on master, verify the new exact-SHA CI. Install the published candidate only after required CI gates finish; preserve config/data and rollback.",
       "results": [
         {
           "evidence_id": "44282561286",

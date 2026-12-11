@@ -1116,7 +1116,6 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
         ),
         action_requirements={
             **{name: ("agent_os",) for name in _COORD_ACTIONS[len(_COORD_BASE_ACTIONS):]},
-            "laya_decision": ("laya",),
         },
         allowed={
             "ask": ("root", "session_id", "question_id", "question", "task_id"),

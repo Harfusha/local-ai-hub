@@ -226,6 +226,23 @@ def test_coord_laya_decision_is_base_action_and_requires_only_repository_root():
     assert validate_operation_arguments(
         "local_ai_coord", "laya_decision", {"action": "laya_decision", "laya_operation": {"action": "evaluate_decision"}},
     ) is not None
+
+
+def test_coord_laya_status_remains_discoverable_without_qualified_advice_model():
+    from capability_evidence_support import execution_manifest_for_operations
+
+    config = _config()
+    config["features"]["coord"] = True
+    config["coord"] = {"enabled": True}
+    config["_execution_manifest"] = execution_manifest_for_operations(
+        (("local_ai_task", "compress"),),
+    )
+    features = FeatureSet(config)
+
+    assert features.laya is False
+    assert "laya_decision" in features.supported_coord_actions()
+
+
 def test_session_bound_task_checkpoint_accepts_complete_cas_fields():
     allowed = set(OPERATION_CONTRACTS["local_ai_coord"]["actions"]["task_checkpoint"]["allowed"])
     assert {

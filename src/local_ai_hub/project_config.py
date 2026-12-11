@@ -24,7 +24,6 @@ from types import MappingProxyType
 from typing import Any, Literal, Mapping
 
 from .process_utils import clean_git_env, hidden_run_kwargs
-from .repository_scope import _is_redirecting_link
 from .sqlite_support import connect_sqlite
 
 

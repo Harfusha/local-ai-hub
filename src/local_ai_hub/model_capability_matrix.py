@@ -60,7 +60,6 @@ TASK_ACTIONS["semantic_analysis"] = tuple(
 )
 TASK_ACTIONS.update({
     "compress": (("local_ai_task", "compress"),), "preprocess": (), "embedding": (),
-    "laya_advice": (("local_ai_coord", "laya_decision"),),
     "transcription": (("local_ai_task", "transcribe"),),
 })
 TASK_KINDS = tuple(TASK_ACTIONS)
