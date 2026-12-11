@@ -22,12 +22,12 @@
         "All approved changes are committed and pushed on master via a reviewed safe fast-forward; no branches, worktrees, stashes or PRs are created.",
         "The final local candidate is installed and its required native desktop/runtime acceptance is verified, or the exact external/host blocker is recorded."
       ],
-      "blocker": "GitHub CI #1766 for 31cf8452 is Waiting because older run #1762 is still Queued. Windows installation and tray acceptance remain NOT_VERIFIED. The targeted Rust AccessKit test passed on 31cf8452 in the prior session (1 passed, 797 filtered); no fresh full test suite is authorized.",
+      "blocker": "CI #1766 for 31cf8452 remains Waiting behind queued #1762; #1762 shows lint exit 1. Local focused GCI/Python and native tray/refresh tests passed, not full-suite evidence. Windows installed app and tray close/restore/minimize/explicit-exit remain NOT_VERIFIED.",
       "clarifications": [],
       "depends_on": [],
       "description": "Implement, audit, verify and document GCI §§6–28 on the existing master checkout. Preserve no-legacy except one-time update migration. Finish locally and publish only an exact reviewed safe fast-forward to master; create no branches, worktrees, stashes or PRs. Install and verify the resulting local candidate only after required gates.",
       "kind": "code",
-      "next_action": "Continue GCI §6–28 traceability from existing master and completion plan with focused cached checks. Once CI #1762 clears, verify #1766 on 31cf8452; install only after exact-head gates, then verify Windows native close-to-tray and restore on AdamPC.",
+      "next_action": "Continue GCI §6–28 traceability and remaining targeted cached regressions. Latest local master tray/active-request tests now pass, including no duplicate dispatch and queued snapshot locale normalization; exact-head CI and runtime acceptance follow.",
       "title": "Close GCI end-to-end acceptance",
       "work_phase": "verification",
       "work_status": "in_progress"

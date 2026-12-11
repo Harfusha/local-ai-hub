@@ -434,6 +434,27 @@ pub(super) fn relocalize_snapshot(
     localized_snapshot
 }
 
+#[cfg(test)]
+mod snapshot_locale_tests {
+    use super::{initial_snapshot, relocalize_snapshot};
+    use crate::settings::Locale;
+
+    #[test]
+    fn queued_snapshot_uses_current_locale_in_both_directions() {
+        for (queued_locale, current_locale, status, mode) in [
+            (Locale::English, Locale::Czech, "Ověřuji Hub", "neznámý"),
+            (Locale::Czech, Locale::English, "Checking Hub", "unknown"),
+        ] {
+            let queued = initial_snapshot(queued_locale);
+            let visible = relocalize_snapshot(&queued, current_locale);
+
+            assert_eq!(visible.locale, current_locale);
+            assert_eq!(visible.status, status);
+            assert_eq!(visible.mode, mode);
+        }
+    }
+}
+
 impl Runtime {
     pub(super) fn new(
         ctx: &egui::Context,

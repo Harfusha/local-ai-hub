@@ -8,7 +8,7 @@ impl Desktop {
         const INTERVAL: Duration = Duration::from_secs(2);
         let now = Instant::now();
         let elapsed = ctx.data_mut(|data| {
-            let id = egui::Id::new("active_requests_auto_refresh");
+            let id = egui::Id::unique("active_requests_auto_refresh");
             let last = data.get_temp::<Instant>(id);
             let elapsed = last
                 .map(|last| now.saturating_duration_since(last))
@@ -3085,7 +3085,7 @@ mod event_follow_tests {
             ((bounds.y0 + bounds.y1) / 2.0) as f32,
         );
 
-        let timer = egui::Id::new("active_requests_auto_refresh");
+        let timer = egui::Id::unique("active_requests_auto_refresh");
         ctx.data_mut(|data| data.insert_temp(timer, Instant::now() + Duration::from_secs(60)));
         for pressed in [true, false] {
             frame(
@@ -3127,7 +3127,7 @@ mod event_follow_tests {
         app.auto_probe = false;
         app.install.root = PathBuf::from("/nonexistent-active-requests-refresh-test-installation");
         let ctx = egui::Context::default();
-        let timer = egui::Id::new("active_requests_auto_refresh");
+        let timer = egui::Id::unique("active_requests_auto_refresh");
         ctx.data_mut(|data| {
             data.insert_temp(timer, Instant::now() - Duration::from_secs(3));
         });
@@ -3172,11 +3172,15 @@ mod event_follow_tests {
         assert_eq!(request["args"]["limit"], 24);
         assert_eq!(operation.key, crate::request_operation_key(&request).0);
 
+        let request_count = app.next_request_id;
         frame(&mut app, true);
         assert_eq!(
-            app.operations.len(),
-            1,
-            "same interval must not duplicate reads"
+            app.next_request_id, request_count,
+            "same interval must not dispatch another read"
+        );
+        assert!(
+            app.operations.len() <= 1,
+            "same interval must not leave duplicate reads pending"
         );
         assert!(app.deferred_read_refresh.is_none());
 
