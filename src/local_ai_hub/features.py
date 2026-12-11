@@ -106,7 +106,8 @@ class FeatureSet:
         self.agent_os: bool = self.coord and bool(feat.get("agent_os", True))
         self.work_orchestrator: bool = self.tasks and self.commands and self.coord and bool(feat.get("work_orchestrator", True)) and bool(work.get("enabled", True))
         laya_cfg = _tbl("laya")
-        self.laya: bool = bool(laya_cfg.get("enabled", True))
+        self.laya_enabled: bool = bool(laya_cfg.get("enabled", True))
+        self.laya: bool = self.laya_enabled
         # load_config resolves auto-detection and overrides into `_hardware`.
         # Prefer that effective profile; raw user config is a conservative
         # fallback for isolated builders and hand-authored test fixtures.

@@ -281,6 +281,10 @@ def test_laya_installed_receipt_uses_one_advisory_without_hidden_quality_probes(
         contract="laya-advice-v1", prompt=canonical_json(questions))
     qualify(config, kind="laya_advice", model="convaiinnovations/laya-multilingual",
         purpose=request.category.value, payload=payload, execution=execution, count="payload_bytes", domain="coordination")
+    from local_ai_hub.auxiliary_execution import auxiliary_preflight
+
+    auxiliary_preflight(config, kind="laya_advice", model="convaiinnovations/laya-multilingual",
+        purpose=request.category.value)
     calls = []
     agent = FakeAgent("cpu")
     original = agent.predict
@@ -295,6 +299,16 @@ def test_laya_installed_receipt_uses_one_advisory_without_hidden_quality_probes(
         outcome = adapter.evaluate_decision(request, decision_input, session_lifecycle=lifecycle())
     assert outcome.decision.success is True, outcome
     assert len(calls) == 1 and ledger.snapshot()["usage"]["auxiliary_calls"] == 1
+
+
+def test_laya_auxiliary_preflight_requires_installed_receipt(tmp_path):
+    from local_ai_hub.auxiliary_execution import auxiliary_preflight
+
+    config = configured(tmp_path)
+    with pytest.raises(AuxiliaryAdmissionError) as error:
+        auxiliary_preflight(config, kind="laya_advice", model="convaiinnovations/laya-multilingual",
+            purpose="context_source")
+    assert error.value.result()["error_code"] == "model_task_not_qualified"
 
 
 @pytest.mark.parametrize("cancel", [False, True])

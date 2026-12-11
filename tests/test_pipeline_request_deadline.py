@@ -328,6 +328,7 @@ def test_tool_loop_queue_and_backend_use_parent_deadline(tmp_path, clock):
     services = SimpleNamespace(
         config={}, runtime=Runtime(), scheduler=SimpleNamespace(submit=submit),
         _battery_context_budget_factor=lambda: 1.0,
+        _available_vram_mb=lambda: None,
         repo_tools=SimpleNamespace(_root=lambda root: root), _repo_cache_state=lambda _root: {},
     )
     preprocessor = SimpleNamespace(
@@ -369,6 +370,7 @@ def test_direct_tool_agent_preserves_unresolved_recovery_state(tmp_path, source,
     services = SimpleNamespace(
         config={}, runtime=Runtime(), scheduler=SimpleNamespace(submit=submit),
         _battery_context_budget_factor=lambda: 1.0,
+        _available_vram_mb=lambda: None,
         repo_tools=SimpleNamespace(_root=lambda root: root), _repo_cache_state=lambda _root: {},
     )
     preprocessor = SimpleNamespace(

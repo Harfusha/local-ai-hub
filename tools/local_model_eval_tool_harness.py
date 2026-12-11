@@ -162,6 +162,7 @@ def run_tool_case(case: str, root: Path | str, model: str, runtime: Any, *,
         _repo_cache_state=lambda _root: {"fingerprint": fixture_digest},
         generation_cache=SimpleNamespace(get_or_compute=lambda _key, compute: (compute(), False, False)),
         _battery_context_budget_factor=lambda: 1.0,
+        _available_vram_mb=lambda: None,
     )
     preprocessor = SimpleNamespace(touch_if_registered=lambda _root: None,
                                    context_revision=lambda _root: fixture_digest,

@@ -382,7 +382,7 @@ _TASK_ACTIONS = (
     "eval_suite", "prompt_eval", "eval_drift", "complete_code", "scaffold", "automation",
 )
 _RAG_ACTIONS = ("index", "search", "list", "docset_index", "docset_search", "ingest_document", "ingest_diagram")
-_COORD_BASE_ACTIONS = ("claim", "renew", "release", "leases", "client_status", "gpu_reservation_status", "gpu_reservation_release", "gpu_reservation_release_authorized", "gpu_capacity_lease_release", "gpu_scheduler_capacity_lease_release", "laya_decision")
+_COORD_BASE_ACTIONS = ("claim", "renew", "release", "leases", "client_status", "gpu_reservation_status", "gpu_reservation_release", "gpu_reservation_release_authorized", "gpu_capacity_lease_release", "gpu_scheduler_capacity_lease_release")
 TASK_FENCE_MUTATION_ACTIONS = frozenset({
     "task_checkpoint", "task_fail", "task_transition", "task_complete",
     "task_rollback", "task_resume", "task_heartbeat", "task_zombie_reap",
@@ -395,6 +395,7 @@ _MEMORY_SCOPE_IDENTITIES = {
 _MEMORY_ACTIONS = ("memory_record", "memory_get", "memory_find", "memory_delete", "memory_promote")
 _COORD_ACTIONS = (
     *_COORD_BASE_ACTIONS,
+    "laya_decision",
     "task_create", "task_get", "task_checkpoint", "task_rollback", "task_transition", "task_resume", "task_list", "task_budget_increase", "task_repair_session",
     "task_complete", "task_fail", "task_heartbeat", "ask", "answer", "memory_record", "memory_get", "memory_find",
     "memory_promote", "memory_delete", "context_compile",
@@ -1116,6 +1117,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
         ),
         action_requirements={
             **{name: ("agent_os",) for name in _COORD_ACTIONS[len(_COORD_BASE_ACTIONS):]},
+            "laya_decision": ("laya_enabled",),
         },
         allowed={
             "ask": ("root", "session_id", "question_id", "question", "task_id"),

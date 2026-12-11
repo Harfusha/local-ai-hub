@@ -337,18 +337,22 @@ def test_hf_snapshot_symlink_uses_own_blob_and_copies_regular_bytes(tmp_path: Pa
     _cache_root, snapshot, _blobs, blob, link = _hf_snapshot(tmp_path)
     cache = OnnxExportCache(tmp_path / "state")
     observed = []
+    copied_bytes = []
 
     def exporter(model_snapshot: Path, output: Path) -> None:
         observed.append((model_snapshot / link.name).is_symlink())
-        assert (model_snapshot / link.name).read_bytes() == b"first local blob"
+        copied_bytes.append((model_snapshot / link.name).read_bytes())
         _exporter(model_snapshot, output)
 
     first = _export(cache, snapshot, exporter=exporter)
     assert first.cache_hit is False
     assert observed == [False]
+    assert copied_bytes == [b"first local blob"]
     blob.write_bytes(b"different local blob content")
     changed = _export(cache, snapshot, exporter=exporter)
     assert changed.cache_key != first.cache_key
+    assert observed == [False, False]
+    assert copied_bytes == [b"first local blob", b"different local blob content"]
 
 
 def test_hf_snapshot_symlink_cannot_escape_its_own_blobs(tmp_path: Path) -> None:

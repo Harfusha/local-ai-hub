@@ -10,6 +10,9 @@ class _ToolAgentServices(SimpleNamespace):
     def _battery_context_budget_factor(self):
         return 1.0
 
+    def _available_vram_mb(self):
+        return None
+
 
 def call(name, arguments):
     return {"function": {"name": name, "arguments": arguments}}

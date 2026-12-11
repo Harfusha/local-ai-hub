@@ -15,6 +15,18 @@ class PreprocessRegistryMixin:
         from . import preprocess as services_module
         return services_module.canonical_root(root)
 
+    def _mark_project_waiting_for_unavailable_volume(self, root: str, now: float) -> None:
+        """Update the stored root key without resolving it on this host."""
+        self._write_retry(
+            lambda con: con.execute(
+                "UPDATE projects SET status=?,paused=?,last_error=?,"
+                "retry_after=?,next_check_at=?,updated_at=? WHERE root=?",
+                ("waiting", False, "project root volume unavailable", now + 300, now + 300, now, root),
+            ),
+            actor_priority=0,
+        )
+        self._invalidate_status_cache()
+
     def _is_internal_root(self, resolved: str) -> bool:
         from . import preprocess as services_module
         if not bool(self.cfg.get("ignore_internal_install", True)):
@@ -1127,11 +1139,7 @@ class PreprocessRegistryMixin:
                 volume_available = False
             if not volume_available:
                 now = services_module.time.time()
-                self._set_project(
-                    root, status="waiting", paused=False,
-                    last_error="project root volume unavailable",
-                    retry_after=now + 300, next_check_at=now + 300,
-                )
+                self._mark_project_waiting_for_unavailable_volume(root, now)
                 continue
             if root_exists is None:
                 failed.append(root)
