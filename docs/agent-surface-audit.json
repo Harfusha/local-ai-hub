@@ -805,8 +805,8 @@
     "GET /api/live/status": {
       "decision": "retain",
       "role": "agent",
-      "reason": "Operational health with lightweight producer and status-specific internal-field projection while diagnostics are off; explicit full detail is gated.",
-      "response_policy": "Preserve work result, errors/retry/cancellation, identities, evidence and pagination; project_agent_response removes internal observations outside enabled operator diagnostics; caller documents remain opaque.",
+      "reason": "Operational status supports process/window scope, lightweight projection, and bounded active-request paging only when observability data is fresh. Full diagnostics remain gated.",
+      "response_policy": "Preserve status and dependency data, degraded/stale markers, and requested page metadata. Keep raw diagnostic details gated; paging is limited to 24 and only uses fresh observability snapshots.",
       "source_contract": {
         "source": "src/local_ai_hub/http_server.py",
         "handler": "_handle_get_live_status",
@@ -817,6 +817,7 @@
           "terminal"
         ],
         "response_producers": [
+          "APP.telemetry.active_request_page",
           "local:status"
         ],
         "action_literals": []
@@ -984,16 +985,14 @@
     "GET /api/models": {
       "decision": "retain",
       "role": "readiness_or_control",
-      "reason": "Readiness, installed capabilities/model inventory or authenticated operator configuration/control; needed with diagnostics disabled.",
-      "response_policy": "Preserve work result, errors/retry/cancellation, identities, evidence and pagination; project_agent_response removes internal observations outside enabled operator diagnostics; caller documents remain opaque.",
+      "reason": "Lists installed model capabilities through the public model inventory. Installation does not prove a model is currently resident.",
+      "response_policy": "Preserve inventory fields and backend availability/errors; do not expose operator mutation controls or infer residency from installation.",
       "source_contract": {
         "source": "src/local_ai_hub/http_server.py",
         "handler": "do_GET",
         "literal_response_fields": [
           "data",
-          "id",
-          "object",
-          "owned_by"
+          "object"
         ],
         "response_producers": [],
         "action_literals": []
@@ -1510,8 +1509,8 @@
     "MCP local_ai_artifact.get": {
       "decision": "retain",
       "role": "agent",
-      "reason": "Exact source/evidence retrieval and pagination are essential for bounded agent context; diagnostic async artifacts have metadata preflight gates.",
-      "response_policy": "Preserve work result, errors/retry/cancellation, identities, evidence and pagination; project_agent_response removes internal observations outside enabled operator diagnostics; caller documents remain opaque.",
+      "reason": "Bounded artifact retrieval supports exact evidence slices and binary metadata while async diagnostic payloads remain preflight-gated.",
+      "response_policy": "Preserve artifact identity, checksums, source boundaries, bounded pagination and status/error fields. Binary payload stays out of inline metadata; diagnostic artifacts retain metadata authorization gates.",
       "source_contract": {
         "source": "src/local_ai_hub/operation_contracts.py",
         "selector": "action",
@@ -1523,7 +1522,6 @@
           "cancel_reason",
           "cancel_requested",
           "cancelled",
-          "checksum",
           "complete",
           "count",
           "degraded",
@@ -1593,8 +1591,8 @@
     "MCP local_ai_artifact.slice": {
       "decision": "retain",
       "role": "agent",
-      "reason": "Exact source/evidence retrieval and pagination are essential for bounded agent context; diagnostic async artifacts have metadata preflight gates.",
-      "response_policy": "Preserve work result, errors/retry/cancellation, identities, evidence and pagination; project_agent_response removes internal observations outside enabled operator diagnostics; caller documents remain opaque.",
+      "reason": "Bounded artifact slice retrieval supports exact evidence and pagination while diagnostic artifacts retain metadata gates.",
+      "response_policy": "Preserve artifact identity, checksums, source boundaries, requested slice and pagination/status fields. Keep binary payloads out of metadata and enforce diagnostic artifact gates.",
       "source_contract": {
         "source": "src/local_ai_hub/operation_contracts.py",
         "selector": "action",
@@ -1606,7 +1604,6 @@
           "cancel_reason",
           "cancel_requested",
           "cancelled",
-          "checksum",
           "complete",
           "count",
           "degraded",
@@ -8215,8 +8212,8 @@
     "POST /api/models/manage": {
       "decision": "retain",
       "role": "readiness_or_control",
-      "reason": "Readiness, installed capabilities/model inventory or authenticated operator configuration/control; needed with diagnostics disabled.",
-      "response_policy": "Preserve work result, errors/retry/cancellation, identities, evidence and pagination; project_agent_response removes internal observations outside enabled operator diagnostics; caller documents remain opaque.",
+      "reason": "Authenticated operator surface lists models and performs explicit pull/delete operations.",
+      "response_policy": "Preserve model operation outcomes including pulled/deleted counts, backend availability and outcome_unknown. Require operator authorization; never treat pull/delete as safe read retries.",
       "source_contract": {
         "source": "src/local_ai_hub/http_route_registry.py",
         "handler": "post_models_manage_1",
@@ -8226,6 +8223,7 @@
           "deleted",
           "error",
           "models",
+          "outcome_unknown",
           "pulled",
           "retryable",
           "running_status_available",
@@ -8408,8 +8406,8 @@
     "POST /api/rag/search": {
       "decision": "retain",
       "role": "agent",
-      "reason": "Retrieval/context/ingestion task evidence with authorized root/workspace/docset boundaries; explicit context diagnostics remains gated.",
-      "response_policy": "Preserve work result, errors/retry/cancellation, identities, evidence and pagination; project_agent_response removes internal observations outside enabled operator diagnostics; caller documents remain opaque.",
+      "reason": "Root/workspace-scoped retrieval returns search evidence with explicit lexical/semantic fallback status.",
+      "response_policy": "Preserve retrieval results, fallback/degraded/error evidence and root/workspace boundaries. Keep caller documents opaque and diagnostics gated.",
       "source_contract": {
         "source": "src/local_ai_hub/http_route_registry.py",
         "handler": "post_rag_search_1",
@@ -8417,7 +8415,6 @@
           "degraded",
           "error",
           "laya_retrieval_fallback",
-          "reason",
           "semantic_fallback",
           "semantic_fallback_error",
           "semantic_fallback_reason",
@@ -10005,6 +10002,21 @@
           "submit",
           "wait"
         ]
+      }
+    },
+    "GET /api/models/resident": {
+      "decision": "retain",
+      "role": "readiness_or_control",
+      "reason": "Authenticated status surface reports models observed as currently loaded by reachable runtime backends; incomplete inventory is distinguished from confirmed empty inventory.",
+      "response_policy": "Preserve loaded_model_inventory_partial and loaded_models_available separately from loaded_model_details. Omit unverified rows and zero placeholders; expose only model identity, recognized backend and observed size/context/quantization details. Requires status.read authorization.",
+      "source_contract": {
+        "source": "src/local_ai_hub/http_server.py",
+        "handler": "_handle_admin_get",
+        "literal_response_fields": [],
+        "response_producers": [
+          "self._resident_model_snapshot"
+        ],
+        "action_literals": []
       }
     }
   },

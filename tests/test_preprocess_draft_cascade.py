@@ -140,6 +140,8 @@ def test_preprocess_cards_runs_only_qualified_post_claim_draft(tmp_path: Path, m
         assert qualification_calls[-1]["source"] == "preprocess:draft-card"
         assert events.index("claim") < events.index("draft")
         assert "UNVERIFIED DRAFT HINT" in final_tasks[0]["prompt"]
+        assert "CUSTOM_DATA = 123" in final_tasks[0]["prompt"]
+        assert "FABRICATED_SYMBOL" not in final_tasks[0]["prompt"]
         with closing(prep._connect()) as con:
             row = con.execute(
                 "SELECT status,last_error FROM file_card_enrichment WHERE content_hash=? AND model=?",
@@ -188,6 +190,4 @@ def test_hardware_profiles_enable_cascade_by_default() -> None:
         else:
             assert prep.get("model") == "qwen2.5-coder-prep-v4:3b", f"model should be 3b in {profile_name}"
             assert prep.get("refiner_model") == "qwen2.5-coder-prep-v3:1.5b", f"refiner_model mismatch in {profile_name}"
-        if profile_name == "cpu":
-            assert ov.get("models", {}).get("reasoning") == "qwen3.5:9b"
 

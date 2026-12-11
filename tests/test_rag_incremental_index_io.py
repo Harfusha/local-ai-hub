@@ -858,17 +858,25 @@ def test_reindex_deletes_fts_paths_in_one_workspace_scan(tmp_path, monkeypatch):
         services=_EmbeddingStub(),
     )
     assert store.index(str(repo))["success"] is True
+    workspace = store.workspace_id(str(repo))
 
     delete_statements = []
     original_connect = store._connect
 
     def traced_connect():
         connection = original_connect()
-        connection.set_trace_callback(
-            lambda statement: delete_statements.append(statement)
-            if statement.lstrip().upper().startswith("DELETE FROM CHUNK_FTS")
-            else None
-        )
+        def capture_fts_delete(statement):
+            normalized = statement.lstrip()
+            if re.match(r"DELETE\s+FROM\s+CHUNK_FTS(?:\s|$)", normalized, re.IGNORECASE):
+                delete_statements.append(statement)
+            elif re.match(
+                r"DELETE\s+FROM\s+CHUNK_FTS_PATH_ROWS(?:\s|$)",
+                normalized,
+                re.IGNORECASE,
+            ):
+                delete_statements.append(statement)
+
+        connection.set_trace_callback(capture_fts_delete)
         return connection
 
     monkeypatch.setattr(store, "_connect", traced_connect)
@@ -876,6 +884,23 @@ def test_reindex_deletes_fts_paths_in_one_workspace_scan(tmp_path, monkeypatch):
         (repo / f"doc-{index}.md").write_text("updated text\n", encoding="utf-8")
 
     assert store.index(str(repo))["success"] is True
-    assert len(delete_statements) == 1
-    assert " PATH IN (" in delete_statements[0].upper()
-    assert "RAG_PUBLISH_PATHS" in delete_statements[0].upper()
+    assert len(delete_statements) == 2
+    normalized_statements = [statement.upper() for statement in delete_statements]
+    fts_delete = next(
+        statement for statement in normalized_statements
+        if statement.startswith("DELETE FROM CHUNK_FTS ")
+    )
+    path_rows_delete = next(
+        statement for statement in normalized_statements
+        if statement.startswith("DELETE FROM CHUNK_FTS_PATH_ROWS ")
+    )
+    assert "ROWID IN (SELECT FTS_ROWID FROM CHUNK_FTS_PATH_ROWS WHERE WORKSPACE=" in fts_delete
+    assert "WHERE WORKSPACE=" in path_rows_delete
+    assert " PATH IN (" in fts_delete
+    assert " PATH IN (" in path_rows_delete
+    assert all(f"WORKSPACE='{workspace.upper()}'" in statement for statement in normalized_statements)
+    assert all(
+        f"DOC-{index}.MD" in statement
+        for statement in normalized_statements
+        for index in range(3)
+    )
