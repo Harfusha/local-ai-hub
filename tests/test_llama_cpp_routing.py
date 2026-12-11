@@ -1270,12 +1270,12 @@ class LlamaCppRoutingTests(unittest.TestCase):
             "max": "qwen2.5-coder:7b-instruct-q4_K_M",
         }
         expected_reasoning = {
-            "cpu": "qwen3.5:9b",
-            "integrated": "qwen3.5:9b",
-            "low": "qwen3.5:9b",
-            "balanced": "qwen3.5:9b",
-            "high": "qwen3.5:9b-q4_K_M",
-            "max": "qwen3.5:9b-q4_K_M",
+            "cpu": "mimo-v2.6:9b-q4_K_M",
+            "integrated": "mimo-v2.6:9b-q4_K_M",
+            "low": "mimo-v2.6:9b-q4_K_M",
+            "balanced": "mimo-v2.6:9b-q4_K_M",
+            "high": "mimo-v2.6:9b-q4_K_M",
+            "max": "mimo-v2.6:9b-q4_K_M",
         }
         expected_heavy = {
             "cpu": "qwen2.5-coder:7b",
@@ -1289,17 +1289,17 @@ class LlamaCppRoutingTests(unittest.TestCase):
             "cpu": "qwen3-vl:4b",
             "integrated": "qwen3-vl:4b",
             "low": "qwen3-vl:4b",
-            "balanced": "qwen3.5:9b-q4_K_M",
-            "high": "qwen3.5:9b-q4_K_M",
-            "max": "qwen3.5:9b-q4_K_M",
+            "balanced": "mimo-v2.6:9b-q4_K_M",
+            "high": "mimo-v2.6:9b-q4_K_M",
+            "max": "mimo-v2.6:9b-q4_K_M",
         }
         expected_general = {
             "cpu": "qwen2.5-coder:7b",
             "integrated": "qwen2.5-coder:7b",
             "low": "qwen2.5-coder:7b",
             "balanced": "qwen2.5-coder:7b",
-            "high": "qwen3.5:9b-q4_K_M",
-            "max": "qwen3.5:9b-q4_K_M",
+            "high": "mimo-v2.6:9b-q4_K_M",
+            "max": "mimo-v2.6:9b-q4_K_M",
         }
         for name in ("cpu", "integrated", "low", "balanced", "high", "max"):
             with self.subTest(profile=name):

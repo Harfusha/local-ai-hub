@@ -9,6 +9,67 @@ records findings, repairs and verification evidence for PR #13. Historical
 implementation notes and earlier test counts remain in Git history; they are
 not evidence that the current candidate has passed a release gate.
 
+## Candidate evidence (2026-12-11)
+
+Candidate code is in `9e44624a` on the unpushed branch
+`codex/hub-completion-1210-final`, with tree
+`4069ad0f5edd7e1bed0e46052d0f39af421cc0ad`. Rust formatting drift was fixed
+in 10 files. On this tree, Rust tests passed 767 (2 ignored), Clippy passed
+with `-D warnings`, `cargo fmt --check` passed, and the desktop cutover
+source/import guard passed. Release check, documentation (125 Markdown files,
+0 errors), and surface inventory (681 rows, no drift) passed. The full Python
+suite completed with 23,972 passed, 173 skipped, 63 subtests, 4 warnings, and
+0 failures. That run began at `ee1389e1`; only documentation, the plan record,
+and Rust formatting changed while it ran. Python source and test files stayed
+identical. Earlier focused evidence includes desktop smoke 34/34,
+desktop-control 437/437, install/release/source distribution 48/48, and
+loopback HTTP/IPC 5 passed + 1 Linux-only skip. The installed desktop,
+screen-reader interaction, tray behavior, and host integrations remain
+unverified. See [current remaining work](REMAINING_WORK.md) for the remaining
+release gates.
+
+## Hosted CI evidence (2026-12-11)
+
+Latest locally checked code candidate is `9e44624a`. GitHub PR #29 still
+points to remote head
+`dbe2620dde3eb7f43b79715f27e0464b47ceff89`, which is older than this local
+candidate. Documentation run [48655173423](https://github.com/Harfusha/local-ai-hub/actions/runs/48655173423)
+failed `surface_inventory.py --check` because coverage artifact and docs
+differed (681 rows). CI run [48655173420](https://github.com/Harfusha/local-ai-hub/actions/runs/48655173420)
+reported 23 Ubuntu and 24 Windows Python 3.14 full-suite failures; macOS
+integration jobs were cancelled. On source candidate `f1c19922`, selected
+regressions for batch FTS cleanup, three RAG cases, unavailable roots, the
+maintenance lock, and compact JSON passed 7/7. On candidate tree
+`4069ad0f`, `release_check.py`, `check_docs.py` (125 files, 0 errors), and
+`surface_inventory.py --check` (681 rows, no drift) passed. GitHub reports no
+workflow run for commit `9e44624a`; the branch remains unpushed, and no live or
+release gate is closed.
+
+## Hosted CI evidence (2026-12-11)
+
+For candidate `f1c19922bb16b43b40461e9d769c2a627933463e`, GitHub PR #29 still
+points to remote head `dbe2620dde3eb7f43b79715f27e0464b47ceff89`, which is older
+than this local candidate. Documentation run [48655173423](https://github.com/Harfusha/local-ai-hub/actions/runs/48655173423)
+failed `surface_inventory.py --check` because coverage artifact and docs
+differed (681 rows). CI run [48655173420](https://github.com/Harfusha/local-ai-hub/actions/runs/48655173420)
+reported 23 Ubuntu and 24 Windows Python 3.14 full-suite failures; macOS
+integration jobs were cancelled. On local `f1c19922`, selected regressions for
+batch FTS cleanup, three RAG cases, unavailable roots, the maintenance lock,
+and compact JSON passed 7/7. These results do not establish hosted CI for
+`f1c19922`; the branch remains unpushed, and no live or release gate is closed.
+
+## Project switcher and recovery feedback
+
+The toolbar project switcher announces the active project, its full root and
+the Ctrl/Cmd+L shortcut to assistive technology. The shortcut leaves focused
+text entry alone. At compact widths, View Search moves to a separate toolbar
+row so both controls stay available to pointer and keyboard users.
+
+Settings marks the last effective telemetry mode reported by the Hub. The
+visual state and AccessKit toggle state agree. An unknown mode leaves all
+choices unselected. English and Czech recovery messages identify the next
+available action for incomplete search results and stale or missing inventory.
+
 ## Architecture and ownership
 
 The operator application is compiled Rust using eframe/egui 0.37, the Glow
@@ -44,11 +105,15 @@ Missing catalog entries fall back to English.
 
 ## Tray and login startup
 
-The eframe process owns one native tray icon. Closing the window hides it while
-the explicit tray Exit action follows the normal draft-preservation prompt. A
-per-user instance lock prevents a second desktop process; a duplicate launch
-signals the existing process to show and focus its window. Windows uses a named
-per-session event and Unix uses the per-user lock file. Settings can register
+The eframe process owns one native tray icon. When the tray runtime is available,
+closing the window hides it and the explicit tray Exit action follows the normal
+draft-preservation prompt. If tray startup fails, the window stays visible,
+shows a persistent localized warning with a separate Exit desktop action, and
+ordinary close cannot silently stop the process. Explicit exit still follows
+the draft-preservation prompt. A per-user instance lock prevents a second
+desktop process; a duplicate launch signals the existing process to show and
+focus its window. Windows uses a named per-session event and Unix uses the
+per-user lock file. Settings can register
 the current executable for login on Windows, macOS or Linux; uninstall removes
 only a startup record that points into the owned installation.
 
@@ -77,10 +142,20 @@ unrecognized or unsafe entry is left untouched.
 
 Login entries now pass `--tray` on Windows, macOS and Linux, so automatic
 startup keeps the main window hidden while the native tray runtime remains
-available. If tray initialization fails, the app reveals and focuses its window
-so startup remains usable. Settings and install refresh accept only the exact
-prior Hub-owned command when upgrading an existing entry. The focused Python
-test for refreshing an owned login entry passed.
+available. If tray initialization fails during start-in-tray, the app reveals
+and focuses its window and reports the failure persistently. Focused source
+regressions cover close-to-tray, explicit exit with draft protection, startup
+warning, and English/Czech banner and exit actions. The installed Windows tray
+failure and
+minimize/restore flow have not been revalidated. Settings and install refresh
+accept only the exact prior Hub-owned command when upgrading an existing entry.
+The focused Python test for refreshing an owned login entry passed.
+
+Changing the desktop language updates tray labels and subsequent tray status
+without restarting the application. If spawning the tray status worker fails,
+the icon and its available actions remain usable, metrics show `N/A`, and the
+failure is surfaced as a diagnostic; this source behavior does not establish
+installed-runtime acceptance.
 
 The normal entry point is `python tools/hubctl.py desktop`. Development and
 installation selection use `LOCAL_AI_HUB_ROOT`, `LOCAL_AI_DESKTOP_PYTHON` and

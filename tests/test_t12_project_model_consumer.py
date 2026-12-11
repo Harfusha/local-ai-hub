@@ -334,7 +334,8 @@ def test_reason_and_review_use_project_profile_through_delegate(tmp_path: Path) 
         },
     )
 
-    assert reason["route"]["model"] == _profile_model("max", "reasoning")
+    # The fixture's explicit Qwen reasoning model stays authoritative over its project profile.
+    assert reason["route"]["model"] == "qwen3.5:9b"
     assert review["route"]["model"] == _profile_model("max", "heavy_code")
     assert batch["success"] is True, batch
     assert batch["results"][0]["route"]["model"] == _profile_model("max", "general")

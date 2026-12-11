@@ -152,7 +152,7 @@ class TestSkillGeneration:
         assert features.fast_model == "qwen2.5-coder:3b"
         assert features.general_model == "qwen2.5-coder:7b"
         assert features.smart_model == "qwen2.5-coder:7b"
-        assert features.reasoning_model == "qwen3.5:9b"
+        assert features.reasoning_model == "mimo-v2.6:9b-q4_K_M"
         assert "local_ai_task" in skill
         assert "qwen2.5-coder:" not in policy
         assert "for ordinary local reasoning" not in skill

@@ -977,32 +977,34 @@ fn drift_result(ui: &mut egui::Ui, result: &Value, locale: crate::settings::Loca
 
 impl Desktop {
     pub(super) fn benchmark_operation_chooser(&mut self, ui: &mut egui::Ui) {
-        let description = ui.horizontal_wrapped(|ui| {
-            egui::ComboBox::from_label(translations::text(self.locale, "Operation"))
-                .width((ui.available_width() - 90.0).clamp(120.0, 360.0))
-                .selected_text(operation_title(self.locale, &self.benchmark_operation))
-                .show_ui(ui, |ui| {
-                    for (key, title, description, _) in OPERATIONS {
-                        ui.selectable_value(
-                            &mut self.benchmark_operation,
-                            (*key).into(),
-                            translations::text(self.locale, title),
-                        )
-                        .on_hover_text(translations::text(self.locale, description));
-                    }
-                });
-            OPERATIONS
-                .iter()
-                .find(|row| row.0 == self.benchmark_operation)
-                .map(|(_, _, description, effect)| {
-                    theme::badge(
-                        ui,
-                        translations::text(self.locale, effect),
-                        theme::muted(ui),
-                    );
-                    *description
-                })
-        }).inner;
+        let description = ui
+            .horizontal_wrapped(|ui| {
+                egui::ComboBox::from_label(translations::text(self.locale, "Operation"))
+                    .width((ui.available_width() - 90.0).clamp(120.0, 360.0))
+                    .selected_text(operation_title(self.locale, &self.benchmark_operation))
+                    .show_ui(ui, |ui| {
+                        for (key, title, description, _) in OPERATIONS {
+                            ui.selectable_value(
+                                &mut self.benchmark_operation,
+                                (*key).into(),
+                                translations::text(self.locale, title),
+                            )
+                            .on_hover_text(translations::text(self.locale, description));
+                        }
+                    });
+                OPERATIONS
+                    .iter()
+                    .find(|row| row.0 == self.benchmark_operation)
+                    .map(|(_, _, description, effect)| {
+                        theme::badge(
+                            ui,
+                            translations::text(self.locale, effect),
+                            theme::muted(ui),
+                        );
+                        *description
+                    })
+            })
+            .inner;
         if let Some(description) = description {
             ui.add(egui::Label::new(translations::text(self.locale, description)).wrap());
         }

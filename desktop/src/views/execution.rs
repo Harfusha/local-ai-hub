@@ -610,13 +610,16 @@ impl Desktop {
                     &mut self.execution.disposition_decision_id,
                 );
                 egui::ComboBox::from_label(translations::text(self.locale, "Problem disposition"))
-                    .selected_text(&self.execution.disposition_action)
+                    .selected_text(translations::disposition_action_label(
+                        self.locale,
+                        &self.execution.disposition_action,
+                    ))
                     .show_ui(ui, |ui| {
                         for action in ["defer", "reject", "resume", "publish"] {
                             ui.selectable_value(
                                 &mut self.execution.disposition_action,
                                 action.into(),
-                                action,
+                                translations::disposition_action_label(self.locale, action),
                             );
                         }
                     });

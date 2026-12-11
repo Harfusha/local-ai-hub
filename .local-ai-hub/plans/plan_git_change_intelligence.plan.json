@@ -27,7 +27,7 @@
       "depends_on": [],
       "description": "Implement, audit, validate and document all requirements in the user specification. No backward compatibility or persistent legacy behavior; only a one-time update migration is allowed. Update PR #11 and merge through the standard workflow when all gates pass.",
       "kind": "code",
-      "next_action": "Commit and push the measured critical-coverage correction; inspect current-head CI, then continue the remaining open requirement areas.",
+      "next_action": "Current user goal supersedes PR #11 creation/merge steps. Continue only open GCI implementation and validation on the existing master checkout; preserve local deterministic behavior, use targeted cached tests only, and do not create or operate on branches, worktrees, stashes, or PRs. Reconcile remaining criteria to current source before marking done.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-git-change-intelligence-commit-orchestration.md",

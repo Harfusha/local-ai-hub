@@ -35,6 +35,11 @@ const CATALOG: &[(&str, &str)] = &[
     ("Problem ID", "ID problému"),
     ("Stable decision ID", "Stálé ID rozhodnutí"),
     ("Problem disposition", "Rozhodnutí o problému"),
+    ("Defer", "Odložit"),
+    ("Reject", "Odmítnout"),
+    ("Resume", "Obnovit"),
+    ("Publish", "Zveřejnit"),
+    ("Unknown disposition", "Neznámé rozhodnutí"),
     ("Reason", "Důvod"),
     ("Reviewer identity", "Totožnost kontrolující osoby"),
     ("Reviewer signature", "Podpis kontrolující osoby"),
@@ -52,4 +57,48 @@ const CATALOG: &[(&str, &str)] = &[
 
 pub(super) fn text(locale: crate::settings::Locale, english: &'static str) -> &'static str {
     crate::i18n::text(locale, english, CATALOG)
+}
+
+pub(super) fn disposition_action_label(
+    locale: crate::settings::Locale,
+    action: &str,
+) -> &'static str {
+    let label = match action {
+        "defer" => "Defer",
+        "reject" => "Reject",
+        "resume" => "Resume",
+        "publish" => "Publish",
+        _ => "Unknown disposition",
+    };
+    text(locale, label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::disposition_action_label;
+    use crate::settings::Locale;
+
+    #[test]
+    fn disposition_actions_are_localized_without_changing_wire_values() {
+        for (wire_value, english, czech) in [
+            ("defer", "Defer", "Odložit"),
+            ("reject", "Reject", "Odmítnout"),
+            ("resume", "Resume", "Obnovit"),
+            ("publish", "Publish", "Zveřejnit"),
+        ] {
+            assert_eq!(
+                disposition_action_label(Locale::English, wire_value),
+                english
+            );
+            assert_eq!(disposition_action_label(Locale::Czech, wire_value), czech);
+        }
+        assert_eq!(
+            disposition_action_label(Locale::English, "future_action"),
+            "Unknown disposition"
+        );
+        assert_eq!(
+            disposition_action_label(Locale::Czech, "future_action"),
+            "Neznámé rozhodnutí"
+        );
+    }
 }

@@ -7,11 +7,41 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
+from pathlib import Path
 
 from .budget import estimate_tokens, fit_text
 from .json_utils import loads_generated_json
 from .model_policy import ModelExecutionPolicy
 from .ollama import OllamaRuntime
+
+
+def _host_memory_admission() -> str | None:
+    """Return a defer reason when current shared RAM is low or unknown."""
+    from .hardware import _memory_bytes
+
+    try:
+        total, available = _memory_bytes()
+        if type(total) is not int or type(available) is not int or not 0 <= available <= total or total <= 0:
+            return "system_memory_telemetry_unavailable"
+        # Respect Linux cgroup v2 limits when present; malformed or partial
+        # measurements cannot establish available capacity.
+        maximum_path = Path("/sys/fs/cgroup/memory.max")
+        current_path = Path("/sys/fs/cgroup/memory.current")
+        if maximum_path.exists() or current_path.exists():
+            maximum = maximum_path.read_text(encoding="ascii").strip()
+            current = current_path.read_text(encoding="ascii").strip()
+            if not current.isdigit() or not (maximum == "max" or maximum.isdigit()):
+                return "system_memory_telemetry_unavailable"
+            if maximum != "max":
+                limit = int(maximum)
+                used = int(current)
+                if limit <= 0:
+                    return "system_memory_telemetry_unavailable"
+                total = min(total, limit)
+                available = min(available, max(0, limit - used))
+        return "system_memory_pressure" if available < max(256 * 1024**2, total // 10) else None
+    except (OSError, RuntimeError, TypeError, ValueError, OverflowError):
+        return "system_memory_telemetry_unavailable"
 
 
 class IdleGPUWorker:
@@ -548,6 +578,13 @@ class IdleGPUWorker:
         policy: ModelExecutionPolicy | None = None, config: dict[str, Any] | None = None,
         preemptible: bool = True, preprocessing: bool = False,
     ) -> dict[str, Any]:
+        # A queued batch may have waited while other work consumed memory.
+        # Recheck before each new inference; never stop a call already running.
+        reason = _host_memory_admission()
+        if reason is not None:
+            return {"success": False, "preempted": True, "idle_wait": True,
+                    "retryable": True, "error_code": reason,
+                    "error": "background inference deferred: " + reason}
         runtime = runtime or self.runtime
         policy = policy or self.policy
         config = config or self._bg_config
@@ -723,6 +760,15 @@ class IdleGPUWorker:
         all_results: list[dict[str, Any]] = []
         batch_start = 0
         while batch_start < len(tasks):
+            # Check shared host RAM before touching a sidecar, GPU lease, or
+            # CPU fallback. A missing/stale reading is not available capacity.
+            reason = _host_memory_admission()
+            if reason is not None:
+                all_results.extend({"success": False, "preempted": True, "idle_wait": True,
+                                    "retryable": True, "error_code": reason,
+                                    "error": "background inference deferred: " + reason}
+                                   for _ in tasks[batch_start:])
+                break
             from .execution_admission import admit_generation, installed_policy
             if installed_policy(getattr(self, "config", {})):
                 # Qualify the queued product before starting a sidecar or

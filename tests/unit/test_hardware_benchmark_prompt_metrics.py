@@ -2,6 +2,7 @@ import json
 import pytest
 
 from local_ai_hub.benchmark import HardwareBenchmarkRunner
+from local_ai_hub.model_policy import ModelExecutionPolicy
 
 
 def test_hardware_benchmark_records_backend_prompt_count_and_prefill_rate(tmp_path):
@@ -339,6 +340,42 @@ def test_hardware_benchmark_requires_live_vram_budget_for_explicit_context(tmp_p
     assert result["success"] is False
     assert result["error"] == "current dynamic VRAM context budget unavailable"
     assert runtime.called is False
+
+
+def test_hardware_benchmark_forwards_cached_vram_pressure_to_request_policy(tmp_path):
+    class Runtime:
+        config = {"_execution_manifest": {}}
+        model_policy = ModelExecutionPolicy({})
+
+        def __init__(self):
+            self.request_payloads = []
+
+        def request_stream(self, endpoint, payload, on_chunk, timeout=None, **_kwargs):
+            self.request_payloads.append(dict(payload))
+            on_chunk("ok")
+            return {"response": "ok", "done": True, "eval_count": 1, "prompt_eval_count": 1}
+
+    class VRAMBalancer:
+        def __init__(self):
+            self.status_calls = 0
+
+        def status(self):
+            self.status_calls += 1
+            return {"available": True, "vram_available_mb": 1024}
+
+    runtime = Runtime()
+    vram_balancer = VRAMBalancer()
+    result = HardwareBenchmarkRunner(
+        benchmarks_path=tmp_path / "benchmarks.json",
+        runtime=runtime,
+        vram_balancer=vram_balancer,
+        config={"_execution_manifest": {}},
+    ).run(model="qwen3.5:9b-nvfp4", prompt="short prompt", num_tokens=3)
+
+    assert result["success"] is True
+    assert vram_balancer.status_calls == 1
+    assert len(runtime.request_payloads) == 1
+    assert runtime.request_payloads[0]["keep_alive"] == "0s"
 
 
 @pytest.mark.parametrize("context_tokens", [True, 4095, 32769, "32768"])

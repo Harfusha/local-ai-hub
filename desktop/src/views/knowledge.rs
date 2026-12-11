@@ -830,7 +830,13 @@ impl Desktop {
             return;
         }
         if search.is_some_and(|search| search["complete"] != true || search["truncated"] == true) {
-            ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale, "Results are bounded or incomplete. Refine the search to inspect other declarations."));
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                translations::text(
+                    self.locale,
+                    "Some search results may be missing. Try a more specific query.",
+                ),
+            );
         }
         if let Some(error) = search.and_then(|search| search["error"].as_str()) {
             ui.label(error);
@@ -924,8 +930,7 @@ impl Desktop {
                     knowledge_sources(self.locale, ui, record, item["freshness"].as_str());
                     if self.knowledge_workflow.editor.mode != "read_only"
                         && self.knowledge_workflow.editor.can_select_record(item)
-                    {
-                        if ui
+                        && ui
                             .add_enabled(
                                 can_select,
                                 egui::Button::new(translations::text(
@@ -950,10 +955,9 @@ impl Desktop {
                                     ),
                             )
                             .clicked()
-                        {
-                            self.knowledge_workflow.editor.select_record(item);
-                            self.knowledge_workflow.section = Section::Records;
-                        }
+                    {
+                        self.knowledge_workflow.editor.select_record(item);
+                        self.knowledge_workflow.section = Section::Records;
                     }
                 });
             });

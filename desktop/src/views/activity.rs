@@ -4,6 +4,19 @@ use std::collections::BTreeSet;
 #[path = "i18n/activity.rs"]
 mod translations;
 
+fn event_severity_label(locale: crate::settings::Locale, severity: &str) -> &str {
+    match severity {
+        "failure" => translations::text(locale, "Failures"),
+        "warning" => translations::text(locale, "Warnings"),
+        "success" => translations::text(locale, "Successful"),
+        "info" => translations::text(locale, "Informational / result unreported"),
+        _ => match locale {
+            crate::settings::Locale::English => "Unknown",
+            crate::settings::Locale::Czech => "Neznámé",
+        },
+    }
+}
+
 impl Desktop {
     pub(super) fn activity(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.current() == "Activity" {
@@ -140,7 +153,7 @@ impl Desktop {
                     .selected_text(if self.event_severity_filter.is_empty() {
                         translations::text(self.locale, "All severities")
                     } else {
-                        &self.event_severity_filter
+                        event_severity_label(self.locale, &self.event_severity_filter)
                     })
                     .show_ui(ui, |ui| {
                         for (value, label) in [
@@ -236,6 +249,125 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn event_severity_filter_labels_are_localized_without_changing_keys() {
+        let locale = crate::settings::Locale::Czech;
+        for (key, translation) in [
+            ("failure", "Failures"),
+            ("warning", "Warnings"),
+            ("success", "Successful"),
+            ("info", "Informational / result unreported"),
+        ] {
+            assert_eq!(
+                event_severity_label(locale, key),
+                translations::text(locale, translation)
+            );
+            assert_ne!(event_severity_label(locale, key), key);
+        }
+        for (locale, expected) in [
+            (crate::settings::Locale::English, "Unknown"),
+            (crate::settings::Locale::Czech, "Neznámé"),
+        ] {
+            assert_eq!(event_severity_label(locale, "custom-severity"), expected);
+        }
+    }
+
+    #[test]
+    fn event_severity_combo_localizes_selection_and_open_menu_in_both_locales() {
+        for (locale, selected_key, selected_label, menu_labels) in [
+            (
+                crate::settings::Locale::English,
+                "warning",
+                "Warnings",
+                [
+                    "All severities",
+                    "Failures",
+                    "Warnings",
+                    "Successful",
+                    "Informational / result unreported",
+                ],
+            ),
+            (
+                crate::settings::Locale::Czech,
+                "warning",
+                "Varování",
+                [
+                    "Všechny závažnosti",
+                    "Selhání",
+                    "Varování",
+                    "Úspěšné",
+                    "Informativní / výsledek neuveden",
+                ],
+            ),
+        ] {
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            ctx.enable_accesskit();
+            let mut app = Desktop::new();
+            app.auto_probe = false;
+            app.locale = locale;
+            app.repo = "/repo".into();
+            app.stream_id = "stream".into();
+            app.event_severity_filter = selected_key.into();
+            (app.page, app.view) =
+                crate::navigation::view_destination("Agent event stream").unwrap();
+
+            let frame = |app: &mut Desktop, events| {
+                crate::run_ui_frame(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1000.0, 800.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| app.activity(ui, &ctx),
+                )
+            };
+
+            let initial = frame(&mut app, vec![]);
+            let tree = initial.platform_output.accesskit_update.unwrap();
+            let combo = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.role() == egui::Role::ComboBox && node.value() == Some(selected_label)
+                })
+                .map(|(_, node)| node);
+            let combo = combo.expect("Selected Event severity ComboBox should be accessible");
+            let bounds = combo.bounds().expect("ComboBox should have visible bounds");
+            let pos = egui::pos2(
+                ((bounds.x0 + bounds.x1) / 2.0) as f32,
+                ((bounds.y0 + bounds.y1) / 2.0) as f32,
+            );
+            for pressed in [true, false] {
+                let _ = frame(
+                    &mut app,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            let opened = frame(&mut app, vec![]);
+            let nodes = opened.platform_output.accesskit_update.unwrap().nodes;
+            for label in menu_labels {
+                assert!(
+                    nodes.iter().any(|(_, node)| node.label() == Some(label)),
+                    "Open severity menu should expose {label:?}"
+                );
+            }
+            assert_eq!(app.event_severity_filter, "warning");
+        }
+    }
 
     #[test]
     fn activity_controls_are_visible_on_open() {

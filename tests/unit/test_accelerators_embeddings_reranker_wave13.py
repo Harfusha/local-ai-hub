@@ -314,3 +314,77 @@ def test_reranker_default_cpu_fallback_matches_route_policy(
 
     assert reranker.rerank("query", ["document"], qualification=qualification)["success"] is True
     assert captured["allow_cpu_fallback"] is expected_fallback
+
+
+@pytest.mark.parametrize("kind", ["embedding", "reranker"])
+def test_onnx_candidate_does_not_retry_remote_when_downloads_allowed(kind, monkeypatch, tmp_path):
+    monkeypatch.setenv("HF_HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    factory = MagicMock(side_effect=OSError("not cached"))
+    module = MagicMock(SentenceTransformer=factory, CrossEncoder=factory)
+    cfg = {"models": {kind: "uncached-model", "allow_hf_downloads": True}}
+    model = EmbeddingModel(cfg) if kind == "embedding" else Reranker(cfg)
+    model._candidate_specs = MagicMock(return_value=[("onnx-directml", "DmlExecutionProvider")])
+    with patch.dict("sys.modules", {"sentence_transformers": module}), patch(
+        "local_ai_hub.reranker.load_model", side_effect=lambda _owner, *, uses_cuda, factory: factory()
+    ):
+        assert model._load_candidate(0) is False
+    assert factory.call_count >= 1
+    assert all(call.kwargs.get("local_files_only") is True for call in factory.call_args_list)
+
+
+@pytest.mark.parametrize("kind", ["embedding", "reranker"])
+def test_onnx_trained_model_resolution_does_not_download(kind):
+    names = {"embedding": "Harfusha/local-ai-hub-bge-small-en-v1-5-code",
+             "reranker": "Harfusha/local-ai-hub-bge-reranker-v2-m3-code"}
+    model = (EmbeddingModel if kind == "embedding" else Reranker)(
+        {"models": {kind: names[kind], "allow_hf_downloads": True}}
+    )
+    model._candidate_specs = MagicMock(return_value=[("onnx-directml", "DmlExecutionProvider")])
+    with patch("local_ai_hub.trained_models.download_trained_model", side_effect=OSError("not cached")) as download:
+        assert model._load_candidate(0) is False
+    assert download.call_args.kwargs["allow_download"] is False
+
+
+@pytest.mark.parametrize("kind", ["embedding", "reranker"])
+def test_non_onnx_trained_model_respects_download_setting(kind):
+    names = {"embedding": "Harfusha/local-ai-hub-bge-small-en-v1-5-code",
+             "reranker": "Harfusha/local-ai-hub-bge-reranker-v2-m3-code"}
+    model = (EmbeddingModel if kind == "embedding" else Reranker)(
+        {"models": {kind: names[kind], "allow_hf_downloads": True}}
+    )
+    backend = "sentence-transformers" if kind == "embedding" else "torch"
+    model._candidate_specs = MagicMock(return_value=[(backend, "cpu")])
+    with patch("local_ai_hub.trained_models.download_trained_model", side_effect=OSError("not cached")) as download:
+        assert model._load_candidate(0) is False
+    assert download.call_args.kwargs["allow_download"] is True
+
+
+def test_onnx_reranker_cached_snapshot_stays_local(monkeypatch, tmp_path):
+    monkeypatch.setenv("HF_HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    snapshot = tmp_path / "hub" / "models--example--reranker" / "snapshots" / "cached"
+    snapshot.mkdir(parents=True)
+    (snapshot / "config.json").write_text("{}", encoding="utf-8")
+    (snapshot / "model.safetensors").write_bytes(b"fixture")
+    factory = MagicMock(side_effect=[OSError("load cache by snapshot path"), MagicMock()])
+    reranker = Reranker({"models": {"reranker": "example/reranker", "allow_hf_downloads": True}})
+    reranker._candidate_specs = MagicMock(return_value=[("onnx-directml", "DmlExecutionProvider")])
+    with patch.dict("sys.modules", {"sentence_transformers": MagicMock(CrossEncoder=factory)}), patch(
+        "local_ai_hub.reranker.load_model", side_effect=lambda _owner, *, uses_cuda, factory: factory()
+    ):
+        assert reranker._load_candidate(0) is True
+    assert factory.call_count == 2
+    assert Path(factory.call_args.args[0]) == snapshot
+    assert all(call.kwargs.get("local_files_only") is True for call in factory.call_args_list)
+
+
+def test_onnx_embedding_missing_model_does_not_substitute_different_model():
+    factory = MagicMock(side_effect=[OSError("model not cached"), MagicMock()])
+    model = EmbeddingModel({"models": {"embedding": "missing-model"}})
+    model._candidate_specs = MagicMock(return_value=[("onnx-directml", "DmlExecutionProvider")])
+    with patch.dict("sys.modules", {"sentence_transformers": MagicMock(SentenceTransformer=factory)}):
+        assert model._load_candidate(0) is False
+    assert factory.call_count == 1

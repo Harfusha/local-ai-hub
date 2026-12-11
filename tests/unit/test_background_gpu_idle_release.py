@@ -7,6 +7,93 @@ from local_ai_hub.background_gpu import IdleGPUWorker
 from local_ai_hub.scheduler import AffinityScheduler
 
 
+@pytest.mark.parametrize(
+    ("memory", "reason"),
+    [
+        ((16 * 1024**3, 100 * 1024**2), "system_memory_pressure"),
+        ((0, 0), "system_memory_telemetry_unavailable"),
+        ((16 * 1024**3, 17 * 1024**3), "system_memory_telemetry_unavailable"),
+    ],
+)
+def test_background_batch_defers_before_sidecar_on_host_memory_pressure(memory, reason, monkeypatch):
+    monkeypatch.setattr("local_ai_hub.hardware._memory_bytes", lambda: memory)
+    monkeypatch.setattr("local_ai_hub.background_gpu.Path", lambda _path: SimpleNamespace(exists=lambda: False))
+    worker = IdleGPUWorker.__new__(IdleGPUWorker)
+    # No setup lock, runtime, or lease is installed: attempting to start or
+    # preempt anything would fail the test rather than hiding a side effect.
+    results = worker.generate_many([{"prompt": "a"}, {"prompt": "b"}])
+    assert len(results) == 2
+    assert all(result["error_code"] == reason and result["retryable"] is True for result in results)
+
+
+def test_background_memory_admission_respects_cgroup_limit(monkeypatch):
+    from local_ai_hub.background_gpu import _host_memory_admission
+
+    monkeypatch.setattr("local_ai_hub.hardware._memory_bytes", lambda: (16 * 1024**3, 8 * 1024**3))
+    def cgroup_path(path):
+        value = str(4 * 1024**3 if path.endswith("memory.max") else 4 * 1024**3 - 100 * 1024**2)
+        return SimpleNamespace(exists=lambda: True, read_text=lambda **_kwargs: value)
+    monkeypatch.setattr("local_ai_hub.background_gpu.Path", cgroup_path)
+    assert _host_memory_admission() == "system_memory_pressure"
+
+
+def test_background_memory_admission_allows_healthy_host(monkeypatch):
+    from local_ai_hub.background_gpu import _host_memory_admission
+
+    monkeypatch.setattr("local_ai_hub.hardware._memory_bytes", lambda: (16 * 1024**3, 8 * 1024**3))
+    monkeypatch.setattr("local_ai_hub.background_gpu.Path", lambda _path: SimpleNamespace(exists=lambda: False))
+    assert _host_memory_admission() is None
+
+
+def test_background_memory_admission_fails_closed_when_sensor_raises(monkeypatch):
+    from local_ai_hub.background_gpu import _host_memory_admission
+
+    def unavailable():
+        raise OSError("memory telemetry unavailable")
+
+    monkeypatch.setattr("local_ai_hub.hardware._memory_bytes", unavailable)
+    assert _host_memory_admission() == "system_memory_telemetry_unavailable"
+
+
+@pytest.mark.parametrize("values", [("broken", "0"), ("0", "0"), ("max", "broken")])
+def test_background_memory_admission_fails_closed_on_invalid_cgroup(monkeypatch, values):
+    from local_ai_hub.background_gpu import _host_memory_admission
+
+    monkeypatch.setattr("local_ai_hub.hardware._memory_bytes", lambda: (16 * 1024**3, 8 * 1024**3))
+
+    def cgroup_path(path):
+        value = values[0] if path.endswith("memory.max") else values[1]
+        return SimpleNamespace(exists=lambda: True, read_text=lambda **_kwargs: value)
+
+    monkeypatch.setattr("local_ai_hub.background_gpu.Path", cgroup_path)
+    assert _host_memory_admission() == "system_memory_telemetry_unavailable"
+
+
+def test_background_memory_admission_fails_closed_on_partial_cgroup(monkeypatch):
+    from local_ai_hub.background_gpu import _host_memory_admission
+
+    monkeypatch.setattr("local_ai_hub.hardware._memory_bytes", lambda: (16 * 1024**3, 8 * 1024**3))
+
+    def cgroup_path(path):
+        def read(**_kwargs):
+            if path.endswith("memory.current"):
+                raise OSError("missing counter")
+            return str(4 * 1024**3)
+        return SimpleNamespace(exists=lambda: True, read_text=read)
+
+    monkeypatch.setattr("local_ai_hub.background_gpu.Path", cgroup_path)
+    assert _host_memory_admission() == "system_memory_telemetry_unavailable"
+
+
+def test_queued_background_inference_rechecks_host_ram(monkeypatch):
+    monkeypatch.setattr("local_ai_hub.background_gpu._host_memory_admission", lambda: "system_memory_pressure")
+    # No runtime or scheduler is installed: the guard must return before either is touched.
+    worker = IdleGPUWorker.__new__(IdleGPUWorker)
+    result = worker._generate_one_admitted({"prompt": "queued"})
+    assert result["error_code"] == "system_memory_pressure"
+    assert result["retryable"] is True
+
+
 class FakeTimer:
     instances = []
 

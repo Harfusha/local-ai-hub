@@ -77,7 +77,11 @@ impl Desktop {
         let running = self.operations.iter().any(|operation| {
             operation.scope_id == self.scope_id && operation.label == "Diagnostics"
         });
-        let Some(snapshot) = self.snapshot.as_ref().filter(|_| self.snapshot_view == "Diagnostics") else {
+        let Some(snapshot) = self
+            .snapshot
+            .as_ref()
+            .filter(|_| self.snapshot_view == "Diagnostics")
+        else {
             if running {
                 ui.horizontal(|ui| {
                     ui.spinner();

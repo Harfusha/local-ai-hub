@@ -8,10 +8,11 @@ running Hub govern use of that installation. A clone does not imply that
 current agent host.
 
 1. Read the user's task, inspect the current branch and worktree, and preserve
-   unrelated edits. Publish ordinary authorized source checkpoints on the
-   primary branch when repository rules permit; use a PR when requested or when
-   parallel isolation is necessary. Never bypass branch protections. A source
-   checkpoint is not a release or deployment.
+   unrelated edits. Work only on the existing default branch (`master`).
+   Do not create branches, worktrees, stashes or pull requests. Safely integrate
+   existing unique work after ownership, ancestry, diff and test checks.
+   Never bypass branch protections. A source checkpoint is not a release or
+   deployment.
 2. Follow [the integration workflow](docs/WORKTREE_INTEGRATION.md) and
    [contributor setup](CONTRIBUTING.md). The primary agent owns the scope,
    review, validation and final integration. Parallel implementation should

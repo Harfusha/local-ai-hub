@@ -509,8 +509,11 @@ def test_cleanup_preserves_registered_root_when_volume_is_unavailable(tmp_path: 
 
     original_exists = Path.exists
     offline_anchor = offline_root.anchor.casefold()
+    offline_root_text = str(offline_root).casefold()
 
     def exists_while_volume_is_offline(path: Path) -> bool:
+        if str(path).casefold() == offline_root_text:
+            raise PermissionError("volume is unavailable")
         if str(path).casefold() == offline_anchor:
             return False
         return original_exists(path)
@@ -525,7 +528,7 @@ def test_cleanup_preserves_registered_root_when_volume_is_unavailable(tmp_path: 
         project = con.execute(
             "SELECT status,paused,last_error FROM projects WHERE root=?", (str(offline_root),)
         ).fetchone()
-        assert project == ("waiting", 0, "preprocessing root volume is unavailable")
+        assert project == ("waiting", 0, "project root volume unavailable")
         assert con.execute(
             "SELECT 1 FROM file_refs WHERE root=? AND path='kept.py'", (str(offline_root),)
         ).fetchone() is not None

@@ -345,7 +345,13 @@ fn export_receipt_keeps_only_recent_index_readiness_for_the_same_project() {
     for (view, root, age, service, readiness) in [
         ("Export project", "/repo", Duration::ZERO, true, true),
         ("Export project", "/other", Duration::ZERO, true, false),
-        ("Export project", "/repo", inventory_prefetch::FRESH_FOR, true, false),
+        (
+            "Export project",
+            "/repo",
+            inventory_prefetch::FRESH_FOR,
+            true,
+            false,
+        ),
         ("Export project", "/repo", Duration::ZERO, false, false),
         ("Import project", "/repo", Duration::ZERO, true, false),
     ] {

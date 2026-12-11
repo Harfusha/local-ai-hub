@@ -93,6 +93,29 @@ class ModelPolicySamplingFloorTests(unittest.TestCase):
         self.assertEqual(profile.max_ctx, 32768)
         self.assertLessEqual(profile.prompt_budget_tokens + 1800 + 2048, 32768)
 
+    def test_low_vram_releases_large_model_after_the_request(self):
+        payload, _ = self.policy.apply_payload(
+            "qwen3.5:9b",
+            {"keep_alive": "10m", "options": {"num_predict": 8}},
+            role="benchmark",
+            input_tokens=4,
+            output_tokens=8,
+            vram_free_mb=1024,
+        )
+
+        self.assertEqual(payload["keep_alive"], "0s")
+
+    def test_missing_vram_sample_keeps_existing_policy_behavior(self):
+        payload, _ = self.policy.apply_payload(
+            "qwen3.5:9b",
+            {"keep_alive": "10m", "options": {"num_predict": 8}},
+            role="benchmark",
+            input_tokens=4,
+            output_tokens=8,
+        )
+
+        self.assertEqual(payload["keep_alive"], "10m")
+
 
 if __name__ == "__main__":
     unittest.main()

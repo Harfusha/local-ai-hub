@@ -1110,15 +1110,31 @@ class PreprocessRegistryMixin:
             root = str(row["root"])
             workspace = str(row["workspace"])
             root_path = Path(root)
-            if root_path.exists():
+            try:
+                root_exists = root_path.exists()
+            except OSError:
+                # Older pathlib versions propagate inaccessible-volume errors
+                # instead of returning False. Check the anchor before treating
+                # that root as deleted.
+                root_exists = None
+            if root_exists:
                 continue
-            if not root_path.anchor or not Path(root_path.anchor).exists():
+            try:
+                volume_available = bool(
+                    root_path.anchor and Path(root_path.anchor).exists()
+                )
+            except OSError:
+                volume_available = False
+            if not volume_available:
                 now = services_module.time.time()
                 self._set_project(
                     root, status="waiting", paused=False,
-                    last_error="preprocessing root volume is unavailable",
+                    last_error="project root volume unavailable",
                     retry_after=now + 300, next_check_at=now + 300,
                 )
+                continue
+            if root_exists is None:
+                failed.append(root)
                 continue
 
             cascade_ok = self._purge_project_secondary_indexes(root, workspace)

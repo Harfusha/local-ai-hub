@@ -119,11 +119,16 @@ def test_operator_settings_provenance_reports_effective_source_and_layer_priorit
     defaults = {table: {name: default}}
     effective = {table: {name: current}}
     originals = copy.deepcopy((defaults, user, runtime, effective))
+    expected_entry = {
+        "key": key, "default": default, "effective": current, "source": source,
+    }
+    if name in runtime.get(table, {}):
+        expected_entry["saved_override"] = runtime[table][name]
     assert operator_settings_provenance(
         defaults=defaults, user=user, runtime=runtime, effective=effective,
     ) == {
         "available": True,
-        "entries": [{"key": key, "default": default, "effective": current, "source": source}],
+        "entries": [expected_entry],
     }
     assert (defaults, user, runtime, effective) == originals
 

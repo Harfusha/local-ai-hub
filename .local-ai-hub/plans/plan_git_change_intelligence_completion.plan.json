@@ -26,7 +26,7 @@
       "depends_on": [],
       "description": "Implement, audit, verify and document all §§6–28, preserve no-legacy contract, update PR #11 and perform standard integration only when gates pass.",
       "kind": "code",
-      "next_action": "Continue §§8–15 semantic/graph, verification and commit orchestration requirements with focused checks only. Full test suite waits until implementation is complete.",
+      "next_action": "Continue open §§8–15 GCI requirements on current master only. Use targeted cached tests; local full suite is excluded by current user instruction. Keep deterministic verification and session-identity fail-closed behavior. PR #11 submission/merge wording is superseded; reconcile criterion evidence with the canonical plan before lifecycle changes.",
       "title": "Close GCI end-to-end acceptance",
       "work_phase": "implementation",
       "work_status": "in_progress"

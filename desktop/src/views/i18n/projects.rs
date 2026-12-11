@@ -2,15 +2,15 @@ const CATALOG: &[(&str, &str)] = &[
     ("Project knowledge", "Znalosti projektu"),
     ("One per line", "Jedna položka na řádek"),
     ("Loading your projects…", "Načítání projektů…"),
-    ("Project list not loaded", "Seznam projektů není načten"),
+    ("Project list not loaded", "Seznam projektů se ještě nenačetl"),
     ("Load registered repositories or open a local folder.", "Načtěte registrované repozitáře nebo otevřete místní složku."),
     ("Load projects", "Načíst projekty"),
     ("Projects could not be loaded", "Projekty se nepodařilo načíst"),
     ("The Hub did not return the project inventory.", "Hub nevrátil seznam projektů."),
     ("Try again", "Zkusit znovu"),
-    ("Project inventory unavailable", "Seznam projektů není dostupný"),
+    ("Project inventory unavailable", "Seznam projektů není k dispozici"),
     ("Indexing status stale", "Stav indexování je zastaralý"),
-    ("The response did not include a project list. Try loading it again.", "Odpověď neobsahuje seznam projektů. Zkuste jej načíst znovu."),
+    ("The response did not include a project list. Try loading it again.", "Odpověď neobsahovala seznam projektů. Načtěte jej znovu."),
     ("Reload projects", "Znovu načíst projekty"),
     ("{projects} projects loaded · {running} indexing · {errors} need attention", "Načteno projektů: {projects} · Indexuje se: {running} · Vyžaduje pozornost: {errors}"),
     ("{projects} project loaded · {running} indexing · {errors} need attention", "Načten projekt: {projects} · Indexuje se: {running} · Vyžaduje pozornost: {errors}"),
@@ -23,7 +23,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Indexing enabled", "Indexování je zapnuté"),
     ("Indexing state unknown", "Stav indexování není známý"),
     ("No registered projects yet", "Zatím nejsou registrované žádné projekty"),
-    ("Open a folder to use its plans, tasks and knowledge. Register it to index its files.", "Otevřete složku a pracujte s jejími plány, úkoly a znalostmi. Registrací zapnete indexování souborů."),
+    ("Open a folder to use its plans, tasks and knowledge. Register it to index its files.", "Otevřete složku a využívejte její plány, úkoly a znalosti. Registrací zapnete indexování souborů."),
     ("Register selected project", "Registrovat vybraný projekt"),
     ("Find project", "Najít projekt"),
     ("Name, path or activity…", "Název, cesta nebo aktivita…"),
@@ -154,6 +154,12 @@ const CATALOG: &[(&str, &str)] = &[
     ("Model & context", "Model a kontext"),
     ("Keep the right model profile and project entry points together.", "Nastavte profil modelu a vstupní body projektu."),
     ("Model profile", "Profil modelu"),
+    ("Integrated", "Integrovaný"),
+    ("Balanced", "Vyvážený"),
+    ("Medium", "Střední"),
+    ("High", "Vysoký"),
+    ("Maximum", "Maximum"),
+    ("Unknown model profile", "Neznámý profil modelu"),
     ("Entry points", "Vstupní body"),
     ("Pinned context", "Připnutý kontext"),
     ("File handling", "Práce se soubory"),
@@ -169,4 +175,69 @@ const CATALOG: &[(&str, &str)] = &[
 
 pub(super) fn text(locale: crate::settings::Locale, english: &'static str) -> &'static str {
     crate::i18n::text(locale, english, CATALOG)
+}
+
+pub(super) fn model_profile_label(locale: crate::settings::Locale, profile: &str) -> &'static str {
+    let label = match profile {
+        "integrated" => "Integrated",
+        "balanced" => "Balanced",
+        "medium" => "Medium",
+        "high" => "High",
+        "max" => "Maximum",
+        _ => "Unknown model profile",
+    };
+    text(locale, label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{model_profile_label, text};
+    use crate::settings::Locale;
+
+    #[test]
+    fn project_recovery_copy_names_the_problem_and_next_step() {
+        for (english, czech) in [
+            (
+                "Project list not loaded",
+                "Seznam projektů se ještě nenačetl",
+            ),
+            (
+                "Project inventory unavailable",
+                "Seznam projektů není k dispozici",
+            ),
+            (
+                "The response did not include a project list. Try loading it again.",
+                "Odpověď neobsahovala seznam projektů. Načtěte jej znovu.",
+            ),
+            (
+                "No registered projects yet",
+                "Zatím nejsou registrované žádné projekty",
+            ),
+        ] {
+            assert_eq!(text(Locale::Czech, english), czech);
+            assert_eq!(text(Locale::English, english), english);
+        }
+    }
+
+    #[test]
+    fn model_profile_labels_localize_without_changing_internal_values() {
+        for (profile, english, czech) in [
+            ("integrated", "Integrated", "Integrovaný"),
+            ("balanced", "Balanced", "Vyvážený"),
+            ("medium", "Medium", "Střední"),
+            ("high", "High", "Vysoký"),
+            ("max", "Maximum", "Maximum"),
+        ] {
+            assert_eq!(model_profile_label(Locale::English, profile), english);
+            assert_eq!(model_profile_label(Locale::Czech, profile), czech);
+        }
+        assert_eq!(
+            model_profile_label(Locale::English, "future"),
+            "Unknown model profile"
+        );
+        assert_eq!(
+            model_profile_label(Locale::Czech, "future"),
+            "Neznámý profil modelu"
+        );
+    }
 }

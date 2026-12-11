@@ -30,8 +30,9 @@ toolchain and platform dependencies listed in [desktop setup](docs/DESKTOP.md).
 
 ## Make a focused change
 
-Inspect the working tree and preserve existing work. Follow the requested branch
-and PR scope and [worktree integration workflow](docs/WORKTREE_INTEGRATION.md).
+Inspect the working tree and preserve existing work. Work on the existing
+default branch (`master`) only; do not create branches, worktrees, stashes or pull
+requests. Follow the [integration workflow](docs/WORKTREE_INTEGRATION.md).
 When a running Hub is available, use its supported planner interface for durable
 task state; do not edit plan JSON directly or invent execution receipts. The
 repository remains inspectable with ordinary source and Git tools when Hub tools
@@ -72,16 +73,17 @@ For documentation and generated instructions, run the focused checks in
 before regenerating provider copies. Do not run setup against a live installation
 just to validate prose.
 
-## Checkpoint or open a pull request
+## Checkpoint on master
 
 For routine authorized work, commit and publish the coherent source change
-promptly on the primary branch when repository rules permit. Use a PR when
-requested or required. Explain behavior and focused validation once. Identify
+promptly on `master` when repository rules permit. Do not bypass protections;
+report a blocker rather than creating a new branch or PR. Explain behavior and
+focused validation once. Identify
 pre-existing failures and pending checks separately. Do not block a source
 checkpoint on packaging, physical-device acceptance or unrelated release tests;
 never claim pending checks passed. Add a changelog entry for user-visible
 behavior changes. For documentation corrections, describe corrected contracts
-in the commit or existing PR instead of creating another release-completion
+in the commit instead of creating another release-completion
 report.
 
 Use an imperative commit subject, for example `Fix scoped task recovery` or

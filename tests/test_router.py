@@ -163,11 +163,11 @@ def test_reasoning_profiles_reject_override_below_reasoning_tier(profile):
 @pytest.mark.parametrize(
     ("profile", "gpus", "ram_gb", "expected_heavy", "expected_reasoning"),
     [
-        ("integrated", [{"integrated": True, "vendor": "intel"}], 16, "qwen2.5-coder:7b", "qwen3.5:9b"),
-        ("balanced", [{"integrated": False, "vram_mb": 8 * 1024}], 16, "qwen2.5-coder:7b", "qwen3.5:9b"),
-        ("medium", [{"integrated": False, "vram_mb": 12 * 1024}], 16, "qwen2.5-coder:7b", "qwen3.5:9b"),
-        ("high", [{"integrated": False, "vram_mb": 16 * 1024}], 16, "qwen2.5-coder:14b-instruct-q4_K_M", "qwen3.5:9b-q4_K_M"),
-        ("max", [{"integrated": False, "vram_mb": 20 * 1024}], 16, "qwen2.5-coder:14b-instruct-q4_K_M", "qwen3.5:9b-q4_K_M"),
+        ("integrated", [{"integrated": True, "vendor": "intel"}], 16, "qwen2.5-coder:7b", "mimo-v2.6:9b-q4_K_M"),
+        ("balanced", [{"integrated": False, "vram_mb": 8 * 1024}], 16, "qwen2.5-coder:7b", "mimo-v2.6:9b-q4_K_M"),
+        ("medium", [{"integrated": False, "vram_mb": 12 * 1024}], 16, "qwen2.5-coder:7b", "mimo-v2.6:9b-q4_K_M"),
+        ("high", [{"integrated": False, "vram_mb": 16 * 1024}], 16, "qwen2.5-coder:14b-instruct-q4_K_M", "mimo-v2.6:9b-q4_K_M"),
+        ("max", [{"integrated": False, "vram_mb": 20 * 1024}], 16, "qwen2.5-coder:14b-instruct-q4_K_M", "mimo-v2.6:9b-q4_K_M"),
     ],
 )
 def test_detected_hardware_profile_feeds_profile_models_to_router(
@@ -264,7 +264,7 @@ def test_low_and_cpu_profiles_keep_foreground_quality_targets():
     assert cpu_models == low_models
     assert low_models["fast_code"] == "qwen2.5-coder:3b"
     assert low_models["heavy_code"] == "qwen2.5-coder:7b"
-    assert low_models["reasoning"] == "qwen3.5:9b"
+    assert low_models["reasoning"] == "mimo-v2.6:9b-q4_K_M"
 
 
 @pytest.mark.parametrize("profile", ["cpu", "low", "integrated", "balanced", "medium", "high", "max"])

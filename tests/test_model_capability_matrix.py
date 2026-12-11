@@ -116,6 +116,11 @@ def reranker_perf(**changes):
             "host_fingerprint": host_fingerprint(HOST), "valid_until": "2099-01-01T00:00:00Z", **changes}
 
 
+def _onnx_export_contract(**parameters):
+    return {"contract_id": "cross-encoder-onnx-export.v1",
+            "parameters": {"opset": 17, "precision": "fp32", **parameters}}
+
+
 def test_reranker_requires_model_digest_task_retrieval_and_exact_host_evidence(monkeypatch):
     import local_ai_hub.model_capability_matrix as matrix
 
@@ -181,6 +186,81 @@ def test_reranker_host_identity_missing_or_feature_disabled_never_green(monkeypa
     monkeypatch.setattr(matrix, "host_instance_fingerprint", lambda: "a" * 64)
     disabled = {**reranker_config(), "features": {"tasks": True, "local_reranking": False}}
     assert matrix.resolve_assist_manifest(disabled, **inputs)["capabilities"]["reranking"]["state"] == "grey"
+
+
+def test_onnx_reranker_requires_matching_receipt_and_host_artifact_identity(monkeypatch):
+    import local_ai_hub.model_capability_matrix as matrix
+
+    monkeypatch.setattr(matrix, "host_instance_fingerprint", lambda: "a" * 64)
+    host = {**HOST, "profile": "cpu"}
+    artifact_identity = {
+        "onnx_artifact_sha256": "a" * 64,
+        "onnx_export_contract": _onnx_export_contract(exporter="sentence-transformers@5.4"),
+    }
+
+    qualified = matrix.resolve_assist_manifest(
+        {**reranker_config(), "_hardware": host}, installed=[reranker_installed()],
+        qualifications=[], host_results=[],
+        reranker_qualifications=[reranker_receipt(**artifact_identity)],
+        reranker_host_results=[reranker_perf(
+            backend="onnx-directml", device="DmlExecutionProvider",
+            host_fingerprint=matrix.host_fingerprint(host), **artifact_identity,
+        )],
+    )
+    cell = qualified["capabilities"]["reranking"]
+    assert cell == {"state": "grey", "reason": "onnx_runtime_artifact_unbound", "routes": []}
+    identity = matrix._onnx_export_identity(artifact_identity, artifact_identity)
+    assert identity["onnx_artifact_sha256"] == artifact_identity["onnx_artifact_sha256"]
+    assert identity["onnx_export_contract_id"] == "cross-encoder-onnx-export.v1"
+    assert len(identity["onnx_export_contract_sha256"]) == 64
+    assert identity["onnx_export_contract"] == artifact_identity["onnx_export_contract"]
+
+    invalid_cases = (
+        ({"onnx_artifact_sha256": "b" * 64}, artifact_identity),
+        ({}, artifact_identity),
+        (artifact_identity, {**artifact_identity, "onnx_artifact_sha256": "b" * 64}),
+        ({**artifact_identity, "onnx_artifact_sha256": "A" * 64}, artifact_identity),
+        ({**artifact_identity, "onnx_export_contract": None}, artifact_identity),
+        (artifact_identity, {**artifact_identity,
+                             "onnx_export_contract": _onnx_export_contract(exporter="other@5.4")}),
+        ({**artifact_identity, "onnx_export_contract": _onnx_export_contract()}, artifact_identity),
+    )
+    for receipt_identity, host_identity in invalid_cases:
+        result = matrix.resolve_assist_manifest(
+            {**reranker_config(), "_hardware": host}, installed=[reranker_installed()],
+            qualifications=[], host_results=[],
+            reranker_qualifications=[reranker_receipt(**receipt_identity)],
+            reranker_host_results=[reranker_perf(
+                backend="onnx-directml", device="DmlExecutionProvider",
+                host_fingerprint=matrix.host_fingerprint(host), **host_identity,
+            )],
+        )
+        assert result["capabilities"]["reranking"]["state"] == "grey"
+
+
+def test_non_onnx_reranker_qualification_needs_no_onnx_artifact_fields(monkeypatch):
+    import local_ai_hub.model_capability_matrix as matrix
+
+    monkeypatch.setattr(matrix, "host_instance_fingerprint", lambda: "a" * 64)
+    host = {**HOST, "profile": "cpu"}
+    result = matrix.resolve_assist_manifest(
+        {**reranker_config(), "_hardware": host}, installed=[reranker_installed()],
+        qualifications=[], host_results=[],
+        reranker_qualifications=[reranker_receipt()],
+        reranker_host_results=[reranker_perf(host_fingerprint=matrix.host_fingerprint(host))],
+    )
+    assert result["capabilities"]["reranking"]["state"] == "green"
+    result = matrix.resolve_assist_manifest(
+        {**reranker_config(), "_hardware": host}, installed=[reranker_installed()],
+        qualifications=[], host_results=[],
+        reranker_qualifications=[reranker_receipt()],
+        reranker_host_results=[
+            reranker_perf(backend="onnx-cpu", device="CPUExecutionProvider",
+                          host_fingerprint=matrix.host_fingerprint(host)),
+            reranker_perf(host_fingerprint=matrix.host_fingerprint(host)),
+        ],
+    )
+    assert result["capabilities"]["reranking"]["state"] == "green"
 
 
 def test_missing_evidence_is_grey_not_inferred_from_14b_name():

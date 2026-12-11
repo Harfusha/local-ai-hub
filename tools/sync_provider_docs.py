@@ -75,19 +75,33 @@ def expected_files(root: Path = ROOT) -> dict[Path, bytes]:
     return result
 
 
-def provider_capability_manifests(root: Path = ROOT) -> dict[Path, bytes]:
+def provider_capability_manifests(
+    root: Path = ROOT,
+    *,
+    generated_files: dict[Path, bytes] | None = None,
+) -> dict[Path, bytes]:
     """Render cache markers binding provider assets to the current generated capability text."""
+    if generated_files is None:
+        generated_files = {}
     shared = portable_provider_skills(root)
-    generated: dict[str, dict[str, bytes]] = {
-        provider: {f"skills/{name}": content for name, content in shared.items()}
-        for provider in PROVIDERS
-    }
-    generated["antigravity"]["rules/AGENTS.md"] = (
-        generate_antigravity_skill_policy().rstrip() + "\n"
-    ).encode()
+    generated: dict[str, dict[str, bytes]] = {}
+    for provider in PROVIDERS:
+        plugin_root = root / "plugins" / provider / "local-ai-hub"
+        generated[provider] = {
+            f"skills/{name}": generated_files.get(plugin_root / "skills" / name, content)
+            for name, content in shared.items()
+        }
+    antigravity_policy = root / "plugins/antigravity/local-ai-hub/rules/AGENTS.md"
+    generated["antigravity"]["rules/AGENTS.md"] = generated_files.get(
+        antigravity_policy,
+        (generate_antigravity_skill_policy().rstrip() + "\n").encode(),
+    )
     for provider, entrypoint in (("codex", "AGENTS.md"), ("gemini", "GEMINI.md")):
         path = root / "plugins" / provider / "local-ai-hub" / entrypoint
-        if path.is_file():
+        if path in generated_files:
+            generated[provider][entrypoint] = generated_files[path]
+        elif path.is_file():
+            # Standalone callers bind rendered on-disk entrypoints; Gemini is never generated here.
             generated[provider][entrypoint] = path.read_text(encoding="utf-8").encode("utf-8")
 
     all_files = {
@@ -154,23 +168,23 @@ def verify_provider_capability_cache(root: Path, provider: str) -> bool:
     return True
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, root: Path = ROOT) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="Report drift without writing (default)")
     mode.add_argument("--write", action="store_true", help="Regenerate tracked documentation snapshots")
     args = parser.parse_args(argv)
-    outputs = expected_files()
-    outputs.update(provider_capability_manifests())
+    outputs = expected_files(root)
+    outputs.update(provider_capability_manifests(root, generated_files=outputs))
     stale = [path for path, content in outputs.items() if not path.is_file() or path.read_bytes() != content]
     stale.extend(
-        ROOT / "plugins" / provider / "local-ai-hub" / "capability-generation.json"
+        root / "plugins" / provider / "local-ai-hub" / "capability-generation.json"
         for provider in PROVIDERS
-        if not verify_provider_capability_cache(ROOT, provider)
+        if not verify_provider_capability_cache(root, provider)
     )
     stale = list(dict.fromkeys(stale))
     for path in stale:
-        print(f"{'updated' if args.write else 'stale'}: {path.relative_to(ROOT).as_posix()}")
+        print(f"{'updated' if args.write else 'stale'}: {path.relative_to(root).as_posix()}")
         if args.write:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(outputs[path])

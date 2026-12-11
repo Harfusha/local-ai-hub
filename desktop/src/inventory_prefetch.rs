@@ -642,7 +642,7 @@ impl Desktop {
         };
         let prioritize_projects = (chooser_needs_projects
             || (self.current() == "Overview" && self.repo.is_empty()))
-            && eligible(&&"Projects");
+            && eligible(&"Projects");
         let candidate = if prioritize_projects {
             Some("Projects")
         } else {

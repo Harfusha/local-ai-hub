@@ -471,7 +471,8 @@ fn loaded_model_detail_shows_identity_before_metrics_and_opens_exact_benchmark()
     render_frame(&mut app, &ctx, 800.0, vec![], true);
     let output = render_frame(&mut app, &ctx, 800.0, vec![], true);
     let top = |label: &str| {
-        output.shapes
+        output
+            .shapes
             .iter()
             .find_map(|entry| {
                 let egui::Shape::Text(text) = &entry.shape else {

@@ -8,6 +8,28 @@ mod model_library;
 
 const WORKSPACE_REVIEW_LABEL: &str = "Review this page";
 
+fn workspace_availability_label(locale: crate::settings::Locale, value: &str) -> &'static str {
+    let label = match value {
+        "" => "All reported states",
+        "available" => "Available",
+        "missing" => "Missing",
+        "unverified" => "Unverified",
+        "unknown" => "Unknown",
+        "unregistered" => "Unregistered",
+        _ => "Unknown",
+    };
+    translations::text(locale, label)
+}
+
+fn evaluation_cohort_label(locale: crate::settings::Locale, value: &str) -> &'static str {
+    let label = match value {
+        "hub_on" => "Hub on",
+        "hub_off" => "Hub off",
+        _ => "Unknown",
+    };
+    translations::text(locale, label)
+}
+
 #[cfg(test)]
 fn ollama_inventory_status(snapshot: Option<&Value>) -> &'static str {
     ollama_inventory_status_for(crate::settings::Locale::English, snapshot)
@@ -24,7 +46,7 @@ fn ollama_inventory_status_for(
         ),
         Some(data) if data["snapshot_stale"] == true => translations::text(
             locale,
-            "Ollama inventory needs a refresh. The last observation is out of date.",
+            "The Ollama model list is out of date. Refresh to load current data.",
         ),
         Some(data) if data["success"] != true => translations::text(
             locale,
@@ -395,7 +417,7 @@ impl Desktop {
                         ui.visuals().warn_fg_color,
                         translations::text(
                             self.locale,
-                            "Workspace inventory is unknown; the Hub returned no workspace list.",
+                            "The Hub returned no workspace list. Check the Hub connection, then refresh.",
                         ),
                     );
                 }
@@ -405,7 +427,10 @@ impl Desktop {
                     let total = data["total"].as_u64().map(|value| value as usize);
                     if total == Some(0) && workspaces.is_empty() {
                         self.workspace_page_offset = 0;
-                        ui.label(translations::text(self.locale, "No RAG workspaces are reported."));
+                        ui.label(translations::text(
+                            self.locale,
+                            "No RAG workspaces are reported.",
+                        ));
                         return;
                     }
                     if let Some(total) = total {
@@ -440,18 +465,20 @@ impl Desktop {
                         ));
                     }
                     ui.horizontal_wrapped(|ui| {
-                        let label = ui.label(translations::text(self.locale, "Filter indexes on this page"));
+                        let label = ui.label(translations::text(
+                            self.locale,
+                            "Filter indexes on this page",
+                        ));
                         ui.text_edit_singleline(&mut self.filter)
                             .labelled_by(label.id);
                         egui::ComboBox::from_label(translations::text(
                             self.locale,
                             "Project status",
                         ))
-                        .selected_text(if self.workspace_availability_filter.is_empty() {
-                            translations::text(self.locale, "All reported states")
-                        } else {
-                            &self.workspace_availability_filter
-                        })
+                        .selected_text(workspace_availability_label(
+                            self.locale,
+                            &self.workspace_availability_filter,
+                        ))
                         .show_ui(ui, |ui| {
                             for (value, label) in [
                                 ("", "All reported states"),
@@ -848,13 +875,17 @@ impl Desktop {
                 ui.text_edit_singleline(&mut self.evaluation_task_id)
                     .labelled_by(label.id);
                 egui::ComboBox::from_label(translations::text(self.locale, "Evaluation cohort"))
-                    .selected_text(&self.evaluation_cohort)
+                    .selected_text(evaluation_cohort_label(self.locale, &self.evaluation_cohort))
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.evaluation_cohort, "hub_on".into(), translations::text(self.locale, "Hub on"));
+                        ui.selectable_value(
+                            &mut self.evaluation_cohort,
+                            "hub_on".into(),
+                            evaluation_cohort_label(self.locale, "hub_on"),
+                        );
                         ui.selectable_value(
                             &mut self.evaluation_cohort,
                             "hub_off".into(),
-                            translations::text(self.locale, "Hub off"),
+                            evaluation_cohort_label(self.locale, "hub_off"),
                         );
                     });
                 evaluation_result_select(ui, self.locale, "Quality result", &mut self.evaluation_quality_pass);
@@ -973,11 +1004,141 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::{
-        ollama_inventory_status, workspace_inventory_state, workspace_matches,
-        workspace_root_label, workspace_status, WORKSPACE_REVIEW_LABEL,
+        evaluation_cohort_label, ollama_inventory_status, workspace_availability_label,
+        workspace_inventory_state, workspace_matches, workspace_root_label, workspace_status,
+        WORKSPACE_REVIEW_LABEL,
     };
     use eframe::egui;
     use serde_json::json;
+
+    #[test]
+    fn workspace_availability_selection_uses_localized_display_text() {
+        use crate::settings::Locale;
+
+        for (value, english, czech) in [
+            ("", "All reported states", "Všechny nahlášené stavy"),
+            ("available", "Available", "Dostupné"),
+            ("missing", "Missing", "Chybí"),
+            ("unverified", "Unverified", "Neověřeno"),
+            ("unknown", "Unknown", "Neznámé"),
+            ("unregistered", "Unregistered", "Neregistrováno"),
+        ] {
+            assert_eq!(
+                workspace_availability_label(Locale::English, value),
+                english
+            );
+            assert_eq!(workspace_availability_label(Locale::Czech, value), czech);
+        }
+        assert_eq!(
+            workspace_availability_label(Locale::Czech, "future-state"),
+            "Neznámé"
+        );
+    }
+
+    #[test]
+    fn evaluation_cohort_selected_and_menu_labels_are_localized() {
+        use crate::settings::Locale;
+
+        for (key, english, czech) in [
+            ("hub_on", "Hub on", "Hub zapnutý"),
+            ("hub_off", "Hub off", "Hub vypnutý"),
+        ] {
+            // The same formatter feeds the closed selection and open options.
+            assert_eq!(evaluation_cohort_label(Locale::English, key), english);
+            assert_eq!(evaluation_cohort_label(Locale::Czech, key), czech);
+        }
+        assert_eq!(
+            evaluation_cohort_label(Locale::English, "future"),
+            "Unknown"
+        );
+        assert_eq!(evaluation_cohort_label(Locale::Czech, "future"), "Neznámé");
+    }
+
+    #[test]
+    fn evaluation_cohort_selection_and_open_menu_are_localized() {
+        use crate::settings::Locale;
+
+        for (locale, selected, options) in [
+            (Locale::English, "Hub on", ["Hub on", "Hub off"]),
+            (Locale::Czech, "Hub zapnutý", ["Hub zapnutý", "Hub vypnutý"]),
+        ] {
+            let mut app = crate::Desktop::new();
+            app.auto_probe = false;
+            app.locale = locale;
+            app.benchmark_operation = "Record evaluation result".into();
+            app.evaluation_cohort = "hub_on".into();
+            (app.page, app.view) = crate::view_destination("Benchmark").unwrap();
+
+            let context = egui::Context::default();
+            crate::theme::install(&context);
+            context.enable_accesskit();
+            let frame = |app: &mut crate::Desktop, events| {
+                crate::run_ui_frame(
+                    &context,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1100.0, 2600.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| app.model_workspace(ui, &context),
+                )
+            };
+
+            let tree = frame(&mut app, vec![])
+                .platform_output
+                .accesskit_update
+                .unwrap();
+            let bounds = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.label().or_else(|| node.value()) == Some(selected))
+                .and_then(|(_, node)| node.bounds())
+                .unwrap_or_else(|| panic!("Missing selected evaluation cohort: {selected}"));
+            let pos = egui::pos2(
+                ((bounds.x0 + bounds.x1) / 2.0) as f32,
+                ((bounds.y0 + bounds.y1) / 2.0) as f32,
+            );
+            let mut observed_labels = Vec::new();
+            for pressed in [true, false] {
+                let output = frame(
+                    &mut app,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+                if let Some(update) = output.platform_output.accesskit_update {
+                    observed_labels.extend(update.nodes.iter().filter_map(|(_, node)| {
+                        node.label().or_else(|| node.value()).map(str::to_owned)
+                    }));
+                }
+            }
+            let output = frame(&mut app, vec![]);
+            if let Some(update) = output.platform_output.accesskit_update {
+                observed_labels.extend(update.nodes.iter().filter_map(|(_, node)| {
+                    node.label().or_else(|| node.value()).map(str::to_owned)
+                }));
+            }
+            for option in options {
+                assert!(
+                    observed_labels.iter().any(|label| label == option),
+                    "Missing open evaluation cohort option: {option}"
+                );
+            }
+            assert!(
+                app.operations.is_empty(),
+                "Opening a menu must not dispatch"
+            );
+        }
+    }
 
     #[test]
     fn model_overview_links_keep_all_operational_destinations_reachable() {

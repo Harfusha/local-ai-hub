@@ -3,6 +3,7 @@ from __future__ import annotations
 import threading
 import pytest
 
+from local_ai_hub.hardware import profile_overrides
 from local_ai_hub.model_lifecycle import (
     acquire_locks,
     active_cuda_model_count,
@@ -247,6 +248,52 @@ def test_execution_policy_ignores_llama_context_when_runtime_is_off() -> None:
     )
 
     assert policy.profile("qwen2.5-coder:1.5b", role="background", background=True).num_ctx == 8192
+
+
+def test_project_medium_profile_remaps_default_general_model() -> None:
+    balanced_models = profile_overrides("balanced")["models"]
+    medium_models = profile_overrides("medium")["models"]
+    policy = ModelExecutionPolicy(
+        {"models": balanced_models, "_hardware": {"profile": "balanced"}}
+    )
+
+    model, payload = policy.apply_project_settings(
+        balanced_models["general"],
+        {"model": balanced_models["general"]},
+        settings={"model_profile": "medium"},
+        role="general",
+    )
+
+    assert model == medium_models["general"]
+    assert payload["model"] == medium_models["general"]
+
+
+@pytest.mark.parametrize(
+    ("configured_model", "selected_model"),
+    (
+        ("operator-configured:latest", "operator-configured:latest"),
+        (None, "operator-selected:latest"),
+    ),
+)
+def test_project_profile_preserves_explicit_model_overrides(
+    configured_model: str | None, selected_model: str
+) -> None:
+    models = dict(profile_overrides("balanced")["models"])
+    if configured_model is not None:
+        models["general"] = configured_model
+    policy = ModelExecutionPolicy(
+        {"models": models, "_hardware": {"profile": "balanced"}}
+    )
+
+    model, payload = policy.apply_project_settings(
+        selected_model,
+        {"model": selected_model},
+        settings={"model_profile": "medium"},
+        role="general",
+    )
+
+    assert model == selected_model
+    assert payload["model"] == selected_model
 
 
 def test_small_model_size_parser_rejects_multidigit_parameter_counts() -> None:

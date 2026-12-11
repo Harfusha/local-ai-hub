@@ -8,7 +8,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Configured model routes and providers", "Nastavené trasy modelů a poskytovatelé"),
     ("Review which models and providers serve each kind of work.", "Zjistěte, které modely a poskytovatelé zajišťují jednotlivé druhy práce."),
     ("Read-only configuration snapshot. Change supported operator settings in Settings; model and provider internals are not editable here. Values are redacted, and installed and resident models are shown separately.", "Konfigurace je pouze pro čtení. Podporovaná nastavení operátora upravíte v Nastavení; nastavení modelů a poskytovatelů zde měnit nelze. Citlivé hodnoty jsou skryté, nainstalované a načtené modely jsou zobrazeny zvlášť."),
-    ("Configuration has not been loaded for this view. Use Refresh to read the current values.", "Konfigurace pro toto zobrazení nebyla načtena. Tlačítkem Obnovit načtěte aktuální hodnoty."),
+    ("Configuration has not been loaded for this view. Use Refresh to read the current values.", "Konfigurace se ještě nenačetla. Kliknutím na Obnovit načtete aktuální hodnoty."),
     ("The prompt is sent to the configured model provider after confirmation.", "Po potvrzení se prompt odešle nastavenému poskytovateli modelu."),
     ("Model (empty uses the configured default)", "Model (prázdné pole použije nastavený výchozí model)"),
     ("Prompt sent to the benchmark model", "Prompt odeslaný benchmarkovému modelu"),
@@ -119,10 +119,10 @@ const CATALOG: &[(&str, &str)] = &[
     ("Not loaded", "Nenačteno"),
     ("Refresh to load runtime activity. A dash means the Hub has not reported this value.", "Tlačítkem Obnovit načtěte aktivitu běhového prostředí. Pomlčka znamená, že Hub tuto hodnotu nenahlásil."),
     ("Loading index inventory…", "Načítání přehledu indexů…"),
-    ("Index inventory not loaded", "Přehled indexů není načtený"),
+    ("Index inventory not loaded", "Přehled indexů se ještě nenačetl"),
     ("Use Refresh to check the Hub’s index inventory.", "Tlačítkem Obnovit ověřte seznam indexů Hubu."),
-    ("Workspace inventory is unavailable. Check the Hub, then refresh.", "Seznam pracovních prostorů není dostupný. Zkontrolujte Hub a obnovte údaje."),
-    ("Workspace inventory is unknown; the Hub returned no workspace list.", "Seznam pracovních prostorů není znám; Hub nevrátil jejich seznam."),
+    ("Workspace inventory is unavailable. Check the Hub, then refresh.", "Seznam pracovních prostorů není dostupný. Zkontrolujte připojení k Hubu a obnovte seznam."),
+    ("The Hub returned no workspace list. Check the Hub connection, then refresh.", "Hub nevrátil seznam pracovních prostorů. Zkontrolujte připojení k Hubu a seznam obnovte."),
     ("This page is beyond the current inventory. Use Previous to return.", "Tato stránka přesahuje aktuální inventář. Tlačítkem Předchozí se vraťte."),
     ("Workspaces", "Pracovní prostory"),
     ("of", "z"),
@@ -164,12 +164,12 @@ const CATALOG: &[(&str, &str)] = &[
     ("Variable values must be text, numbers or booleans; nested objects, arrays and null are unsupported.", "Hodnoty proměnných musí být text, čísla nebo logické hodnoty; vnořené objekty, pole a null nejsou podporovány."),
     ("Each text value must contain at most 2,048 characters.", "Každá textová hodnota může obsahovat nejvýše 2 048 znaků."),
     ("Installed models", "Nainstalované modely"),
-    ("Installed-model inventory is unknown. Refresh to retrieve model data.", "Seznam nainstalovaných modelů není znám. Obnovte údaje o modelech."),
-    ("Installed-model inventory loaded. Configured routes do not confirm availability.", "Seznam nainstalovaných modelů je načten. Nastavené trasy nepotvrzují dostupnost."),
-    ("Model inventory has not been loaded. Refresh to check installed models.", "Seznam modelů nebyl načten. Obnovte jej a ověřte nainstalované modely."),
-    ("Model inventory is unavailable. Check the Hub and Ollama connection, then refresh.", "Seznam modelů není dostupný. Zkontrolujte připojení k Hubu a službě Ollama, potom seznam obnovte."),
+    ("Installed-model inventory is unknown. Refresh to retrieve model data.", "Seznam nainstalovaných modelů se ještě nenačetl. Obnovte jej."),
+    ("Installed-model inventory loaded. Configured routes do not confirm availability.", "Seznam nainstalovaných modelů je načten. Nastavená konfigurace nepotvrzuje, že jsou modely dostupné."),
+    ("Model inventory has not been loaded. Refresh to check installed models.", "Seznam modelů se ještě nenačetl. Obnovte jej a ověřte nainstalované modely."),
+    ("Model inventory is unavailable. Check the Hub and Ollama connection, then refresh.", "Seznam modelů není dostupný. Zkontrolujte připojení k Hubu a Ollama a potom seznam obnovte."),
     ("No models are installed in Ollama.", "V Ollamě není nainstalovaný žádný model."),
-    ("Ollama inventory needs a refresh. The last observation is out of date.", "Seznam modelů Ollama je zastaralý. Obnovte jej."),
+    ("The Ollama model list is out of date. Refresh to load current data.", "Seznam modelů Ollama je zastaralý. Obnovte jej a načtěte aktuální údaje."),
 ];
 
 pub(super) fn text(locale: Locale, english: &'static str) -> &'static str {
@@ -182,17 +182,20 @@ mod tests {
     use crate::settings::Locale;
 
     #[test]
-    fn czech_model_inventory_text_is_translated() {
+    fn czech_model_recovery_copy_is_translated() {
         for (english, czech) in [
             ("Installed models", "Nainstalované modely"),
-            ("Installed-model inventory is unknown. Refresh to retrieve model data.", "Seznam nainstalovaných modelů není znám. Obnovte údaje o modelech."),
-            ("Installed-model inventory loaded. Configured routes do not confirm availability.", "Seznam nainstalovaných modelů je načten. Nastavené trasy nepotvrzují dostupnost."),
-            ("Model inventory has not been loaded. Refresh to check installed models.", "Seznam modelů nebyl načten. Obnovte jej a ověřte nainstalované modely."),
-            ("Model inventory is unavailable. Check the Hub and Ollama connection, then refresh.", "Seznam modelů není dostupný. Zkontrolujte připojení k Hubu a službě Ollama, potom seznam obnovte."),
+            ("The Hub returned no workspace list. Check the Hub connection, then refresh.", "Hub nevrátil seznam pracovních prostorů. Zkontrolujte připojení k Hubu a seznam obnovte."),
+            ("Installed-model inventory is unknown. Refresh to retrieve model data.", "Seznam nainstalovaných modelů se ještě nenačetl. Obnovte jej."),
+            ("Installed-model inventory loaded. Configured routes do not confirm availability.", "Seznam nainstalovaných modelů je načten. Nastavená konfigurace nepotvrzuje, že jsou modely dostupné."),
+            ("Model inventory has not been loaded. Refresh to check installed models.", "Seznam modelů se ještě nenačetl. Obnovte jej a ověřte nainstalované modely."),
+            ("Model inventory is unavailable. Check the Hub and Ollama connection, then refresh.", "Seznam modelů není dostupný. Zkontrolujte připojení k Hubu a Ollama a potom seznam obnovte."),
             ("No models are installed in Ollama.", "V Ollamě není nainstalovaný žádný model."),
-            ("Ollama inventory needs a refresh. The last observation is out of date.", "Seznam modelů Ollama je zastaralý. Obnovte jej."),
+            ("The Ollama model list is out of date. Refresh to load current data.", "Seznam modelů Ollama je zastaralý. Obnovte jej a načtěte aktuální údaje."),
         ] {
-            assert_eq!(text(Locale::Czech, english), czech);
+            let translated = text(Locale::Czech, english);
+            assert_eq!(translated, czech);
+            assert_eq!(text(Locale::English, english), english);
         }
     }
 }

@@ -1,5 +1,8 @@
 use std::{
-    sync::mpsc::{self, Receiver},
+    sync::{
+        mpsc::{self, Receiver},
+        Arc, RwLock,
+    },
     thread,
     time::Duration,
 };
@@ -63,6 +66,7 @@ pub(super) struct TraySnapshot {
     pub active_tasks: Option<usize>,
     pub preprocessing: Option<String>,
     pub preprocessing_tooltip: Option<String>,
+    pub(super) preprocessing_source: Option<serde_json::Value>,
     pub(super) idle: bool,
     pub(super) hub_online: bool,
     pub(super) hub_available: bool,
@@ -269,24 +273,30 @@ impl TraySnapshot {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CloseBehavior {
     HideToTray,
-    ConfirmDiscard,
+    TrayUnavailable,
     ExitDesktop,
 }
 
 pub(super) fn close_behavior(
     tray_available: bool,
-    has_unsaved_drafts: bool,
+    _has_unsaved_drafts: bool,
     allow_close: bool,
 ) -> CloseBehavior {
     if allow_close {
         CloseBehavior::ExitDesktop
     } else if tray_available {
         CloseBehavior::HideToTray
-    } else if has_unsaved_drafts {
-        CloseBehavior::ConfirmDiscard
     } else {
-        CloseBehavior::ExitDesktop
+        CloseBehavior::TrayUnavailable
     }
+}
+
+pub(super) fn tray_unavailable_close_warning(locale: crate::settings::Locale) -> &'static str {
+    localized(
+        locale,
+        "System tray unavailable. The window stayed open. Use Exit desktop to quit.",
+        "Systémová lišta není k dispozici. Okno zůstalo otevřené. K ukončení použijte Ukončit desktop.",
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -328,6 +338,9 @@ impl TrayCommand {
 
 pub(super) struct Runtime {
     latest_snapshot: TraySnapshot,
+    locale: crate::settings::Locale,
+    worker_locale: Arc<RwLock<crate::settings::Locale>>,
+    startup_warning: Option<String>,
     restarting: bool,
     #[cfg(not(target_os = "linux"))]
     _icon: TrayIcon,
@@ -338,8 +351,87 @@ pub(super) struct Runtime {
     #[cfg(not(target_os = "linux"))]
     action_items: Vec<MenuItem>,
     #[cfg(target_os = "linux")]
-    status_updates: Sender<TraySnapshot>,
+    status_updates: Sender<TrayStatusUpdate>,
     refresh_status: mpsc::SyncSender<()>,
+}
+
+#[cfg(target_os = "linux")]
+enum TrayStatusUpdate {
+    Snapshot(TraySnapshot),
+    Locale(crate::settings::Locale),
+}
+
+pub(super) fn set_shared_locale(
+    shared_locale: &RwLock<crate::settings::Locale>,
+    locale: crate::settings::Locale,
+) {
+    *shared_locale
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = locale;
+}
+
+pub(super) fn shared_locale(
+    shared_locale: &RwLock<crate::settings::Locale>,
+) -> crate::settings::Locale {
+    *shared_locale
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn tray_status_worker_warning(locale: crate::settings::Locale) -> String {
+    localized(
+        locale,
+        "Tray status updates are unavailable because the status worker could not start.",
+        "Aktualizace stavu na liště nejsou dostupné, protože se nepodařilo spustit pracovní vlákno.",
+    )
+    .into()
+}
+
+pub(super) fn status_worker_startup_warning<T>(
+    result: Result<T, std::io::Error>,
+    locale: crate::settings::Locale,
+) -> Option<String> {
+    result.err().map(|_| tray_status_worker_warning(locale))
+}
+
+pub(super) fn relocalize_snapshot(
+    snapshot: &TraySnapshot,
+    locale: crate::settings::Locale,
+) -> TraySnapshot {
+    let mut localized_snapshot = snapshot.clone();
+    let previous_locale = localized_snapshot.locale;
+    for (english, czech) in [
+        ("Checking Hub", "Ověřuji Hub"),
+        ("Offline", "Offline"),
+        ("Offline · stale", "Offline · zastaralé"),
+        ("Degraded", "Degradovaný"),
+        ("Connected", "Připojeno"),
+        ("Restarting", "Restartuje se"),
+    ] {
+        if localized_snapshot.status == localized(previous_locale, english, czech) {
+            localized_snapshot.status = localized(locale, english, czech).into();
+            break;
+        }
+    }
+    for (english, czech) in [
+        ("Active", "Aktivní"),
+        ("Gaming", "Hraní"),
+        ("Maintenance", "Údržba"),
+        ("Preprocessing", "Indexování"),
+        ("unknown", "neznámý"),
+    ] {
+        if localized_snapshot.mode == localized(previous_locale, english, czech) {
+            localized_snapshot.mode = localized(locale, english, czech).into();
+            break;
+        }
+    }
+    if let Some(source) = &localized_snapshot.preprocessing_source {
+        let (summary, tooltip, _, _) = preprocessing_summary(source, locale);
+        localized_snapshot.preprocessing = Some(summary);
+        localized_snapshot.preprocessing_tooltip = Some(tooltip);
+    }
+    localized_snapshot.locale = locale;
+    localized_snapshot
 }
 
 impl Runtime {
@@ -351,6 +443,7 @@ impl Runtime {
         let (sender, commands) = mpsc::channel();
         let (snapshot_sender, snapshots) = mpsc::channel();
         let (refresh_status, refresh_receiver) = mpsc::sync_channel(1);
+        let worker_locale = Arc::new(RwLock::new(locale));
 
         #[cfg(not(target_os = "linux"))]
         let (icon, status_items, action_items) = {
@@ -384,11 +477,15 @@ impl Runtime {
                             .build()
                             .map_err(|error| error.to_string())?;
                         let status_icon = icon.clone();
+                        let mut current_snapshot = initial;
                         install_event_handlers(tray_ctx, sender);
+                        let mut status_items = status_items;
+                        let mut action_items = action_items;
                         gtk::glib::timeout_add_local(Duration::from_secs(1), move || {
                             loop {
                                 match status_receiver.try_recv() {
-                                    Ok(snapshot) => {
+                                    Ok(TrayStatusUpdate::Snapshot(snapshot)) => {
+                                        current_snapshot = snapshot.clone();
                                         update_status_items(
                                             &status_items,
                                             &action_items,
@@ -397,6 +494,21 @@ impl Runtime {
                                         if let Ok(updated_icon) = app_icon(&snapshot) {
                                             let _ = status_icon.set_icon(Some(updated_icon));
                                         }
+                                    }
+                                    Ok(TrayStatusUpdate::Locale(locale)) => {
+                                        let (menu, new_status_items, new_action_items) =
+                                            match build_menu(locale, &current_snapshot) {
+                                                Ok(menu) => menu,
+                                                Err(_) => continue,
+                                            };
+                                        status_icon.set_menu(Some(Box::new(menu)));
+                                        status_items = new_status_items;
+                                        action_items = new_action_items;
+                                        update_status_items(
+                                            &status_items,
+                                            &action_items,
+                                            &current_snapshot,
+                                        );
                                     }
                                     Err(TryRecvError::Empty) => break,
                                     Err(TryRecvError::Disconnected) => {
@@ -426,39 +538,42 @@ impl Runtime {
         };
 
         let snapshot_ctx = ctx.clone();
+        let status_worker_locale = worker_locale.clone();
         let mut previous: Option<(TraySnapshot, std::time::Instant)> = None;
-        thread::Builder::new()
+        let status_worker_result = thread::Builder::new()
             .name("local-ai-hub-tray-status".into())
             .spawn(move || loop {
                 let result = install.call(
                     &super::request("tray_snapshot", serde_json::json!({})),
                     |_| {},
                 );
+                let locale = shared_locale(&status_worker_locale);
                 let now = std::time::Instant::now();
                 let snapshot = match result {
                     Ok(value) => {
                         let current = snapshot_from_value(&value, locale);
                         if current.hub_online {
+                            previous = Some((current.clone(), now));
                             current
                         } else {
                             previous
                                 .as_ref()
-                                .map(|(snapshot, sampled_at)| {
-                                    stale_snapshot(snapshot, now.duration_since(*sampled_at))
+                                .map(|(previous_snapshot, sampled_at)| {
+                                    stale_snapshot(
+                                        previous_snapshot,
+                                        now.duration_since(*sampled_at),
+                                    )
                                 })
                                 .unwrap_or(current)
                         }
                     }
                     Err(_) => previous
                         .as_ref()
-                        .map(|(snapshot, sampled_at)| {
-                            stale_snapshot(snapshot, now.duration_since(*sampled_at))
+                        .map(|(previous_snapshot, sampled_at)| {
+                            stale_snapshot(previous_snapshot, now.duration_since(*sampled_at))
                         })
                         .unwrap_or_else(|| unavailable_snapshot(locale)),
                 };
-                if snapshot.hub_online {
-                    previous = Some((snapshot.clone(), now));
-                }
                 let idle = snapshot.idle;
                 if snapshot_sender.send(snapshot).is_err() {
                     break;
@@ -468,11 +583,18 @@ impl Runtime {
                 if !wait_for_refresh_or_poll(&refresh_receiver, interval) {
                     break;
                 }
-            })
-            .map_err(|error| error.to_string())?;
+            });
+        let startup_warning = status_worker_startup_warning(status_worker_result, locale);
 
-        Ok(Self {
-            latest_snapshot: initial_snapshot(locale),
+        let runtime = Self {
+            latest_snapshot: if startup_warning.is_some() {
+                unavailable_snapshot(locale)
+            } else {
+                initial_snapshot(locale)
+            },
+            locale,
+            worker_locale,
+            startup_warning,
             restarting: false,
             #[cfg(not(target_os = "linux"))]
             _icon: icon,
@@ -485,7 +607,9 @@ impl Runtime {
             #[cfg(target_os = "linux")]
             status_updates,
             refresh_status,
-        })
+        };
+        runtime.render_snapshot();
+        Ok(runtime)
     }
     pub(super) fn drain_commands(&self) -> impl Iterator<Item = TrayCommand> + '_ {
         self.commands.try_iter()
@@ -495,12 +619,42 @@ impl Runtime {
         let _ = self.refresh_status.try_send(());
     }
 
+    pub(super) fn startup_warning(&self) -> Option<&str> {
+        self.startup_warning.as_deref()
+    }
+
+    pub(super) fn set_locale(&mut self, locale: crate::settings::Locale) -> Result<(), String> {
+        if self.locale == locale {
+            return Ok(());
+        }
+
+        let snapshot = relocalize_snapshot(&self.latest_snapshot, locale);
+        #[cfg(not(target_os = "linux"))]
+        {
+            let (menu, status_items, action_items) = build_menu(locale, &snapshot)?;
+            self._icon.set_menu(Some(Box::new(menu)));
+            self.status_items = status_items;
+            self.action_items = action_items;
+        }
+        #[cfg(target_os = "linux")]
+        self.status_updates
+            .send(TrayStatusUpdate::Locale(locale))
+            .map_err(|error| error.to_string())?;
+
+        self.locale = locale;
+        self.latest_snapshot = snapshot;
+        set_shared_locale(&self.worker_locale, locale);
+        self.render_snapshot();
+        self.request_refresh();
+        Ok(())
+    }
+
     pub(super) fn drain_snapshots(&self) -> impl Iterator<Item = TraySnapshot> + '_ {
         self.snapshots.try_iter()
     }
 
     pub(super) fn update(&mut self, snapshot: &TraySnapshot) {
-        self.latest_snapshot = snapshot.clone();
+        self.latest_snapshot = relocalize_snapshot(snapshot, self.locale);
         self.render_snapshot();
     }
 
@@ -515,7 +669,9 @@ impl Runtime {
     fn render_snapshot(&self) {
         let snapshot = snapshot_for_display(&self.latest_snapshot, self.restarting);
         #[cfg(target_os = "linux")]
-        let _ = self.status_updates.send(snapshot);
+        let _ = self
+            .status_updates
+            .send(TrayStatusUpdate::Snapshot(snapshot));
         #[cfg(not(target_os = "linux"))]
         update_status_items(&self.status_items, &self.action_items, &snapshot);
         #[cfg(not(target_os = "linux"))]
@@ -561,6 +717,7 @@ fn initial_snapshot(locale: crate::settings::Locale) -> TraySnapshot {
         active_tasks: None,
         preprocessing: Some("N/A".into()),
         preprocessing_tooltip: Some("N/A".into()),
+        preprocessing_source: None,
         idle: false,
         hub_online: false,
         hub_available: false,
@@ -994,6 +1151,7 @@ pub(super) fn snapshot_from_value(
         active_tasks,
         preprocessing: Some(preprocessing),
         preprocessing_tooltip: Some(preprocessing_tooltip),
+        preprocessing_source: online.then(|| status["preprocessing"].clone()),
         idle,
         hub_online: online,
         hub_available: healthy,
@@ -1002,7 +1160,7 @@ pub(super) fn snapshot_from_value(
     }
 }
 
-fn unavailable_snapshot(locale: crate::settings::Locale) -> TraySnapshot {
+pub(super) fn unavailable_snapshot(locale: crate::settings::Locale) -> TraySnapshot {
     TraySnapshot {
         locale,
         status: localized(locale, "Offline", "Offline").into(),
@@ -1016,6 +1174,7 @@ fn unavailable_snapshot(locale: crate::settings::Locale) -> TraySnapshot {
         active_tasks: None,
         preprocessing: Some("N/A".into()),
         preprocessing_tooltip: Some("N/A".into()),
+        preprocessing_source: None,
         idle: false,
         hub_online: false,
         hub_available: false,
@@ -1045,6 +1204,7 @@ pub(super) fn stale_snapshot(snapshot: &TraySnapshot, age: Duration) -> TraySnap
         active_tasks: snapshot.active_tasks,
         preprocessing: snapshot.preprocessing.clone(),
         preprocessing_tooltip: snapshot.preprocessing_tooltip.clone(),
+        preprocessing_source: snapshot.preprocessing_source.clone(),
         idle: false,
         hub_online: false,
         hub_available: false,

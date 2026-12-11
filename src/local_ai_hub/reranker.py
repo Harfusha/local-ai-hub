@@ -209,6 +209,10 @@ class Reranker:
         self._snapshot_path: Path | None = None
         self._snapshot_digest_value: str | None = None
         self._runtime_fingerprint_value: str | None = None
+        # Set only when the runtime's actual ONNX session artifact has been
+        # independently bound to the route attestation. The current
+        # CrossEncoder loader does not expose that proof.
+        self._loaded_onnx_artifact_sha256: str | None = None
         self._load_lock = threading.Lock()
         self._predict_lock = threading.Lock()
         self._cpu_gate = CooperativePriorityGate(_safe_int(cpu_cfg.get("foreground_priority"), 3))
@@ -321,7 +325,9 @@ class Reranker:
     @staticmethod
     def _qualification_key(qualification: dict[str, Any]) -> str:
         keys = ("generation_id", "model", "model_digest", "receipt_id", "host_fingerprint",
-                "runtime_fingerprint", "backend", "device", "max_candidates", "max_length")
+                "runtime_fingerprint", "backend", "device", "max_candidates", "max_length",
+                "onnx_artifact_sha256", "onnx_export_contract", "onnx_export_contract_id",
+                "onnx_export_contract_sha256")
         return stable_hash({key: qualification.get(key) for key in keys})
 
     @classmethod
@@ -330,6 +336,13 @@ class Reranker:
                 and cls._qualification_key(left) == cls._qualification_key(right))
 
     def _active_route_matches(self, qualification: dict[str, Any]) -> bool:
+        qualified_backend = str(qualification.get("backend") or "").casefold()
+        if qualified_backend == "onnx" or qualified_backend.startswith("onnx-"):
+            expected_artifact = qualification.get("onnx_artifact_sha256")
+            if (type(expected_artifact) is not str
+                    or not re.fullmatch(r"[0-9a-f]{64}", expected_artifact)
+                    or self._loaded_onnx_artifact_sha256 != expected_artifact):
+                return False
         return bool(
             self.is_loaded()
             and self._snapshot_digest_value == qualification.get("model_digest")
@@ -709,6 +722,12 @@ class Reranker:
         self._candidates = candidates
         self._candidate_index = index
         try:
+            if (isinstance(qualification, dict)
+                    and (backend.casefold() == "onnx" or backend.casefold().startswith("onnx-"))):
+                # The export cache validates its own manifest, but this loader
+                # currently consumes CrossEncoder's implicit ONNX selection
+                # and cannot prove which bytes the runtime actually opened.
+                raise ValueError("qualified ONNX reranker is unavailable: loaded artifact bytes are not bound to route attestation")
             if (backend == "torch" or str(device).lower() == "cpu") and not uses_torch_cuda(backend, device):
                 try:
                     import torch
@@ -749,7 +768,8 @@ class Reranker:
                     self.model_name,
                     models_cfg.get("reranker_revision", ""),
                     models_cfg.get("reranker_sha256", ""),
-                    allow_download=models_cfg.get("allow_hf_downloads") is True,
+                    allow_download=(models_cfg.get("allow_hf_downloads") is True
+                                    and not backend.startswith("onnx-")),
                 ))
             if backend == "openvino":
                 # See EmbeddingModel: accelerator placement belongs to the
@@ -821,13 +841,16 @@ class Reranker:
                         if snapshot_found:
                             break
                     if snapshot_found:
-                        model = CrossEncoder(snapshot_found, **kwargs)
+                        if backend.startswith("onnx-"):
+                            model = CrossEncoder(snapshot_found, local_files_only=True, **kwargs)
+                        else:
+                            model = CrossEncoder(snapshot_found, **kwargs)
                         if qualified_snapshot is not None and Path(snapshot_found).resolve() != qualified_snapshot.resolve():
                             raise ValueError("loaded reranker snapshot differs from the qualified snapshot")
                     else:
                         models_cfg = self.config.get("models") if isinstance(self.config, dict) else None
                         allow_hf = models_cfg.get("allow_hf_downloads") is True if isinstance(models_cfg, dict) else False
-                        if not allow_hf:
+                        if backend.startswith("onnx-") or not allow_hf:
                             raise
                         model = CrossEncoder(self.model_name, **kwargs)
                 if qualified_snapshot is not None:
@@ -867,6 +890,7 @@ class Reranker:
             self._snapshot_path = None
             self._snapshot_digest_value = None
             self._runtime_fingerprint_value = None
+            self._loaded_onnx_artifact_sha256 = None
             self._load_error = f"{backend}/{device}: {exc}"
             self._load_error_time = time.time()
             self.active_backend = None
@@ -885,12 +909,7 @@ class Reranker:
         if self._model is not None:
             if qualification is None:
                 return True
-            return (
-                self._snapshot_digest_value == qualification.get("model_digest")
-                and self.active_backend == qualification.get("backend")
-                and str(self.active_device or "").casefold() == str(qualification.get("device") or "").casefold()
-                and self._runtime_fingerprint_value == qualification.get("runtime_fingerprint")
-            )
+            return self._active_route_matches(qualification)
         timeout = max(0.0, deadline - time.perf_counter()) if deadline is not None else threading.TIMEOUT_MAX
         with acquire_locks((self._load_lock,), timeout) as acquired:
             if not acquired or _deadline_expired(deadline):
@@ -898,12 +917,7 @@ class Reranker:
             if self._model is not None:
                 if qualification is None:
                     return True
-                return (
-                    self._snapshot_digest_value == qualification.get("model_digest")
-                    and self.active_backend == qualification.get("backend")
-                    and str(self.active_device or "").casefold() == str(qualification.get("device") or "").casefold()
-                    and self._runtime_fingerprint_value == qualification.get("runtime_fingerprint")
-                )
+                return self._active_route_matches(qualification)
             candidates = self._candidate_specs()
             attempts = list(range(max(0, self._candidate_index + 1) if self._candidates == candidates else 0,
                                   len(candidates)))
@@ -949,6 +963,7 @@ class Reranker:
             self._snapshot_path = None
             self._snapshot_digest_value = None
             self._runtime_fingerprint_value = None
+            self._loaded_onnx_artifact_sha256 = None
             self.active_backend = None
             self.active_device = None
             self._fallback_reason = None

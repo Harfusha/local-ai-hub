@@ -53,6 +53,16 @@ const CATALOG: &[(&str, &str)] = &[
     ("All actions", "Všechny akce"),
     ("Async job period", "Období asynchronních úloh"),
     ("Work order status", "Stav pracovního příkazu"),
+    ("Queued", "Ve frontě"),
+    ("Planning", "Plánuje se"),
+    ("In progress", "Probíhá"),
+    ("Integrating", "Integruje se"),
+    ("Verifying", "Ověřuje se"),
+    ("Needs an agent", "Vyžaduje agenta"),
+    ("Partial", "Částečně dokončeno"),
+    ("Completed", "Dokončeno"),
+    ("Cancelled", "Zrušeno"),
+    ("Unknown", "Neznámé"),
     ("Work order page size", "Počet pracovních příkazů na stránku"),
     ("Work order sort", "Řazení pracovních příkazů"),
     ("Descending", "Sestupně"),
@@ -148,10 +158,104 @@ const CATALOG: &[(&str, &str)] = &[
     ("Reset selected statistics", "Obnovit vybrané statistiky"),
     ("Reset ALL project statistics and retained telemetry", "Obnovit VEŠKERÉ statistiky projektů a uchovanou telemetrii"),
     ("Reset statistics for selected repository", "Obnovit statistiky vybraného repozitáře"),
+    ("Running", "Běží"),
+    ("Expired", "Vypršelo"),
+    ("Delegate", "Delegovat"),
+    ("Reason", "Odůvodnit"),
+    ("Review", "Zkontrolovat"),
+    ("Review changes", "Zkontrolovat změny"),
+    ("Second opinion", "Druhý názor"),
+    ("Compress", "Zkrátit"),
+    ("Route", "Směrovat"),
+    ("Batch", "Dávka"),
+    ("Speculative lint", "Předběžná kontrola"),
+    ("RAG index", "Index RAG"),
+    ("Unknown state", "Neznámý stav"),
+    ("Other action", "Jiná akce"),
+    ("API request", "Požadavek API"),
+    ("Async job", "Asynchronní úloha"),
+    ("Unknown trace kind", "Neznámý typ stopy"),
+    ("Interrupted", "Přerušeno"),
+    ("Hub status", "Stav Hubu"),
+    ("Repository tools", "Nástroje repozitáře"),
+    ("Task tools", "Nástroje úkolů"),
+    ("Knowledge search", "Hledání znalostí"),
+    ("Coordination", "Koordinace"),
+    ("Artifact access", "Přístup k artefaktům"),
+    ("Delegated work", "Delegovaná práce"),
 ];
 
 pub(super) fn text(locale: crate::settings::Locale, english: &'static str) -> &'static str {
     crate::i18n::text(locale, english, CATALOG)
+}
+
+pub(super) fn async_job_state_label(locale: crate::settings::Locale, state: &str) -> String {
+    let label = match state {
+        "queued" => "Queued",
+        "running" => "Running",
+        "done" => "Completed",
+        "failed" => "Failed",
+        "cancelled" => "Cancelled",
+        "expired" => "Expired",
+        "outcome_unknown" => "Outcome unknown",
+        _ => return format!("{} · {state}", text(locale, "Unknown state")),
+    };
+    text(locale, label).into()
+}
+
+pub(super) fn async_job_action_label(locale: crate::settings::Locale, action: &str) -> String {
+    let label = match action {
+        "delegate" => "Delegate",
+        "reason" => "Reason",
+        "review" => "Review",
+        "review_diff" => "Review changes",
+        "second_opinion" => "Second opinion",
+        "compress" => "Compress",
+        "route" => "Route",
+        "batch" => "Batch",
+        "speculative_lint" => "Speculative lint",
+        "rag_index" => "RAG index",
+        _ => return format!("{} · {action}", text(locale, "Unknown action")),
+    };
+    text(locale, label).into()
+}
+
+pub(super) fn trace_kind_label(locale: crate::settings::Locale, kind: &str) -> String {
+    let label = match kind {
+        "api_request" => "API request",
+        "async_job" => "Async job",
+        _ => return format!("{} · {kind}", text(locale, "Unknown trace kind")),
+    };
+    text(locale, label).into()
+}
+
+pub(super) fn trace_state_label(locale: crate::settings::Locale, state: &str) -> String {
+    let label = match state {
+        "running" => "Running",
+        "queued" => "Queued",
+        "completed" => "Completed",
+        "failed" => "Failed",
+        "interrupted" => "Interrupted",
+        _ => return format!("{} · {state}", text(locale, "Unknown state")),
+    };
+    text(locale, label).into()
+}
+
+pub(super) fn request_action_label(locale: crate::settings::Locale, action: &str) -> String {
+    let label = match action {
+        "local_ai_status" => Some("Hub status"),
+        "local_ai_repo" => Some("Repository tools"),
+        "local_ai_task" => Some("Task tools"),
+        "local_ai_rag" => Some("Knowledge search"),
+        "local_ai_coord" => Some("Coordination"),
+        "local_ai_artifact" => Some("Artifact access"),
+        "local_ai_work" => Some("Delegated work"),
+        _ => None,
+    };
+    label.map_or_else(
+        || format!("{} · {action}", text(locale, "Other action")),
+        |label| text(locale, label).into(),
+    )
 }
 
 #[cfg(test)]

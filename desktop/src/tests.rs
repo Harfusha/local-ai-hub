@@ -1422,7 +1422,9 @@ fn plan_task_save_reuses_only_an_exact_receipt_without_losing_later_edits() {
             }
         }});
         let mut draft = PlanDraft::from_response(&plan, "plan_work", "task_card").unwrap();
-        draft.edited.insert("title".into(), json!("Submitted title"));
+        draft
+            .edited
+            .insert("title".into(), json!("Submitted title"));
         app.plan_draft = Some(draft);
         let mut receipt = json!({"success":true,"plan_id":"plan_work","task_id":"task_card",
             "file_revision":"rev2","task":{"title":"Saved title","description":"Plan description",
@@ -1436,13 +1438,20 @@ fn plan_task_save_reuses_only_an_exact_receipt_without_losing_later_edits() {
         queue_completion(&mut app, "Edit plan task", Ok(receipt), true);
         app.remember_draft_submission(
             app.next_request_id,
-            &request("plan_task_edit", json!({
-                "root":app.repo,"id":"plan_work","task_id":"task_card","revision":"rev1",
-                "title":"Submitted title","confirmed":true
-            })),
+            &request(
+                "plan_task_edit",
+                json!({
+                    "root":app.repo,"id":"plan_work","task_id":"task_card","revision":"rev1",
+                    "title":"Submitted title","confirmed":true
+                }),
+            ),
         );
         if scenario == "later edit" {
-            app.plan_draft.as_mut().unwrap().edited.insert("title".into(), json!(title));
+            app.plan_draft
+                .as_mut()
+                .unwrap()
+                .edited
+                .insert("title".into(), json!(title));
         }
         if view_changed {
             assert!(app.select_plan_target("plan_work", "task_other", "rev1"));
@@ -1471,7 +1480,10 @@ fn plan_task_save_reuses_only_an_exact_receipt_without_losing_later_edits() {
             assert_eq!(app.background_results.len(), 1);
         } else {
             assert!(app.revision.is_empty(), "{scenario}");
-            assert!(draft.matches("plan_work", "task_card", "rev1"), "{scenario}");
+            assert!(
+                draft.matches("plan_work", "task_card", "rev1"),
+                "{scenario}"
+            );
         }
     }
 }

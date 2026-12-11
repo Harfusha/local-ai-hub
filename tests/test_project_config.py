@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import stat
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -131,6 +132,107 @@ def test_git_common_dir_uses_hidden_windows_process_options(tmp_path, monkeypatc
 
     assert project_config._git_common_dir(tmp_path) == tmp_path / ".git"
     assert captured["creationflags"] == 123
+
+
+def test_git_common_dir_fast_paths_git_verified_plain_repository(tmp_path, monkeypatch):
+    subprocess.run(["git", "init", str(tmp_path)], check=True, capture_output=True, text=True)
+    with (tmp_path / ".git" / "config").open("a", encoding="utf-8") as config:
+        config.write(
+            '\n[user]\n\tname = Test User\n'
+            '[remote "origin"]\n\turl = https://example.invalid/repo.git\n'
+        )
+    expected = Path(subprocess.run(
+        ["git", "-C", str(tmp_path), "rev-parse", "--git-common-dir"],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip())
+    if not expected.is_absolute():
+        expected = tmp_path / expected
+    expected = expected.resolve()
+
+    def unexpected_git_probe(*_args, **_kwargs):
+        raise AssertionError("plain .git directory should not need a subprocess probe")
+
+    monkeypatch.setattr(project_config.subprocess, "run", unexpected_git_probe)
+
+    assert project_config._git_common_dir(tmp_path) == expected
+
+
+@pytest.mark.parametrize(
+    "metadata_issue",
+    [
+        "invalid_head", "oversized_head", "invalid_ref", "invalid_config",
+        "invalid_section", "missing_refs",
+    ],
+)
+def test_git_common_dir_probes_incomplete_plain_git_metadata(
+    tmp_path, monkeypatch, metadata_issue,
+):
+    git_dir = tmp_path / ".git"
+    git_dir.mkdir()
+    head = {
+        "invalid_head": "not a Git HEAD\n",
+        "oversized_head": "ref: refs/heads/main\n" + ("x" * 2048),
+        "invalid_ref": "ref: refs/heads/bad..name\n",
+    }.get(metadata_issue, "ref: refs/heads/main\n")
+    (git_dir / "HEAD").write_text(head, encoding="utf-8")
+    config = {
+        "invalid_config": "[core\n",
+        "invalid_section": (
+            "[core]\nrepositoryformatversion = 0\n"
+            "[bad section]\nvalue = 1\n"
+        ),
+    }.get(metadata_issue, "[core]\nrepositoryformatversion = 0\n")
+    (git_dir / "config").write_text(config, encoding="utf-8")
+    (git_dir / "objects").mkdir()
+    (git_dir / "refs").mkdir()
+    if metadata_issue != "missing_refs":
+        (git_dir / "refs" / "heads").mkdir()
+
+    captured = {}
+
+    def failed_git_probe(args, **kwargs):
+        captured.update(args=args, kwargs=kwargs)
+        return subprocess.CompletedProcess(args, 128, stdout="", stderr="")
+
+    monkeypatch.setattr(project_config.subprocess, "run", failed_git_probe)
+
+    assert project_config._git_common_dir(tmp_path) is None
+    assert captured["args"] == ["git", "rev-parse", "--git-common-dir"]
+    assert captured["kwargs"]["env"] == project_config.clean_git_env()
+
+
+@pytest.mark.parametrize(
+    ("mode", "attributes", "expected"),
+    [
+        (stat.S_IFLNK | 0o777, 0, True),
+        (stat.S_IFDIR | 0o755, 0x400, True),
+        (stat.S_IFDIR | 0o755, 0, False),
+    ],
+)
+def test_redirecting_link_detection_handles_symlink_and_reparse_metadata(
+    monkeypatch, tmp_path, mode, attributes, expected,
+):
+    metadata = SimpleNamespace(st_mode=mode, st_file_attributes=attributes)
+    monkeypatch.setattr(Path, "lstat", lambda _path: metadata)
+
+    assert project_config._is_redirecting_link(tmp_path / "metadata") is expected
+def test_git_common_dir_keeps_commondir_layout_on_git_probe(tmp_path, monkeypatch):
+    git_dir = tmp_path / ".git"
+    git_dir.mkdir()
+    (git_dir / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    (git_dir / "config").write_text("[core]\nrepositoryformatversion = 0\n", encoding="utf-8")
+    (git_dir / "objects").mkdir()
+    (git_dir / "commondir").write_text("../shared.git\n", encoding="utf-8")
+    captured = {}
+
+    def fake_run(*args, **kwargs):
+        captured["args"] = args[0]
+        return subprocess.CompletedProcess(args[0], 0, stdout="../shared.git", stderr="")
+
+    monkeypatch.setattr(project_config.subprocess, "run", fake_run)
+
+    assert project_config._git_common_dir(tmp_path) == (tmp_path / ".." / "shared.git").resolve()
+    assert captured["args"] == ["git", "rev-parse", "--git-common-dir"]
 
 
 def test_project_context_never_reads_hub_state_as_configuration(

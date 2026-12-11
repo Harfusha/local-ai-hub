@@ -75,6 +75,13 @@ config.runtime.toml
 .vscode/
 .idea/
 
+# Local Agent OS runtime state and isolated test scratch
+/.local-ai-hub/agent-os/memory/
+/.local-ai-hub/agent-os/tasks/
+/.pytest-tmp/
+/.tmp-test/
+/.tmp-test-profile/
+
 # Agent workspace state (internal, not for distribution)
 # Historical scratch/receipt payloads are archived outside the source tree.
 /.merge-checks/

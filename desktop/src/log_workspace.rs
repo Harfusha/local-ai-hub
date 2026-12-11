@@ -1608,7 +1608,12 @@ mod tests {
         )
     }
 
-    fn apply_log_response(app: &mut Desktop, label: &str, payload: &Value, result: Result<Value, String>) {
+    fn apply_log_response(
+        app: &mut Desktop,
+        label: &str,
+        payload: &Value,
+        result: Result<Value, String>,
+    ) {
         app.next_request_id += 1;
         let request_id = app.next_request_id;
         let scope_id = app.scope_id;
@@ -1635,7 +1640,8 @@ mod tests {
             result,
             probe: false,
             live: false,
-        }).unwrap();
+        })
+        .unwrap();
         app.receive();
     }
 
@@ -1650,11 +1656,18 @@ mod tests {
                 &mut app,
                 "Log sources",
                 &State::sources_request(),
-                Ok(json!({"success":true,"sources":[{"id":"hub","label":"Hub log","available":true}]})),
+                Ok(
+                    json!({"success":true,"sources":[{"id":"hub","label":"Hub log","available":true}]}),
+                ),
             );
             app.auto_log = true;
             let payload = app.logs.tail_request(250);
-            apply_log_response(&mut app, "Service health", &payload, Err("Isolated log read failure.".into()));
+            apply_log_response(
+                &mut app,
+                "Service health",
+                &payload,
+                Err("Isolated log read failure.".into()),
+            );
             assert_eq!(app.logs.source_label(), "Hub log");
             assert_eq!(app.logs.page.is_some(), retained);
             assert!(app.response_error.is_none());
@@ -1663,13 +1676,22 @@ mod tests {
             theme::install(&ctx);
             ctx.enable_accesskit();
             frame(&mut app, &ctx, vec![]);
-            let tree = frame(&mut app, &ctx, vec![]).platform_output.accesskit_update.unwrap();
-            let labels: Vec<_> = tree.nodes.iter().filter_map(|(_, node)| node.label().or_else(|| node.value())).collect();
+            let tree = frame(&mut app, &ctx, vec![])
+                .platform_output
+                .accesskit_update
+                .unwrap();
+            let labels: Vec<_> = tree
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+                .collect();
             assert!(labels.contains(&"Isolated log read failure."));
             assert!(!labels.contains(&"No log page loaded"));
             if retained {
                 assert!(labels.contains(&"Last successful snapshot"));
-                assert!(labels.iter().any(|label| label.contains("Visible failure in compact reader")));
+                assert!(labels
+                    .iter()
+                    .any(|label| label.contains("Visible failure in compact reader")));
             } else {
                 assert!(labels.contains(&"Could not read the selected log"));
                 assert!(!labels.contains(&"All 0"));
@@ -1693,13 +1715,26 @@ mod tests {
             &mut app,
             "Log sources",
             &State::sources_request(),
-            Err("detailed_diagnostics_disabled: Enable detailed diagnostics in desktop settings.".into()),
+            Err(
+                "detailed_diagnostics_disabled: Enable detailed diagnostics in desktop settings."
+                    .into(),
+            ),
         );
-        assert!(app.logs.page.is_none(), "Previously retained log text must stop rendering");
-        assert!(app.snapshot.is_none(), "The technical view must drop the old log response");
+        assert!(
+            app.logs.page.is_none(),
+            "Previously retained log text must stop rendering"
+        );
+        assert!(
+            app.snapshot.is_none(),
+            "The technical view must drop the old log response"
+        );
         let late = app.logs.take_request(99).unwrap();
         assert_eq!(
-            app.logs.observe(&late, app.scope_id, &Ok(response("hub", None, &["Late page"]))),
+            app.logs.observe(
+                &late,
+                app.scope_id,
+                &Ok(response("hub", None, &["Late page"]))
+            ),
             Receipt::Rejected
         );
         let ctx = egui::Context::default();
@@ -1818,9 +1853,10 @@ mod tests {
                         text.galley.text().contains(needle)
                             && clip.contains_rect(text.galley.rect.translate(text.pos.to_vec2())),
                     ),
-                    egui::Shape::Vec(shapes) => {
-                        shapes.iter().map(|shape| count_visible(shape, clip, needle)).sum()
-                    }
+                    egui::Shape::Vec(shapes) => shapes
+                        .iter()
+                        .map(|shape| count_visible(shape, clip, needle))
+                        .sum(),
                     _ => 0,
                 }
             }
@@ -1829,9 +1865,12 @@ mod tests {
                 .iter()
                 .map(|shape| count_visible(&shape.shape, shape.clip_rect, "Density sample"))
                 .sum();
-            assert!(output.shapes.iter().any(|shape| {
-                count_visible(&shape.shape, shape.clip_rect, "Density sample 29") > 0
-            }), "Latest must show the newest entry at {size:?}");
+            assert!(
+                output.shapes.iter().any(|shape| {
+                    count_visible(&shape.shape, shape.clip_rect, "Density sample 29") > 0
+                }),
+                "Latest must show the newest entry at {size:?}"
+            );
             assert!(
                 visible >= minimum,
                 "Only {visible} complete log entries at {size:?}; expected at least {minimum}"

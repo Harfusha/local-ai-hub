@@ -34,7 +34,7 @@
       "depends_on": [],
       "description": "Audit and complete all GCI acceptance requirements, resolve verified findings, validate current PR head and integrate safely.",
       "kind": "code",
-      "next_action": "State 15→16 update-only commit journal migration implemented; runtime rejects old schema without mutation. 31 state migration registry tests and 4 targeted journal/tree-check tests passed; five focused migration cases pass including unknown schema and orphan WAL/SHM rejection. Continue update-path verification, §9–15, §19, §21, accessibility, cross-platform and final validation. Run full suite only after implementation is complete. PR #11 remains Draft.",
+      "next_action": "Current user goal supersedes PR #11 creation/merge steps. Continue only open GCI implementation and validation on the existing master checkout; preserve local deterministic behavior, use targeted cached tests only, and do not create or operate on branches, worktrees, stashes, or PRs. Reconcile remaining criteria to current source before marking done.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-git-change-intelligence-commit-orchestration.md",

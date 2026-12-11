@@ -2180,7 +2180,7 @@ def test_config_route_reports_safe_setting_defaults_effective_values_and_sources
     entries = {row["key"]: row for row in responses[0][1]["settings_provenance"]["entries"]}
     assert entries["hardware.profile"] == {
         "key": "hardware.profile", "default": "auto", "effective": "high",
-        "source": "runtime overrides",
+        "source": "runtime overrides", "saved_override": "high",
     }
     assert entries["features.tasks"] == {
         "key": "features.tasks", "default": True, "effective": False,

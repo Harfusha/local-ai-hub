@@ -59,6 +59,11 @@ _CAPABILITIES = {
         "qwen3.5:9b", "heavy", ("bounded_review", "root_cause", "cross_file_reasoning", "patch_plan", "visual_review", "compare"),
         ("apply_changes", "security_decision", "final_verification"),
     ),
+    # Declared prompt scope only; runtime availability and quality require separate evidence.
+    "mimo-v2.6:9b-q4_K_M": ModelCapability(
+        "mimo-v2.6:9b-q4_K_M", "heavy", ("bounded_review", "root_cause", "cross_file_reasoning", "patch_plan", "compare"),
+        ("apply_changes", "security_decision", "final_verification"),
+    ),
     "qwen2.5-coder:14b": ModelCapability(
         "qwen2.5-coder:14b", "heavy", ("bounded_review", "root_cause", "cross_file_reasoning", "test_plan", "patch_plan", "compare"),
         ("security_decision", "apply_changes", "final_verification"),
@@ -84,6 +89,7 @@ _CAPABILITY_ALIASES = {
     "qwen2.5-coder:32b-instruct-q4_K_M": "qwen2.5-coder:32b",
     "qwen3.5:9b-q4_K_M": "qwen3.5:9b",
     "qwen3.5:9b-nvfp4": "qwen3.5:9b",
+    "mimo-v2.6:9b-q4_k_m": "mimo-v2.6:9b-q4_K_M",
 }
 _NORMALIZED_ALIASES = {alias.lower(): target for alias, target in _CAPABILITY_ALIASES.items()}
 

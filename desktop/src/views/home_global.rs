@@ -329,6 +329,7 @@ fn project_inventory_skeleton(ui: &mut egui::Ui, locale: settings::Locale) {
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn project_cards(
     ui: &mut egui::Ui,
     locale: settings::Locale,

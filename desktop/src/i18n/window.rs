@@ -79,6 +79,12 @@ const CATALOG: &[(&str, &str)] = &[
     ("Manage plans", "Spravovat plány"),
     ("Create or edit a plan and its tasks", "Vytvořit nebo upravit plán a jeho úlohy"),
     ("Follow live", "Sledovat živě"),
+    ("Activity changed; this page is empty.", "Aktivita se změnila; tato stránka je prázdná."),
+    ("Return to page 1", "Přejít na stránku 1"),
+    (
+        "Refresh every two seconds while this window is focused and idle.",
+        "Obnovovat každé dvě sekundy, když je toto okno aktivní a neprobíhá jiná akce.",
+    ),
     ("Actions are ready. Choose an action above to view its result.", "Akce jsou připravené. Výsledek zobrazíte výběrem akce výše."),
     ("Loading current state…", "Načítá se aktuální stav…"),
     ("No data loaded", "Nejsou načtena žádná data"),
@@ -150,6 +156,11 @@ const CATALOG: &[(&str, &str)] = &[
     ("next", "další"),
     ("more", "další obsah"),
     ("storage truncated", "úložiště zkráceno"),
+    ("Exit desktop", "Ukončit desktop"),
+    (
+        "Tray status updates failed. The tray icon and its actions remain available.",
+        "Aktualizace stavu na liště selhala. Ikona i její akce zůstávají dostupné.",
+    ),
 ];
 
 pub(super) fn text(locale: crate::settings::Locale, english: &'static str) -> &'static str {

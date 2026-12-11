@@ -1085,6 +1085,7 @@ class ServiceDelegationMixin:
                     m, {"model":m,"prompt":"Reply exactly: OK","stream":False,"keep_alive":self.config.get("ollama",{}).get("keep_alive","-1"),"options":{"num_predict":8,"temperature":0}},
                     role="benchmark", input_tokens=4, output_tokens=8, preserve_explicit_think=False,
                     context_budget_factor=self._battery_context_budget_factor(),
+                    vram_free_mb=self._available_vram_mb(),
                 )
                 return self.runtime.request("/api/generate", payload)
             try:

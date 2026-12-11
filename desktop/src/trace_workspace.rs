@@ -668,6 +668,8 @@ fn content_preview(text: &str, newest: bool) -> &str {
     }
 }
 
+// Keep content labels, reader settings, and header actions explicit at call sites.
+#[allow(clippy::too_many_arguments)]
 fn content_panel(
     ui: &mut egui::Ui,
     locale: crate::settings::Locale,

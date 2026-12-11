@@ -20,6 +20,7 @@ def idle_preprocessor(tmp_path):
     instance.state_dir = tmp_path
     instance.cfg = {}
     instance._last_db_maintenance = 0
+    instance._db_maintenance_lock = threading.Lock()
     instance._db_lock = threading.RLock()
     instance._stats_lock = threading.Lock()
     instance._stats = {}

@@ -410,7 +410,7 @@ class ModelExecutionPolicy:
             matching_roles = [key for key, value in self.models.items() if str(value or "") == str(model or "")]
             role_key = matching_roles[0] if len(matching_roles) == 1 else None
 
-        if profile_name in {"integrated", "balanced", "high", "max"} and role_key:
+        if profile_name in {"integrated", "balanced", "medium", "high", "max"} and role_key:
             from .hardware import profile_overrides
 
             hardware = self.config.get("_hardware", {})

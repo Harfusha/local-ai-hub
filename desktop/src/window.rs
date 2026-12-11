@@ -4,6 +4,27 @@ use super::*;
 mod translations;
 
 impl Desktop {
+    fn refresh_active_requests_if_due(&mut self, ctx: &egui::Context) {
+        const INTERVAL: Duration = Duration::from_secs(2);
+        let now = Instant::now();
+        let elapsed = ctx.data_mut(|data| {
+            let id = egui::Id::new("active_requests_auto_refresh");
+            let last = data.get_temp::<Instant>(id);
+            let elapsed = last
+                .map(|last| now.saturating_duration_since(last))
+                .unwrap_or_default();
+            if last.is_none() || elapsed >= INTERVAL {
+                data.insert_temp(id, now);
+            }
+            elapsed
+        });
+        if elapsed >= INTERVAL {
+            self.refresh(ctx);
+        } else {
+            ctx.request_repaint_after(INTERVAL.saturating_sub(elapsed));
+        }
+    }
+
     fn open_raster_review(&mut self, ctx: &egui::Context) {
         let (page, view) = view_destination("Vision review").expect("Vision review view");
         self.open_destination(ctx, page, view);
@@ -93,6 +114,16 @@ impl Desktop {
                 );
             }
         }
+        if self.active_requests_follow
+            && self.current() == "Active requests"
+            && focused
+            && self.busy.is_none()
+            && self.pending.is_none()
+            && !self.installation_open
+            && self.can_edit_context()
+        {
+            self.refresh_active_requests_if_due(ctx);
+        }
         if self.auto_log
             && self.current() == "Service health"
             && self.logs.can_follow(self.scope_id)
@@ -120,6 +151,32 @@ impl Desktop {
             )
             .show(ui, |ui| {
                 let draft_count = self.draft_inventory().len();
+                if self.drafts.tray_unavailable_close_warning {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.colored_label(
+                            ui.visuals().warn_fg_color,
+                            crate::tray::tray_unavailable_close_warning(self.locale),
+                        );
+                        if ui
+                            .button(translations::text(self.locale, "Exit desktop"))
+                            .clicked()
+                        {
+                            self.request_workspace_transition(
+                                ctx,
+                                crate::drafts::Transition::Close,
+                            );
+                        }
+                    });
+                }
+                if self.tray_status_warning {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        translations::text(
+                            self.locale,
+                            "Tray status updates failed. The tray icon and its actions remain available.",
+                        ),
+                    );
+                }
                 ui.horizontal(|ui| {
                     if draft_count > 0
                         && ui
@@ -470,7 +527,7 @@ impl Desktop {
                             if ui.small_button(translations::text(self.locale, "Expand workspace")).on_hover_text(translations::text(self.locale, "Open all controls with more room. Your result and edits are kept.")).clicked() {
                                 self.shell.expanded_actions = true;
                             }
-                            if matches!(self.current(), "Requests" | "Active requests" | "Async jobs" | "Work orders" | "Commands" | "Process sessions" | "Recent errors" | "Runtime health" | "Models & search" | "Model statistics" | "Execution profiles" | "Cache layers" | "Agent statistics" | "Execution routes" | "Laya" | "Laya capture") {
+                            if matches!(self.current(), "Requests" | "Async jobs" | "Work orders" | "Commands" | "Process sessions" | "Recent errors" | "Runtime health" | "Models & search" | "Model statistics" | "Execution profiles" | "Cache layers" | "Agent statistics" | "Execution routes" | "Laya" | "Laya capture") {
                                 let previous = self.metrics_period.clone();
                                 egui::ComboBox::from_label(translations::text(self.locale, "Metrics period")).selected_text(translations::text(self.locale, if self.metrics_period == "process" { "Since restart" } else { "Last 30 days" })).show_ui(ui, |ui| {
                                     ui.selectable_value(&mut self.metrics_period, "process".into(), translations::text(self.locale, "Since restart"));
@@ -497,7 +554,14 @@ impl Desktop {
                 });
             }
             if self.current() == "Active requests" {
-                ui.small(translations::text(self.locale, "Requests running in the current Hub process across all projects."));
+                ui.vertical(|ui| {
+                    ui.small(translations::text(self.locale, "Requests running in the current Hub process across all projects."));
+                    ui.checkbox(&mut self.active_requests_follow, translations::text(self.locale, "Follow live"))
+                        .on_hover_text(translations::text(
+                            self.locale,
+                            "Refresh every two seconds while this window is focused and idle.",
+                        ));
+                });
                 let mut next_offset = None;
                 if self.snapshot_view == "Active requests" && self.response_error.is_none() && self.service != Some(false) {
                     if let Some(snapshot) = self.snapshot.as_ref().filter(|snapshot| {
@@ -520,15 +584,25 @@ impl Desktop {
                                 let page_offset_next = offset.checked_add(24).filter(|next| *next <= 1_000_000);
                                 let can_page = self.can_edit_context()
                                     && !self.operations.iter().any(|operation| operation.label == "Active requests");
-                                ui.horizontal(|ui| {
-                                    ui.label(format!("{} {}", translations::text(self.locale, "Page"), offset / 24 + 1));
-                                    if ui.add_enabled(offset > 0 && can_page, egui::Button::new(translations::text(self.locale, "Previous"))).clicked() {
-                                        next_offset = Some(offset.saturating_sub(24) as usize);
-                                    }
-                                    if ui.add_enabled(more && page_offset_next.is_some() && can_page, egui::Button::new(translations::text(self.locale, "Next"))).clicked() {
-                                        next_offset = page_offset_next.map(|offset| offset as usize);
-                                    }
-                                });
+                                if total > 0 && rows.is_empty() && offset > 0 {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(format!("{} {}", translations::text(self.locale, "Page"), offset / 24 + 1));
+                                        ui.label(translations::text(self.locale, "Activity changed; this page is empty."));
+                                        if ui.add_enabled(can_page, egui::Button::new(translations::text(self.locale, "Return to page 1"))).clicked() {
+                                            next_offset = Some(0);
+                                        }
+                                    });
+                                } else {
+                                    ui.horizontal(|ui| {
+                                        ui.label(format!("{} {}", translations::text(self.locale, "Page"), offset / 24 + 1));
+                                        if ui.add_enabled(offset > 0 && can_page, egui::Button::new(translations::text(self.locale, "Previous"))).clicked() {
+                                            next_offset = Some(offset.saturating_sub(24) as usize);
+                                        }
+                                        if ui.add_enabled(more && page_offset_next.is_some() && can_page, egui::Button::new(translations::text(self.locale, "Next"))).clicked() {
+                                            next_offset = page_offset_next.map(|offset| offset as usize);
+                                        }
+                                    });
+                                }
                                 ui.small(translations::text(self.locale, "Requests may move between pages as activity changes. Filter searches the loaded page only."));
                             }
                         }
@@ -1179,7 +1253,15 @@ impl eframe::App for Desktop {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let previous_locale = self.locale;
         self.render_ui(ui);
+        if self.locale != previous_locale {
+            if let Some(tray) = &mut self.tray {
+                if tray.set_locale(self.locale).is_err() {
+                    self.tray_status_warning = true;
+                }
+            }
+        }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -1352,6 +1434,153 @@ mod event_follow_tests {
             !labels.contains(&"Choose folder"),
             "the footer recovery action is suppressed while the dialog is open"
         );
+    }
+
+    #[test]
+    fn tray_failure_keeps_an_accessible_persistent_warning_and_explicit_exit() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.drafts.tray_unavailable_close_warning = true;
+
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 700.0),
+            )),
+            ..Default::default()
+        };
+        let _ = crate::run_ui_frame(&ctx, input(), |ui| app.render_ui(ui));
+        let output = crate::run_ui_frame(&ctx, input(), |ui| app.render_ui(ui));
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let labels: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+
+        assert!(
+            labels
+                .iter()
+                .any(|label| label.contains("System tray unavailable")),
+            "{labels:?}"
+        );
+        assert!(labels.contains(&"Exit desktop"), "{labels:?}");
+        let exit = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Exit desktop"))
+            .and_then(|(_, node)| node.bounds())
+            .unwrap_or_else(|| panic!("Missing Exit desktop button: {labels:?}"));
+        let exit_pos = egui::pos2(
+            ((exit.x0 + exit.x1) / 2.0) as f32,
+            ((exit.y0 + exit.y1) / 2.0) as f32,
+        );
+        let mut last_output = None;
+        for pressed in [true, false] {
+            last_output = Some(crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 700.0),
+                    )),
+                    events: vec![
+                        egui::Event::PointerMoved(exit_pos),
+                        egui::Event::PointerButton {
+                            pos: exit_pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            ));
+        }
+        assert!(
+            last_output.unwrap().viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .contains(&egui::ViewportCommand::Close)
+        );
+    }
+
+    #[test]
+    fn tray_failure_warning_and_exit_action_use_czech_copy() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.locale = settings::Locale::Czech;
+        app.drafts.tray_unavailable_close_warning = true;
+
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 700.0),
+            )),
+            ..Default::default()
+        };
+        let _ = crate::run_ui_frame(&ctx, input(), |ui| app.render_ui(ui));
+        let output = crate::run_ui_frame(&ctx, input(), |ui| app.render_ui(ui));
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let labels: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+
+        assert!(
+            labels
+                .iter()
+                .any(|label| label.contains("Systémová lišta není k dispozici")),
+            "{labels:?}"
+        );
+        assert!(labels.contains(&"Ukončit desktop"), "{labels:?}");
+    }
+
+    #[test]
+    fn tray_status_worker_failure_has_persistent_localized_diagnostic() {
+        for (locale, expected) in [
+            (
+                settings::Locale::English,
+                "Tray status updates failed. The tray icon and its actions remain available.",
+            ),
+            (
+                settings::Locale::Czech,
+                "Aktualizace stavu na liště selhala. Ikona i její akce zůstávají dostupné.",
+            ),
+        ] {
+            let mut app = Desktop::new();
+            app.auto_probe = false;
+            app.locale = locale;
+            app.tray_status_warning = true;
+
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            ctx.enable_accesskit();
+            let input = || egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 700.0),
+                )),
+                ..Default::default()
+            };
+            let _ = crate::run_ui_frame(&ctx, input(), |ui| app.render_ui(ui));
+            let output = crate::run_ui_frame(&ctx, input(), |ui| app.render_ui(ui));
+            let tree = output.platform_output.accesskit_update.unwrap();
+            let labels: Vec<_> = tree
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+                .collect();
+
+            assert!(labels.contains(&expected), "{labels:?}");
+        }
     }
 
     #[test]
@@ -1928,10 +2157,7 @@ mod event_follow_tests {
 
     #[test]
     fn overview_drilldowns_do_not_escape_pending_confirmation() {
-        for (root, drilldown) in [
-            ("", "Active now"),
-            ("/repo", "Active API requests"),
-        ] {
+        for (root, drilldown) in [("", "Active now"), ("/repo", "Active API requests")] {
             let mut app = Desktop::new();
             app.auto_probe = false;
             app.repo = root.into();
@@ -2735,9 +2961,247 @@ mod event_follow_tests {
                 "next page availability for {total} active requests"
             );
         }
+        app.snapshot.as_mut().unwrap()["observability"] = json!({
+            "enabled": true,
+            "active_request_count": 10,
+            "active_requests": [],
+            "active_requests_offset": 24,
+            "active_requests_has_more": false
+        });
+        let output = crate::run_ui_frame(&ctx, input(), |ui| app.render_ui(ui));
+        let tree = output.platform_output.accesskit_update.unwrap();
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, node)| node.label().or_else(|| node.value()) == Some("Page 2")),
+            "page 2 accessible text missing"
+        );
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.label().or_else(|| node.value()) == Some("Activity changed; this page is empty.")
+        }));
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.label().or_else(|| node.value()) == Some("Return to page 1") && !node.is_disabled()
+        }));
+        assert!(!tree.nodes.iter().any(|(_, node)| {
+            node.label().or_else(|| node.value()) == Some("No active requests")
+        }));
         assert!(
             app.operations.is_empty(),
             "Rendering a page must not dispatch requests"
+        );
+
+        let return_bounds = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label().or_else(|| node.value()) == Some("Return to page 1"))
+            .and_then(|(_, node)| node.bounds())
+            .expect("Return to page 1 button bounds");
+        let pos = egui::pos2(
+            ((return_bounds.x0 + return_bounds.x1) / 2.0) as f32,
+            ((return_bounds.y0 + return_bounds.y1) / 2.0) as f32,
+        );
+        for pressed in [true, false] {
+            let _ = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 800.0),
+                    )),
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            );
+        }
+        let request = app.current_read_request();
+        let (expected_key, expected_mutating) = request_operation_key(&request);
+        assert_eq!(app.active_requests_offset, 0);
+        assert_eq!(request["args"]["period"], "process");
+        assert_eq!(request["args"]["offset"], 0);
+        assert_eq!(request["args"]["limit"], 24);
+        assert!(!expected_mutating);
+        assert_eq!(app.operations.len(), 1, "button and live follow coalesce");
+        assert_eq!(app.operations[0].label, "Active requests");
+        assert_eq!(app.operations[0].key, expected_key);
+        assert!(!app.operations[0].mutating);
+    }
+
+    #[test]
+    fn active_request_page_one_click_does_not_duplicate_due_follow() {
+        let mut app = Desktop::new();
+        let (page, view) = view_destination("Active requests").unwrap();
+        assert!(app.navigate(page, view));
+        app.auto_probe = false;
+        app.active_requests_follow = true;
+        app.service = Some(true);
+        app.snapshot_view = "Active requests".into();
+        app.snapshot = Some(json!({
+            "observability": {
+                "enabled": true,
+                "active_request_count": 25,
+                "active_requests": [],
+                "active_requests_offset": 24,
+                "active_requests_has_more": false
+            },
+            "dependency_status": {"telemetry.summary": {"stale": false, "degraded": false}}
+        }));
+
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let input = |events| egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 800.0),
+            )),
+            focused: true,
+            events,
+            ..Default::default()
+        };
+        let frame = |app: &mut Desktop, events| {
+            crate::run_ui_frame(&ctx, input(events), |ui| app.render_ui(ui))
+        };
+
+        let initial = frame(&mut app, vec![]);
+        let tree = initial.platform_output.accesskit_update.unwrap();
+        let button = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Return to page 1"))
+            .expect("Return to page 1 button");
+        assert!(!button.1.is_disabled());
+        let bounds = button.1.bounds().expect("Return to page 1 bounds");
+        let pos = egui::pos2(
+            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+        );
+
+        let timer = egui::Id::new("active_requests_auto_refresh");
+        ctx.data_mut(|data| data.insert_temp(timer, Instant::now() + Duration::from_secs(60)));
+        for pressed in [true, false] {
+            frame(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+
+        ctx.data_mut(|data| data.insert_temp(timer, Instant::now() - Duration::from_secs(3)));
+        frame(&mut app, vec![]);
+
+        let request = app.current_read_request();
+        assert_eq!(request["op"], "read");
+        assert_eq!(request["args"]["period"], "process");
+        assert_eq!(request["args"]["offset"], 0);
+        assert_eq!(request["args"]["limit"], 24);
+        assert_eq!(app.active_requests_offset, 0);
+        assert_eq!(
+            app.operations.len(),
+            1,
+            "due follow must not duplicate the click read"
+        );
+        assert_eq!(app.operations[0].label, "Active requests");
+        assert!(!app.operations[0].mutating);
+    }
+
+    #[test]
+    fn active_requests_auto_refresh_is_focused_idle_and_keeps_the_current_read_page() {
+        let mut app = Desktop::new();
+        assert!(app.active_requests_follow, "follow live defaults on");
+        app.auto_probe = false;
+        app.install.root = PathBuf::from("/nonexistent-active-requests-refresh-test-installation");
+        let ctx = egui::Context::default();
+        let timer = egui::Id::new("active_requests_auto_refresh");
+        ctx.data_mut(|data| {
+            data.insert_temp(timer, Instant::now() - Duration::from_secs(3));
+        });
+        let frame = |app: &mut Desktop, focused| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    focused,
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            )
+        };
+
+        assert_ne!(app.current(), "Active requests");
+        frame(&mut app, true);
+        assert!(
+            app.operations.is_empty(),
+            "other views must not auto-refresh"
+        );
+
+        let (page, view) = view_destination("Active requests").unwrap();
+        assert!(app.navigate(page, view));
+        app.active_requests_offset = 24;
+        frame(&mut app, false);
+        assert!(app.operations.is_empty(), "unfocused refresh must pause");
+
+        app.busy = Some("Existing read".into());
+        frame(&mut app, true);
+        assert!(app.operations.is_empty(), "refresh must wait while busy");
+
+        app.busy = None;
+        frame(&mut app, true);
+        assert_eq!(app.operations.len(), 1);
+        let operation = &app.operations[0];
+        let request = app.current_read_request();
+        assert!(!operation.mutating, "automatic refresh must stay read-only");
+        assert_eq!(request["op"], "read");
+        assert_eq!(request["args"]["view"], "Active requests");
+        assert_eq!(request["args"]["period"], "process");
+        assert_eq!(request["args"]["offset"], 24);
+        assert_eq!(request["args"]["limit"], 24);
+        assert_eq!(operation.key, crate::request_operation_key(&request).0);
+
+        frame(&mut app, true);
+        assert_eq!(
+            app.operations.len(),
+            1,
+            "same interval must not duplicate reads"
+        );
+        assert!(app.deferred_read_refresh.is_none());
+
+        let mut disabled = Desktop::new();
+        disabled.auto_probe = false;
+        disabled.active_requests_follow = false;
+        disabled.install.root =
+            PathBuf::from("/nonexistent-active-requests-refresh-disabled-test-installation");
+        let (page, view) = view_destination("Active requests").unwrap();
+        assert!(disabled.navigate(page, view));
+        let disabled_ctx = egui::Context::default();
+        disabled_ctx.data_mut(|data| {
+            data.insert_temp(timer, Instant::now() - Duration::from_secs(3));
+        });
+        crate::run_ui_frame(
+            &disabled_ctx,
+            egui::RawInput {
+                focused: true,
+                ..Default::default()
+            },
+            |ui| disabled.render_ui(ui),
+        );
+        assert!(
+            disabled.operations.is_empty(),
+            "disabled Follow live must pause refresh"
         );
     }
 }

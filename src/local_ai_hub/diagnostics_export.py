@@ -11,6 +11,7 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import unquote_plus
 
 from .sqlite_support import connect_sqlite
 
@@ -32,11 +33,12 @@ _SKIP_DIRS = {
     "ollama-models", "llama-models", "openvino-cache", "diagnostic-exports",
 }
 _SECRET_KEY_PARTS = (
-    "api_key", "access_key", "secret", "password", "passphrase", "credential", "token",
-    "authorization", "bearer", "private_key",
+    "api_key", "apikey", "access_key", "accesstoken", "secret", "password", "passphrase",
+    "credential", "token", "authorization", "bearer", "private_key", "session_key",
 )
 _URL_CREDENTIALS = re.compile(r"(?i)(https?://)[^/@\s]+:[^/@\s]+@")
-_QUERY_CREDENTIALS = re.compile(r"(?i)([?&](?:api[_-]?key|access[_-]?token|token|password|secret)=)[^&\s]+")
+_QUERY_PARAMETER_HEAD = re.compile(r"[?&]([^=?&#\s]+)=")
+_QUERY_PARAMETER_BOUNDARY = re.compile(r"[&\s]")
 
 
 class DiagnosticArchive:
@@ -69,7 +71,9 @@ def _cancelled(cancelled: Callable[[], bool] | None) -> None:
 
 
 def _is_secret_key(key: str) -> bool:
-    normalized = re.sub(r"[^a-z0-9]+", "_", key.lower()).strip("_")
+    normalized = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", key)
+    normalized = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", normalized)
+    normalized = re.sub(r"[^a-z0-9]+", "_", normalized.lower()).strip("_")
     return any(
         normalized == part
         or normalized.endswith("_" + part)
@@ -88,7 +92,17 @@ def _redact_config(value: Any) -> Any:
         return [_redact_config(item) for item in value]
     if isinstance(value, str):
         value = _URL_CREDENTIALS.sub(r"\1[REDACTED]@", value)
-        return _QUERY_CREDENTIALS.sub(r"\1[REDACTED]", value)
+        parts: list[str] = []
+        copied_through = 0
+        for match in _QUERY_PARAMETER_HEAD.finditer(value):
+            if match.start() < copied_through or not _is_secret_key(unquote_plus(match.group(1))):
+                continue
+            parts.append(value[copied_through:match.end()])
+            parts.append("[REDACTED]")
+            boundary = _QUERY_PARAMETER_BOUNDARY.search(value, match.end())
+            copied_through = boundary.start() if boundary else len(value)
+        parts.append(value[copied_through:])
+        return "".join(parts)
     if value is None or isinstance(value, (bool, int, float)):
         return value
     return str(value)

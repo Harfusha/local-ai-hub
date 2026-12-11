@@ -262,7 +262,7 @@
       ],
       "description": "Verify UX, accessibility and performance. See UX addendum in the bound PR #10 specification and implementation plan.",
       "kind": "code",
-      "next_action": "2026-12-08: Restarted the exact 8.2.1 desktop in --tray mode. Windows UIA confirmed the real notification icon as SystemTray.NormalButton / NotifyItemIcon under the main Shell_TrayWnd; its accessible status reads Connected. Continue stored-state, cross-platform, screen-reader/accessibility, performance, and signed-release acceptance.",
+      "next_action": "Verify project switching and draft preservation, Settings feedback and accessibility, and matching Czech and English recovery text on the integrated candidate. Keep exact installed-desktop, supported-platform, and signed release verification open.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
@@ -280,7 +280,7 @@
         }
       ],
       "title": "Verify UX, accessibility and performance",
-      "work_phase": "verification",
+      "work_phase": "implementation",
       "work_status": "in_progress"
     },
     "task_pr10_ux_foundation": {

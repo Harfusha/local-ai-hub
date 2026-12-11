@@ -28,9 +28,9 @@ const CATALOG: &[(&str, &str)] = &[
     ("Client status", "Stav klienta"),
     (
         "This action is not available in the loaded operator catalog.",
-        "Tato akce není dostupná v načteném katalogu operací.",
+        "Tato akce není v seznamu dostupných operací.",
     ),
-    ("Not in the loaded Hub catalog", "Není v načteném katalogu Hubu"),
+    ("Not in the loaded Hub catalog", "Není mezi dostupnými akcemi Hubu"),
     ("Detect clients", "Vyhledat klienty"),
     ("Preview instruction install", "Náhled instalace pokynů"),
     ("Install client instructions", "Nainstalovat pokyny klienta"),
@@ -43,7 +43,7 @@ const CATALOG: &[(&str, &str)] = &[
     ),
     (
         "Client integration choices are unavailable. Reload the catalog.",
-        "Možnosti integrace klienta nejsou dostupné. Znovu načtěte katalog.",
+        "Možnosti integrace klienta nejsou dostupné. Znovu načtěte jejich seznam.",
     ),
     (
         "Reload client integration actions",
@@ -297,4 +297,25 @@ const CATALOG: &[(&str, &str)] = &[
 
 pub(super) fn text(locale: crate::settings::Locale, english: &'static str) -> &'static str {
     crate::i18n::text(locale, english, CATALOG)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::text;
+    use crate::settings::Locale;
+
+    #[test]
+    fn settings_recovery_copy_avoids_internal_catalog_jargon() {
+        assert_eq!(
+            text(
+                Locale::Czech,
+                "Client integration choices are unavailable. Reload the catalog."
+            ),
+            "Možnosti integrace klienta nejsou dostupné. Znovu načtěte jejich seznam."
+        );
+        assert_eq!(
+            text(Locale::Czech, "Check the connection and try again."),
+            "Zkontrolujte připojení a zkuste to znovu."
+        );
+    }
 }

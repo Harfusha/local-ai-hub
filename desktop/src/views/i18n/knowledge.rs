@@ -10,8 +10,8 @@ const CATALOG: &[(&str, &str)] = &[
     ("Showing 64 of {count} entries", "Zobrazeno 64 záznamů z {count}."),
     ("Sources and relationships", "Zdroje a vztahy"),
     ("Source path unavailable", "Cesta ke zdroji není k dispozici"),
-    ("Static source assertion", "Statické tvrzení o zdroji"),
-    ("A static declaration does not establish runtime behavior.", "Statické tvrzení nepotvrzuje chování za běhu."),
+    ("Static source assertion", "Tvrzení opřené o zdrojový kód"),
+    ("A static declaration does not establish runtime behavior.", "Tvrzení ve zdrojovém kódu samo o sobě nepotvrzuje chování při spuštění."),
     ("Relationship", "Vztah"),
     ("record", "záznam"),
     ("Unknown", "Neznámé"),
@@ -23,22 +23,22 @@ const CATALOG: &[(&str, &str)] = &[
     ("This action is not available in the loaded Hub operator catalog.", "Tato akce není v načteném katalogu operací Hubu."),
     ("Choose an operation ID that is not assigned to another mutation.", "Zvolte ID operace, které není přiřazeno jiné změně."),
     ("Complete the required fields above to enable this action.", "Pro povolení akce vyplňte povinná pole výše."),
-    ("Showing 128 of {count} returned declarations. Refine the search to find a specific record.", "Zobrazeno 128 z {count} vrácených deklarací. Upřesněte hledání a najděte konkrétní záznam."),
-    ("Could not load declarations", "Deklarace se nepodařilo načíst"),
-    ("Searching declarations…", "Hledám deklarace…"),
-    ("Loading declaration catalog…", "Načítám katalog deklarací…"),
+    ("Showing 128 of {count} returned declarations. Refine the search to find a specific record.", "Zobrazeno 128 záznamů z {count}. Upřesněte hledání a najděte konkrétní záznam."),
+    ("Could not load declarations", "Záznamy se nepodařilo načíst"),
+    ("Searching declarations…", "Hledám záznamy…"),
+    ("Loading declaration catalog…", "Načítám seznam záznamů…"),
     ("Run another search or choose Browse all to load the catalog.", "Spusťte nové hledání nebo zvolte Procházet vše a načtěte katalog."),
     ("Search a topic, or browse all declarations in this project.", "Vyhledejte téma nebo procházejte všechny deklarace v tomto projektu."),
     ("Search results", "Výsledky hledání"),
-    ("Repository declarations", "Deklarace repozitáře"),
-    ("Declarations describe intended, observed or interpreted behavior. Source freshness and runtime verification are separate.", "Deklarace popisují zamýšlené, pozorované nebo interpretované chování. Aktuálnost zdrojů a ověření za běhu se posuzují samostatně."),
-    ("No declarations in these results", "V těchto výsledcích nejsou žádné deklarace"),
+    ("Repository declarations", "Záznamy o projektu"),
+    ("Declarations describe intended, observed or interpreted behavior. Source freshness and runtime verification are separate.", "Záznamy popisují zamýšlené, pozorované nebo odvozené chování. Aktuálnost zdrojů a ověření při spuštění se posuzují zvlášť."),
+    ("No declarations in these results", "V těchto výsledcích nejsou žádné záznamy"),
     ("The search was incomplete. Try a more specific query.", "Hledání nebylo úplné. Zkuste konkrétnější dotaz."),
-    ("No matching declarations", "Žádné odpovídající deklarace"),
+    ("No matching declarations", "Žádné odpovídající záznamy"),
     ("Try a different query or choose Browse all.", "Zkuste jiný dotaz nebo zvolte Procházet vše."),
-    ("No declarations yet", "Zatím žádné deklarace"),
-    ("Open Declarations to write the first record for this project.", "Otevřete Deklarace a vytvořte první záznam tohoto projektu."),
-    ("Results are bounded or incomplete. Refine the search to inspect other declarations.", "Výsledky jsou omezené nebo neúplné. Upřesněte hledání a zobrazte další deklarace."),
+    ("No declarations yet", "Zatím tu nejsou žádné záznamy"),
+    ("Open Declarations to write the first record for this project.", "Otevřete stránku Deklarace a vytvořte první záznam pro tento projekt."),
+    ("Some search results may be missing. Try a more specific query.", "Ve výsledcích mohou chybět některé záznamy. Zkuste konkrétnější dotaz."),
     ("Untitled declaration", "Deklarace bez názvu"),
     ("Record", "Záznam"),
     ("Unknown layer", "Neznámá vrstva"),
@@ -152,7 +152,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Browse all", "Procházet vše"),
     ("The search was incomplete. Try a more specific query.", "Hledání nebylo úplné. Zkuste konkrétnější dotaz."),
     ("Try a different query or choose Browse all.", "Zkuste jiný dotaz nebo zvolte Procházet vše."),
-    ("Open Declarations to write the first record for this project.", "Otevřete Deklarace a vytvořte první záznam tohoto projektu."),
+    ("Open Declarations to write the first record for this project.", "Otevřete stránku Deklarace a vytvořte první záznam pro tento projekt."),
     ("Current state: {status}", "Aktuální stav: {status}"),
     ("This creates a new shared handoff.", "Tím se vytvoří nové sdílené předání."),
     ("This updates the existing shared handoff at its reviewed revision.", "Tím se aktualizuje existující sdílené předání na zkontrolované revizi."),
@@ -239,9 +239,9 @@ const CATALOG: &[(&str, &str)] = &[
     ("Selected shared handoff for source revalidation.", "Vybrané sdílené předání pro opětovné ověření zdrojů."),
     ("Source checks passed for this preview. The new task starts with its own verification requirements.", "Kontroly zdrojů pro tento náhled prošly. Nová úloha začíná s vlastními požadavky na ověření."),
     ("This preview does not authorize task creation. Review the source checks, resolve any missing or changed dependencies, then preview again.", "Tento náhled nepovoluje vytvoření úlohy. Zkontrolujte zdroje, vyřešte chybějící nebo změněné závislosti a vytvořte nový náhled."),
-    ("No declarations yet", "Zatím žádné deklarace"),
-    ("No matching declarations", "Žádné odpovídající deklarace"),
-    ("No declarations in these results", "V těchto výsledcích nejsou žádné deklarace"),
+    ("No declarations yet", "Zatím tu nejsou žádné záznamy"),
+    ("No matching declarations", "Žádné odpovídající záznamy"),
+    ("No declarations in these results", "V těchto výsledcích nejsou žádné záznamy"),
     ("Unknown layer", "Neznámá vrstva"),
     ("Untitled declaration", "Deklarace bez názvu"),
     ("Wait for the current handoff operation to finish.", "Počkejte na dokončení aktuální operace předání."),
@@ -331,6 +331,21 @@ pub(super) fn text(locale: crate::settings::Locale, english: &'static str) -> &'
 mod tests {
     use super::*;
 
+    #[test]
+    fn knowledge_empty_and_error_copy_uses_clear_record_language() {
+        for (english, czech) in [
+            ("Could not load declarations", "Záznamy se nepodařilo načíst"),
+            ("No declarations in these results", "V těchto výsledcích nejsou žádné záznamy"),
+            ("No matching declarations", "Žádné odpovídající záznamy"),
+            ("No declarations yet", "Zatím tu nejsou žádné záznamy"),
+            ("Some search results may be missing. Try a more specific query.", "Ve výsledcích mohou chybět některé záznamy. Zkuste konkrétnější dotaz."),
+            ("Showing 128 of {count} returned declarations. Refine the search to find a specific record.", "Zobrazeno 128 záznamů z {count}. Upřesněte hledání a najděte konkrétní záznam."),
+        ] {
+            let translated = text(crate::settings::Locale::Czech, english);
+            assert_eq!(translated, czech);
+            assert_eq!(english.contains("{count}"), translated.contains("{count}"));
+        }
+    }
     #[test]
     fn showing_entry_count_keeps_displayed_limit_before_total() {
         assert_eq!(

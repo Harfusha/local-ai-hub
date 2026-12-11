@@ -621,9 +621,22 @@ impl Desktop {
                 ui.set_width(ui.available_width());
                 theme::section_heading(ui, translations::text(self.locale, "Telemetry"), translations::text(self.locale, "Choose how much detail is recorded for requests and runtime activity."));
                 ui.small(translations::text(self.locale, "Detailed telemetry may retain sensitive request content."));
+                let current_mode = self
+                    .settings_draft
+                    .effective_telemetry_mode()
+                    .map(str::to_owned);
                 ui.horizontal_wrapped(|ui| {
-                    for (title, mode) in [("Telemetry off", "off"), ("Minimal telemetry", "minimal"), ("Detailed telemetry", "full")] {
-                        if ui.add_enabled(!self.settings_draft.revision().is_empty(), egui::Button::new(translations::text(self.locale, title))).clicked() {
+                    for (title, mode) in [
+                        ("Telemetry off", "off"),
+                        ("Minimal telemetry", "minimal"),
+                        ("Detailed telemetry", "full"),
+                    ] {
+                        let button = egui::Button::new(translations::text(self.locale, title))
+                            .selected(current_mode.as_deref() == Some(mode));
+                        if ui
+                            .add_enabled(!self.settings_draft.revision().is_empty(), button)
+                            .clicked()
+                        {
                             let title = translations::text(self.locale, title);
                             let review = if mode == "full" {
                                 format!("{} ({})", title, translations::text(self.locale, "may retain sensitive request content"))
@@ -1021,7 +1034,7 @@ mod activity_mode_tests {
             (
                 settings::Locale::Czech,
                 "Vyhledat klienty",
-                "Není v načteném katalogu Hubu",
+                "Není mezi dostupnými akcemi Hubu",
             ),
         ] {
             let mut app = Desktop::new();
@@ -1095,7 +1108,7 @@ mod activity_mode_tests {
                 settings::Locale::Czech,
                 "This action is not available in the loaded operator catalog."
             ),
-            "Tato akce není dostupná v načteném katalogu operací."
+            "Tato akce není v seznamu dostupných operací."
         );
         assert_eq!(
             translations::text(settings::Locale::English, "Not in the loaded Hub catalog"),
@@ -1103,7 +1116,71 @@ mod activity_mode_tests {
         );
         assert_eq!(
             translations::text(settings::Locale::Czech, "Not in the loaded Hub catalog"),
-            "Není v načteném katalogu Hubu"
+            "Není mezi dostupnými akcemi Hubu"
         );
+    }
+}
+
+#[cfg(test)]
+mod telemetry_tests {
+    use super::*;
+    use egui::accesskit::Toggled;
+
+    #[test]
+    fn telemetry_action_buttons_expose_the_effective_choice_to_accessibility() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        let (page, view) = view_destination("Settings").unwrap();
+        app.navigate(page, view);
+        app.settings_draft = settings::Draft::from_response(&json!({
+            "success":true,
+            "config":{"hardware":{"profile":"balanced"}},
+            "settings_provenance":{"revision":"a".repeat(64),"entries":[
+                {"key":"telemetry.mode","default":"minimal","effective":"minimal","source":"user config"}
+            ]}
+        }));
+        assert_eq!(
+            app.settings_draft.effective_telemetry_mode(),
+            Some("minimal")
+        );
+
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let output = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 2000.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.settings(ui, &ctx),
+        );
+        let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+
+        for (label, selected) in [
+            ("Telemetry off", false),
+            ("Minimal telemetry", true),
+            ("Detailed telemetry", false),
+        ] {
+            let node = nodes
+                .iter()
+                .find_map(|(_, node)| {
+                    (node.role() == egui::accesskit::Role::Button && node.label() == Some(label))
+                        .then_some(node)
+                })
+                .unwrap_or_else(|| panic!("Missing telemetry action: {label}"));
+            assert_eq!(
+                node.toggled(),
+                Some(if selected {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                }),
+                "{label}"
+            );
+        }
     }
 }

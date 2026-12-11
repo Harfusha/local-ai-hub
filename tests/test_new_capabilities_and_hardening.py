@@ -18,6 +18,7 @@ from local_ai_hub.deterministic import DeterministicEngine
 from local_ai_hub.doctor_support import install_git_precommit_hook, uninstall_git_precommit_hook
 from local_ai_hub.leases import ScopeLeaseStore
 from local_ai_hub.git_worktrees import list_git_worktrees, prune_git_worktrees, simulate_git_merge
+from local_ai_hub.model_policy import ModelExecutionPolicy
 from local_ai_hub.rag import _python_ast_chunks
 from local_ai_hub.services import LocalAIServices, vram_priority
 
@@ -605,6 +606,33 @@ def test_eval_suite_uses_scheduler_for_managed_inference():
     assert result["summary"]["quality_pass_rate"] == 1.0
     assert scheduler.calls == [("candidate", "eval_suite", 2)]
     services.runtime.request.assert_called_once()
+
+
+def test_eval_suite_forwards_low_vram_to_request_policy():
+    services = LocalAIServices.__new__(LocalAIServices)
+    services.config = {
+        "_execution_manifest": {},
+        "models": {"fast_code": "qwen3.5:9b"},
+    }
+    services._available_vram_mb = lambda: 1024
+    services._battery_context_budget_factor = lambda: 1.0
+
+    class Runtime:
+        def __init__(self, config):
+            self.config = config
+            self.model_policy = ModelExecutionPolicy(config)
+            self.request_payloads = []
+
+        def request_stream(self, _endpoint, payload, _on_delta, **_kwargs):
+            self.request_payloads.append(dict(payload))
+            return {"response": "expected", "done": True, "prompt_eval_count": 1, "eval_count": 1}
+
+    services.runtime = Runtime(services.config)
+    result = services.eval_suite({"cases": [{"id": "case", "input": "Return expected", "expected": "expected"}]})
+
+    assert result["summary"]["quality_pass_rate"] == 1.0
+    assert len(services.runtime.request_payloads) == 1
+    assert services.runtime.request_payloads[0]["keep_alive"] == "0s"
 
 
 def test_eval_suite_fails_closed_for_managed_mixed_route_without_scheduler():

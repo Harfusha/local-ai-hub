@@ -978,7 +978,8 @@ class EmbeddingModel:
                     self.model_name,
                     models.get("embedding_revision", ""),
                     models.get("embedding_sha256", ""),
-                    allow_download=models.get("allow_hf_downloads") is True,
+                    allow_download=(models.get("allow_hf_downloads") is True
+                                    and not backend.startswith("onnx-")),
                 ))
                 configured_revision = None
             if isinstance(configured_revision, str) and configured_revision.strip():
@@ -1016,7 +1017,7 @@ class EmbeddingModel:
                     return SentenceTransformer(resolved_model_name if name == self.model_name else name,
                                                local_files_only=True, **kw)
                 except Exception:
-                    if (resolved_model_name != self.model_name
+                    if (backend.startswith("onnx-") or resolved_model_name != self.model_name
                             or self.config.get("models", {}).get("allow_hf_downloads") is not True):
                         raise
                     return SentenceTransformer(name, **kw)
@@ -1059,7 +1060,8 @@ class EmbeddingModel:
                 try:
                     model, export_cache_path, loaded_from_export_cache = _load_openvino_or_source(self.model_name, kwargs)
                 except Exception:
-                    if resolved_model_name != self.model_name or self.model_name == "BAAI/bge-small-en-v1.5" or configured_revision:
+                    if (backend.startswith("onnx-") or resolved_model_name != self.model_name
+                            or self.model_name == "BAAI/bge-small-en-v1.5" or configured_revision):
                         raise
                     fallback_kwargs = dict(kwargs)
                     fallback_kwargs["trust_remote_code"] = False

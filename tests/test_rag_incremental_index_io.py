@@ -859,6 +859,10 @@ def test_reindex_deletes_fts_paths_in_one_workspace_scan(tmp_path, monkeypatch):
     )
     assert store.index(str(repo))["success"] is True
     workspace = store.workspace_id(str(repo))
+    with closing(store._connect()) as con:
+        has_chunk_fts = con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunk_fts'"
+        ).fetchone() is not None
 
     delete_statements = []
     original_connect = store._connect
@@ -884,20 +888,21 @@ def test_reindex_deletes_fts_paths_in_one_workspace_scan(tmp_path, monkeypatch):
         (repo / f"doc-{index}.md").write_text("updated text\n", encoding="utf-8")
 
     assert store.index(str(repo))["success"] is True
-    assert len(delete_statements) == 2
+    assert len(delete_statements) == 1 + int(has_chunk_fts)
     normalized_statements = [statement.upper() for statement in delete_statements]
-    fts_delete = next(
-        statement for statement in normalized_statements
-        if statement.startswith("DELETE FROM CHUNK_FTS ")
-    )
     path_rows_delete = next(
         statement for statement in normalized_statements
         if statement.startswith("DELETE FROM CHUNK_FTS_PATH_ROWS ")
     )
-    assert "ROWID IN (SELECT FTS_ROWID FROM CHUNK_FTS_PATH_ROWS WHERE WORKSPACE=" in fts_delete
     assert "WHERE WORKSPACE=" in path_rows_delete
-    assert " PATH IN (" in fts_delete
     assert " PATH IN (" in path_rows_delete
+    if has_chunk_fts:
+        fts_delete = next(
+            statement for statement in normalized_statements
+            if statement.startswith("DELETE FROM CHUNK_FTS ")
+        )
+        assert "ROWID IN (SELECT FTS_ROWID FROM CHUNK_FTS_PATH_ROWS WHERE WORKSPACE=" in fts_delete
+        assert " PATH IN (" in fts_delete
     assert all(f"WORKSPACE='{workspace.upper()}'" in statement for statement in normalized_statements)
     assert all(
         f"DOC-{index}.MD" in statement

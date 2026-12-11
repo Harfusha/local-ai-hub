@@ -506,6 +506,19 @@ class PreprocessStorageMixin:
             return False
         if now - self._last_db_maintenance < maintenance_interval:
             return self._cleanup_missing_projects_before_interval(now)
+        if not self._db_maintenance_lock.acquire(blocking=False):
+            return False
+        try:
+            return self._run_idle_database_maintenance_locked(
+                now, configured_maintenance_interval, maintenance_interval
+            )
+        finally:
+            self._db_maintenance_lock.release()
+
+    def _run_idle_database_maintenance_locked(
+        self, now: float, configured_maintenance_interval: int, maintenance_interval: int,
+    ) -> bool:
+        from . import preprocess as services_module
         next_maintenance_interval = configured_maintenance_interval
         try:
             with self._db_lock, services_module.closing(self._connect()) as con:

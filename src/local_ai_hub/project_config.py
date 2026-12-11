@@ -24,6 +24,7 @@ from types import MappingProxyType
 from typing import Any, Literal, Mapping
 
 from .process_utils import clean_git_env, hidden_run_kwargs
+from .repository_scope import _is_redirecting_link
 from .sqlite_support import connect_sqlite
 
 
@@ -34,6 +35,7 @@ _MAX_HINTS_PER_SCOPE = 256
 _MAX_HINTS_PER_PROJECT = 4096
 _MAX_REQUEST_PATH_HINTS = 64
 _GIT_TIMEOUT_SECONDS = 1.5
+_GIT_HEAD_MAX_BYTES = 1024
 _PHASES = frozenset({"rag", "call_graph", "modules"})
 _PATH_POLICY_PHASES = _PHASES | {"search", "repository_search", "preprocess", "test"}
 _MODEL_PROFILES = frozenset({"integrated", "balanced", "medium", "high", "max"})
@@ -405,8 +407,87 @@ class PathHintUsage:
         }
 
 
+def _is_redirecting_link(path: Path) -> bool:
+    """Return whether a path is a symlink or another filesystem reparse point."""
+    try:
+        metadata = path.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        # An inaccessible path is not safe for the metadata-only fast path.
+        return True
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    return stat.S_ISLNK(metadata.st_mode) or bool(
+        getattr(metadata, "st_file_attributes", 0) & reparse_flag
+    )
+
+
 def _git_common_dir(root: Path) -> Path | None:
     """Return Git common directory using one bounded, shell-free subprocess."""
+    marker = root / ".git"
+    commondir = marker / "commondir"
+    if (not _is_redirecting_link(marker) and marker.is_dir()
+            and not commondir.exists() and not _is_redirecting_link(commondir)):
+        # A normal repository's common directory is its real .git directory.
+        # Resolve this without spawning Git: repeated identity checks during a
+        # staged commit must not become unavailable under Windows process load.
+        metadata = (
+            marker / "HEAD", marker / "config", marker / "objects",
+            marker / "refs", marker / "refs" / "heads",
+        )
+        if (all(not _is_redirecting_link(path) for path in metadata)
+                and metadata[0].is_file() and metadata[1].is_file()
+                and metadata[2].is_dir() and metadata[3].is_dir()
+                and metadata[4].is_dir()):
+            try:
+                head = (
+                    metadata[0].read_text(encoding="ascii").strip()
+                    if metadata[0].stat().st_size <= _GIT_HEAD_MAX_BYTES
+                    else ""
+                )
+                # Only skip Git for the two HEAD forms used by an ordinary
+                # repository. Unusual or malformed metadata stays on the
+                # authoritative rev-parse path.
+                symbolic = re.fullmatch(r"ref: refs/heads/[A-Za-z0-9._/-]+", head)
+                detached = re.fullmatch(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})", head)
+                branch = head.removeprefix("ref: refs/heads/")
+                valid_branch = bool(
+                    symbolic
+                    and all(
+                        part and part not in {".", ".."} and not part.startswith(".")
+                        and not part.endswith(".lock")
+                        for part in branch.split("/")
+                    )
+                    and branch != "@"
+                    and ".." not in branch
+                    and "@{" not in branch
+                    and not branch.endswith(("/", "."))
+                )
+                config = (metadata[1].read_text(encoding="utf-8")
+                          if metadata[1].stat().st_size <= 64 * 1024 else "")
+                config_lines = [line.strip() for line in config.splitlines()
+                                if line.strip() and not line.lstrip().startswith(("#", ";"))]
+                config_sections = {
+                    line for line in config_lines
+                    if re.fullmatch(
+                        r'\[[A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z0-9][A-Za-z0-9.-]*)?'
+                        r'(?:\s+"(?:[^"\\\r\n]|\\.)*")?\]',
+                        line,
+                    )
+                }
+                config_valid = bool(
+                    "[core]" in config_sections
+                    and all(
+                        line in config_sections
+                        or re.fullmatch(r"[A-Za-z][A-Za-z0-9.-]*(?:\s*=\s*.*)?", line)
+                        for line in config_lines
+                    )
+                )
+                if (valid_branch or detached) and config_valid:
+                    return marker.resolve(strict=True)
+            except (OSError, RuntimeError, UnicodeError):
+                pass
+
     kwargs: dict[str, Any] = {
         "cwd": str(root),
         "env": clean_git_env(),

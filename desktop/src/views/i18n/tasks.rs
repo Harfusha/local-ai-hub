@@ -121,6 +121,16 @@ const CATALOG: &[(&str, &str)] = &[
     ("Open related request trace", "Otevřít trasu souvisejícího požadavku"),
     ("State", "Stav"),
     ("All states", "Všechny stavy"),
+    ("Any status", "Libovolný stav"),
+    ("Candidate", "Návrh"),
+    ("Confirmed", "Potvrzeno"),
+    ("Quarantined", "V karanténě"),
+    ("Superseded", "Nahrazeno"),
+    ("Rejected", "Zamítnuto"),
+    ("Stale", "Zastaralé"),
+    ("Unresolved", "Nevyřešeno"),
+    ("Resolved", "Vyřešeno"),
+    ("Ignored", "Ignorováno"),
     ("Search", "Hledat"),
     ("More filters", "Další filtry"),
     ("More filters (1)", "Další filtry (1)"),
@@ -311,8 +321,187 @@ const CATALOG: &[(&str, &str)] = &[
     ("Back to plan task", "Zpět k úloze plánu"),
     ("Choose a task to see its recorded events, including runs from earlier revisions of this repository.", "Výběrem úlohy zobrazíte zaznamenané události včetně spuštění ze starších revizí tohoto repozitáře."),
     ("After sequence", "Po pořadovém čísle"),
+    ("Session", "Relace"),
+    ("Repository", "Repozitář"),
+    ("Branch", "Větev"),
+    ("Worktree", "Pracovní strom"),
+    ("Clone", "Klon"),
+    ("Global", "Globální"),
+    ("Low risk", "Nízké riziko"),
+    ("Normal risk", "Běžné riziko"),
+    ("High risk", "Vysoké riziko"),
+    ("Critical risk", "Kritické riziko"),
+    ("Fact", "Fakt"),
+    ("Decision", "Rozhodnutí"),
+    ("Convention", "Konvence"),
+    ("Gotcha", "Úskalí"),
+    ("Hypothesis", "Hypotéza"),
+    ("Assumption", "Předpoklad"),
+    ("Playbook", "Postup"),
+    ("Capability observation", "Pozorování schopnosti"),
+    ("Environment capsule", "Záznam prostředí"),
+    ("Finding", "Zjištění"),
+    ("Reusable candidate", "Kandidát k opakovanému použití"),
+    ("Contract mapping", "Mapování kontraktu"),
+    ("Rejected approach", "Odmítnutý přístup"),
+    ("Unknown", "Neznámé"),
+    ("Validation", "Ověření"),
+    ("Agent", "Agent"),
+    ("Command", "Příkaz"),
+    ("Tool", "Nástroj"),
+    ("MCP", "MCP"),
 ];
+
+pub(super) fn scope_label(locale: crate::settings::Locale, value: &str) -> &'static str {
+    let label = match value {
+        "task" => "Task",
+        "session" => "Session",
+        "repository" => "Repository",
+        "branch" => "Branch",
+        "worktree" => "Worktree",
+        "clone" => "Clone",
+        "global" => "Global",
+        _ => "Unknown",
+    };
+    text(locale, label)
+}
+
+pub(super) fn risk_profile_label(locale: crate::settings::Locale, value: &str) -> &'static str {
+    let label = match value {
+        "low" => "Low risk",
+        "normal" => "Normal risk",
+        "high" => "High risk",
+        "critical" => "Critical risk",
+        _ => "Unknown",
+    };
+    text(locale, label)
+}
+
+pub(super) fn memory_kind_label(locale: crate::settings::Locale, value: &str) -> &'static str {
+    let label = match value {
+        "fact" => "Fact",
+        "decision" => "Decision",
+        "convention" => "Convention",
+        "gotcha" => "Gotcha",
+        "hypothesis" => "Hypothesis",
+        "assumption" => "Assumption",
+        "playbook" => "Playbook",
+        "capability_observation" => "Capability observation",
+        "environment_capsule" => "Environment capsule",
+        "finding" => "Finding",
+        "reusable_candidate" => "Reusable candidate",
+        "contract_mapping" => "Contract mapping",
+        "rejected_approach" => "Rejected approach",
+        "unknown" => "Unknown",
+        "validation" => "Validation",
+        _ => "Unknown",
+    };
+    text(locale, label)
+}
+
+pub(super) fn incident_operation_label(
+    locale: crate::settings::Locale,
+    value: &str,
+) -> &'static str {
+    let label = match value {
+        "agent" => "Agent",
+        "command" => "Command",
+        "tool" => "Tool",
+        "mcp" => "MCP",
+        "verification" => "Verification",
+        _ => "Unknown",
+    };
+    text(locale, label)
+}
 
 pub(super) fn text(locale: crate::settings::Locale, english: &'static str) -> &'static str {
     crate::i18n::text(locale, english, CATALOG)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{incident_operation_label, memory_kind_label, risk_profile_label, scope_label};
+    use crate::settings::Locale;
+
+    #[test]
+    fn task_filters_localize_menu_and_selected_values_without_changing_keys() {
+        for (key, english, czech) in [
+            ("task", "Task", "Úloha"),
+            ("session", "Session", "Relace"),
+            ("repository", "Repository", "Repozitář"),
+            ("branch", "Branch", "Větev"),
+            ("worktree", "Worktree", "Pracovní strom"),
+            ("clone", "Clone", "Klon"),
+            ("global", "Global", "Globální"),
+        ] {
+            assert_eq!(scope_label(Locale::English, key), english);
+            assert_eq!(scope_label(Locale::Czech, key), czech);
+        }
+        for (key, english, czech) in [
+            ("low", "Low risk", "Nízké riziko"),
+            ("normal", "Normal risk", "Běžné riziko"),
+            ("high", "High risk", "Vysoké riziko"),
+            ("critical", "Critical risk", "Kritické riziko"),
+        ] {
+            assert_eq!(risk_profile_label(Locale::English, key), english);
+            assert_eq!(risk_profile_label(Locale::Czech, key), czech);
+        }
+        for (key, english, czech) in [
+            ("fact", "Fact", "Fakt"),
+            ("decision", "Decision", "Rozhodnutí"),
+            ("convention", "Convention", "Konvence"),
+            ("gotcha", "Gotcha", "Úskalí"),
+            ("hypothesis", "Hypothesis", "Hypotéza"),
+            ("assumption", "Assumption", "Předpoklad"),
+            ("playbook", "Playbook", "Postup"),
+            (
+                "capability_observation",
+                "Capability observation",
+                "Pozorování schopnosti",
+            ),
+            (
+                "environment_capsule",
+                "Environment capsule",
+                "Záznam prostředí",
+            ),
+            ("finding", "Finding", "Zjištění"),
+            (
+                "reusable_candidate",
+                "Reusable candidate",
+                "Kandidát k opakovanému použití",
+            ),
+            ("contract_mapping", "Contract mapping", "Mapování kontraktu"),
+            (
+                "rejected_approach",
+                "Rejected approach",
+                "Odmítnutý přístup",
+            ),
+            ("unknown", "Unknown", "Neznámé"),
+            ("validation", "Validation", "Ověření"),
+        ] {
+            assert_eq!(memory_kind_label(Locale::English, key), english);
+            assert_eq!(memory_kind_label(Locale::Czech, key), czech);
+        }
+        for locale in [Locale::English, Locale::Czech] {
+            let unknown = if locale == Locale::Czech {
+                "Neznámé"
+            } else {
+                "Unknown"
+            };
+            assert_eq!(scope_label(locale, "future_scope"), unknown);
+            assert_eq!(risk_profile_label(locale, "future_risk"), unknown);
+            assert_eq!(memory_kind_label(locale, "future_kind"), unknown);
+        }
+        for (key, english, czech) in [
+            ("agent", "Agent", "Agent"),
+            ("command", "Command", "Příkaz"),
+            ("tool", "Tool", "Nástroj"),
+            ("mcp", "MCP", "MCP"),
+            ("verification", "Verification", "Ověření"),
+        ] {
+            assert_eq!(incident_operation_label(Locale::English, key), english);
+            assert_eq!(incident_operation_label(Locale::Czech, key), czech);
+        }
+        assert_eq!(incident_operation_label(Locale::Czech, "future"), "Neznámé");
+    }
 }

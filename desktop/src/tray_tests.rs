@@ -1,9 +1,10 @@
 use crate::tray::{
     close_behavior, format_metric, mode_confirmation_label, should_refresh_after_action,
-    snapshot_for_display, snapshot_from_value, stale_snapshot, wait_for_refresh_or_poll,
-    CloseBehavior, Metric, TrayCommand, TraySnapshot,
+    snapshot_for_display, snapshot_from_value, stale_snapshot, tray_unavailable_close_warning,
+    wait_for_refresh_or_poll, CloseBehavior, Metric, TrayCommand, TraySnapshot,
 };
 use std::sync::mpsc;
+use std::sync::RwLock;
 use std::time::Duration;
 
 fn snapshot(value: &serde_json::Value) -> TraySnapshot {
@@ -43,9 +44,125 @@ fn closing_to_available_tray_preserves_even_unsaved_drafts() {
     assert_eq!(close_behavior(true, true, false), CloseBehavior::HideToTray);
     assert_eq!(
         close_behavior(false, true, false),
-        CloseBehavior::ConfirmDiscard
+        CloseBehavior::TrayUnavailable
     );
     assert_eq!(close_behavior(true, true, true), CloseBehavior::ExitDesktop);
+}
+
+#[test]
+fn closing_without_a_tray_never_exits_implicitly() {
+    assert_eq!(
+        close_behavior(false, false, false),
+        CloseBehavior::TrayUnavailable
+    );
+    assert_eq!(
+        close_behavior(false, true, false),
+        CloseBehavior::TrayUnavailable
+    );
+    assert_eq!(
+        close_behavior(false, true, true),
+        CloseBehavior::ExitDesktop
+    );
+}
+
+#[test]
+fn tray_unavailable_close_warning_is_localized() {
+    assert!(
+        tray_unavailable_close_warning(crate::settings::Locale::English).contains("Exit desktop")
+    );
+    assert!(
+        tray_unavailable_close_warning(crate::settings::Locale::Czech).contains("Ukončit desktop")
+    );
+}
+
+#[test]
+fn tray_status_worker_spawn_failure_keeps_localized_warning_and_unavailable_metrics() {
+    for (locale, expected_warning) in [
+        (
+            crate::settings::Locale::English,
+            "Tray status updates are unavailable",
+        ),
+        (
+            crate::settings::Locale::Czech,
+            "Aktualizace stavu na liště nejsou dostupné",
+        ),
+    ] {
+        let warning = crate::tray::status_worker_startup_warning::<()>(
+            Err(std::io::Error::other("synthetic spawn failure")),
+            locale,
+        )
+        .expect("failed status worker must leave a persistent warning");
+        assert!(warning.contains(expected_warning), "{warning}");
+
+        let fallback = crate::tray::unavailable_snapshot(locale);
+        assert!(!fallback.hub_online);
+        assert_eq!(fallback.cpu, Metric::Unavailable);
+        assert_eq!(fallback.ram, Metric::Unavailable);
+        assert_eq!(fallback.gpu, Metric::Unavailable);
+        assert_eq!(fallback.vram, Metric::Unavailable);
+        assert!(fallback
+            .menu_lines()
+            .iter()
+            .any(|line| line.contains("N/A")));
+    }
+    assert_eq!(
+        crate::tray::status_worker_startup_warning::<()>(Ok(()), crate::settings::Locale::English),
+        None
+    );
+}
+
+#[test]
+fn tray_worker_snapshots_follow_live_locale_changes_and_relocalize_late_results() {
+    let locale = RwLock::new(crate::settings::Locale::English);
+    let value = serde_json::json!({
+        "status": {
+            "success": true,
+            "degraded": false,
+            "mode": "gaming",
+            "active_tasks_count": 2,
+            "preprocessing": {"paused": false, "projects": [{"status": "running"}]}
+        },
+        "resources": {"cpu_percent": 12.0}
+    });
+
+    let english = snapshot_from_value(&value, crate::tray::shared_locale(&locale));
+    assert_eq!(english.mode, "Gaming");
+    assert!(english
+        .menu_lines()
+        .iter()
+        .any(|line| line.starts_with("Status:")));
+
+    crate::tray::set_shared_locale(&locale, crate::settings::Locale::Czech);
+    let czech = snapshot_from_value(&value, crate::tray::shared_locale(&locale));
+    assert_eq!(czech.mode, "Hraní");
+    assert!(czech
+        .menu_lines()
+        .iter()
+        .any(|line| line.starts_with("Stav:")));
+    assert!(czech.tooltip().starts_with("Pracuje · Hraní"));
+
+    let restored = crate::tray::relocalize_snapshot(&english, crate::settings::Locale::Czech);
+    assert_eq!(restored.mode, "Hraní");
+    assert!(restored
+        .menu_lines()
+        .iter()
+        .any(|line| line.starts_with("Stav: Připojeno")));
+    assert!(restored
+        .preprocessing
+        .as_deref()
+        .is_some_and(|summary| summary.starts_with("Projekty:")));
+
+    let restored_english =
+        crate::tray::relocalize_snapshot(&czech, crate::settings::Locale::English);
+    assert_eq!(restored_english.mode, "Gaming");
+    assert!(restored_english
+        .menu_lines()
+        .iter()
+        .any(|line| line.starts_with("Status: Connected")));
+    assert!(restored_english
+        .preprocessing
+        .as_deref()
+        .is_some_and(|summary| summary.starts_with("Projects:")));
 }
 
 #[test]
@@ -124,6 +241,7 @@ fn tray_keeps_restart_available_offline_but_disables_duplicate_during_restart() 
         active_tasks: None,
         preprocessing: None,
         preprocessing_tooltip: None,
+        preprocessing_source: None,
         idle: false,
         hub_online: false,
         hub_available: false,
@@ -157,6 +275,7 @@ fn tray_status_and_resources_keep_truthful_details_when_tooltip_is_shortened() {
         active_tasks: Some(3),
         preprocessing: Some("12 of 20 files".into()),
         preprocessing_tooltip: Some("20 projects · 12 active".into()),
+        preprocessing_source: None,
         idle: false,
         hub_online: true,
         hub_available: false,
@@ -193,6 +312,7 @@ fn tray_tooltip_keeps_counts_and_metrics_visible_with_long_values_in_both_langua
         active_tasks: Some(42),
         preprocessing: Some(format!("37 of 400 files {}", "x".repeat(200))),
         preprocessing_tooltip: Some("37 projects, 2 active, 1 queued, 1 error".into()),
+        preprocessing_source: None,
         idle: false,
         hub_online: true,
         hub_available: true,
@@ -282,6 +402,7 @@ fn tray_marks_last_resource_reading_stale_after_a_poll_failure() {
         active_tasks: None,
         preprocessing: Some("N/A".into()),
         preprocessing_tooltip: Some("N/A".into()),
+        preprocessing_source: None,
         idle: false,
         hub_online: true,
         hub_available: true,

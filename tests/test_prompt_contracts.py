@@ -80,6 +80,20 @@ def test_shipped_quantized_routes_preserve_exact_identity_and_declared_scope(mod
     assert capability.cannot == declared.cannot
 
 
+def test_mimo_foreground_route_declares_reasoning_scope_without_qualifying_runtime():
+    model = "mimo-v2.6:9b-q4_K_M"
+    capability = capability_for(model)
+    package = build_prompt(operation="reason", model=model, task="Explain the supplied failure.")
+
+    assert model in list_supported_models()
+    assert package.capability.model == model
+    assert capability.tier == "heavy"
+    assert {"root_cause", "cross_file_reasoning", "compare"} <= set(capability.can)
+    assert "visual_review" not in capability.can
+    assert "security_decision" in capability.cannot
+    assert capability_for("mimo-v2.6:9b").tier == "unknown"
+
+
 def test_pinned_preprocessing_artifacts_have_only_preprocessing_scope():
     from local_ai_hub.model_distribution import DISTRIBUTION_REGISTRY
 

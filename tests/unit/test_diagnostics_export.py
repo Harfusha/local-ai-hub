@@ -74,7 +74,14 @@ def test_support_archive_streams_global_state_source_and_redacted_config(tmp_pat
 
     with create_diagnostics_archive(
         state_dir,
-        config={"server": {"bind": "127.0.0.1", "api_key": "secret-value"}, "models": {"default": "qwen"}},
+        config={
+            "server": {
+                "bind": "127.0.0.1",
+                "api_key": "secret-value",
+                "provider_url": "https://hub.invalid/status?refresh_token=secret-value&safe=retained",
+            },
+            "models": {"default": "qwen"},
+        },
         source_root=source_root,
         temp_dir=tmp_path,
     ) as export:
@@ -109,6 +116,9 @@ def test_support_archive_streams_global_state_source_and_redacted_config(tmp_pat
             config = json.loads(archive.read("config/effective_config.redacted.json"))
             assert config["server"]["bind"] == "127.0.0.1"
             assert config["server"]["api_key"] == "[REDACTED]"
+            assert config["server"]["provider_url"] == (
+                "https://hub.invalid/status?refresh_token=[REDACTED]&safe=retained"
+            )
             assert config["models"]["default"] == "qwen"
             exported_manifest = json.loads(archive.read("manifest.json"))
             assert exported_manifest["scope"] == "installation_all_projects"
@@ -126,6 +136,67 @@ def test_support_archive_streams_global_state_source_and_redacted_config(tmp_pat
         assert len(export.password) >= 40
 
     assert not archive_path.exists()
+
+
+@pytest.mark.parametrize(
+    ("config_value", "expected"),
+    [
+        (
+            "https://hub.invalid/status?refresh_token=secret-value&safe=retained",
+            "https://hub.invalid/status?refresh_token=[REDACTED]&safe=retained",
+        ),
+        (
+            "https://hub.invalid/status?client_secret=secret-value&safe=retained",
+            "https://hub.invalid/status?client_secret=[REDACTED]&safe=retained",
+        ),
+        (
+            "https://hub.invalid/status?session_key=secret-value&safe=retained",
+            "https://hub.invalid/status?session_key=[REDACTED]&safe=retained",
+        ),
+        (
+            "https://hub.invalid/status?refreshToken=secret-value&safe=retained",
+            "https://hub.invalid/status?refreshToken=[REDACTED]&safe=retained",
+        ),
+        (
+            "https://hub.invalid/status?refresh%5Ftoken=secret-value&safe=retained",
+            "https://hub.invalid/status?refresh%5Ftoken=[REDACTED]&safe=retained",
+        ),
+        (
+            "https://hub.invalid/status?apikey=secret-value&safe=retained",
+            "https://hub.invalid/status?apikey=[REDACTED]&safe=retained",
+        ),
+        (
+            "https://hub.invalid/status?APIKEY=secret-value&safe=retained",
+            "https://hub.invalid/status?APIKEY=[REDACTED]&safe=retained",
+        ),
+        (
+            "https://hub.invalid/status?accesstoken=secret-value&safe=retained",
+            "https://hub.invalid/status?accesstoken=[REDACTED]&safe=retained",
+        ),
+        (
+            "https://hub.invalid/status?ACCESSTOKEN=secret-value&safe=retained",
+            "https://hub.invalid/status?ACCESSTOKEN=[REDACTED]&safe=retained",
+        ),
+        (
+            "https://hub.invalid/status?safe=retained?token=secret-value",
+            "https://hub.invalid/status?safe=retained?token=[REDACTED]",
+        ),
+        (
+            "https://hub.invalid/status?token=secret?second-fragment&safe=retained",
+            "https://hub.invalid/status?token=[REDACTED]&safe=retained",
+        ),
+        (
+            "https://hub.invalid/status?refresh_token=secret?second-fragment&safe=retained",
+            "https://hub.invalid/status?refresh_token=[REDACTED]&safe=retained",
+        ),
+        (
+            "https://hub.invalid/status?token=outer?token=inner&safe=retained",
+            "https://hub.invalid/status?token=[REDACTED]&safe=retained",
+        ),
+    ],
+)
+def test_effective_config_redacts_secret_shaped_url_query_parameters(config_value, expected):
+    assert diagnostics_export._redact_config({"provider_url": config_value})["provider_url"] == expected
 
 
 def test_support_archive_includes_installed_package_without_checkout(tmp_path, monkeypatch):

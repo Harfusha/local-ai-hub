@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -42,6 +43,37 @@ def test_provider_snapshots_match_canonical_sources_without_hardware_probe(monke
     stale = [str(path.relative_to(ROOT)) for path, content in expected_files().items()
              if not path.is_file() or path.read_bytes() != content]
     assert stale == []
+
+
+def test_provider_sync_write_uses_generated_codex_body_for_marker_before_check(tmp_path, monkeypatch):
+    import shutil
+
+    from tools import sync_provider_docs
+
+    root = tmp_path / "hub"
+    for relative in (
+        "defaults.toml",
+        "AGENTS.md",
+        "skills/local-ai-orchestrator/agents/openai.yaml",
+        "skills/plan-led-work/SKILL.md",
+        "plugins/codex/local-ai-hub/AGENTS.md",
+        "plugins/gemini/local-ai-hub/GEMINI.md",
+    ):
+        target = root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / relative, target)
+
+    codex_agents = root / "plugins/codex/local-ai-hub/AGENTS.md"
+    codex_agents.write_text("stale generated body\n", encoding="utf-8")
+    gemini_entrypoint = root / "plugins/gemini/local-ai-hub/GEMINI.md"
+    external_gemini_body = b"externally maintained Gemini entrypoint\n"
+    gemini_entrypoint.write_bytes(external_gemini_body)
+    monkeypatch.setattr(sync_provider_docs, "ROOT", root)
+
+    assert sync_provider_docs.main(["--write"], root=root) == 0
+    assert codex_agents.read_bytes() == expected_files(root)[codex_agents]
+    assert gemini_entrypoint.read_bytes() == external_gemini_body
+    assert sync_provider_docs.main(["--check"], root=root) == 0
 
 
 def test_generation_entrypoints_keep_source_provider_assets_portable(tmp_path, monkeypatch):
@@ -197,8 +229,14 @@ def test_provider_cache_markers_invalidate_on_generation_and_verify_assets(tmp_p
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
 
+    codex_entrypoint = root / "plugins/codex/local-ai-hub/AGENTS.md"
+    rendered_codex_body = b"caller-rendered Codex entrypoint\n"
+    codex_entrypoint.write_bytes(rendered_codex_body)
     write_provider_capability_manifests(root)
     assert all(verify_provider_capability_cache(root, provider) for provider in PROVIDERS)
+    codex_marker = root / "plugins/codex/local-ai-hub/capability-generation.json"
+    marker = json.loads(codex_marker.read_text(encoding="utf-8"))
+    assert marker["files"]["AGENTS.md"] == hashlib.sha256(rendered_codex_body).hexdigest()
 
     expected_markers = provider_capability_manifests(root)
     for relative in (
@@ -212,7 +250,6 @@ def test_provider_cache_markers_invalidate_on_generation_and_verify_assets(tmp_p
     assert verify_provider_capability_cache(root, "codex")
     assert verify_provider_capability_cache(root, "gemini")
 
-    codex_marker = root / "plugins/codex/local-ai-hub/capability-generation.json"
     old_generation = json.loads(codex_marker.read_text(encoding="utf-8"))["capability_generation"]
     generated_input = root / "skills/local-ai-orchestrator/agents/openai.yaml"
     generated_input.write_bytes(generated_input.read_bytes() + b"\n# capability change\n")

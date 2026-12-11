@@ -71,6 +71,9 @@ EXECUTION_IDENTITY_FIELDS = (
 )
 RERANKER_PURPOSE = "rag_search.reranking.v1"
 RERANKER_EVALUATION_ID = "rag_reranker.source_anchored.v1"
+ONNX_ARTIFACT_DIGEST_FIELD = "onnx_artifact_sha256"
+ONNX_EXPORT_CONTRACT_FIELD = "onnx_export_contract"
+_MAX_ONNX_EXPORT_CONTRACT_BYTES = 16 * 1024
 _EXISTING_TRAINED_EMBEDDING_PINS = {
     (
         "Harfusha/local-ai-hub-bge-small-en-v1-5-code",
@@ -300,6 +303,49 @@ def _reranker_host_status(host: Mapping[str, Any]) -> str:
     return "over_budget" if p95 > latency_budget else "eligible"
 
 
+def _onnx_export_identity(record: Mapping[str, Any], host: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Require qualification and host measurement to bind one ONNX output."""
+    artifact_digest = record.get(ONNX_ARTIFACT_DIGEST_FIELD)
+    if not _sha256_digest(artifact_digest) or host.get(ONNX_ARTIFACT_DIGEST_FIELD) != artifact_digest:
+        return None
+
+    def contract_identity(value: Any) -> tuple[str, str, dict[str, Any]] | None:
+        if (not isinstance(value, Mapping)
+                or set(value) != {"contract_id", "parameters"}
+                or not _text(value.get("contract_id"))
+                or not isinstance(value.get("parameters"), Mapping)
+                or not value.get("parameters")):
+            return None
+        try:
+            encoded = json.dumps(
+                value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+            ).encode("utf-8")
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if len(encoded) > _MAX_ONNX_EXPORT_CONTRACT_BYTES:
+            return None
+        normalized = json.loads(encoded)
+        return value["contract_id"], hashlib.sha256(encoded).hexdigest(), normalized
+
+    receipt_contract = contract_identity(record.get(ONNX_EXPORT_CONTRACT_FIELD))
+    host_contract = contract_identity(host.get(ONNX_EXPORT_CONTRACT_FIELD))
+    if (receipt_contract is None or host_contract is None
+            or receipt_contract[:2] != host_contract[:2]):
+        return None
+    return {
+        ONNX_ARTIFACT_DIGEST_FIELD: artifact_digest,
+        "onnx_export_contract_id": receipt_contract[0],
+        "onnx_export_contract_sha256": receipt_contract[1],
+        ONNX_EXPORT_CONTRACT_FIELD: receipt_contract[2],
+    }
+
+
+def _is_onnx_backend(backend: Any) -> bool:
+    return type(backend) is str and (
+        backend.casefold() == "onnx" or backend.casefold().startswith("onnx-")
+    )
+
+
 def _reranker_cell(config: Mapping[str, Any], installed: Sequence[Mapping[str, Any]],
                    qualifications: Sequence[Mapping[str, Any]],
                    host_results: Sequence[Mapping[str, Any]], current_host: str) -> dict[str, Any]:
@@ -330,6 +376,7 @@ def _reranker_cell(config: Mapping[str, Any], installed: Sequence[Mapping[str, A
     }
     matches: list[dict[str, Any]] = []
     incomplete = False
+    onnx_runtime_unbound = False
     rejected = False
     latency_rejected = False
     for record in qualifications:
@@ -384,13 +431,27 @@ def _reranker_cell(config: Mapping[str, Any], installed: Sequence[Mapping[str, A
                      and item.get("runtime_fingerprint") == record.get("runtime_fingerprint")
                      and item.get("max_candidates") == record.get("max_candidates")
                      and item.get("max_length") == record.get("max_length")]
-        host = next((item for item in host_candidates if _reranker_host_status(item) == "eligible"), None)
+        eligible_hosts: list[Mapping[str, Any]] = []
+        for item in host_candidates:
+            if _reranker_host_status(item) != "eligible":
+                continue
+            if _is_onnx_backend(item.get("backend")):
+                if _onnx_export_identity(record, item) is None:
+                    incomplete = True
+                    continue
+                # The current CrossEncoder loader cannot prove which ONNX
+                # bytes its runtime session opened. Do not advertise a route
+                # that the admission guard must reject.
+                onnx_runtime_unbound = True
+                continue
+            eligible_hosts.append(item)
+        host = eligible_hosts[0] if eligible_hosts else None
         if host is None:
             statuses = {_reranker_host_status(item) for item in host_candidates}
             incomplete |= "incomplete" in statuses or not statuses
             latency_rejected |= "over_budget" in statuses
             continue
-        matches.append({
+        route = {
             "model": model_name, "model_digest": model["model_digest"],
             "purpose": record["purpose"], "evaluation_id": record["evaluation_id"],
             "runtime_fingerprint": record["runtime_fingerprint"],
@@ -399,12 +460,15 @@ def _reranker_cell(config: Mapping[str, Any], installed: Sequence[Mapping[str, A
             "host_fingerprint": current_host, "backend": host["backend"], "device": host["device"],
             "max_candidates": record["max_candidates"], "max_length": record["max_length"],
             "p95_total_ms": host["p95_total_ms"], "latency_budget_ms": host["latency_budget_ms"],
-        })
+        }
+        matches.append(route)
     if not enabled:
         return {"state": "red", "reason": "tasks_disabled", "routes": []}
     if matches:
         matches.sort(key=lambda route: (float(route["p95_total_ms"]), route["model"], route["receipt_id"]))
         return {"state": "green", "reason": "qualified_and_measured", "routes": matches}
+    if onnx_runtime_unbound:
+        return {"state": "grey", "reason": "onnx_runtime_artifact_unbound", "routes": []}
     if incomplete:
         return {"state": "grey", "reason": "insufficient_or_stale_retrieval_evidence", "routes": []}
     if latency_rejected:

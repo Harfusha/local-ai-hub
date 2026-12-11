@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -42,6 +43,35 @@ def test_portable_locator_survives_new_checkout_without_original_state(tmp_path:
     assert EvidenceStore.portable_source_status(locator, root=str(clone)) == "unavailable"
     file.write_text("value = 3\n", encoding="utf-8")
     assert store.export_portable_locator(eid, root=str(root)) is None
+
+
+@pytest.mark.parametrize(
+    ("indexed_bytes", "checkout_bytes"),
+    [(b"value = 1\n", b"value = 1\r\n"), (b"value = 1\r\n", b"value = 1\n")],
+)
+def test_portable_locator_accepts_only_git_line_ending_checkout_variants(
+    tmp_path: Path, indexed_bytes: bytes, checkout_bytes: bytes,
+) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    source = root / "sample.py"
+    source.write_bytes(indexed_bytes)
+    subprocess.run(["git", "init", str(root)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "config", "core.autocrlf", "false"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "add", "--", "sample.py"], check=True, capture_output=True)
+
+    locator = {
+        "schema_version": 1,
+        "path": "sample.py",
+        "content_digest": hashlib.sha256(indexed_bytes).hexdigest(),
+        "start_line": 1,
+        "end_line": 1,
+    }
+    source.write_bytes(checkout_bytes)
+    assert EvidenceStore.portable_source_status(locator, root=str(root)) == "matching_file"
+
+    source.write_bytes(b"value = 2\r\n")
+    assert EvidenceStore.portable_source_status(locator, root=str(root)) == "stale"
 
 
 @pytest.mark.parametrize("path", ["../secret", "/secret", "C:/secret", "C:\\secret", "a/../b", ".git/config", "a//b"])

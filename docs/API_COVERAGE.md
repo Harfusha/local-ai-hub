@@ -64,6 +64,7 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_audits`
 | HTTP GET | /api/mode | confirmed | src/local_ai_hub/http_api_get.py | op-c34698465c20 |
 | HTTP GET | /api/models | confirmed | src/local_ai_hub/http_api_get.py | op-1f2893c21fba |
 | HTTP GET | /api/models/manage | confirmed | src/local_ai_hub/http_admin.py | op-e572823b6bae |
+| HTTP GET | /api/models/resident | confirmed | src/local_ai_hub/http_admin.py | op-b6a4a0d162f1 |
 | HTTP GET | /api/preprocess | confirmed | src/local_ai_hub/http_admin.py | op-225c89bf0910 |
 | HTTP GET | /api/preprocess/projects | confirmed | src/local_ai_hub/http_admin.py | op-6dead0552ccf |
 | HTTP GET | /api/preprocess/status | confirmed | src/local_ai_hub/http_admin.py | op-311cd897fcfc |

@@ -6,6 +6,23 @@ mod translations;
 
 const MODEL_PAGE_SIZE: usize = 50;
 
+struct ModelListPage<'a> {
+    scope_id: u64,
+    view: &'a str,
+    rows: &'a [Value],
+    name_key: &'a str,
+    group_variants: bool,
+}
+
+struct ModelLibraryGroup<'a> {
+    view: &'a str,
+    index: usize,
+    family: &'a str,
+    variants: &'a [&'a Value],
+    resident: bool,
+    name_key: &'a str,
+}
+
 fn model_variant_family(name: &str) -> String {
     let Some((model, tag)) = name.rsplit_once(':') else {
         return name.to_owned();
@@ -14,13 +31,13 @@ fn model_variant_family(name: &str) -> String {
         return name.to_owned();
     };
     let marker = suffix
-        .split(|character| character == '-' || character == '_')
+        .split(['-', '_'])
         .next()
         .unwrap_or_default()
         .to_ascii_lowercase();
     if [
-        "128k", "256k", "512k", "it", "instruct", "chat", "q2", "q3", "q4", "q5", "q6",
-        "q8", "bf16", "f16", "fp16", "fp32", "fp8", "nvfp4", "qat", "mtp", "mlx",
+        "128k", "256k", "512k", "it", "instruct", "chat", "q2", "q3", "q4", "q5", "q6", "q8",
+        "bf16", "f16", "fp16", "fp32", "fp8", "nvfp4", "qat", "mtp", "mlx",
     ]
     .contains(&marker.as_str())
     {
@@ -157,13 +174,16 @@ fn model_fact(
 fn model_list_page<'a>(
     ui: &mut egui::Ui,
     locale: crate::settings::Locale,
-    scope_id: u64,
-    view: &str,
     filter: &mut String,
-    rows: &'a [Value],
-    name_key: &str,
-    group_variants: bool,
+    page: ModelListPage<'a>,
 ) -> Vec<(String, Vec<&'a Value>)> {
+    let ModelListPage {
+        scope_id,
+        view,
+        rows,
+        name_key,
+        group_variants,
+    } = page;
     let page_id = egui::Id::unique(("model_library_page", scope_id, view));
     let mut page = ui
         .ctx()
@@ -222,10 +242,7 @@ fn model_list_page<'a>(
         } else {
             name.to_owned()
         };
-        if let Some((_, variants)) = groups
-            .iter_mut()
-            .find(|(key, _)| key.as_str() == family)
-        {
+        if let Some((_, variants)) = groups.iter_mut().find(|(key, _)| key.as_str() == family) {
             variants.push(item);
         } else {
             groups.push((family, vec![item]));
@@ -248,8 +265,8 @@ fn model_list_page<'a>(
         } else {
             "Models reported · {count}"
         };
-        let reported = translations::text(locale, reported_label)
-            .replace("{count}", &count.to_string());
+        let reported =
+            translations::text(locale, reported_label).replace("{count}", &count.to_string());
         ui.small(if needle.is_empty() {
             reported
         } else {
@@ -350,26 +367,28 @@ impl Desktop {
         &mut self,
         ui: &mut egui::Ui,
         ctx: &egui::Context,
-        view: &str,
-        index: usize,
-        family: &str,
-        variants: &[&Value],
-        resident: bool,
-        name_key: &str,
+        group: ModelLibraryGroup<'_>,
         destination: &mut Option<(&'static str, Option<String>)>,
     ) {
+        let ModelLibraryGroup {
+            view,
+            index,
+            family,
+            variants,
+            resident,
+            name_key,
+        } = group;
         let mut weight_groups: Vec<(String, Vec<&Value>)> = Vec::new();
         for item in variants {
             let name = item[name_key].as_str().unwrap_or_default();
             let digest = item["digest"]
                 .as_str()
-                .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+                .filter(|value| {
+                    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
                 .map(str::to_ascii_lowercase)
                 .unwrap_or_else(|| format!("name:{name}"));
-            if let Some((_, aliases)) = weight_groups
-                .iter_mut()
-                .find(|(key, _)| key == &digest)
-            {
+            if let Some((_, aliases)) = weight_groups.iter_mut().find(|(key, _)| key == &digest) {
                 aliases.push(item);
             } else {
                 weight_groups.push((digest, vec![item]));
@@ -379,8 +398,10 @@ impl Desktop {
         if !resident && has_variants {
             let label = format!(
                 "{family} · {} {} · {} {}",
-                variants.len(), translations::text(self.locale, "Tags"),
-                weight_groups.len(), translations::text(self.locale, "Weight sets"),
+                variants.len(),
+                translations::text(self.locale, "Tags"),
+                weight_groups.len(),
+                translations::text(self.locale, "Weight sets"),
             );
             egui::CollapsingHeader::new(label)
                 .id_salt((view, index, family))
@@ -406,57 +427,64 @@ impl Desktop {
         name_key: &str,
         destination: &mut Option<(&'static str, Option<String>)>,
     ) {
-        let Some(first) = variants.first() else { return; };
+        let Some(first) = variants.first() else {
+            return;
+        };
         let name = first[name_key].as_str().unwrap_or_default();
         ui.push_id(name, |ui| {
-                theme::card(ui).inner_margin(14).show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.add(egui::Label::new(theme::title(name, 16.0)).wrap());
-                    ui.horizontal_wrapped(|ui| {
+            theme::card(ui).inner_margin(14).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.add(egui::Label::new(theme::title(name, 16.0)).wrap());
+                ui.horizontal_wrapped(|ui| {
+                    theme::badge(
+                        ui,
+                        if resident {
+                            translations::text(self.locale, "In memory")
+                        } else {
+                            translations::text(self.locale, "Reported in library")
+                        },
+                        theme::accent(ui),
+                    );
+                    if variants.len() > 1 {
                         theme::badge(
                             ui,
-                            if resident {
-                                translations::text(self.locale, "In memory")
-                            } else {
-                                translations::text(self.locale, "Reported in library")
-                            },
-                            theme::accent(ui),
+                            &translations::text(self.locale, "Same weights · {count} tags")
+                                .replace("{count}", &variants.len().to_string()),
+                            theme::muted(ui),
                         );
-                        if variants.len() > 1 {
-                            theme::badge(
-                                ui,
-                                &translations::text(self.locale, "Same weights · {count} tags")
-                                    .replace("{count}", &variants.len().to_string()),
-                                theme::muted(ui),
-                            );
-                        }
-                        for key in ["parameter_size", "quantization"] {
-                            if let Some(value) = first[key].as_str().filter(|value| !value.is_empty())
-                            {
-                                ui.small(value);
-                            }
-                        }
-                    });
-                    for item in variants {
-                        let name = item[name_key].as_str().unwrap_or_default();
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(name);
-                            if ui.button(translations::text(self.locale, "Copy name")).clicked() {
-                                ctx.copy_text(name.into());
-                            }
-                            if self.model_benchmark_button(ui, name).clicked() {
-                                *destination = Some(("Benchmark", Some(name.to_owned())));
-                            }
-                            if ui.button(translations::text(self.locale, "Details")).clicked() {
-                                self.record_detail = Some((**item).clone());
-                            }
-                        });
                     }
-                    if resident {
-                        self.model_residency_facts(ui, first);
+                    for key in ["parameter_size", "quantization"] {
+                        if let Some(value) = first[key].as_str().filter(|value| !value.is_empty()) {
+                            ui.small(value);
+                        }
                     }
                 });
+                for item in variants {
+                    let name = item[name_key].as_str().unwrap_or_default();
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(name);
+                        if ui
+                            .button(translations::text(self.locale, "Copy name"))
+                            .clicked()
+                        {
+                            ctx.copy_text(name.into());
+                        }
+                        if self.model_benchmark_button(ui, name).clicked() {
+                            *destination = Some(("Benchmark", Some(name.to_owned())));
+                        }
+                        if ui
+                            .button(translations::text(self.locale, "Details"))
+                            .clicked()
+                        {
+                            self.record_detail = Some((**item).clone());
+                        }
+                    });
+                }
+                if resident {
+                    self.model_residency_facts(ui, first);
+                }
             });
+        });
         ui.add_space(6.0);
     }
 
@@ -648,23 +676,27 @@ impl Desktop {
                     let page = model_list_page(
                         ui,
                         self.locale,
-                        self.scope_id,
-                        view,
                         &mut self.filter,
-                        &rows,
-                        name_key,
-                        !resident,
+                        ModelListPage {
+                            scope_id: self.scope_id,
+                            view,
+                            rows: &rows,
+                            name_key,
+                            group_variants: !resident,
+                        },
                     );
                     for (index, (family, variants)) in page.iter().enumerate() {
                         self.model_library_group(
                             ui,
                             ctx,
-                            view,
-                            index,
-                            family,
-                            variants,
-                            resident,
-                            name_key,
+                            ModelLibraryGroup {
+                                view,
+                                index,
+                                family,
+                                variants,
+                                resident,
+                                name_key,
+                            },
                             &mut destination,
                         );
                     }
@@ -757,12 +789,14 @@ impl Desktop {
                 let page = model_list_page(
                     ui,
                     self.locale,
-                    self.scope_id,
-                    "Ollama management",
                     &mut self.filter,
-                    rows,
-                    "name",
-                    false,
+                    ModelListPage {
+                        scope_id: self.scope_id,
+                        view: "Ollama management",
+                        rows,
+                        name_key: "name",
+                        group_variants: false,
+                    },
                 );
                 for (index, (_, group)) in page.iter().enumerate() {
                     let Some(item) = group.first() else {

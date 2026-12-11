@@ -196,6 +196,8 @@ def test_size_limit_preserves_protected_roots_and_reports_remaining_overage(tmp_
 def test_idle_maintenance_protects_running_roots_and_rechecks_over_budget(tmp_path, monkeypatch):
     db_path = tmp_path / "preprocess.sqlite3"
     registered_root = str(tmp_path / "active-worktree")
+    (tmp_path / "active-worktree").mkdir()
+    (tmp_path / "waiting-worktree").mkdir()
     with closing(sqlite3.connect(db_path)) as con:
         con.executescript(
             "CREATE TABLE content_cards(card_key TEXT, accessed_at REAL);"
@@ -224,6 +226,7 @@ def test_idle_maintenance_protects_running_roots_and_rechecks_over_budget(tmp_pa
     worker.state_dir = tmp_path
     worker.cfg = {"db_maintenance_interval_seconds": 1800}
     worker._db_lock = threading.RLock()
+    worker._db_maintenance_lock = threading.Lock()
     worker._stats_lock = threading.RLock()
     worker._stats = {}
     worker._last_db_maintenance = 0.0
@@ -234,6 +237,12 @@ def test_idle_maintenance_protects_running_roots_and_rechecks_over_budget(tmp_pa
     worker.rag = None
     worker.cleanup_deleted_projects = lambda: None
     worker.cleanup_orphaned_indexes = lambda: None
+
+    assert worker._db_maintenance_lock.acquire(blocking=False)
+    assert worker._run_idle_database_maintenance() is False
+    assert calls == []
+    assert worker._last_db_maintenance == 0.0
+    worker._db_maintenance_lock.release()
 
     assert worker._run_idle_database_maintenance() is True
     assert observed["protected_roots"] == (registered_root,)

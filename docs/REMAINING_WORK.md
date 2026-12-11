@@ -1,6 +1,135 @@
-# Remaining work — current checkpoint 2026-12-10
+# Remaining work — current checkpoint 2026-12-11
 
-## Current checkpoint (2026-12-10)
+## Master integration (2026-12-11)
+
+Completion work was merged locally into `master` at `e0922ffe7d2edd2636093bfa21de2db6c5bfcd6f`. Previously uncommitted changes to the integration plan and surface audit are present in the merge; private Agent OS records remain untracked. Targeted pytest with `--test-result-cache -n 2 --dist=loadfile` passed 119 tests with three symlink skips across `test_preprocess_draft_cascade.py`, `test_rag_incremental_index_io.py`, and `test_project_config.py`. An earlier full run was interrupted after one failure appeared; the failing test and cause are unknown. Future validation is restricted to targeted tests with cache. Hosted CI and live release gates remain open.
+
+## Partial security scan triage (2026-12-11)
+
+The Hub security scan stopped at its time or byte budget and is incomplete. It returned seven untriaged high-severity matches in test files. Four private-key matches in the Laya redaction tests are fixture strings: two have PEM bodies of 14 and 24 characters containing non-base64 characters, and two have no complete PEM block. The other three password/secret-shaped matches remain untriaged; do not treat the repository as security-cleared. Targeted `test_laya_context_consent.py` and `test_laya_decisions.py` passed 93 tests with `--test-result-cache -n 2` on `02fc9acf`. The active Hub schema rejected a file-scoped `security_audit`; use an authorized bounded source review for remaining findings rather than interpreting the incomplete scan as a pass.
+
+## Candidate verification (2026-12-11)
+
+[Draft PR #29](https://github.com/Harfusha/local-ai-hub/pull/29) is not current
+candidate evidence: its remote head predates this local completion branch.
+Source fixes are in commit `3337d20f7c6312cd596d3197672e81415a6110a2` on
+`codex/hub-completion-1210-final`; source checkpoint `3337d20f` contains seven
+source/test paths and three documentation paths. The latest code candidate is
+`9e44624a`, tree `4069ad0f5edd7e1bed0e46052d0f39af421cc0ad`.
+Documentation and plan-evidence checkpoint `70e7dce4` has tree
+`c193912b78e73776c2a65124c70b824ac0c01905`; it does not change the code
+candidate. All commits remain local and unpushed.
+The checkout still preserves seven capability files with EOL-only changes and
+the untracked Agent OS record `.local-ai-hub/agent-os/tasks/task_ops_release.json`;
+neither was staged. The earlier detached validation commit `814c27be` had the
+same tree as code candidate `9e44624a`; on that tree,
+`release_check.py`, `check_docs.py` (125 files, 0 errors),
+`surface_inventory.py --check` (681 rows, no drift), `cargo fmt --check`, and
+`check_desktop_cutover.py` passed. On checkpoint `70e7dce4`,
+`check_docs.py` and `surface_inventory.py --check` passed again, and
+`release_check.py --allow-installed` passed. That validation checkout contains
+an ignored, empty `state/` directory; it was retained, not removed.
+
+Current verification: after Rust formatting, tests passed (767 passed, 2
+ignored); Clippy passed with `-D warnings`. The desktop cutover source/import
+guard passed. Full Python command `python -m pytest --run-all -q` completed with
+23,972 passed, 173 skipped, 63 subtests passed, 4 warnings, and 0 failures in
+3,181.79 seconds. That run began at `ee1389e1`; while it ran, only documentation,
+the plan record, and formatting in 10 Rust files changed. Python source and test
+files stayed identical. This is full-suite evidence for the unchanged Python
+tree, not an immutable-start-SHA receipt. Earlier focused evidence includes
+desktop smoke 34/34, desktop control 437/437, install/release/source
+distribution 48/48, loopback HTTP/IPC 5 passed + 1 Linux-only skip, project
+configuration/provenance 99/99, and `test_preprocess_draft_cascade.py` 4/4.
+
+Desktop source now includes the project switcher/root/shortcut accessibility,
+compact toolbar search layout, refreshed Plans action, protected drafts, and
+clearer English/Czech recovery feedback. Rust tests passed, but installed
+desktop behavior, screen-reader use, host integrations, qualified model
+inference, GPU recovery, signed packaging, and release remain unverified.
+Candidate-bound hosted CI has not run because this branch has not been pushed.
+
+The canonical planner still shows `task_audits` in progress. The fresh
+`task_inventory` update succeeded through `plan_task_edit(task_data=...)` and
+records 43 plans / 19 active plus the new crosswalk. Two earlier
+`plan_task_edit` requests ended with terminal HTTP 400: the earlier request sent
+`blocker` at top level; today's request sent `next_action` at top level while
+the live action requires `task_data`. Neither mutation applied or was retried.
+`task_get` also returned terminal `task_snapshot_conflict`, and the plan board
+still reports no matching Agent OS session binding. The plan JSON and task
+storage were not edited directly. Reconcile the task through the supported
+planner and binding workflows before claiming plan completion.
+
+The current completion plan has 8 tasks: 1 done, 6 in progress and 1 blocked.
+Fresh paged `plan_list` returned 43 records (19 active, 11 completed,
+5 archived, 8 draft). The inventory task's December 8 checkpoint says 45
+records with the same 19 active; document current acceptance, and continue
+reconciling owners before archiving or closing the inventory.
+
+Fresh boards on 2026-12-11 still show three active GCI plans. `plan_7022c137eeae`
+and `plan_git_change_intelligence` both own `task_gci_audit_and_architecture`:
+the first records journal migration and focused checks as done but leaves §20
+provider measurement unverified and external API use prohibited; the second
+still asks to push a critical-coverage correction and inspect exact-head CI.
+`plan_git_change_intelligence_completion` owns a separate active
+`task_gci_completion` for §§8–15. The unified completion plan still gates
+publication, so reconcile the shared task scope and acceptance before any push,
+merge, or archive.
+
+## Active-plan inventory (2026-12-11)
+
+Fresh `plan_list` pages contain 43 records: 19 active, 11 completed, 5 archived,
+and 8 draft. The earlier 45-record count is stale. Fresh boards for all active
+plans show these remaining scopes; statuses below come from the owning plan,
+not from this summary:
+
+| Plan | Open work or gate |
+| --- | --- |
+| `plan_382d8377f040` — FP4 catalog | Blocked pending exact model-source/download approval and MiniCPM contact consent. |
+| `plan_3a1fdfc49ddf` — endpoint reliability | Preprocessing, real query/document embeddings, endpoint/page failures, and prewarm behavior remain unverified. |
+| `plan_4fc62af31642` — endpoint/Laya defaults | Both tasks blocked: live provider receipts absent; OpenCode MCP access and task/checkpoint contract remain unresolved. |
+| `plan_5edb272644b5` — Laya service | Six tasks remain active. No qualified model route, natural capture, labels, paired evaluation, or real idle unload evidence. |
+| `plan_7022c137eeae` — GCI / PR #11 audit | §20 provider measurement remains unverified; external API integration is prohibited by the task. |
+| `plan_764751f56a60` — PR #9 | Continue from clean published ancestry. Do not push local history containing downloaded Windows binaries. |
+| `plan_8a8d211b8ccc` — HUB-001–030 | 25 tasks done; HUB-002 macOS fixture acceptance and HUB-008 physical model-unload evidence remain open. |
+| `plan_951fb1e76b30` — HUB-031–048 | Installer and retrieval tasks done; browser permission/headless tooling and multilingual embedding qualification remain blocked. |
+| `plan_a169449339bc` — encrypted diagnostics | Focused unit tests passed 10/10; live download/restore, privacy/semantic review, and bound-session receipts remain open. |
+| `plan_ad8164af4995` — cross-vendor retrieval | Active plan has zero tasks; acceptance and ownership need definition through the supported planner. |
+| `plan_e2840d6c5f47` — unified completion | One task done, six in progress, one blocked. Audit-session binding, inventory, runtime, Laya, and release evidence remain open; live host tests remain prohibited. |
+| `plan_eval_prompt_gaps_20261108` — prompt coverage | 123 prompt IDs reconciled; host transcript payloads and Windows LF transport remain unverified. |
+| `plan_git_change_intelligence` — GCI push/CI | Duplicate shared task still requests a push and exact-head CI; reconcile with the separate §20 external-provider prohibition and unified publication gate. |
+| `plan_git_change_intelligence_completion` — GCI §§8–15 | Semantic/graph, verification, and commit-orchestration acceptance remains in progress. |
+| `plan_git_first_project_intelligence_v4` — project intelligence | Four tasks remain active: business workflows, canonical Git state, E2E/security/release, and master integration. Acceptance has contradictory storage and candidate snapshots. |
+| `plan_hf_model_provision_20261123` — model provisioning | Three tasks remain active. Pinned assets are present; clean-cache first use, inference, and safe GPU admission/recovery remain unverified. |
+| `plan_managed_autoupdates` — managed updates | Three tasks done; operational verification still needs current workflow/run evidence. |
+| `plan_pr10_native_desktop` — native desktop | Three tasks done, five active. Cross-platform, accessibility, installed-service, signed-release, and remaining UX acceptance stay open; unified host-test prohibition still applies. |
+| `plan_vee_completion` — VEE | Six tasks done, one active, one blocked. Fresh task-bound host Stop evidence and desktop/release/GPU gates remain open. |
+
+Do not archive these plans or mark their tasks complete from this inventory.
+Several records share task IDs or carry conflicting checkpoints; resolve them
+with the supported planner and preserve each plan's own evidence and gates.
+
+PR #9's task still forbids pushing its local history because it contains
+downloaded Windows binaries. The PR #10 UX task previously reported browser E2E
+PID 46896 active; read-only `Get-Process -Id 46896 -ErrorAction SilentlyContinue`
+on 2026-12-11 found no such process. A fresh check in this continuation again
+found no such process. This clears its PID-specific gate, but the
+unified `task_host` still blocks live dashboard/handshake tests and client
+restarts in this run. Do not restart or install until that separate gate is
+released. Preserve these constraints; do not merge plans or alter the live
+installation here.
+
+Current Hub status is 8.2.1 with no active model. Repository review and code
+generation routes are unqualified; VRAM pressure is critical and GPU telemetry
+is stale while sampling. Model, GPU recovery, and inference acceptance therefore
+remain unverified.
+
+Track remaining work through the unified plan `plan_e2840d6c5f47` and the
+[desktop acceptance guide](DESKTOP_PARITY.md). The installed desktop, real host
+integrations, qualified model inference, and signed release retain their
+separate acceptance gates.
+
+## Historical audit snapshot before integration (2026-12-10)
 
 Repository: `%USERPROFILE%\.local-ai-hub`, local branch `master` at `5576f3d745f4ab108f7787615cca384a52d2e68d`; published `origin/master` descends from source commit `3229e43e` and checkpoint commit `508df89a`. Local `master` carries archive-history-only commits absent from the published branch. Do not push it: its ancestry contains downloaded WinApp CLI EXE/PDB/ZIP artifacts from `ae16ad0b`. Use the clean published checkout for future publication. Active plan `plan_764751f56a60`, task `task_pr9_complete`, remains in progress; preserve plan/task state through the supported Agent OS interface and do not edit task JSON directly.
 
@@ -29,7 +158,7 @@ The following items were explicitly unfinished or unverified in the historical c
 7. Verify clean install, upgrade, interrupted-update recovery/rollback, offline migration with disposable data, launchers, and ownership-safe uninstall on supported platforms; release signing/notarization and signed Windows artifacts remain release-owner evidence.
 8. Reconcile durable task/plan status and receipts through supported Agent OS/planner actions after the final source revision is known.
 9. Inspect required CI and documentation checks for the final pushed SHA and attach only fresh exact-SHA receipts.
-10. Refresh `tests/test_preprocess_draft_cascade.py` regression expectations for qualified post-claim drafting, source grounding, and the `llm_draft` label; run its focused check when validation is authorized.
+10. Closed 2026-12-10: `tests/test_preprocess_draft_cascade.py` passed 4/4; its regression covers qualified post-claim drafting, source grounding, and the `llm_draft` label.
 
 No installer runs, runtime probes, model pulls, or GPU work were performed for this checkpoint. The local-only archive merge commits were not pushed because they would publish the historical downloaded binary artifacts; no open PRs were found, and both linked worktrees had clean tracked state with only generated test artifacts.
 
@@ -87,8 +216,8 @@ Removed by this cleanup: clean detached worktrees `checkout-id-probe-7dcaa` (`19
 7. **Complete package and upgrade acceptance.** Verify clean install, upgrade, interrupted-update recovery/rollback, offline migration with disposable data, launchers, and ownership-safe uninstall on supported platforms. The signed Windows Setup.exe, checksum/SBOM, and required Windows/macOS signing or notarization evidence remain release-owner gates; source builds are not a signed release.
 8. **Reconcile durable task state.** The canonical planner remains authoritative. Update its revision and receipts through the supported planner/Agent OS interface after the final documentation and source revisions are known; do not hand-edit plan/task JSON to make it appear complete.
 9. **Close exact-revision CI and acceptance records.** Inspect required CI and documentation checks for the final pushed SHA after this inventory update, attach only fresh exact-SHA receipts, and keep every unrun or host-dependent item marked unverified. Do not equate merge, a green subset, or a button's presence with completion.
-10. **Refresh the draft-card regression contract.** `tests/test_preprocess_draft_cascade.py` still asserts that no draft call occurs. Update that assertion to cover the qualified post-claim draft, source-grounding, and `llm_draft` label, then run its focused check when tests are authorized.
+10. **Closed at candidate `f1c19922bb16b43b40461e9d769c2a627933463e`.** `tests/test_preprocess_draft_cascade.py` passed 4/4; the regression covers the qualified post-claim draft, source-grounding, and `llm_draft` label.
 
 ## Not verified at this checkpoint
 
-No tests, builds, formatter, installer runs, live Hub actions, Hub restart, physical GPU/model/Laya runs, or current native GUI journeys were performed during this integration, per user instruction. Exact-head CI and authenticated individual PR details remain unverified. The draft-card source change was reviewed statically; its existing no-draft assertion is now stale and is listed above. The detailed historical controls and platform acceptance matrix remain in [Desktop parity](DESKTOP_PARITY.md) and [the completion plan](FINAL_COMPLETION_PLAN.md); dated evidence in those files must be revalidated against the final revision.
+No tests, builds, formatter, installer runs, live Hub actions, Hub restart, physical GPU/model/Laya runs, or current native GUI journeys were performed during this integration, per user instruction. Exact-head CI and authenticated individual PR details remain unverified. The draft-card regression was closed at candidate `f1c19922bb16b43b40461e9d769c2a627933463e` after its focused 4/4 run. The detailed historical controls and platform acceptance matrix remain in [Desktop parity](DESKTOP_PARITY.md) and [the completion plan](FINAL_COMPLETION_PLAN.md); dated evidence in those files must be revalidated against the final revision.

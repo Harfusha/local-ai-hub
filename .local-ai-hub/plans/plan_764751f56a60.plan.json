@@ -27,12 +27,12 @@
         "Offline legacy migration preview is bounded, read-only, snapshot-bound, and publishes only an explicitly reviewed record.",
         "Projection rebuild CLI works on a clean project; HTTP/MCP acceptance and authorization boundaries pass, including non-critical MCP routing contract checks."
       ],
-      "blocker": "Published source tree at 3229e43. Local master is 81 commits ahead by historical ancestry; it includes ae16ad0 with downloaded WinApp CLI EXE/PDB/ZIP artifacts, so pushing that ancestry would violate repository hygiene. The 97-file pytest run was interrupted at 98% with failures shown and no final summary. Current focused checks passed; broader acceptance remains open.",
+      "blocker": "Do not push the current 197-commit ancestry. Clean candidate is not yet assembled or validated; candidate-bound CI and installed/live V4 acceptance remain pending. Last gh auth status was unauthenticated.",
       "clarifications": [],
       "depends_on": [],
       "description": "2026-11-30 user steering: integrate every local and remote branch, worktree change, and open GitHub PR into master, including broken changes. Preserve all content and commit worktree edits on source branches before merging; this supersedes the earlier verified-only PR #9 scope. Also retain the PR #9 v4 goal: stable Git project identity across relocated checkouts and linked worktrees, safe concurrent agents with local runtime state, and one idempotent updater migration followed by removal of legacy runtime behavior. Exercise merged PR #9 through realistic project task, memory, incident, projection, legacy migration, CLI, HTTP, and MCP workflows; repair demonstrated defects and publish verified work.",
       "kind": "code",
-      "next_action": "Continue the remaining PR #9 acceptance from a clean checkout rooted at the current published master. Keep local archive history separate and do not push it because it contains downloaded binaries. Validate the exact candidate and record authentic receipts before completion.",
+      "next_action": "Current 11 Dec user goal supersedes the older all-branches/worktrees/PR instruction. Work only from the existing master checkout; preserve unique source already present, but do not inspect or mutate other branches, worktrees, stashes, or PRs. Current evidence: origin/master bf9a41c; local master 8d9b838 is 197 commits ahead, effective tree changes 98 paths; history has 9 blobs over 5 MiB (four downloaded WinApp files and five historical docs/API_COVERAGE.json versions), while current tracked tree has none over 5 MiB. Complete targeted cached source validation, then prepare a clean source candidate over current origin/master in this checkout, preserve the original history under a verified recovery ref, review exact tree and exclusions, and publish by ordinary fast-forward only.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-30-integrate-all-branches-and-prs.md",

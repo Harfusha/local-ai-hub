@@ -7,6 +7,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Diagnostics", "Diagnostika"),
     ("Settings", "Nastavení"),
     ("Overview", "Přehled"),
+    ("Activity", "Aktivita"),
     ("Index inventory", "Přehled indexů"),
     ("Project settings", "Nastavení projektu"),
     ("Memory", "Paměť"),

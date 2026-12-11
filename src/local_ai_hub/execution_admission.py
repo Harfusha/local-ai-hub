@@ -67,6 +67,7 @@ def explicit_evaluation_request(
     *,
     on_delta: Any = None,
     context_budget_factor: float = 1.0,
+    vram_free_mb: int | None = None,
 ) -> dict[str, Any]:
     """Execute one opted-in benchmark attempt under its existing request ledger.
 
@@ -85,12 +86,13 @@ def explicit_evaluation_request(
     applied, profile = runtime.model_policy.apply_payload(
         model, dict(payload), role="benchmark", input_tokens=model_input_tokens(payload),
         output_tokens=output, preserve_explicit_think=True,
-        context_budget_factor=context_budget_factor)
+        context_budget_factor=context_budget_factor,
+        vram_free_mb=vram_free_mb)
     if model_input_tokens(applied) > profile.prompt_budget_tokens:
         return capability_rejection("The complete evaluation input exceeds the active context.")
     ticket = budget.reserve(model, model_input_tokens(applied), output)
     from .client import CURRENT_REQUEST_CANCEL_EVENT
-    from .scheduler import current_job_should_stop
+    from .async_jobs import current_job_should_stop
     cancel = CURRENT_REQUEST_CANCEL_EVENT.get()
     with qualification_boundary(getattr(runtime, "config", {}), endpoint="/api/generate", payload=applied):
         result = runtime.request_stream(

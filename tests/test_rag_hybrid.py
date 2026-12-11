@@ -13,6 +13,8 @@ from pathlib import Path
 
 from local_ai_hub.agent_memory import MemoryStore
 from local_ai_hub import rag as rag_module
+from local_ai_hub import rag_index
+from local_ai_hub import rag_maintenance
 from local_ai_hub.rag import RAGStore, _fragment_hash
 
 
@@ -414,12 +416,14 @@ def test_index_rechunks_files_when_chunker_version_changes(tmp_path, monkeypatch
     root.mkdir()
     (root / "module.py").write_text("def indexed_value(): return 'stable source'\n", encoding="utf-8")
     workspace = "chunker-version"
-    monkeypatch.setattr(rag_module, "RAG_CHUNKER_VERSION", "v1", raising=False)
+    monkeypatch.setattr(rag_index, "RAG_CHUNKER_VERSION", "v1")
+    monkeypatch.setattr(rag_maintenance, "RAG_CHUNKER_VERSION", "v1")
 
     first = store.index(str(root), workspace=workspace)
     assert first["success"] is True
 
-    monkeypatch.setattr(rag_module, "RAG_CHUNKER_VERSION", "v2", raising=False)
+    monkeypatch.setattr(rag_index, "RAG_CHUNKER_VERSION", "v2")
+    monkeypatch.setattr(rag_maintenance, "RAG_CHUNKER_VERSION", "v2")
     monkeypatch.setattr(store, "_chunks", lambda *_args, **_kwargs: ["version two chunk"])
     second = store.index(str(root), workspace=workspace)
 
@@ -484,10 +488,12 @@ def test_incremental_index_reports_full_rebuild_after_chunker_change(tmp_path, m
     root.mkdir()
     (root / "module.py").write_text("def indexed_value(): return 'stable source'\n", encoding="utf-8")
     workspace = "incremental-stale-chunker"
-    monkeypatch.setattr(rag_module, "RAG_CHUNKER_VERSION", "v1", raising=False)
+    monkeypatch.setattr(rag_index, "RAG_CHUNKER_VERSION", "v1")
+    monkeypatch.setattr(rag_maintenance, "RAG_CHUNKER_VERSION", "v1")
     assert store.index(str(root), workspace=workspace)["success"] is True
 
-    monkeypatch.setattr(rag_module, "RAG_CHUNKER_VERSION", "v2", raising=False)
+    monkeypatch.setattr(rag_index, "RAG_CHUNKER_VERSION", "v2")
+    monkeypatch.setattr(rag_maintenance, "RAG_CHUNKER_VERSION", "v2")
     result = store.index_paths_step(str(root), workspace=workspace, paths=["module.py"])
 
     assert result["success"] is True

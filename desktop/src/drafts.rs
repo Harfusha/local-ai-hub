@@ -120,6 +120,7 @@ mod tests {
     #[test]
     fn project_switch_preserves_draft_until_explicit_choice_and_escape_keeps_work() {
         let mut app = app();
+        app.installation_open = false;
         dirty_plan(&mut app);
         let old_scope = app.scope_id;
         let ctx = egui::Context::default();
@@ -197,15 +198,68 @@ mod tests {
             .events
             .push(egui::ViewportEvent::Close);
         let out = crate::run_ui_frame(&ctx, input, |ui| app.render_ui(ui));
-        assert!(!out.viewport_output[&egui::ViewportId::ROOT]
+        assert!(out.viewport_output[&egui::ViewportId::ROOT]
             .commands
             .contains(&egui::ViewportCommand::CancelClose));
+        assert!(app.drafts.tray_unavailable_close_warning);
         assert!(app.operations.is_empty());
+    }
+
+    #[test]
+    fn unavailable_tray_close_keeps_unsaved_drafts_and_surfaces_warning() {
+        let mut app = app();
+        dirty_plan(&mut app);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut input = egui::RawInput::default();
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .events
+            .push(egui::ViewportEvent::Close);
+
+        let out = crate::run_ui_frame(&ctx, input, |ui| app.render_ui(ui));
+
+        assert!(out.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .contains(&egui::ViewportCommand::CancelClose));
+        assert!(app.drafts.tray_unavailable_close_warning);
+        assert_eq!(app.draft_inventory().len(), 1);
+        assert!(app.drafts.pending.is_none());
+        assert!(app.operations.is_empty());
+    }
+
+    #[test]
+    fn viewport_without_a_close_request_does_not_show_tray_warning() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+
+        app.protect_window_close(&ctx);
+
+        assert!(!app.drafts.tray_unavailable_close_warning);
+        assert!(app.operations.is_empty());
+    }
+
+    #[test]
+    fn explicit_exit_after_tray_failure_still_uses_draft_guard() {
+        let mut app = app();
+        app.drafts.tray_unavailable_close_warning = true;
+        dirty_plan(&mut app);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+
+        app.request_workspace_transition(&ctx, Transition::Close);
+
+        assert!(!app.drafts.allow_close);
+        assert!(app.drafts.pending.is_some());
+        assert!(app.drafts.tray_unavailable_close_warning);
     }
 
     #[test]
     fn tray_exit_is_not_blocked_by_a_pending_hub_request() {
         let mut app = app();
+        app.drafts.tray_unavailable_close_warning = true;
         app.pending = Some(Pending {
             label: "Running request".into(),
             payload: json!({"op":"status"}),
@@ -220,6 +274,7 @@ mod tests {
             "exit must not cancel the Hub request"
         );
         assert!(app.drafts.allow_close);
+        assert!(!app.drafts.tray_unavailable_close_warning);
         let out = frame(&mut app, &ctx, vec![]);
         assert!(out.viewport_output[&egui::ViewportId::ROOT]
             .commands
@@ -506,6 +561,7 @@ mod tests {
     #[test]
     fn plan_receipt_updates_cached_baseline_but_preserves_later_edits() {
         let mut app = app();
+        app.installation_open = false;
         dirty_plan(&mut app);
         let submitted = app.plan_draft.as_ref().unwrap().clone();
         app.remember_draft_submission(
@@ -532,7 +588,11 @@ mod tests {
             "Typed later"
         );
         assert!(app.parked_plan_drafts.is_empty());
-        let (_, _, cached) = app.view_cache.iter().find(|(_, view, _)| view == "Plans").unwrap();
+        let (_, _, cached) = app
+            .view_cache
+            .iter()
+            .find(|(_, view, _)| view == "Plans")
+            .unwrap();
         let saved = cached.plan_draft.as_ref().unwrap();
         assert!(saved.matches("plan_work", "task_ui", "rev2"));
         assert!(saved.patch().is_empty());
@@ -711,6 +771,7 @@ pub(super) struct PendingTransition {
 pub(super) struct State {
     pub pending: Option<PendingTransition>,
     pub allow_close: bool,
+    pub tray_unavailable_close_warning: bool,
     pub new_plan: NewPlanItem,
     pub new_plan_tasks: BTreeMap<String, NewPlanItem>,
     pub open_new_plan: bool,
@@ -1054,8 +1115,9 @@ impl Desktop {
                 };
                 let saved = submitted.acknowledge_save(value);
                 if submitted.matches(&self.entity, &self.plan_task, &self.revision) {
-                    if let Some(saved) =
-                        saved.as_ref().filter(|_| self.plan_draft.as_ref().is_some_and(matches))
+                    if let Some(saved) = saved
+                        .as_ref()
+                        .filter(|_| self.plan_draft.as_ref().is_some_and(matches))
                     {
                         self.revision.clone_from(&saved.revision);
                         self.plan_draft = Some(saved.clone());
@@ -1067,7 +1129,11 @@ impl Desktop {
                 if let Some(saved) = saved {
                     for (scope, _, cached) in &mut self.view_cache {
                         if *scope == self.scope_id
-                            && submitted.matches(&cached.entity, &cached.plan_task, &cached.revision)
+                            && submitted.matches(
+                                &cached.entity,
+                                &cached.plan_task,
+                                &cached.revision,
+                            )
                             && cached.plan_draft.as_ref().is_some_and(matches)
                         {
                             cached.revision.clone_from(&saved.revision);
@@ -1544,6 +1610,7 @@ impl Desktop {
             }
             Transition::Close => {
                 self.drafts.allow_close = true;
+                self.drafts.tray_unavailable_close_warning = false;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
@@ -1562,12 +1629,10 @@ impl Desktop {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             }
-            crate::tray::CloseBehavior::ConfirmDiscard => {
+            crate::tray::CloseBehavior::TrayUnavailable => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                if self.pending.is_some() {
-                    self.pending = None;
-                }
-                self.request_workspace_transition(ctx, Transition::Close);
+                self.drafts.tray_unavailable_close_warning = true;
+                self.status = crate::tray::tray_unavailable_close_warning(self.locale).into();
             }
             crate::tray::CloseBehavior::ExitDesktop => {}
         }

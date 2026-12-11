@@ -20,6 +20,10 @@ fn request_action_counts(snapshot: &Value) -> (usize, BTreeMap<String, usize>) {
     (total, counts)
 }
 
+fn request_action_label(locale: crate::settings::Locale, action: &str) -> String {
+    translations::request_action_label(locale, action)
+}
+
 const TRACE_SEARCH_SCOPE_NOTICE: &str = "Trace search filters the full retained set before paging. Results still honor the selected request ID and other filters.";
 
 fn trace_content_label(field: &str, locale: crate::settings::Locale) -> &'static str {
@@ -39,6 +43,46 @@ fn endpoint_latency_ms(value: &Value) -> String {
         .filter(|value| value.is_finite() && *value >= 0.0)
         .map(|value| format!("{value:.1}"))
         .unwrap_or_else(|| "unknown".into())
+}
+
+fn work_order_status_label(locale: crate::settings::Locale, status: &str) -> &'static str {
+    let label = match status {
+        "" => "All states",
+        "queued" => "Queued",
+        "planning" => "Planning",
+        "executing" => "In progress",
+        "integrating" => "Integrating",
+        "verifying" => "Verifying",
+        "needs_agent" => "Needs an agent",
+        "partial" => "Partial",
+        "complete" => "Completed",
+        "failed" => "Failed",
+        "cancelled" => "Cancelled",
+        _ => "Unknown",
+    };
+    translations::text(locale, label)
+}
+
+fn endpoint_scope_label(locale: crate::settings::Locale, scope: &str) -> &str {
+    match scope {
+        "all" => translations::text(locale, "All"),
+        "active" if locale == crate::settings::Locale::Czech => "Aktivní",
+        "unused" if locale == crate::settings::Locale::Czech => "Nepoužívané",
+        "active" => "Active",
+        "unused" => "Unused",
+        _ => translations::text(locale, "Unknown"),
+    }
+}
+
+fn endpoint_sort_label(locale: crate::settings::Locale, key: &str) -> String {
+    if matches!(
+        key,
+        "name" | "type" | "calls" | "success_rate" | "p50_ms" | "p95_ms" | "p99_ms"
+    ) {
+        records::localized_column_label(locale, key)
+    } else {
+        translations::text(locale, "Unknown").into()
+    }
 }
 
 fn request_state_color(ui: &egui::Ui, state: &str) -> egui::Color32 {
@@ -531,9 +575,9 @@ impl Desktop {
                 ui.horizontal_wrapped(|ui| {
                     egui::ComboBox::from_label(translations::text(self.locale, "Async job state"))
                         .selected_text(if self.async_job_state.is_empty() {
-                            translations::text(self.locale, "All states")
+                            translations::text(self.locale, "All states").to_owned()
                         } else {
-                            &self.async_job_state
+                            translations::async_job_state_label(self.locale, &self.async_job_state)
                         })
                         .show_ui(ui, |ui| {
                             for state in [
@@ -550,18 +594,21 @@ impl Desktop {
                                     &mut self.async_job_state,
                                     state.into(),
                                     if state.is_empty() {
-                                        translations::text(self.locale, "All states")
+                                        translations::text(self.locale, "All states").to_owned()
                                     } else {
-                                        state
+                                        translations::async_job_state_label(self.locale, state)
                                     },
                                 );
                             }
                         });
                     egui::ComboBox::from_label(translations::text(self.locale, "Async job action"))
                         .selected_text(if self.async_job_action.is_empty() {
-                            translations::text(self.locale, "All actions")
+                            translations::text(self.locale, "All actions").to_owned()
                         } else {
-                            &self.async_job_action
+                            translations::async_job_action_label(
+                                self.locale,
+                                &self.async_job_action,
+                            )
                         })
                         .show_ui(ui, |ui| {
                             for action in [
@@ -581,9 +628,9 @@ impl Desktop {
                                     &mut self.async_job_action,
                                     action.into(),
                                     if action.is_empty() {
-                                        translations::text(self.locale, "All actions")
+                                        translations::text(self.locale, "All actions").to_owned()
                                     } else {
-                                        action
+                                        translations::async_job_action_label(self.locale, action)
                                     },
                                 );
                             }
@@ -859,11 +906,10 @@ impl Desktop {
                         self.locale,
                         "Work order status",
                     ))
-                    .selected_text(if self.work_order_status.is_empty() {
-                        translations::text(self.locale, "All states")
-                    } else {
-                        &self.work_order_status
-                    })
+                    .selected_text(work_order_status_label(
+                        self.locale,
+                        &self.work_order_status,
+                    ))
                     .show_ui(ui, |ui| {
                         for status in [
                             "",
@@ -881,11 +927,7 @@ impl Desktop {
                             ui.selectable_value(
                                 &mut self.work_order_status,
                                 status.into(),
-                                if status.is_empty() {
-                                    translations::text(self.locale, "All states")
-                                } else {
-                                    status
-                                },
+                                work_order_status_label(self.locale, status),
                             );
                         }
                     });
@@ -1119,7 +1161,7 @@ impl Desktop {
                             translations::text(self.locale, "All actions")
                         )
                     } else {
-                        self.request_action.clone()
+                        request_action_label(self.locale, &self.request_action)
                     })
                     .show_ui(ui, |ui| {
                         ui.selectable_value(
@@ -1134,7 +1176,7 @@ impl Desktop {
                             ui.selectable_value(
                                 &mut self.request_action,
                                 action.clone(),
-                                format!("{action} ({count})"),
+                                format!("{} ({count})", request_action_label(self.locale, action)),
                             );
                         }
                     });
@@ -1225,14 +1267,18 @@ impl Desktop {
                         );
                     });
                 egui::ComboBox::from_label(translations::text(self.locale, "Endpoint scope"))
-                    .selected_text(&self.endpoint_scope)
+                    .selected_text(endpoint_scope_label(self.locale, &self.endpoint_scope))
                     .show_ui(ui, |ui| {
                         for scope in ["all", "active", "unused"] {
-                            ui.selectable_value(&mut self.endpoint_scope, scope.into(), scope);
+                            ui.selectable_value(
+                                &mut self.endpoint_scope,
+                                scope.into(),
+                                endpoint_scope_label(self.locale, scope),
+                            );
                         }
                     });
                 egui::ComboBox::from_label(translations::text(self.locale, "Endpoint sort"))
-                    .selected_text(&self.endpoint_sort)
+                    .selected_text(endpoint_sort_label(self.locale, &self.endpoint_sort))
                     .show_ui(ui, |ui| {
                         for key in [
                             "name",
@@ -1243,7 +1289,11 @@ impl Desktop {
                             "p95_ms",
                             "p99_ms",
                         ] {
-                            ui.selectable_value(&mut self.endpoint_sort, key.into(), key);
+                            ui.selectable_value(
+                                &mut self.endpoint_sort,
+                                key.into(),
+                                endpoint_sort_label(self.locale, key),
+                            );
                         }
                     });
                 ui.checkbox(
@@ -1314,9 +1364,9 @@ impl Desktop {
                 ui.label(translations::text(self.locale, "Kind"));
                 egui::ComboBox::from_label(translations::text(self.locale, "Trace kind"))
                     .selected_text(if self.trace_kind.is_empty() {
-                        translations::text(self.locale, "All")
+                        translations::text(self.locale, "All").to_owned()
                     } else {
-                        &self.trace_kind
+                        translations::trace_kind_label(self.locale, &self.trace_kind)
                     })
                     .show_ui(ui, |ui| {
                         for kind in ["", "api_request", "async_job"] {
@@ -1324,9 +1374,9 @@ impl Desktop {
                                 &mut self.trace_kind,
                                 kind.into(),
                                 if kind.is_empty() {
-                                    translations::text(self.locale, "All")
+                                    translations::text(self.locale, "All").to_owned()
                                 } else {
-                                    kind
+                                    translations::trace_kind_label(self.locale, kind)
                                 },
                             );
                         }
@@ -1334,9 +1384,9 @@ impl Desktop {
                 ui.label(translations::text(self.locale, "State"));
                 egui::ComboBox::from_label(translations::text(self.locale, "Trace state"))
                     .selected_text(if self.trace_state.is_empty() {
-                        translations::text(self.locale, "All")
+                        translations::text(self.locale, "All").to_owned()
                     } else {
-                        &self.trace_state
+                        translations::trace_state_label(self.locale, &self.trace_state)
                     })
                     .show_ui(ui, |ui| {
                         for state in [
@@ -1351,9 +1401,9 @@ impl Desktop {
                                 &mut self.trace_state,
                                 state.into(),
                                 if state.is_empty() {
-                                    translations::text(self.locale, "All")
+                                    translations::text(self.locale, "All").to_owned()
                                 } else {
-                                    state
+                                    translations::trace_state_label(self.locale, state)
                                 },
                             );
                         }
@@ -1675,6 +1725,318 @@ mod task_link_tests {
             assert!(app.shell.open_plan_editor);
             assert!(app.operations.is_empty());
             assert!(app.status.contains("Save or discard"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod endpoint_filter_label_tests {
+    use super::{
+        endpoint_scope_label, endpoint_sort_label, request_action_label, work_order_status_label,
+    };
+    use crate::settings::Locale;
+
+    #[test]
+    fn endpoint_filter_labels_localize_without_changing_internal_keys() {
+        for (key, czech_label, english_label) in [
+            ("all", "Vše", "All"),
+            ("active", "Aktivní", "Active"),
+            ("unused", "Nepoužívané", "Unused"),
+        ] {
+            assert_eq!(endpoint_scope_label(Locale::Czech, key), czech_label);
+            assert_eq!(endpoint_scope_label(Locale::English, key), english_label);
+        }
+        assert_eq!(
+            endpoint_scope_label(Locale::Czech, "future_scope"),
+            "Neznámé"
+        );
+        assert_eq!(
+            endpoint_scope_label(Locale::English, "future_scope"),
+            "Unknown"
+        );
+
+        assert_eq!(
+            endpoint_sort_label(Locale::Czech, "success_rate"),
+            "Míra úspěšnosti"
+        );
+        assert_eq!(
+            endpoint_sort_label(Locale::English, "success_rate"),
+            "Success rate"
+        );
+        assert_eq!(endpoint_sort_label(Locale::Czech, "p50_ms"), "Medián (ms)");
+        assert_eq!(
+            endpoint_sort_label(Locale::English, "future_sort"),
+            "Unknown"
+        );
+        assert_eq!(endpoint_sort_label(Locale::Czech, "future_sort"), "Neznámé");
+    }
+
+    #[test]
+    fn work_order_status_labels_localize_without_changing_internal_keys() {
+        assert_eq!(work_order_status_label(Locale::English, ""), "All states");
+        assert_eq!(work_order_status_label(Locale::Czech, ""), "Všechny stavy");
+        for (key, english, czech) in [
+            ("queued", "Queued", "Ve frontě"),
+            ("planning", "Planning", "Plánuje se"),
+            ("executing", "In progress", "Probíhá"),
+            ("integrating", "Integrating", "Integruje se"),
+            ("verifying", "Verifying", "Ověřuje se"),
+            ("needs_agent", "Needs an agent", "Vyžaduje agenta"),
+            ("partial", "Partial", "Částečně dokončeno"),
+            ("complete", "Completed", "Dokončeno"),
+            ("failed", "Failed", "Selhalo"),
+            ("cancelled", "Cancelled", "Zrušeno"),
+        ] {
+            assert_eq!(work_order_status_label(Locale::English, key), english);
+            assert_eq!(work_order_status_label(Locale::Czech, key), czech);
+        }
+        assert_eq!(
+            work_order_status_label(Locale::English, "future"),
+            "Unknown"
+        );
+        assert_eq!(work_order_status_label(Locale::Czech, "future"), "Neznámé");
+    }
+
+    #[test]
+    fn request_action_labels_keep_dynamic_keys_visible_and_readable() {
+        assert_eq!(
+            request_action_label(Locale::English, "local_ai_status"),
+            "Hub status"
+        );
+        assert_eq!(
+            request_action_label(Locale::Czech, "local_ai_status"),
+            "Stav Hubu"
+        );
+        assert_eq!(
+            request_action_label(Locale::English, "future_action"),
+            "Other action · future_action"
+        );
+        assert_eq!(
+            request_action_label(Locale::Czech, "future_action"),
+            "Jiná akce · future_action"
+        );
+        assert_eq!(
+            super::translations::async_job_action_label(Locale::Czech, "future_action"),
+            "Neznámá akce · future_action"
+        );
+    }
+
+    #[test]
+    fn fixed_request_filters_localize_and_keep_their_keys() {
+        for (key, english, czech) in [
+            ("queued", "Queued", "Ve frontě"),
+            ("running", "Running", "Běží"),
+            ("done", "Completed", "Dokončeno"),
+            ("failed", "Failed", "Selhalo"),
+            ("cancelled", "Cancelled", "Zrušeno"),
+            ("expired", "Expired", "Vypršelo"),
+            ("outcome_unknown", "Outcome unknown", "Výsledek neznámý"),
+        ] {
+            assert_eq!(
+                super::translations::async_job_state_label(Locale::English, key),
+                english
+            );
+            assert_eq!(
+                super::translations::async_job_state_label(Locale::Czech, key),
+                czech
+            );
+        }
+        assert_eq!(
+            super::translations::async_job_state_label(Locale::Czech, "future_state"),
+            "Neznámý stav · future_state"
+        );
+
+        for (key, english, czech) in [
+            ("delegate", "Delegate", "Delegovat"),
+            ("reason", "Reason", "Odůvodnit"),
+            ("review", "Review", "Zkontrolovat"),
+            ("review_diff", "Review changes", "Zkontrolovat změny"),
+            ("second_opinion", "Second opinion", "Druhý názor"),
+            ("compress", "Compress", "Zkrátit"),
+            ("route", "Route", "Směrovat"),
+            ("batch", "Batch", "Dávka"),
+            ("speculative_lint", "Speculative lint", "Předběžná kontrola"),
+            ("rag_index", "RAG index", "Index RAG"),
+        ] {
+            assert_eq!(
+                super::translations::async_job_action_label(Locale::English, key),
+                english
+            );
+            assert_eq!(
+                super::translations::async_job_action_label(Locale::Czech, key),
+                czech
+            );
+        }
+        for (key, english, czech) in [
+            ("api_request", "API request", "Požadavek API"),
+            ("async_job", "Async job", "Asynchronní úloha"),
+        ] {
+            assert_eq!(
+                super::translations::trace_kind_label(Locale::English, key),
+                english
+            );
+            assert_eq!(
+                super::translations::trace_kind_label(Locale::Czech, key),
+                czech
+            );
+        }
+        assert_eq!(
+            super::translations::trace_kind_label(Locale::Czech, "future_kind"),
+            "Neznámý typ stopy · future_kind"
+        );
+    }
+}
+
+#[cfg(test)]
+mod endpoint_filter_combo_accessibility_tests {
+    use crate::{settings::Locale, Desktop};
+    use eframe::egui;
+
+    fn assert_combo(
+        locale: Locale,
+        label: &str,
+        selected_key: &str,
+        selected_text: &str,
+        options: &[&str],
+        is_scope: bool,
+    ) {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.locale = locale;
+        app.endpoint_scope = if is_scope { selected_key } else { "active" }.into();
+        app.endpoint_sort = if is_scope { "name" } else { selected_key }.into();
+        let (page, view) = crate::view_destination("Endpoint analytics").unwrap();
+        assert!(app.navigate(page, view));
+
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        let frame = |app: &mut Desktop, events| {
+            crate::run_ui_frame(
+                &context,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 1800.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.requests(ui, &context),
+            )
+        };
+
+        let tree = frame(&mut app, vec![])
+            .platform_output
+            .accesskit_update
+            .unwrap();
+        let bounds = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == egui::Role::ComboBox && node.value() == Some(selected_text)
+            })
+            .and_then(|(_, node)| node.bounds())
+            .unwrap_or_else(|| panic!("Missing selected {label} text: {selected_text}"));
+
+        let pos = egui::pos2(
+            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+        );
+        let mut opened = None;
+        for pressed in [true, false] {
+            opened = Some(frame(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            ));
+        }
+        let opened_tree = opened.unwrap().platform_output.accesskit_update;
+        let settled_tree = frame(&mut app, vec![]).platform_output.accesskit_update;
+        let tree = settled_tree
+            .or(opened_tree)
+            .expect("AccessKit tree after opening a filter");
+        let accessible_labels = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        for option in options {
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|(_, node)| node.label().or_else(|| node.value()) == Some(option)),
+                "Missing open {label} option: {option}; accessible labels: {accessible_labels}"
+            );
+        }
+        if is_scope {
+            assert_eq!(app.endpoint_scope, selected_key);
+        } else {
+            assert_eq!(app.endpoint_sort, selected_key);
+        }
+        assert!(
+            app.operations.is_empty(),
+            "Opening a filter must not dispatch"
+        );
+    }
+
+    #[test]
+    fn endpoint_scope_and_sort_selected_and_open_labels_are_localized() {
+        for (locale, scope_selected, scope_options, sort_selected, sort_options) in [
+            (
+                Locale::English,
+                "Active",
+                ["Active", "Unused"],
+                "Success rate",
+                [
+                    "Name",
+                    "Type",
+                    "Calls",
+                    "Success rate",
+                    "Median (ms)",
+                    "95th percentile (ms)",
+                    "99th percentile (ms)",
+                ],
+            ),
+            (
+                Locale::Czech,
+                "Aktivní",
+                ["Aktivní", "Nepoužívané"],
+                "Míra úspěšnosti",
+                [
+                    "Název",
+                    "Typ",
+                    "Volání",
+                    "Míra úspěšnosti",
+                    "Medián (ms)",
+                    "95. percentil (ms)",
+                    "99. percentil (ms)",
+                ],
+            ),
+        ] {
+            assert_combo(
+                locale,
+                "Endpoint scope",
+                "active",
+                scope_selected,
+                &scope_options,
+                true,
+            );
+            assert_combo(
+                locale,
+                "Endpoint sort",
+                "success_rate",
+                sort_selected,
+                &sort_options,
+                false,
+            );
         }
     }
 }

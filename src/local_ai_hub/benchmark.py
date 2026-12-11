@@ -992,12 +992,20 @@ class HardwareBenchmarkRunner:
                         }
                     if installed_policy(self.config):
                         try:
-                            battery_saver = self.vram_balancer.status().get("battery_saver") is True if self.vram_balancer else False
+                            vram_status = self.vram_balancer.status() if self.vram_balancer else {}
+                            battery_saver = vram_status.get("battery_saver") is True
+                            vram_free_mb = (
+                                vram_status.get("vram_available_mb")
+                                if vram_status.get("available", "vram_available_mb" in vram_status)
+                                else None
+                            )
                         except Exception:
                             battery_saver = False
+                            vram_free_mb = None
                         result = explicit_evaluation_request(
                             self.runtime, request_payload, on_delta=record_stream_chunk,
                             context_budget_factor=0.5 if battery_saver else 1.0,
+                            vram_free_mb=vram_free_mb,
                         )
                     else:
                         result = self.runtime.request_stream("/api/generate", request_payload, record_stream_chunk)

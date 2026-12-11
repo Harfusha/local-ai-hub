@@ -268,13 +268,17 @@ class DeterministicIndexMixin:
     ) -> None:
         if not paths:
             return
+        fts_table_exists = con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='fact_fts'"
+        ).fetchone() is not None
         if not self._fact_fts_path_rows_ready(con):
-            for batch in sqlite_batches(paths):
-                placeholders = ",".join("?" for _ in batch)
-                con.execute(
-                    f"DELETE FROM fact_fts WHERE root=? AND path IN ({placeholders})",
-                    (root, *batch),
-                )
+            if fts_table_exists:
+                for batch in sqlite_batches(paths):
+                    placeholders = ",".join("?" for _ in batch)
+                    con.execute(
+                        f"DELETE FROM fact_fts WHERE root=? AND path IN ({placeholders})",
+                        (root, *batch),
+                    )
             return
         for batch in sqlite_batches(paths):
             placeholders = ",".join("?" for _ in batch)
@@ -285,12 +289,13 @@ class DeterministicIndexMixin:
                     (root, *batch),
                 ).fetchall()
             ]
-            for rowid_batch in sqlite_batches(rowids):
-                rowid_placeholders = ",".join("?" for _ in rowid_batch)
-                con.execute(
-                    f"DELETE FROM fact_fts WHERE rowid IN ({rowid_placeholders})",
-                    tuple(rowid_batch),
-                )
+            if fts_table_exists:
+                for rowid_batch in sqlite_batches(rowids):
+                    rowid_placeholders = ",".join("?" for _ in rowid_batch)
+                    con.execute(
+                        f"DELETE FROM fact_fts WHERE rowid IN ({rowid_placeholders})",
+                        tuple(rowid_batch),
+                    )
             con.execute(
                 f"DELETE FROM fact_fts_path_rows WHERE root=? AND path IN ({placeholders})",
                 (root, *batch),
@@ -301,6 +306,10 @@ class DeterministicIndexMixin:
         facts: list[dict[str, Any]],
     ) -> None:
         if not facts:
+            return
+        if con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='fact_fts'"
+        ).fetchone() is None:
             return
         first_rowid = int(con.execute(
             "SELECT COALESCE(MAX(rowid),0)+1 FROM fact_fts"

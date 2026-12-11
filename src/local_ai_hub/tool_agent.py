@@ -724,6 +724,7 @@ class ToolAwareLocalAgent:
                     input_tokens=max(1, len(json_dumps(messages, ensure_ascii=False, default=str)) // 4),
                     output_tokens=int(max_tokens), preserve_explicit_think=False,
                     context_budget_factor=self.services._battery_context_budget_factor(),
+                    vram_free_mb=self.services._available_vram_mb(),
                 )
                 trace_observer = observer()
                 response = request_model(request_payload, trace_observer)
@@ -838,6 +839,7 @@ class ToolAwareLocalAgent:
                 {"model": model, "messages": final_messages, "stream": False, "keep_alive": self.config.get("ollama", {}).get("keep_alive", "-1"), "options": {"num_predict": int(max_tokens), "temperature": temperature}},
                 role=role, input_tokens=max(1, len(json_dumps(final_messages, ensure_ascii=False, default=str)) // 4), output_tokens=int(max_tokens), preserve_explicit_think=False,
                 context_budget_factor=self.services._battery_context_budget_factor(),
+                vram_free_mb=self.services._available_vram_mb(),
             )
             trace_observer = observer()
             response = request_model(request_payload, trace_observer)

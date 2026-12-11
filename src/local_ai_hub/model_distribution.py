@@ -66,7 +66,7 @@ def is_ollama_model_present(model_name: str, endpoint: str = "http://127.0.0.1:1
     try:
         req = urllib.request.Request(
             f"{endpoint.rstrip('/')}/api/show",
-            data=json.dumps({"model": model_name}).encode("utf-8"),
+            data=json.dumps({"model": model_name}, separators=(",", ":")).encode("utf-8"),
             headers={"User-Agent": "local-ai-hub", "Content-Type": "application/json"},
         )
         with urllib.request.urlopen(req, timeout=3.0) as resp:

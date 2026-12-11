@@ -283,6 +283,13 @@ impl Draft {
         &self.revision
     }
 
+    pub fn effective_telemetry_mode(&self) -> Option<&str> {
+        self.provenance
+            .iter()
+            .find(|row| row.0 == "telemetry.mode")
+            .map(|row| row.2.as_str())
+    }
+
     pub(super) fn invalidate(&mut self) {
         self.revision.clear();
     }
@@ -723,6 +730,28 @@ mod tests {
             ["telemetry.mode"]
         );
         assert_eq!(draft.patch().len(), 0);
+    }
+
+    #[test]
+    fn telemetry_effective_mode_is_available_for_current_choice_feedback() {
+        let draft = Draft::from_response(&json!({
+            "success":true,
+            "config":{},
+            "settings_provenance":{"revision":"a".repeat(64),"entries":[
+                {"key":"telemetry.mode","default":"minimal","effective":"off","source":"user config"}
+            ]}
+        }));
+
+        assert_eq!(draft.effective_telemetry_mode(), Some("off"));
+
+        let unknown = Draft::from_response(&json!({
+            "success":true,
+            "config":{},
+            "settings_provenance":{"revision":"a".repeat(64),"entries":[
+                {"key":"telemetry.mode","default":"minimal","effective":"secret","source":"user config"}
+            ]}
+        }));
+        assert_eq!(unknown.effective_telemetry_mode(), None);
     }
 }
 

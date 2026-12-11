@@ -191,6 +191,7 @@ impl Desktop {
         }
         if self.can_navigate()
             && !self.shell.project_open
+            && !ctx.egui_wants_keyboard_input()
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::L))
         {
             self.select_registered_project();
@@ -356,35 +357,47 @@ impl Desktop {
                         ui.label(theme::title("Local AI Hub", 15.0));
                     }
                     ui.separator();
-                    ui.add_enabled_ui(self.can_navigate() && !self.shell.project_open, |ui| {
-                        if ui
-                            .add_sized(
-                                [190.0, 30.0],
-                                egui::Button::new(if self.repo.is_empty() {
-                                    localized(self.locale, "Select project…")
-                                } else {
-                                    repository_name(&self.repo)
-                                })
-                                .truncate(),
-                            )
-                            .on_hover_text(if self.repo.is_empty() {
-                                localized(self.locale, "Select registered project · Ctrl/Cmd+L")
-                                    .to_owned()
+                    let project_scope = if self.repo.is_empty() {
+                        localized(self.locale, "All projects").to_owned()
+                    } else {
+                        format!("{} · {}", repository_name(&self.repo), self.repo)
+                    };
+                    let project_switcher_label = format!(
+                        "{} · {project_scope}",
+                        localized(self.locale, "Select registered project · Ctrl/Cmd+L")
+                    );
+                    let project_switcher_enabled = self.can_navigate() && !self.shell.project_open;
+                    let project_switcher = ui
+                        .add_enabled(
+                            project_switcher_enabled,
+                            egui::Button::new(if self.repo.is_empty() {
+                                localized(self.locale, "Select project…")
                             } else {
-                                format!(
-                                    "{}\n{}",
-                                    localized(
-                                        self.locale,
-                                        "Select registered project · Ctrl/Cmd+L"
-                                    ),
-                                    self.repo
-                                )
+                                repository_name(&self.repo)
                             })
-                            .clicked()
-                        {
-                            self.select_registered_project();
-                        }
+                            .truncate()
+                            .min_size(egui::vec2(190.0, 30.0)),
+                        )
+                        .on_hover_text(if self.repo.is_empty() {
+                            localized(self.locale, "Select registered project · Ctrl/Cmd+L")
+                                .to_owned()
+                        } else {
+                            format!(
+                                "{}\n{}",
+                                localized(self.locale, "Select registered project · Ctrl/Cmd+L"),
+                                self.repo
+                            )
+                        });
+                    project_switcher.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::Role::Button,
+                            project_switcher_enabled,
+                            project_switcher_label.clone(),
+                        )
                     });
+                    if project_switcher.clicked() {
+                        self.select_registered_project();
+                    }
                     for (label, glyph, direction, shortcut) in [
                         ("Back", "‹", history::Direction::Back, "Alt+Left"),
                         ("Forward", "›", history::Direction::Forward, "Alt+Right"),
@@ -502,13 +515,14 @@ impl Desktop {
                                 }
                             },
                         );
-                        if ui
-                            .button(if cfg!(target_os = "macos") {
-                                localized(self.locale, "Find a view  Cmd+K")
-                            } else {
-                                localized(self.locale, "Find a view  Ctrl+K")
-                            })
-                            .clicked()
+                        if ctx.input(|input| input.content_rect().width() >= 600.0)
+                            && ui
+                                .button(if cfg!(target_os = "macos") {
+                                    localized(self.locale, "Find a view  Cmd+K")
+                                } else {
+                                    localized(self.locale, "Find a view  Ctrl+K")
+                                })
+                                .clicked()
                             && self.can_navigate()
                         {
                             self.shell.command_open = true;
@@ -518,6 +532,26 @@ impl Desktop {
                         }
                     });
                 });
+                if ctx.input(|input| input.content_rect().width() < 600.0) {
+                    ui.horizontal(|ui| {
+                        let label = if cfg!(target_os = "macos") {
+                            localized(self.locale, "Find a view  Cmd+K")
+                        } else {
+                            localized(self.locale, "Find a view  Ctrl+K")
+                        };
+                        let enabled = self.can_navigate();
+                        let response = ui.add_enabled(enabled, egui::Button::new(label));
+                        response.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Button, enabled, label)
+                        });
+                        if response.clicked() {
+                            self.shell.command_open = true;
+                            self.shell.command_query.clear();
+                            self.shell.command_focus = true;
+                            self.shell.command_index = 0;
+                        }
+                    });
+                }
             });
     }
 
@@ -606,7 +640,7 @@ impl Desktop {
         }
         egui::ScrollArea::vertical()
             .id_salt(("all_section_views", self.page))
-            .max_height(ui.available_height().max(150.0).min(440.0))
+            .max_height(ui.available_height().clamp(150.0, 440.0))
             .show(ui, |ui| {
                 let filter_active = !self.shell.navigation_query.trim().is_empty();
                 let active_group = view_group(self.current());
@@ -665,13 +699,13 @@ impl Desktop {
         let selected_trace = self.has_selected_trace();
         let show_shell_refresh = !selected_trace || self.raw_view || self.shell.expanded_actions;
         let quick = quick_navigation(self.page, short);
-        fn quick_label(view: &'static str) -> &'static str {
+        fn quick_label(locale: crate::settings::Locale, view: &'static str) -> &'static str {
             match view {
-                "Models & search" => "Overview",
-                "Knowledge" => "Knowledge",
-                "Memory" => "Memory",
-                "Client integrations" => "Integrations",
-                _ => view_label(view),
+                "Models & search" => navigation::localized_page_label(locale, "Overview"),
+                "Knowledge" => navigation::localized_page_label(locale, "Knowledge"),
+                "Memory" => navigation::localized_page_label(locale, "Memory"),
+                "Client integrations" => navigation::localized_page_label(locale, "Integrations"),
+                _ => navigation::localized_view_label(locale, view),
             }
         }
         ui.horizontal_wrapped(|ui| {
@@ -682,7 +716,7 @@ impl Desktop {
                         for &target in quick {
                             if theme::tab(
                                 ui,
-                                localized(self.locale, quick_label(target)),
+                                quick_label(self.locale, target),
                                 self.current() == target,
                             )
                             .clicked()
@@ -1046,7 +1080,7 @@ impl Desktop {
                         None
                     }
                 })
-                .map(|projects| projects.clone());
+                .cloned();
             let cached_projects = ctx.data(|data| {
                 data.get_temp::<Vec<Value>>(egui::Id::unique("registered_project_inventory"))
             });
@@ -1154,10 +1188,24 @@ impl Desktop {
                                     ui.set_max_width(dropdown_width);
                                     for (root, name) in matching_projects {
                                         let label = registered_project_label(root, name, &registered_projects);
-                                        if ui.add(egui::Button::selectable(root == &self.repo, label).truncate())
-                                            .on_hover_text(root)
-                                            .clicked()
-                                        {
+                                        let accessible_label = format!("{label} · {root}");
+                                        let response = ui
+                                            .add(
+                                                egui::Button::selectable(
+                                                    root == &self.repo,
+                                                    label,
+                                                )
+                                                .truncate(),
+                                            )
+                                            .on_hover_text(root);
+                                        response.widget_info(|| {
+                                            egui::WidgetInfo::labeled(
+                                                egui::Role::Button,
+                                                true,
+                                                accessible_label.clone(),
+                                            )
+                                        });
+                                        if response.clicked() {
                                             selected = Some(root.clone());
                                         }
                                     }
@@ -1705,6 +1753,54 @@ mod tests {
     }
 
     #[test]
+    fn czech_compact_quick_navigation_exposes_localized_labels() {
+        for (page, expected) in [
+            (0, &["Aktivita", "Události agentů"][..]),
+            (2, &["Úkoly", "Historie běhů", "Přehled plánů"][..]),
+            (4, &["Přehled", "Nainstalované modely", "Hardware"][..]),
+            (1, &["Přehled indexů", "Nastavení projektu"][..]),
+            (3, &["Paměť"][..]),
+            (
+                5,
+                &["Dohled nad systémem", "Protokoly služby", "Nedávné chyby"][..],
+            ),
+            (6, &["Integrace", "Aktualizace"][..]),
+        ] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            theme::install(&ctx);
+            let mut app = Desktop::new();
+            app.auto_probe = false;
+            app.locale = crate::settings::Locale::Czech;
+            app.page = page;
+            app.view = 0;
+            let frame = |app: &mut Desktop| {
+                crate::run_ui_frame(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(390.0, 600.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| app.shell_page_heading(ui, &ctx),
+                )
+            };
+            let _ = frame(&mut app);
+            let tree = frame(&mut app).platform_output.accesskit_update.unwrap();
+            for label in expected {
+                assert!(
+                    tree.nodes.iter().any(|(_, node)| {
+                        node.role() == egui::accesskit::Role::Button && node.label() == Some(*label)
+                    }),
+                    "Missing Czech quick navigation label: {label}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn quick_navigation_does_not_repeat_the_primary_destination() {
         for (page, (section, _)) in PAGES.iter().enumerate() {
             for short in [false, true] {
@@ -1935,60 +2031,241 @@ mod tests {
 
     #[test]
     fn project_switcher_opens_registered_project_selector() {
-        let ctx = egui::Context::default();
-        ctx.enable_accesskit();
-        let mut app = Desktop::new();
-        app.auto_probe = false;
-        app.repo = "/work/registered-project".into();
-        (app.page, app.view) = view_destination("Tasks").unwrap();
-        let input = |events| egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1000.0, 100.0),
-            )),
-            events,
-            ..Default::default()
-        };
-        let frame = |app: &mut Desktop, events| {
-            crate::run_ui_frame(&ctx, input(events), |ui| app.shell_toolbar(ui, &ctx))
-        };
-        let output = frame(&mut app, vec![]);
-        let tree = output.platform_output.accesskit_update.unwrap();
-        let bounds = tree
-            .nodes
-            .iter()
-            .find(|(_, node)| {
-                node.role() == egui::Role::Button && node.label() == Some("registered-project")
-            })
-            .and_then(|(_, node)| node.bounds())
-            .expect("project switcher is accessible");
-        let position = egui::pos2(
-            ((bounds.x0 + bounds.x1) / 2.0) as f32,
-            ((bounds.y0 + bounds.y1) / 2.0) as f32,
-        );
-        let _ = frame(
-            &mut app,
-            vec![
-                egui::Event::PointerMoved(position),
-                egui::Event::PointerButton {
+        for width in [390.0, 1100.0] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut app = Desktop::new();
+            app.auto_probe = false;
+            app.repo = "/work/registered-project".into();
+            app.installation_open = false;
+            app.pending = None;
+            app.drafts.pending = None;
+            (app.page, app.view) = view_destination("Tasks").unwrap();
+            let input = |events| egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 120.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let frame = |app: &mut Desktop, events| {
+                crate::run_ui_frame(&ctx, input(events), |ui| app.shell_toolbar(ui, &ctx))
+            };
+            let output = frame(&mut app, vec![]);
+            let tree = output.platform_output.accesskit_update.unwrap();
+            let layout = tree
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.label().map(|label| (label.to_owned(), node.bounds())))
+                .collect::<Vec<_>>();
+            let bounds = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.role() == egui::Role::Button
+                        && node
+                            .label()
+                            .is_some_and(|label| label.contains("registered-project"))
+                })
+                .and_then(|(_, node)| node.bounds())
+                .unwrap_or_else(|| panic!("Project switcher missing at width {width}"));
+            let position = egui::pos2(
+                ((bounds.x0 + bounds.x1) / 2.0) as f32,
+                ((bounds.y0 + bounds.y1) / 2.0) as f32,
+            );
+            let _ = frame(&mut app, vec![egui::Event::PointerMoved(position)]);
+            let _ = frame(
+                &mut app,
+                vec![egui::Event::PointerButton {
                     pos: position,
                     button: egui::PointerButton::Primary,
                     pressed: true,
                     modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            let _ = frame(
+                &mut app,
+                vec![egui::Event::PointerButton {
+                    pos: position,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            assert_eq!(app.current(), "Tasks");
+            assert_eq!(app.repo, "/work/registered-project");
+            assert!(
+                app.shell.project_open,
+                "Project picker failed at width {width}, bounds {bounds:?}, position {position:?}, layout {layout:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn view_search_remains_pointer_accessible_at_compact_and_standard_widths() {
+        for width in [390.0, 1100.0] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut app = Desktop::new();
+            app.auto_probe = false;
+            app.installation_open = false;
+            app.pending = None;
+            app.drafts.pending = None;
+            let input = |events| egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 120.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let frame = |app: &mut Desktop, events| {
+                crate::run_ui_frame(&ctx, input(events), |ui| app.shell_toolbar(ui, &ctx))
+            };
+            let output = frame(&mut app, vec![]);
+            let tree = output.platform_output.accesskit_update.unwrap();
+            let bounds = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.role() == egui::Role::Button
+                        && node
+                            .label()
+                            .is_some_and(|label| label.contains("Find a view"))
+                })
+                .and_then(|(_, node)| node.bounds())
+                .unwrap_or_else(|| panic!("View search missing at width {width}"));
+            let position = egui::pos2(
+                ((bounds.x0 + bounds.x1) / 2.0) as f32,
+                ((bounds.y0 + bounds.y1) / 2.0) as f32,
+            );
+            let _ = frame(&mut app, vec![egui::Event::PointerMoved(position)]);
+            let _ = frame(
+                &mut app,
+                vec![egui::Event::PointerButton {
+                    pos: position,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            let _ = frame(
+                &mut app,
+                vec![egui::Event::PointerButton {
+                    pos: position,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+
+            assert!(
+                app.shell.command_open,
+                "View search failed at width {width}"
+            );
+        }
+    }
+
+    #[test]
+    fn project_switcher_exposes_the_selected_root_at_compact_and_standard_widths() {
+        for width in [390.0, 1100.0] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut app = Desktop::new();
+            app.auto_probe = false;
+            app.repo = r"C:\Users\operator\work\customer\registered-project".into();
+            let output = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 120.0),
+                    )),
+                    ..Default::default()
                 },
-            ],
-        );
+                |ui| app.shell_toolbar(ui, &ctx),
+            );
+            let tree = output.platform_output.accesskit_update.unwrap();
+            let label = tree
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.label())
+                .find(|label| label.contains("Select registered project"))
+                .unwrap_or_else(|| panic!("Missing accessible project switcher at width {width}"));
+
+            assert!(label.contains(&app.repo), "{label}");
+            assert!(label.contains("Ctrl/Cmd+L"), "{label}");
+        }
+    }
+
+    #[test]
+    fn project_switch_shortcut_yields_to_focused_text_input() {
+        let ctx = egui::Context::default();
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.installation_open = false;
+        app.pending = None;
+        app.drafts.pending = None;
+        let mut text = String::new();
+        let mut frame = |app: &mut Desktop, events| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    app.shell_shortcuts(&ctx);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut text).id_source("project_shortcut_text"),
+                    )
+                    .request_focus();
+                },
+            )
+        };
+        let _ = frame(&mut app, vec![]);
         let _ = frame(
             &mut app,
-            vec![egui::Event::PointerButton {
-                pos: position,
-                button: egui::PointerButton::Primary,
-                pressed: false,
-                modifiers: egui::Modifiers::NONE,
+            vec![egui::Event::Key {
+                key: egui::Key::L,
+                physical_key: Some(egui::Key::L),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
             }],
         );
-        assert_eq!(app.current(), "Tasks");
-        assert_eq!(app.repo, "/work/registered-project");
+
+        assert!(!app.shell.project_open);
+    }
+
+    #[test]
+    fn project_switch_shortcut_opens_the_registered_project_picker() {
+        let ctx = egui::Context::default();
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.installation_open = false;
+        app.pending = None;
+        app.drafts.pending = None;
+        assert!(app.can_navigate());
+        crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::L,
+                    physical_key: Some(egui::Key::L),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                }],
+                ..Default::default()
+            },
+            |_| {
+                assert!(ctx.input(|input| input.key_pressed(egui::Key::L)));
+                app.shell_shortcuts(&ctx);
+            },
+        );
+
         assert!(app.shell.project_open);
     }
 
@@ -2450,8 +2727,7 @@ mod tests {
                 .1
                 .iter()
                 .copied()
-                .filter(|name| *name != current)
-                .next()
+                .find(|name| *name != current)
                 .expect("Every large section has another destination");
             let target_label = view_label(target);
             app.shell.navigation_query = target_label.to_string();
@@ -2630,9 +2906,12 @@ mod tests {
         let tree = output.platform_output.accesskit_update.unwrap();
         assert!(
             tree.nodes.iter().any(|(_, node)| {
-                node.label().or_else(|| node.value()) == Some("Alpha")
+                node.role() == egui::accesskit::Role::Button
+                    && node.label().or_else(|| node.value()).is_some_and(|label| {
+                        label.starts_with("Alpha") && label.contains("/repo/alpha")
+                    })
             }),
-            "The chooser must expose loaded registered projects"
+            "The chooser must expose a registered project name and path to assistive technology"
         );
         for label in [
             "Choose a folder",
@@ -2640,7 +2919,10 @@ mod tests {
             "Open folder",
             "RECENT PROJECTS",
         ] {
-            assert!(!labels.contains(&label), "Unexpected path-based choice: {label}");
+            assert!(
+                !labels.contains(&label),
+                "Unexpected path-based choice: {label}"
+            );
         }
     }
 
@@ -2651,6 +2933,9 @@ mod tests {
         ctx.enable_accesskit();
         let mut app = Desktop::new();
         app.auto_probe = false;
+        app.installation_open = false;
+        app.pending = None;
+        app.drafts.pending = None;
         app.locale = crate::settings::Locale::English;
         app.repo = "/repo/original".into();
         let (page, view) = view_destination("Tasks").unwrap();

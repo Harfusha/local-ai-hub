@@ -510,6 +510,7 @@ struct Desktop {
     workspace_availability_filter: String,
     workspace_page_offset: usize,
     active_requests_offset: usize,
+    active_requests_follow: bool,
     entity: String,
     reason: String,
     prompt: String,
@@ -733,6 +734,7 @@ struct Desktop {
     python_input: String,
     config_input: String,
     tray: Option<tray::Runtime>,
+    tray_status_warning: bool,
     hide_on_first_paint: bool,
 }
 impl Desktop {
@@ -771,6 +773,7 @@ impl Desktop {
             workspace_availability_filter: String::new(),
             workspace_page_offset: 0,
             active_requests_offset: 0,
+            active_requests_follow: true,
             entity: String::new(),
             reason: String::new(),
             prompt: String::new(),
@@ -1003,8 +1006,18 @@ impl Desktop {
             installation_prompted: installation_open,
             installation_error,
             tray: None,
+            tray_status_warning: false,
             hide_on_first_paint: false,
         }
+    }
+
+    fn report_tray_startup_error(&mut self, error: &str) {
+        self.drafts.tray_unavailable_close_warning = true;
+        self.status = format!(
+            "{} · {} {error}",
+            self.status,
+            translations::text(self.locale, "Tray unavailable:")
+        );
     }
 
     fn from_creation_context(cc: &eframe::CreationContext<'_>, start_in_tray: bool) -> Self {
@@ -1023,15 +1036,12 @@ impl Desktop {
         cc.egui_ctx.set_theme(desktop.appearance.preference());
         match tray::Runtime::new(&cc.egui_ctx, desktop.locale, desktop.install.clone()) {
             Ok(runtime) => {
+                desktop.tray_status_warning = runtime.startup_warning().is_some();
                 desktop.tray = Some(runtime);
                 desktop.hide_on_first_paint = start_in_tray;
             }
             Err(error) => {
-                desktop.status = format!(
-                    "{} · {} {error}",
-                    desktop.status,
-                    translations::text(desktop.locale, "Tray unavailable:")
-                );
+                desktop.report_tray_startup_error(&error);
                 if start_in_tray {
                     cc.egui_ctx
                         .send_viewport_cmd(egui::ViewportCommand::Visible(true));
@@ -2987,13 +2997,24 @@ fn initial_window_visible(args: impl IntoIterator<Item = std::ffi::OsString>) ->
 
 #[cfg(test)]
 mod tray_startup_tests {
-    use super::initial_window_visible;
+    use super::{initial_window_visible, Desktop};
     use std::ffi::OsString;
 
     #[test]
     fn autostart_tray_argument_keeps_the_initial_window_hidden() {
         assert!(!initial_window_visible([OsString::from("--tray")]));
         assert!(initial_window_visible([OsString::from("--window")]));
+    }
+
+    #[test]
+    fn tray_startup_failure_enables_the_persistent_close_warning() {
+        let mut desktop = Desktop::new();
+
+        desktop.report_tray_startup_error("fixture tray error");
+
+        assert!(desktop.drafts.tray_unavailable_close_warning);
+        assert!(desktop.status.contains("Tray unavailable:"));
+        assert!(desktop.status.contains("fixture tray error"));
     }
 }
 

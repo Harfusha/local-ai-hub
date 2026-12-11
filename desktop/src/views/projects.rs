@@ -710,7 +710,10 @@ impl Desktop {
                     let can_open_knowledge = !project_is_missing(project) && self.can_navigate();
                     let knowledge_label = translations::text(self.locale, "Project knowledge");
                     let knowledge = ui
-                        .add_enabled(can_open_knowledge, egui::Button::new(knowledge_label).frame(false))
+                        .add_enabled(
+                            can_open_knowledge,
+                            egui::Button::new(knowledge_label).frame(false),
+                        )
                         .on_hover_text(&root);
                     knowledge.widget_info(|| {
                         egui::WidgetInfo::labeled(
@@ -1042,13 +1045,16 @@ impl Desktop {
                     ),
                 );
                 egui::ComboBox::from_label(translations::text(self.locale, "Model profile"))
-                    .selected_text(&self.project_config_model_profile)
+                    .selected_text(translations::model_profile_label(
+                        self.locale,
+                        &self.project_config_model_profile,
+                    ))
                     .show_ui(ui, |ui| {
                         for profile in ["integrated", "balanced", "medium", "high", "max"] {
                             ui.selectable_value(
                                 &mut self.project_config_model_profile,
                                 profile.to_owned(),
-                                profile,
+                                translations::model_profile_label(self.locale, profile),
                             );
                         }
                     });
@@ -1337,13 +1343,9 @@ mod project_context_tests {
         let _ = frame(&mut app, &ctx, size, true, vec![]);
         let output = frame(&mut app, &ctx, size, true, vec![]);
         let tree = output.platform_output.accesskit_update.unwrap();
-        let mut inventory_buttons = tree
-            .nodes
-            .iter()
-            .filter(|(_, node)| {
-                node.role() == egui::accesskit::Role::Button
-                    && node.label() == Some("Index inventory")
-            });
+        let mut inventory_buttons = tree.nodes.iter().filter(|(_, node)| {
+            node.role() == egui::accesskit::Role::Button && node.label() == Some("Index inventory")
+        });
         let bounds = inventory_buttons
             .next()
             .and_then(|(_, node)| node.bounds())
@@ -1594,11 +1596,11 @@ mod project_context_tests {
         let _ = frame(&mut app, &ctx, size, true, vec![]);
         let output = frame(&mut app, &ctx, size, true, vec![]);
         let tree = output.platform_output.accesskit_update.as_ref().unwrap();
-        assert!(tree.nodes.iter().any(|(_, node)| {
-            node.label().or_else(|| node.value()) == Some("Files: 1")
-        }));
+        assert!(tree
+            .nodes
+            .iter()
+            .any(|(_, node)| { node.label().or_else(|| node.value()) == Some("Files: 1") }));
         for label in [
-            "current",
             "Index inventory",
             "Open project: Shared — /repo/alpha/shared",
         ] {

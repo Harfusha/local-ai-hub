@@ -58,9 +58,9 @@ const CATALOG: &[(&str, &str)] = &[
     ("Project name…", "Název projektu…"),
     ("No registered projects match the filter.", "Filtru neodpovídá žádný registrovaný projekt."),
     ("Select a registered project…", "Vyberte registrovaný projekt…"),
-    ("Registered projects are not loaded yet.", "Registrované projekty ještě nejsou načtené."),
-    ("Connect to the Hub to load registered projects.", "Pro načtení registrovaných projektů se připojte k Hubu."),
-    ("Showing the last loaded project list. Refresh Projects for current data.", "Zobrazen poslední načtený seznam projektů. Aktuální údaje získáte obnovením stránky Projekty."),
+    ("Registered projects are not loaded yet.", "Registrované projekty se ještě nenačetly."),
+    ("Connect to the Hub to load registered projects.", "Připojte se k Hubu a načtěte registrované projekty."),
+    ("Showing the last loaded project list. Refresh Projects for current data.", "Zobrazuje se poslední načtený seznam. Aktuální údaje načtete obnovením stránky Projekty."),
     ("No registered projects are available in this view.", "V tomto zobrazení nejsou dostupné žádné registrované projekty."),
     ("Choose a folder", "Vybrat složku"),
     ("Open a local folder or select from recent projects. Registered projects are listed in Projects.", "Otevřete místní složku nebo vyberte nedávný projekt. Registrované projekty jsou na stránce Projekty."),
@@ -78,4 +78,25 @@ const CATALOG: &[(&str, &str)] = &[
 
 pub(super) fn text(locale: crate::settings::Locale, english: &'static str) -> &'static str {
     crate::i18n::text(locale, english, CATALOG)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::text;
+    use crate::settings::Locale;
+
+    #[test]
+    fn project_discovery_copy_names_connection_and_refresh_actions() {
+        assert_eq!(
+            text(
+                Locale::Czech,
+                "Connect to the Hub to load registered projects."
+            ),
+            "Připojte se k Hubu a načtěte registrované projekty."
+        );
+        assert_eq!(
+            text(Locale::Czech, "Showing the last loaded project list. Refresh Projects for current data."),
+            "Zobrazuje se poslední načtený seznam. Aktuální údaje načtete obnovením stránky Projekty."
+        );
+    }
 }

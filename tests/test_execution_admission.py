@@ -9,7 +9,9 @@ import pytest
 
 from capability_evidence_support import config, evidence
 from local_ai_hub.execution_admission import admit_generation, admit_transport, generation_boundary
+from local_ai_hub.execution_admission import explicit_evaluation_request
 from local_ai_hub.model_capability_matrix import execution_settings_identity
+from local_ai_hub.model_policy import ModelExecutionPolicy
 from local_ai_hub.request_budget import ExecutionBudget, execution_budget_scope
 
 
@@ -106,6 +108,34 @@ def test_measured_total_must_fit_remaining_request_budget(qualified):
     budget = ExecutionBudget.from_request(qualified[0], {"execution_budget": {"timeout_seconds": 0.2}})
     with execution_budget_scope(budget):
         assert admit(qualified)["success"] is False
+
+
+def test_explicit_evaluation_forwards_cached_vram_pressure_to_runtime(qualified):
+    config = qualified[0]
+    budget = ExecutionBudget.from_request(config, {})
+    observed_payloads = []
+
+    def request_stream(_endpoint, payload, _on_delta, **_kwargs):
+        observed_payloads.append(payload)
+        return {"done": True, "prompt_eval_count": 1, "eval_count": 1}
+
+    runtime = SimpleNamespace(
+        config={},
+        model_policy=ModelExecutionPolicy(config),
+        request_stream=request_stream,
+    )
+    payload = {
+        "model": "qwen3.5:9b",
+        "prompt": "Reply OK",
+        "keep_alive": "10m",
+        "options": {"num_predict": 8, "temperature": 0.0},
+    }
+
+    with execution_budget_scope(budget):
+        result = explicit_evaluation_request(runtime, payload, vram_free_mb=1024)
+
+    assert result["done"] is True
+    assert observed_payloads[0]["keep_alive"] == "0s"
 
 
 def test_transport_rechecks_provider_and_revocation_on_every_attempt(qualified):

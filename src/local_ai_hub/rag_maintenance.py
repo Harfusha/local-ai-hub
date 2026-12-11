@@ -352,7 +352,12 @@ class RAGMaintenanceMixin:
                     chunks = list(self._chunks(text, path=rel))
                     stored_language, stored_route_id, _stored_source_hash = old_provenance.get(rel, (None, None, None))
                     language = document_languages[rel] if rel in document_languages else stored_language
-                    route = self._embedding_retrieval_route("document", language=language) if language else None
+                    # The route selector can choose a qualified default language
+                    # when the document language is unknown. Always ask it; a
+                    # missing route still fails closed below when vectors exist.
+                    route = self._embedding_retrieval_route("document", language=language)
+                    if language is None and route is not None:
+                        language = str(route.get("language") or "") or None
                     route_id = self._document_route_id(route)
                     cache_hash = stable_hash({
                         "content_hash": file_hash, "language": language, "route_id": route_id,
@@ -572,11 +577,10 @@ class RAGMaintenanceMixin:
                         "reused_chunks": reused_chunks,
                     }
                 batch_embedding_space = None
-                by_language: dict[str, list[tuple[str, tuple[int, int]]]] = {}
+                by_language: dict[str | None, list[tuple[str, tuple[int, int]]]] = {}
                 for text, pointer in zip(all_missing_texts, missing_pointers):
                     language = file_data[pointer[0]]["language"]
-                    if language is not None:
-                        by_language.setdefault(language, []).append((text, pointer))
+                    by_language.setdefault(language, []).append((text, pointer))
                 for language, language_records in by_language.items():
                     route = self._embedding_retrieval_route("document", language=language)
                     if route is None:

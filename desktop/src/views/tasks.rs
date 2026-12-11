@@ -8,6 +8,32 @@ fn memory_record_enabled(scope: &str, repository_root: &str) -> bool {
     scope != "repository" && !repository_root.trim().is_empty()
 }
 
+fn memory_status_label(locale: crate::settings::Locale, status: &str) -> &'static str {
+    let label = match status {
+        "" => "Any status",
+        "candidate" => "Candidate",
+        "active" => "Active",
+        "confirmed" => "Confirmed",
+        "quarantined" => "Quarantined",
+        "superseded" => "Superseded",
+        "rejected" => "Rejected",
+        "stale" => "Stale",
+        _ => "Unknown",
+    };
+    translations::text(locale, label)
+}
+
+fn incident_status_label(locale: crate::settings::Locale, status: &str) -> &'static str {
+    let label = match status {
+        "" => "All states",
+        "unresolved" => "Unresolved",
+        "resolved" => "Resolved",
+        "ignored" => "Ignored",
+        _ => "Unknown",
+    };
+    translations::text(locale, label)
+}
+
 fn task_inspection_menu(
     ui: &mut egui::Ui,
     locale: crate::settings::Locale,
@@ -1230,9 +1256,15 @@ impl Desktop {
                     .desired_width(f32::INFINITY)).labelled_by(label.id);
                 let enabled = !self.repo.trim().is_empty() && !self.reason.trim().is_empty();
                 ui.horizontal_wrapped(|ui| {
-                    egui::ComboBox::from_label(translations::text(self.locale, "Move to")).selected_text(&self.task_target).show_ui(ui, |ui| {
+                    egui::ComboBox::from_label(translations::text(self.locale, "Move to"))
+                        .selected_text(task_state_label(self.locale, &self.task_target))
+                        .show_ui(ui, |ui| {
                         for state in ["active", "verifying", "blocked", "planned", "waiting", "cancelled", "abandoned"] {
-                            ui.selectable_value(&mut self.task_target, state.into(), state);
+                            ui.selectable_value(
+                                &mut self.task_target,
+                                state.into(),
+                                task_state_label(self.locale, state),
+                            );
                         }
                     });
                     if ui.add_enabled(enabled, egui::Button::new(translations::text(self.locale, "Change status"))).clicked() {
@@ -1864,7 +1896,7 @@ impl Desktop {
         );
         ui.horizontal_wrapped(|ui| {
             egui::ComboBox::from_label(translations::text(self.locale, "Contract scope"))
-                .selected_text(&self.task_scope)
+                .selected_text(translations::scope_label(self.locale, &self.task_scope))
                 .show_ui(ui, |ui| {
                     for scope in [
                         "task",
@@ -1875,14 +1907,25 @@ impl Desktop {
                         "clone",
                         "global",
                     ] {
-                        ui.selectable_value(&mut self.task_scope, scope.into(), scope);
+                        ui.selectable_value(
+                            &mut self.task_scope,
+                            scope.into(),
+                            translations::scope_label(self.locale, scope),
+                        );
                     }
                 });
             egui::ComboBox::from_label(translations::text(self.locale, "Risk profile"))
-                .selected_text(&self.task_risk)
+                .selected_text(translations::risk_profile_label(
+                    self.locale,
+                    &self.task_risk,
+                ))
                 .show_ui(ui, |ui| {
                     for risk in ["low", "normal", "high", "critical"] {
-                        ui.selectable_value(&mut self.task_risk, risk.into(), risk);
+                        ui.selectable_value(
+                            &mut self.task_risk,
+                            risk.into(),
+                            translations::risk_profile_label(self.locale, risk),
+                        );
                     }
                 });
         });
@@ -2451,7 +2494,7 @@ impl Desktop {
             let previous_scope = self.memory_scope.clone();
             ui.horizontal_wrapped(|ui| {
                 egui::ComboBox::from_label(translations::text(self.locale, "Memory scope"))
-                    .selected_text(&self.memory_scope)
+                    .selected_text(translations::scope_label(self.locale, &self.memory_scope))
                     .show_ui(ui, |ui| {
                         for scope in [
                             "global",
@@ -2462,11 +2505,18 @@ impl Desktop {
                             "task",
                             "session",
                         ] {
-                            ui.selectable_value(&mut self.memory_scope, scope.into(), scope);
+                            ui.selectable_value(
+                                &mut self.memory_scope,
+                                scope.into(),
+                                translations::scope_label(self.locale, scope),
+                            );
                         }
                     });
                 egui::ComboBox::from_label(translations::text(self.locale, "Memory kind"))
-                    .selected_text(&self.memory_kind)
+                    .selected_text(translations::memory_kind_label(
+                        self.locale,
+                        &self.memory_kind,
+                    ))
                     .show_ui(ui, |ui| {
                         for kind in [
                             "fact",
@@ -2485,7 +2535,11 @@ impl Desktop {
                             "unknown",
                             "validation",
                         ] {
-                            ui.selectable_value(&mut self.memory_kind, kind.into(), kind);
+                            ui.selectable_value(
+                                &mut self.memory_kind,
+                                kind.into(),
+                                translations::memory_kind_label(self.locale, kind),
+                            );
                         }
                     });
             });
@@ -2534,11 +2588,7 @@ impl Desktop {
                 let previous_status = self.memory_status.clone();
                 let previous_limit = self.memory_limit;
                 egui::ComboBox::from_label(translations::text(self.locale, "Memory status"))
-                    .selected_text(if self.memory_status.is_empty() {
-                        "Any status"
-                    } else {
-                        &self.memory_status
-                    })
+                    .selected_text(memory_status_label(self.locale, &self.memory_status))
                     .show_ui(ui, |ui| {
                         for status in [
                             "",
@@ -2553,11 +2603,7 @@ impl Desktop {
                             ui.selectable_value(
                                 &mut self.memory_status,
                                 status.into(),
-                                if status.is_empty() {
-                                    "Any status"
-                                } else {
-                                    status
-                                },
+                                memory_status_label(self.locale, status),
                             );
                         }
                     });
@@ -2695,21 +2741,13 @@ impl Desktop {
                 let previous = self.incident_status.clone();
                 let previous_limit = self.incident_limit;
                 egui::ComboBox::from_label(translations::text(self.locale, "Incident status"))
-                    .selected_text(if self.incident_status.is_empty() {
-                        "All states"
-                    } else {
-                        &self.incident_status
-                    })
+                    .selected_text(incident_status_label(self.locale, &self.incident_status))
                     .show_ui(ui, |ui| {
                         for status in ["", "unresolved", "resolved", "ignored"] {
                             ui.selectable_value(
                                 &mut self.incident_status,
                                 status.into(),
-                                if status.is_empty() {
-                                    "All states"
-                                } else {
-                                    status
-                                },
+                                incident_status_label(self.locale, status),
                             );
                         }
                     });
@@ -2767,14 +2805,20 @@ impl Desktop {
                 |ui| {
                     let mut changed = false;
                     egui::ComboBox::from_label(translations::text(self.locale, "Operation"))
-                        .selected_text(&self.incident_operation_class)
+                        .selected_text(translations::incident_operation_label(
+                            self.locale,
+                            &self.incident_operation_class,
+                        ))
                         .show_ui(ui, |ui| {
                             for operation in ["agent", "command", "tool", "mcp", "verification"] {
                                 changed |= ui
                                     .selectable_value(
                                         &mut self.incident_operation_class,
                                         operation.into(),
-                                        operation,
+                                        translations::incident_operation_label(
+                                            self.locale,
+                                            operation,
+                                        ),
                                     )
                                     .changed();
                             }
@@ -3371,6 +3415,18 @@ mod tests {
     fn task_status_labels_localize_known_values_and_keep_unknown_details() {
         use crate::settings::Locale;
 
+        for (key, english, czech) in [
+            ("active", "Active", "Aktivní"),
+            ("verifying", "Verifying", "Ověřuje se"),
+            ("blocked", "Blocked", "Blokováno"),
+            ("planned", "Planned", "Naplánováno"),
+            ("waiting", "Waiting", "Čeká"),
+            ("cancelled", "Cancelled", "Zrušeno"),
+            ("abandoned", "Abandoned", "Opuštěno"),
+        ] {
+            assert_eq!(super::task_state_label(Locale::English, key), english);
+            assert_eq!(super::task_state_label(Locale::Czech, key), czech);
+        }
         assert_eq!(
             super::task_state_label(Locale::English, "in_progress"),
             "Unknown status"
@@ -3388,6 +3444,179 @@ mod tests {
             super::task_state_label(Locale::Czech, "completed"),
             "Dokončeno"
         );
+    }
+
+    #[test]
+    fn memory_and_incident_status_labels_localize_without_changing_internal_keys() {
+        use crate::settings::Locale;
+
+        assert_eq!(
+            super::memory_status_label(Locale::English, ""),
+            "Any status"
+        );
+        assert_eq!(
+            super::memory_status_label(Locale::Czech, ""),
+            "Libovolný stav"
+        );
+        for (key, english, czech) in [
+            ("candidate", "Candidate", "Návrh"),
+            ("active", "Active", "Aktivní"),
+            ("confirmed", "Confirmed", "Potvrzeno"),
+            ("quarantined", "Quarantined", "V karanténě"),
+            ("superseded", "Superseded", "Nahrazeno"),
+            ("rejected", "Rejected", "Zamítnuto"),
+            ("stale", "Stale", "Zastaralé"),
+        ] {
+            assert_eq!(super::memory_status_label(Locale::English, key), english);
+            assert_eq!(super::memory_status_label(Locale::Czech, key), czech);
+        }
+        assert_eq!(
+            super::memory_status_label(Locale::English, "future"),
+            "Unknown"
+        );
+        assert_eq!(
+            super::memory_status_label(Locale::Czech, "future"),
+            "Neznámé"
+        );
+
+        assert_eq!(
+            super::incident_status_label(Locale::English, ""),
+            "All states"
+        );
+        assert_eq!(
+            super::incident_status_label(Locale::Czech, ""),
+            "Všechny stavy"
+        );
+        for (key, english, czech) in [
+            ("unresolved", "Unresolved", "Nevyřešeno"),
+            ("resolved", "Resolved", "Vyřešeno"),
+            ("ignored", "Ignored", "Ignorováno"),
+        ] {
+            assert_eq!(super::incident_status_label(Locale::English, key), english);
+            assert_eq!(super::incident_status_label(Locale::Czech, key), czech);
+        }
+        assert_eq!(
+            super::incident_status_label(Locale::English, "future"),
+            "Unknown"
+        );
+        assert_eq!(
+            super::incident_status_label(Locale::Czech, "future"),
+            "Neznámé"
+        );
+    }
+
+    #[test]
+    fn task_contract_filter_selection_and_open_menu_are_localized() {
+        use crate::settings::Locale;
+
+        let exercise = |locale: Locale, selected: &str, options: &[&str], risk: bool| {
+            let mut app = Desktop::new();
+            app.auto_probe = false;
+            app.locale = locale;
+            if risk {
+                app.task_risk = "high".into();
+            } else {
+                app.task_scope = "repository".into();
+            }
+            let mut lists: Option<super::TaskContractLists> = None;
+            let ctx = egui::Context::default();
+            crate::theme::install(&ctx);
+            ctx.enable_accesskit();
+            let mut frame = |app: &mut Desktop, events| {
+                crate::run_ui_frame(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1000.0, 900.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| app.render_task_editor_context(ui, &mut lists),
+                )
+            };
+            let tree = frame(&mut app, vec![])
+                .platform_output
+                .accesskit_update
+                .unwrap();
+            let selected_bounds = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.role() == egui::Role::ComboBox && node.value() == Some(selected)
+                })
+                .and_then(|(_, node)| node.bounds())
+                .unwrap_or_else(|| panic!("Missing selected filter text: {selected}"));
+            let pos = egui::pos2(
+                ((selected_bounds.x0 + selected_bounds.x1) / 2.0) as f32,
+                ((selected_bounds.y0 + selected_bounds.y1) / 2.0) as f32,
+            );
+            let mut open_labels = std::collections::BTreeSet::new();
+            for pressed in [true, false] {
+                let output = frame(
+                    &mut app,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+                if let Some(update) = output.platform_output.accesskit_update {
+                    open_labels.extend(update.nodes.iter().filter_map(|(_, node)| {
+                        node.label()
+                            .or_else(|| node.value())
+                            .filter(|text| !text.trim().is_empty())
+                            .map(str::to_owned)
+                    }));
+                }
+            }
+            // egui can publish the popup's AccessKit nodes on the frame after
+            // the click; retain the click updates and inspect one settled frame.
+            let settled = frame(&mut app, vec![]);
+            if let Some(update) = settled.platform_output.accesskit_update {
+                open_labels.extend(update.nodes.iter().filter_map(|(_, node)| {
+                    node.label()
+                        .or_else(|| node.value())
+                        .filter(|text| !text.trim().is_empty())
+                        .map(str::to_owned)
+                }));
+            }
+            for option in options {
+                assert!(
+                    open_labels.contains(*option),
+                    "Missing open menu option: {option}"
+                );
+            }
+            assert!(
+                app.operations.is_empty(),
+                "Opening a menu must not dispatch"
+            );
+        };
+
+        for (locale, scope, scope_options, risk, risk_options) in [
+            (
+                Locale::English,
+                "Repository",
+                ["Task", "Session", "Global"],
+                "High risk",
+                ["Low risk", "Critical risk"],
+            ),
+            (
+                Locale::Czech,
+                "Repozitář",
+                ["Úloha", "Relace", "Globální"],
+                "Vysoké riziko",
+                ["Nízké riziko", "Kritické riziko"],
+            ),
+        ] {
+            exercise(locale, scope, &scope_options, false);
+            exercise(locale, risk, &risk_options, true);
+        }
     }
 
     #[test]

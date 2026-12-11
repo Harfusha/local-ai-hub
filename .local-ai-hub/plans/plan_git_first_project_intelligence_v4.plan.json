@@ -222,7 +222,7 @@
         "PR completion status is reported accurately; remote merge only if available and authorized."
       ],
       "accountable_role": "primary",
-      "blocker": null,
+      "blocker": "Prior candidate SHAs and dirty-worktree counts in this task are stale. Current master is 8d9b838, origin/master bf9a41c; clean publication is blocked by historical large generated/downloaded blobs and pending focused Rust/RAG validation. Preserve V4 business, cutover, E2E and source criteria until individually mapped.",
       "clarifications": [],
       "depends_on": [
         {
@@ -232,7 +232,7 @@
       ],
       "description": "Integrate reviewed V4 implementation without losing existing local work; update acceptance records and verify on master.",
       "kind": "operation",
-      "next_action": "Do not mark integration complete yet. The latest active audit records candidate 15f8a0f9 with seven dirty paths and shared master 9c9b36b7 with owner-dirty work; an older snapshot instead records candidate fbf817b1 with 124 dirty paths and shared master d862f456 with 43 dirty paths/15 overlaps. These workspace snapshots conflict and must be refreshed before integration. Preserve all owner work; integrate only after E2E gates and the current working tree are reviewed.",
+      "next_action": "Current user goal supersedes stale candidate-branch/worktree integration instructions. Keep work on the existing master checkout only; preserve all unique source and acceptance evidence already present. Do not create or mutate branches, worktrees, stashes, or PRs. Map the four V4 task criteria against current master source and exact candidate receipts; only then update status.",
       "order": 4,
       "spec_refs": [
         {

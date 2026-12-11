@@ -359,10 +359,14 @@ impl Desktop {
             );
             let snapshot = match self.snapshot_view.as_str() {
                 "Project and diagnostics archives" => self.snapshot.as_ref(),
-                "Export project" | "Export encrypted diagnostics" if self.service != Some(false) => {
+                "Export project" | "Export encrypted diagnostics"
+                    if self.service != Some(false) =>
+                {
                     self.archive_index_observation
                         .as_ref()
-                        .filter(|(observed_at, _)| observed_at.elapsed() < inventory_prefetch::FRESH_FOR)
+                        .filter(|(observed_at, _)| {
+                            observed_at.elapsed() < inventory_prefetch::FRESH_FOR
+                        })
                         .map(|(_, snapshot)| snapshot)
                 }
                 _ => None,

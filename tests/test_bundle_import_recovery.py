@@ -130,10 +130,9 @@ def test_project_bundle_roundtrip_preserves_native_root_indexes(tmp_path: Path, 
     try:
         # Exercise the registry without starting background preprocessing workers.
         monkeypatch.setattr(app.preprocessor, "enabled", True)
-        monkeypatch.setattr(app.services, "embed", lambda texts, **kwargs: {
-            "success": True, "embeddings": [[0.1] * 384 for _ in texts],
-            "embedding_space_id": "bundle-fixture:v1:384",
-        })
+        # This scenario verifies that lexical bundle rows do not become
+        # semantically eligible without an independently qualified route.
+        monkeypatch.setattr(app.rag, "_embedding_retrieval_route", lambda *_args, **_kwargs: None)
         for root, relative in ((source, source_file), (target, "old_topic.py")):
             assert app.preprocessor.register(str(root), source="desktop")["success"] is True
             update = app.preprocessor.fast_update_file(str(root), relative)
