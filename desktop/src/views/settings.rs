@@ -196,10 +196,16 @@ impl Desktop {
         let unavailable = root_ready && !registered;
         let response = ui.add_enabled(root_ready && registered, egui::Button::new(label));
         let response = if unavailable {
-            response.on_disabled_hover_text(translations::text(
+            let hint = translations::text(
                 self.locale,
                 "This action is not available in the loaded operator catalog.",
-            ))
+            );
+            let reason = translations::text(self.locale, "Not in the loaded Hub catalog");
+            let reason_response = ui.small(reason);
+            reason_response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), reason)
+            });
+            response.on_disabled_hover_text(hint)
         } else {
             response
         };
@@ -209,12 +215,6 @@ impl Desktop {
                 _ => json!({"client":self.client_name}),
             };
             self.run_operator_operation(ctx, name, fields);
-        }
-        if unavailable {
-            ui.small(translations::text(
-                self.locale,
-                "Not in the loaded Hub catalog",
-            ));
         }
     }
 
@@ -1034,7 +1034,7 @@ mod activity_mode_tests {
             (
                 settings::Locale::Czech,
                 "Vyhledat klienty",
-                "Není mezi dostupnými akcemi Hubu",
+                "Není v načteném katalogu Hubu",
             ),
         ] {
             let mut app = Desktop::new();
@@ -1066,9 +1066,14 @@ mod activity_mode_tests {
             assert!(nodes.iter().any(|(_, node)| {
                 node.role() == egui::accesskit::Role::Button && node.label() == Some(button_label)
             }));
-            assert!(nodes
+            let labels: Vec<_> = nodes
                 .iter()
-                .any(|(_, node)| { node.label().or_else(|| node.value()) == Some(reason_label) }));
+                .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+                .collect();
+            assert!(
+                labels.contains(&reason_label),
+                "missing accessible reason {reason_label:?}; labels: {labels:?}"
+            );
         }
     }
 
@@ -1108,7 +1113,7 @@ mod activity_mode_tests {
                 settings::Locale::Czech,
                 "This action is not available in the loaded operator catalog."
             ),
-            "Tato akce není v seznamu dostupných operací."
+            "Tato akce není dostupná v načteném katalogu operací."
         );
         assert_eq!(
             translations::text(settings::Locale::English, "Not in the loaded Hub catalog"),
@@ -1116,7 +1121,7 @@ mod activity_mode_tests {
         );
         assert_eq!(
             translations::text(settings::Locale::Czech, "Not in the loaded Hub catalog"),
-            "Není mezi dostupnými akcemi Hubu"
+            "Není v načteném katalogu Hubu"
         );
     }
 }

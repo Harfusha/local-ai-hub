@@ -185,12 +185,12 @@
         "No existing work is repeated without evidence of a new defect.",
         "Every still-open task in an active scoped plan is mapped to this canonical plan or has a verified owner and explicit evidence-backed blocker before any source plan is archived."
       ],
-      "blocker": "Read-only inventory reviewed 45 plans and 18 distinct non-ancestor snapshot trees; 19 active plans remain to reconcile at criterion level. Existing Agent OS task task_478cb03c15d8 returned terminal 409 task_snapshot_conflict; do not retry those stale task operations.",
+      "blocker": "No dirty work or stashes outside the current master checkout. Existing worktrees and refs remain untouched. Remaining 19 active plans still need criterion-level reconciliation; several historical branch commits are superseded by current source or older desktop architecture.",
       "clarifications": [],
       "depends_on": [],
       "description": "Crosswalk all current design specs (16 files at this checkout, including the 2026-11-19 managed-autoupdates spec), docs/superpowers/plans, audit rounds 1-6 and HUB-001-140, status/missing-work documents, all persisted plan records, and handoffs. Compare every claim with current HEAD and live task evidence. Mark DONE/OPEN/BLOCKED/SUPERSEDED with source and exact evidence. Preserve original task criteria and deduplicate overlap, especially HUB-001-030 across plan_8a8d211b8ccc and plan_a543955bee5d.",
       "kind": "code",
-      "next_action": "Finish criterion-level review of active scoped plans and remaining snapshot trees; port only current source gaps to master and preserve stale conflicting refs.",
+      "next_action": "Finish criterion-level review of the 19 active scoped plans. Current read-only Git audit: 22 worktrees, all clean; master is the only active writer. Preserve all refs. Candidate 76ade340 has 38 commits beyond common base dbe2620 but its tree is older than master, merge-tree reports 9 conflicts, and net comparison removes 5,124 current lines; do not merge wholesale. Port only verified current source gaps.",
       "results": [
         {
           "evidence_id": "2efbd29a9751e011906d430f5d7b4257e779f0b7ee571f9b998cc62c2236c6bb",
@@ -282,7 +282,7 @@
         "External platform/model/browser/GPU/host gates pass or name concrete unblock conditions.",
         "Published/release status follows required gates; no false green."
       ],
-      "blocker": "Local master f875722a is three commits ahead of origin/master 67a5346c. Old CI has fast-contract and Ubuntu/Python 3.14 integration failures; logs await run completion. Two Windows CI jobs still run. No install or push yet.",
+      "blocker": "CI 48876790798 terminally failed on old SHA 67a5346c: fast-contract personal-path token in docs/FINAL_COMPLETION_PLAN.md (removed in 335c18ae); three integration jobs each reported 74 failures. Captured JUnit/log artifacts. On current master ea9e8dbf, 73 targeted regression cases passed locally on Python 3.13.2 with pytest cache and -n 0; one symlink case skipped on Windows (WinError 1314). The two changed settings accessibility/copy tests now pass in a cached single-job Rust build. Python 3.14 is unavailable locally; Python 3.11 lacks test dependencies httpx and mcp. Candidate-bound CI, push, install, and live acceptance remain open.",
       "clarifications": [],
       "depends_on": [
         {
@@ -308,7 +308,7 @@
       ],
       "description": "Inspect fresh logs/statuses; validate quarantine database metadata only; keep detailed telemetry Off; use audit APIs for lease status and release nothing without exact new consent. Resolve trusted receipt bridge limitations. After all fixes settle, run targeted fresh tests and required release_check, compileall, critical suite, selftest, platform/CI/package/wheel/sdist provenance gates for exact final SHA.",
       "kind": "code",
-      "next_action": "Allow CI 48876790798 to finish, fix both exact failures, then push local master via ordinary fast-forward and verify full candidate-bound CI before install.",
+      "next_action": "Review unowned dirty token-economy edits separately; commit the verified settings UX and canonical-plan checkpoint without staging unrelated paths. Recheck history/content gate and publish by ordinary fast-forward. Verify CI on exact pushed SHA, install/configure, and complete tray/runtime acceptance.",
       "results": [
         {
           "evidence_id": "44282561286",
