@@ -37,7 +37,7 @@
         "Install and configure the published version on AdamPC, verify runtime/MCP/model workflows and native desktop behavior, and preserve rollback plus user data.",
         "Each remaining live runtime, model, install, signing, integration, or release gate is independently verified or reported NOT_VERIFIED with its exact blocker and resolution condition."
       ],
-      "blocker": "Hosted CI for current origin/master a545136b is still pending. Native Rust and tray acceptance remain NOT VERIFIED while free RAM is below 4 GiB.",
+      "blocker": "Published master a9056cfc matches local HEAD. Candidate-bound hosted CI has not yet registered runs. Free RAM was 2.56 GiB, so Rust/native build remains deferred; installation and live desktop/runtime acceptance are NOT VERIFIED.",
       "clarifications": [],
       "depends_on": [
         {
@@ -47,7 +47,7 @@
       ],
       "description": "Reconcile overlapping HUB-001–030, 031–048, 049–075, 076–112, 113–140, audit rounds 3–6, plans and handoffs. Carry forward only current items. Preserve authentic history and receipts. 11 Dec 2026 user steering supersedes earlier scope: work only in the existing master checkout, with no new branches, worktrees, stashes or PRs. Local tests must be targeted, cached, and resource-bounded. Commit verified work, prepare a clean fast-forward publication directly to origin/master after validating the exact source tree and preserving a recovery ref, then install and configure the published version. Restart is authorized when required after data backup and rollback checks. Report every remaining NOT_VERIFIED or fail-closed state with its evidence and resolution condition.",
       "kind": "code",
-      "next_action": "Anchor verified release-asset baseline in the transactional install-ownership manifest; focused installer tests passed. Update handoff, commit and push on master; then confirm exact-candidate CI and continue remaining snapshot/native-runtime gates.",
+      "next_action": "Check candidate-bound hosted workflows for a9056cfc when registered; then continue remaining snapshot triage, targeted Rust/native desktop checks once RAM permits, and install/live acceptance.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
