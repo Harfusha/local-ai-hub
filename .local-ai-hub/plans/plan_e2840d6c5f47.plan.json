@@ -282,7 +282,7 @@
         "External platform/model/browser/GPU/host gates pass or name concrete unblock conditions.",
         "Published/release status follows required gates; no false green."
       ],
-      "blocker": "Local master contains verified d28d45b6 plus an uncommitted docs/plan correction for the old CI failure. Remote remains 67a5346c; candidate CI not yet run. Do not install unpublished code.",
+      "blocker": "Local master is 335c18ae with d28d45b6 and the personal-path release-source correction; both commits are ahead of origin/master 67a5346c. Old CI on 67 is still running and has a fast-contract failure already fixed locally. Installation remains unverified.",
       "clarifications": [],
       "depends_on": [
         {
@@ -308,7 +308,7 @@
       ],
       "description": "Inspect fresh logs/statuses; validate quarantine database metadata only; keep detailed telemetry Off; use audit APIs for lease status and release nothing without exact new consent. Resolve trusted receipt bridge limitations. After all fixes settle, run targeted fresh tests and required release_check, compileall, critical suite, selftest, platform/CI/package/wheel/sdist provenance gates for exact final SHA.",
       "kind": "code",
-      "next_action": "Finish old CI run 48876790798, commit the focused release-source privacy correction, then push local master via ordinary fast-forward and verify the full candidate-bound CI before install.",
+      "next_action": "Wait for old CI run 48876790798 to finish, then fast-forward-push local master and confirm candidate-bound CI before install.",
       "results": [
         {
           "evidence_id": "44282561286",
@@ -345,7 +345,7 @@
         "RAG and enrichment acceptance pass with a fresh query and pending work cleared.",
         "Service cap and project state return to intended values after evidence."
       ],
-      "blocker": "Evaluator case cap was 100; raised to 128 and documented. Targeted tests/test_qualify_embedding_retrieval.py passed 39/39 on the working tree. Candidate evaluation is deferred while free RAM is below 4 GiB; dataset path/report identity and quality thresholds remain unverified. Preprocessing remains paused at 43.4%, with existing vectors preserved.",
+      "blocker": "Host-RAM-aware Ollama keep_alive is committed in d28d45b6; focused Python policy/admission tests passed 79/79, without live unload proof. Evaluator case cap is 128; focused evaluator tests passed 39/39. Candidate embedding evaluation remains deferred below 4 GiB free RAM; dataset/report identity and quality thresholds remain unverified. Preprocessing remains paused at 43.4%, with existing vectors preserved.",
       "clarifications": [],
       "depends_on": [
         {
