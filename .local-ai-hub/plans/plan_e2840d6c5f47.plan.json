@@ -37,7 +37,7 @@
         "Install and configure the published version on AdamPC, verify runtime/MCP/model workflows and native desktop behavior, and preserve rollback plus user data.",
         "Each remaining live runtime, model, install, signing, integration, or release gate is independently verified or reported NOT_VERIFIED with its exact blocker and resolution condition."
       ],
-      "blocker": "Run 48876790798 on origin/master 67a5346c is still in progress. fast-contract grouped pytest step failed; three integration matrix jobs were still running at last check, so GitHub withheld logs. Completed jobs otherwise passed. Free RAM 1.59 GiB; no heavy local validation.",
+      "blocker": "Exact failure: test_no_personal_paths_or_runtime_payloads_in_tracked_release_sources found C:\\Users\\Adam in docs/FINAL_COMPLETION_PLAN.md; 294 tests in that CI step passed, 1 failed. Both occurrences were removed. Focused cached test passed 1/1 in 56.67s. Old CI is still running two Windows matrix jobs; current master has the fix locally, not published.",
       "clarifications": [],
       "depends_on": [
         {
@@ -47,7 +47,7 @@
       ],
       "description": "Reconcile overlapping HUB-001–030, 031–048, 049–075, 076–112, 113–140, audit rounds 3–6, plans and handoffs. Carry forward only current items. Preserve authentic history and receipts. 11 Dec 2026 user steering supersedes earlier scope: work only in the existing master checkout, with no new branches, worktrees, stashes or PRs. Local tests must be targeted, cached, and resource-bounded. Commit verified work, prepare a clean fast-forward publication directly to origin/master after validating the exact source tree and preserving a recovery ref, then install and configure the published version. Restart is authorized when required after data backup and rollback checks. Report every remaining NOT_VERIFIED or fail-closed state with its evidence and resolution condition.",
       "kind": "code",
-      "next_action": "Wait for CI run 48876790798 to finish; inspect the exact fast-contract failure log, reproduce only the failing test locally with cache and one worker, then repair on master and validate a new candidate.",
+      "next_action": "Wait for old CI run 48876790798 (67a5346c) to finish. Commit the verified docs correction, publish both local commits by ordinary fast-forward, and inspect candidate-bound CI on the exact new SHA.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
@@ -282,7 +282,7 @@
         "External platform/model/browser/GPU/host gates pass or name concrete unblock conditions.",
         "Published/release status follows required gates; no false green."
       ],
-      "blocker": "Current published master remains 67a5346c. CI 48876790798 is not green because fast-contract failed; logs unavailable until the run finishes. Local 11-file follow-up remains uncommitted. Install/live acceptance not started.",
+      "blocker": "Local master contains verified d28d45b6 plus an uncommitted docs/plan correction for the old CI failure. Remote remains 67a5346c; candidate CI not yet run. Do not install unpublished code.",
       "clarifications": [],
       "depends_on": [
         {
@@ -308,7 +308,7 @@
       ],
       "description": "Inspect fresh logs/statuses; validate quarantine database metadata only; keep detailed telemetry Off; use audit APIs for lease status and release nothing without exact new consent. Resolve trusted receipt bridge limitations. After all fixes settle, run targeted fresh tests and required release_check, compileall, critical suite, selftest, platform/CI/package/wheel/sdist provenance gates for exact final SHA.",
       "kind": "code",
-      "next_action": "Resolve the exact fast-contract failure for CI run 48876790798 on 67a5346c. Then commit reviewed master-only changes, push via ordinary fast-forward, verify candidate-bound CI and install only after gates pass.",
+      "next_action": "Finish old CI run 48876790798, commit the focused release-source privacy correction, then push local master via ordinary fast-forward and verify the full candidate-bound CI before install.",
       "results": [
         {
           "evidence_id": "44282561286",
