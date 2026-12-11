@@ -1,6 +1,6 @@
 {
   "default_target_ref": "refs/heads/master",
-  "description": "Complete the user-supplied 28-section Git Change Intelligence & Commit Orchestration specification end to end. Enforce no backward compatibility or legacy runtime behavior except a one-time update migration. Update docs and PR #11, then merge through the standard workflow only after all gates pass.",
+  "description": "Complete and audit the 28-section GCI specification under the current user steering: existing master checkout only, no branches, worktrees, stashes or PRs. Preserve no-legacy except one-time update migration. Validate with targeted cached tests and required platform/CI evidence. Commit and push only an exact reviewed safe fast-forward to master. External provider integrations/evaluations remain excluded unless separately authorized; record exact unverified gates.",
   "id": "plan_7022c137eeae",
   "lifecycle": "active",
   "schema_version": 1,
@@ -8,14 +8,14 @@
     {
       "path": "docs/superpowers/specs/2026-11-27-git-change-intelligence-commit-orchestration.md",
       "revision": {
-        "content_sha256": "19c76c3613eb7610ee334c6be1fbd06a5440e6225db4c163bb1cefbc53c5695c",
+        "content_sha256": "fbf01e3570d5d2f9b803b8775b00a868e888e224c03afb8d5dbe710eca872adc",
         "kind": "working"
       }
     },
     {
       "path": "docs/superpowers/plans/2026-11-27-git-change-intelligence-completion.md",
       "revision": {
-        "content_sha256": "3df9d651eb2e41ad61ef0addcabff67cd604fbe15be97a55386302c32a1796bc",
+        "content_sha256": "366aa0e1793f2385fb9057cd2df7546f86da3a73df66e06e903801941e8f19fc",
         "kind": "working"
       }
     }
@@ -23,38 +23,39 @@
   "tasks": {
     "task_gci_audit_and_architecture": {
       "acceptance_criteria": [
-        "All 28 user requirements implemented or explicitly principled/blocked with evidence",
-        "No legacy runtime behavior or backward compatibility; only one-time update migration",
-        "Complete traceability matrix linked to implementation, tests, evidence",
-        "Current-head CI and required validation pass",
-        "PR #11 updated and merged through the standard workflow when all gates allow"
+        "All 28 GCI requirements are implemented or explicitly left NOT_VERIFIED with a precise evidenced blocker.",
+        "No legacy runtime behavior or backward compatibility remains; only one-time update migration is allowed.",
+        "Complete traceability to implementation, tests, current documentation and authentic evidence.",
+        "Required current-head CI and targeted cached validation are complete; platform/runtime evidence is recorded accurately.",
+        "All approved changes are committed and pushed on the existing master via exact reviewed safe fast-forward; no branches, worktrees, stashes or PRs are created.",
+        "Install the local candidate and complete required runtime/native acceptance, or record the precise external/host blocker."
       ],
-      "blocker": "§20 external provider measurement is NOT VERIFIED; user prohibits all external API integration in Local AI Hub. Complete local and deterministic benchmarks; no user export is requested.",
+      "blocker": "§20 external provider measurement remains NOT_VERIFIED because external API/provider evaluation is not authorized. The current exact-head CI and native desktop acceptance are also pending.",
       "clarifications": [],
       "depends_on": [],
-      "description": "Audit and complete all GCI acceptance requirements, resolve verified findings, validate current PR head and integrate safely.",
+      "description": "Audit and complete all GCI requirements against current source, tests and platform contracts. Preserve local deterministic behavior and complete only the currently authorized master-only workflow.",
       "kind": "code",
-      "next_action": "Current user goal supersedes PR #11 creation/merge steps. Continue only open GCI implementation and validation on the existing master checkout; preserve local deterministic behavior, use targeted cached tests only, and do not create or operate on branches, worktrees, stashes, or PRs. Reconcile remaining criteria to current source before marking done.",
+      "next_action": "Continue open GCI implementation and validation only on existing master. Use targeted cached tests; complete local deterministic benchmarks and source/documentation checks. Track exact CI and native desktop installation/tray acceptance. No PRs.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-git-change-intelligence-commit-orchestration.md",
           "revision": {
-            "content_sha256": "19c76c3613eb7610ee334c6be1fbd06a5440e6225db4c163bb1cefbc53c5695c",
+            "content_sha256": "fbf01e3570d5d2f9b803b8775b00a868e888e224c03afb8d5dbe710eca872adc",
             "kind": "working"
           }
         },
         {
           "path": "docs/superpowers/plans/2026-11-27-git-change-intelligence-completion.md",
           "revision": {
-            "content_sha256": "3df9d651eb2e41ad61ef0addcabff67cd604fbe15be97a55386302c32a1796bc",
+            "content_sha256": "366aa0e1793f2385fb9057cd2df7546f86da3a73df66e06e903801941e8f19fc",
             "kind": "working"
           }
         }
       ],
-      "title": "Complete GCI requirements and PR #11 acceptance",
+      "title": "Complete GCI requirements on master",
       "work_phase": "implementation",
       "work_status": "in_progress"
     }
   },
-  "title": "Complete GCI requirements and PR #11 acceptance"
+  "title": "Git Change Intelligence end-to-end (master-only)"
 }

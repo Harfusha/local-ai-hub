@@ -1,4 +1,6 @@
 from collections import OrderedDict
+import asyncio
+import json
 
 import pytest
 
@@ -60,3 +62,59 @@ def test_changed_context_must_be_delivered_or_explicitly_rejected(monkeypatch, b
         assert result["response_budget"]["returned_tokens"] <= budget
         assert "delta-changed-regression" not in mcp_server._REUSE_DIGESTS
         assert "delta-changed-regression" not in mcp_server._REUSE_VALUES
+
+
+def test_mcp_wire_budget_covers_text_and_structured_envelope(monkeypatch):
+    budget = 256
+
+    class _LargeContextTool:
+        async def run(self, _arguments, convert_result=False):
+            assert convert_result is False
+            return {
+                "success": True,
+                "context": "wire-context " * 4000,
+                "request_id": "wire-budget-regression",
+                "context_id": "ctx-wire",
+                "root": "C:/fixture",
+                "evidence_ids": ["evidence-wire"],
+            }
+
+    monkeypatch.setattr(mcp_server.mcp._tool_manager, "get_tool", lambda _name: _LargeContextTool())
+    monkeypatch.setattr(mcp_server, "validate_operation_call", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(mcp_server, "validate_operation_output", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **_kwargs: None)
+    monkeypatch.setattr(mcp_server, "RESPONSE_BUDGET_ENABLED", True)
+    monkeypatch.setattr(mcp_server, "agent_response_budget_enabled", lambda *_args, **_kwargs: True)
+
+    contents, structured = asyncio.run(mcp_server.mcp.call_tool(
+        "local_ai_coord",
+        {
+            "action": "context",
+            "root": "C:/fixture",
+            "query": "wire budget regression",
+            "max_response_tokens": budget,
+            "response_profile": "compact",
+        },
+    ))
+    text_payloads = [json.loads(item.text) for item in contents]
+    envelope = {
+        "content": [item.model_dump(mode="json", exclude_none=True) for item in contents],
+        "structuredContent": structured,
+        "isError": False,
+    }
+    emitted_tokens = mcp_server.json_tokens(envelope)
+
+    assert emitted_tokens <= budget
+    assert isinstance(structured, dict)
+    assert "response_budget" in structured, structured
+    assert structured["response_budget"]["returned_tokens"] == emitted_tokens
+    assert text_payloads
+    for payload in text_payloads:
+        assert payload["response_budget"]["returned_tokens"] == emitted_tokens
+    if structured.get("success") is False:
+        assert structured["status_code"] in {400, 413}
+        assert structured.get("next_action") == "request_larger_response_budget"
+        assert structured["request_id"] == "wire-budget-regression"
+    else:
+        assert structured.get("success") is True
+        assert "context" in structured

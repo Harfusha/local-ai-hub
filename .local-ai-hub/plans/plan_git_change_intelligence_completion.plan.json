@@ -1,6 +1,6 @@
 {
   "default_target_ref": "refs/heads/master",
-  "description": "Complete the existing GCI implementation and audit against the user specification for PR #11. No persistent legacy behavior or backward compatibility except the one-time update migration. Keep Draft and merge only after all gates pass.",
+  "description": "Complete and audit GCI §§6–28 against the current user-approved master-only/local delivery contract. Preserve the no-legacy rule except the one-time update migration. Work only in the existing master checkout; create no branches, worktrees, stashes or PRs. Commit and push only an exact reviewed safe fast-forward. Install and verify the resulting local candidate only after required build/CI gates; record exact external or host blockers.",
   "id": "plan_git_change_intelligence_completion",
   "lifecycle": "active",
   "schema_version": 1,
@@ -18,15 +18,16 @@
       "acceptance_criteria": [
         "All requirements in the supplied GCI completion specification have production implementation or a specific externally evidenced blocker.",
         "No runtime legacy behavior or backward compatibility remains; only one-time update migration is allowed.",
-        "Requirement traceability, source review, targeted and platform validation, and current-head CI evidence are complete.",
-        "PR #11 is updated; it remains Draft until all gates pass, then merges through the standard workflow."
+        "Requirement traceability, source review, targeted cached validation, required platform validation, and exact-head CI evidence are complete or explicitly NOT_VERIFIED with cause.",
+        "All approved changes are committed and pushed on master via a reviewed safe fast-forward; no branches, worktrees, stashes or PRs are created.",
+        "The final local candidate is installed and its required native desktop/runtime acceptance is verified, or the exact external/host blocker is recorded."
       ],
-      "blocker": "Working tree on e3a12b87 now has focused GCI §8–10 regressions: exact Python symbol/signature identifiers and ranges; uncertain dependency evidence stays unknown and cannot prepare staging; verification-only delta preserves semantic cache. All three targeted tests pass with pytest cache. Full §§10–15 acceptance, process replay/resource proof, exact-SHA CI and installed desktop acceptance remain open.",
+      "blocker": "GitHub CI #1765 for f9fad51 remains waiting behind older #1762. Native Rust AccessKit regression is NOT_VERIFIED because free RAM is 1.35 GiB. Windows installation/tray acceptance is still NOT_VERIFIED.",
       "clarifications": [],
       "depends_on": [],
-      "description": "Implement, audit, verify and document all §§6–28, preserve no-legacy contract, update PR #11 and perform standard integration only when gates pass.",
+      "description": "Implement, audit, verify and document GCI §§6–28 on the existing master checkout. Preserve no-legacy except one-time update migration. Finish locally and publish only an exact reviewed safe fast-forward to master; create no branches, worktrees, stashes or PRs. Install and verify the resulting local candidate only after required gates.",
       "kind": "code",
-      "next_action": "Continue remaining §10 MCP wire-budget/pagination checks and §§11–15 acceptance on existing master. Keep cached targeted tests only, `-n 0` while RAM is low. CI #1764 for e3a12b87 still waits behind #1762; preserve that state and do not claim release acceptance.",
+      "next_action": "Finish primary review of the wire-budget and stage-preview freshness diffs; re-run targeted Rust AccessKit test when free RAM is safely above 4 GiB; refresh exact-head CI #1765 after #1762; then candidate-bound install and native acceptance.",
       "title": "Close GCI end-to-end acceptance",
       "work_phase": "verification",
       "work_status": "in_progress"

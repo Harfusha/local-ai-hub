@@ -33,6 +33,7 @@ pub(crate) struct State {
     change_stage_hunks: BTreeMap<String, BTreeSet<String>>,
     change_revision: String,
     change_tree: String,
+    change_stage_preview_ready: bool,
     change_mixed: bool,
     change_operation: String,
     selected_annotation_atoms: BTreeSet<String>,
@@ -61,6 +62,7 @@ impl Default for State {
             change_stage_hunks: BTreeMap::new(),
             change_revision: String::new(),
             change_tree: String::new(),
+            change_stage_preview_ready: false,
             change_mixed: false,
             change_operation: String::new(),
             selected_annotation_atoms: BTreeSet::new(),
@@ -166,6 +168,7 @@ impl State {
                     self.selected_annotation_atoms.clear();
                     self.change_sequence_steps.clear();
                     self.change_preview_digest.clear();
+                    self.change_stage_preview_ready = false;
                     self.change_tree = value["prospective_index_tree_oid"]
                         .as_str()
                         .or_else(|| {
@@ -186,8 +189,20 @@ impl State {
                         .extend(hunk_catalog(value, "unstaged"));
                 }
             }
-        } else if is_operation_label(label, "Stage preview") && value["success"] == true {
-            self.change_tree = value["prospective_tree_oid"].as_str().unwrap_or("").into();
+        } else if is_operation_label(label, "Stage preview") {
+            let tree = value["prospective_tree_oid"].as_str().filter(|tree| {
+                (tree.len() == 40 || tree.len() == 64)
+                    && tree.bytes().all(|byte| byte.is_ascii_hexdigit())
+            });
+            self.change_stage_preview_ready = value["success"] == true && tree.is_some();
+            if self.change_stage_preview_ready {
+                self.change_tree = tree.unwrap_or_default().into();
+            } else {
+                self.change_tree.clear();
+            }
+        } else if is_operation_label(label, "Apply reviewed staging") {
+            self.change_stage_preview_ready = false;
+            self.change_tree.clear();
         }
         if (is_operation_label(label, "Sequence preview")
             || is_operation_label(label, "Verification receipt status"))
@@ -659,6 +674,7 @@ impl Desktop {
             }
             if selection_changed {
                 self.changes.change_sequence_steps.clear();
+                self.changes.change_stage_preview_ready = false;
                 self.invalidate_change_preview();
                 self.changes.change_tree.clear();
             }
@@ -671,6 +687,8 @@ impl Desktop {
                 ui.monospace(if self.changes.change_tree.is_empty() { translations::text(self.locale, "unknown") } else { &self.changes.change_tree });
             });
             if ui.checkbox(&mut self.changes.change_mixed, translations::text(self.locale, "Explicitly leave remaining hunks unstaged")).changed() {
+                self.changes.change_stage_preview_ready = false;
+                self.changes.change_tree.clear();
                 self.invalidate_change_preview();
             }
             let hunks = selected_stage_hunks(
@@ -691,7 +709,9 @@ impl Desktop {
                 if ui.add_enabled(ready, egui::Button::new(translations::text(self.locale, "Preview staging"))).clicked() {
                     self.submit(ctx, translations::text(self.locale, "Stage preview").into(), preview);
                 }
-                if ui.add_enabled(ready && tree_ready, egui::Button::new(translations::text(self.locale, "Apply reviewed staging"))).clicked() {
+                if ui.add_enabled(ready && tree_ready && self.changes.change_stage_preview_ready, egui::Button::new(translations::text(self.locale, "Apply reviewed staging"))).clicked() {
+                    self.changes.change_stage_preview_ready = false;
+                    self.changes.change_tree.clear();
                     self.confirm(translations::text(self.locale, "Apply reviewed staging"), stage);
                 }
             });
@@ -1106,31 +1126,107 @@ mod integration_tests {
         app.changes
             .selected_change_paths
             .insert("src/lib.rs".into());
-        let output = crate::run_ui_frame(
-            &ctx,
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(900.0, 700.0),
-                )),
-                ..Default::default()
-            },
-            |ui| app.operations(ui, &ctx),
-        );
-        let controls = output
+        let frame = |app: &mut Desktop, events| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900.0, 700.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.operations(ui, &ctx),
+            )
             .platform_output
             .accesskit_update
             .unwrap()
-            .nodes
-            .into_iter()
-            .filter_map(|(_, node)| node.label().map(|label| (label.to_owned(), node.bounds())))
-            .collect::<Vec<_>>();
+        };
+        let controls = frame(&mut app, vec![]);
         assert!(
-            controls.iter().any(|(label, bounds)| {
-                label == "Preview staging"
-                    && bounds.is_some_and(|bounds| bounds.x1 > bounds.x0 && bounds.y1 > bounds.y0)
+            controls.nodes.iter().any(|(_, node)| {
+                node.label() == Some("Preview staging")
+                    && node
+                        .bounds()
+                        .is_some_and(|bounds| bounds.x1 > bounds.x0 && bounds.y1 > bounds.y0)
             }),
             "{controls:?}"
+        );
+        let apply = controls
+            .nodes
+            .iter()
+            .find_map(|(_, node)| (node.label() == Some("Apply reviewed staging")).then_some(node))
+            .expect("apply control remains accessible before a preview");
+        assert!(
+            apply.is_disabled(),
+            "staging mutation requires a fresh preview"
+        );
+
+        app.changes.observe(
+            "Stage preview",
+            &json!({"success":true,"prospective_tree_oid":"d".repeat(40)}),
+        );
+        let previewed = frame(&mut app, vec![]);
+        let apply = previewed
+            .nodes
+            .iter()
+            .find_map(|(_, node)| (node.label() == Some("Apply reviewed staging")).then_some(node))
+            .expect("apply control remains accessible after a preview");
+        assert!(
+            !apply.is_disabled(),
+            "fresh preview enables the reviewed mutation"
+        );
+        let checkbox = previewed
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.label() == Some("Explicitly leave remaining hunks unstaged"))
+                    .then(|| node.bounds())
+                    .flatten()
+            })
+            .expect("mixed-staging option remains accessible");
+        let pos = egui::pos2(
+            ((checkbox.x0 + checkbox.x1) / 2.0) as f32,
+            ((checkbox.y0 + checkbox.y1) / 2.0) as f32,
+        );
+        frame(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let changed = frame(
+            &mut app,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(
+            app.changes.change_tree.is_empty(),
+            "input edits must clear the previously approved prospective tree"
+        );
+        let apply = changed
+            .nodes
+            .iter()
+            .find_map(|(_, node)| (node.label() == Some("Apply reviewed staging")).then_some(node))
+            .expect("apply control remains accessible after input edit");
+        assert!(
+            apply.is_disabled(),
+            "editing preview input invalidates approval"
+        );
+        assert!(
+            app.operations.is_empty(),
+            "preview and input edit dispatch no mutation"
         );
     }
 
