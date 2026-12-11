@@ -123,7 +123,9 @@ def test_token_economy_policy_generation(generated_policies: Path):
     assert "<!-- END TOKEN ECONOMY POLICY -->" in policy
     trigger = next(line for line in policy.splitlines() if line.startswith("- Before repository work"))
     detailed_skill = (generated_policies.parent / "skills" / "token-economizer" / "SKILL.md").read_text(encoding="utf-8")
-    assert all(tool in detailed_skill for tool in ("trim-run", "tokcount"))
+    assert "bounded source slice" in detailed_skill
+    assert "tokcount" not in detailed_skill
+    assert "trim-run" not in detailed_skill
     install_prompt = (Path(__file__).resolve().parents[1] / "docs" / "INSTALL_PROMPT.md").read_text(encoding="utf-8")
     update_prompt = (Path(__file__).resolve().parents[1] / "docs" / "UPDATE_PROMPT.md").read_text(encoding="utf-8")
     agents_file = (generated_policies / "token-economy-policy.md").read_text(encoding="utf-8")
@@ -131,7 +133,7 @@ def test_token_economy_policy_generation(generated_policies: Path):
     assert all("(MCP_AND_AGENTS.md)" in prompt for prompt in (install_prompt, update_prompt))
 
 
-def test_response_budget_and_fallback_contracts_match_all_agent_instructions(generated_policies: Path):
+def test_agent_instructions_keep_safe_fallback_without_token_telemetry(generated_policies: Path):
     root = Path(__file__).resolve().parents[1]
     instructions = (
         context_economy_contract(),
@@ -143,12 +145,6 @@ def test_response_budget_and_fallback_contracts_match_all_agent_instructions(gen
         (generated_policies.parent / "skills" / "local-ai-orchestrator" / "SKILL.md").read_text(encoding="utf-8"),
         (root / "skills" / "tool-orchestration" / "SKILL.md").read_text(encoding="utf-8"),
     )
-    budget_contract = (
-        "`response_budget.returned_tokens` measures the final serialized response envelope in `estimated_tokens` and stays at or below the requested budget.",
-        "Preserve protected status, error, evidence, and context-identity fields; keep exact detail artifact-backed.",
-        "Claim savings only with a current `baseline_evidence_id`; report signed `token_savings_delta_est`, including negative values; keep `protocol_tokens_est`, `schema_tokens_est`, and `local_compute_reused_tokens_est` separate.",
-        "Reject `max_response_tokens` below 128; never raise the request silently.",
-    )
     from local_ai_hub.generator import generate_global_policy
 
     global_instructions = (generate_global_policy({}),)
@@ -157,13 +153,19 @@ def test_response_budget_and_fallback_contracts_match_all_agent_instructions(gen
         "Use authorized native tools when the schema has no matching Hub action; after an advertised action fails, "
         "fallback requires explicit `terminal=true` and `retryable=false`. Full routing and scope rules are in `local-ai-orchestrator`."
     )
-    detailed_instructions = (instructions[0], instructions[2], instructions[6])
     detailed_fallback = "After calling an advertised Hub action, native fallback requires explicit `terminal=true` and `retryable=false`."
 
-    for contract in budget_contract:
-        assert all(contract in text for text in (instructions[0], instructions[2], instructions[6])), contract
+    for text in (instructions[0], instructions[1], instructions[2], instructions[5], instructions[6], instructions[7]):
+        assert "token_savings_delta_est" not in text
+        assert "protocol_tokens_est" not in text
+    assert "Preserve status, errors, evidence identity, and uncertainty" in instructions[0]
+    for text in (instructions[0], instructions[6]):
+        assert "response_budget.returned_tokens" in text
+        assert "Reject `max_response_tokens` below 128; never raise the request silently." in text
+        assert "For a response-budget rejection, reduce the requested envelope or fetch a smaller artifact page/slice" in text
     assert all(compact_fallback in text for text in global_instructions)
-    assert all(detailed_fallback in text for text in detailed_instructions)
+    assert detailed_fallback in instructions[6]
+    assert "after an advertised action fails, fallback requires `terminal=true` and `retryable=false`" in instructions[5]
     assert "If the live schema has no action for an operation, use the authorized native tool directly." in instructions[6]
     assert "A transport failure without those fields does not authorize fallback." in instructions[6]
     assert "Apply terminal/retryable fallback gates only after calling an advertised Hub action." in instructions[7]
@@ -176,9 +178,11 @@ def test_token_economizer_skill_md(tmp_path: Path):
     write_all_generated({"models": {"fast_code": "qwen2.5-coder:7b"}}, tmp_path)
     generated = (tmp_path / "skills" / "token-economizer" / "SKILL.md").read_text(encoding="utf-8")
     assert generated.strip() == TOKEN_ECONOMIZER_SKILL_MD.strip()
-    assert "Zero Full-File Dumping" in TOKEN_ECONOMIZER_SKILL_MD
-    assert "trim-run" in TOKEN_ECONOMIZER_SKILL_MD
-    assert "tokcount" in TOKEN_ECONOMIZER_SKILL_MD
+    assert "Use only needed context" in TOKEN_ECONOMIZER_SKILL_MD
+    assert "token use is a" in TOKEN_ECONOMIZER_SKILL_MD
+    assert "80 lines" not in TOKEN_ECONOMIZER_SKILL_MD
+    assert "trim-run" not in TOKEN_ECONOMIZER_SKILL_MD
+    assert "tokcount" not in TOKEN_ECONOMIZER_SKILL_MD
 
 
 def test_clean_tool(tmp_path: Path):

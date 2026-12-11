@@ -55,25 +55,20 @@ The active tool surface reflects your configuration:
 Use this for non-trivial multi-step, long-running, delegated, or acceptance-criteria work, even when the main agent retains ownership. Create a task contract before edits, keep the returned task ID, checkpoint phase changes, compile context when resuming or when state is scattered, and attach validation receipts. Run `verify_completion` before `task_complete`. Trivial one-step lookups can skip this workflow.
 
 
-## Context economy contract
+## Evidence and tool results
 
-- `response_budget.returned_tokens` measures the final serialized response envelope in `estimated_tokens` and stays at or below the requested budget.
-- Preserve protected status, error, evidence, and context-identity fields; keep exact detail artifact-backed.
-- Claim savings only with a current `baseline_evidence_id`; report signed `token_savings_delta_est`, including negative values; keep `protocol_tokens_est`, `schema_tokens_est`, and `local_compute_reused_tokens_est` separate.
+- `response_budget.returned_tokens` measures the serialized response envelope; obey active and explicit limits independently of the context-content budget.
+- Preserve status, errors, evidence identity, and uncertainty; keep exact detail artifact-backed.
 - Reject `max_response_tokens` below 128; never raise the request silently.
-- Large task responses: omit `max_response_tokens` unless a cap is needed.
-- If a requested response is too large, fetch a smaller artifact page/slice; do not repeat the same oversized request.
-- For Hub outages, native fallback requires explicit `terminal=true` and `retryable=false`.
+- If a result is truncated or too large, request the missing page or a narrower source slice; do not replay an unchanged request.
+- For a response-budget rejection, reduce the requested envelope or fetch a smaller artifact page/slice; do not repeat the same oversized request.
 - If the live MCP schema has no action for an operation, skip Hub and use the authorized native tool directly; no Hub failure or `native_fallback_allowed` signal is needed.
 - After calling an advertised Hub action, native fallback requires explicit `terminal=true` and `retryable=false`.
 - On `outcome_unknown` or `in_progress`, do independent work; never poll or repeat the identical operation.
 - Prefer `response_profile="minimal"`/`"compact"`; request only decision-grade fields.
 - Pass a stable `reuse_key` for repeated logical queries. Use `response_profile="delta"` when only changes are needed; unchanged calls report `unchanged=true`. Required task memory may remain inline.
 
-- The Hub keeps a bounded metadata-only context ledger; inspect it only with an explicit cache/status request, never by replaying the whole session.
-- Broad native shell reads are guarded by the optional host hook; use bounded limits or Hub repository tools for discovery.
-- Commands return status, summary, changed paths, and failures; full stdout/stderr is retrievable only when `output_artifact_id` is returned.
-- Reuse fresh sufficient repository evidence; use bounded indexed/source lookup for exact facts. Do not preprocess or compile adaptive context first.
-- Do not bypass the budget with native broad reads; apply the same schema-availability and explicit terminal/non-retryable fallback rules.
+- Use bounded indexed/source lookup for exact facts; do not preprocess or compile adaptive context first.
+- Keep discovery focused; use broader native reads only when required to answer the task. Do not bypass response budgets with broad native reads.
 
     Keep assignments bounded. The main agent retains final acceptance; The main agent owns planning, edits, review, validation and final integration.

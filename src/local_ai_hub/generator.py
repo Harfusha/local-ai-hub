@@ -288,29 +288,24 @@ def context_pack_guidance() -> str:
 
 
 def context_economy_contract(cfg: dict[str, Any] | None = None) -> str:
-    """Single short contract shared by skills, policies, and routing references."""
+    """Shared guidance for bounded evidence and safe tool-result handling."""
     features = FeatureSet.from_config(cfg or {})
     batch_line = '- Use `local_ai_task(action="batch")` for bounded independent tasks.' if "batch" in features.supported_task_actions() else ''
-    return f"""## Context economy contract
+    return f"""## Evidence and tool results
 
-- `response_budget.returned_tokens` measures the final serialized response envelope in `estimated_tokens` and stays at or below the requested budget.
-- Preserve protected status, error, evidence, and context-identity fields; keep exact detail artifact-backed.
-- Claim savings only with a current `baseline_evidence_id`; report signed `token_savings_delta_est`, including negative values; keep `protocol_tokens_est`, `schema_tokens_est`, and `local_compute_reused_tokens_est` separate.
+- `response_budget.returned_tokens` measures the serialized response envelope; obey active and explicit limits independently of the context-content budget.
+- Preserve status, errors, evidence identity, and uncertainty; keep exact detail artifact-backed.
 - Reject `max_response_tokens` below 128; never raise the request silently.
-- Large task responses: omit `max_response_tokens` unless a cap is needed.
-- If a requested response is too large, fetch a smaller artifact page/slice; do not repeat the same oversized request.
-- For Hub outages, native fallback requires explicit `terminal=true` and `retryable=false`.
+- If a result is truncated or too large, request the missing page or a narrower source slice; do not replay an unchanged request.
+- For a response-budget rejection, reduce the requested envelope or fetch a smaller artifact page/slice; do not repeat the same oversized request.
 - If the live MCP schema has no action for an operation, skip Hub and use the authorized native tool directly; no Hub failure or `native_fallback_allowed` signal is needed.
 - After calling an advertised Hub action, native fallback requires explicit `terminal=true` and `retryable=false`.
 - On `outcome_unknown` or `in_progress`, do independent work; never poll or repeat the identical operation.
 - Prefer `response_profile=\"minimal\"`/`\"compact\"`; request only decision-grade fields.
 - Pass a stable `reuse_key` for repeated logical queries. Use `response_profile="delta"` when only changes are needed; unchanged calls report `unchanged=true`. Required task memory may remain inline.
 {batch_line}
-- The Hub keeps a bounded metadata-only context ledger; inspect it only with an explicit cache/status request, never by replaying the whole session.
-- Broad native shell reads are guarded by the optional host hook; use bounded limits or Hub repository tools for discovery.
-- Commands return status, summary, changed paths, and failures; full stdout/stderr is retrievable only when `output_artifact_id` is returned.
-- Reuse fresh sufficient repository evidence; use bounded indexed/source lookup for exact facts. Do not preprocess or compile adaptive context first.
-- Do not bypass the budget with native broad reads; apply the same schema-availability and explicit terminal/non-retryable fallback rules."""
+- Use bounded indexed/source lookup for exact facts; do not preprocess or compile adaptive context first.
+- Keep discovery focused; use broader native reads only when required to answer the task. Do not bypass response budgets with broad native reads."""
 
 
 def generate_skill_markdown(cfg: dict[str, Any]) -> str:
@@ -700,7 +695,7 @@ For every non-trivial repository task, use Local AI Hub before broad repository 
 
 {repo_gate_section}
 
-For broader discovery, reuse fresh Hub evidence before native `find`, `rg`, `grep`, recursive glob/tree, or opening more than two files. Exact file and symbol lookups may use their bounded indexed/source routes directly. If the live schema has no action for an operation, use the authorized native tool directly without calling Hub. Hub-unknown commands require broker `native_fallback_allowed=true` and native-tool authorization. After calling an advertised Hub action, native fallback requires an explicit `terminal=true` and `retryable=false` result. For `outcome_unknown` or `in_progress`, do independent work without polling or repeating the same operation.
+Use bounded indexed/source routes for known paths and symbols; use native discovery for the remaining gap after fresh Hub evidence. If the live schema has no action for an operation, use the authorized native tool directly without calling Hub. Hub-unknown commands require broker `native_fallback_allowed=true` and native-tool authorization. After calling an advertised Hub action, native fallback requires an explicit `terminal=true` and `retryable=false` result. For `outcome_unknown` or `in_progress`, do independent work without polling or repeating the same operation.
 
 Use the trusted repository root for `local_ai_repo(action="find_files")`; do not search a home/profile root or another broad parent. If the result reports `repository_inventory_incomplete` or `time_limit`, treat it as incomplete, narrow the root or query, and never repeat the same broad root. Do not infer that omitted files are absent from a partial inventory.
 
@@ -1223,21 +1218,12 @@ Use when starting any coding or repository task. Load and follow this skill befo
 8. If current data differs from stored evidence, invalidate the stored summary
    and redo the relevant verification.
 
-## Zero Full-File Dumping
+## Use only needed context
 
-Avoid dumping source files longer than 80 lines; prefer precise, bounded slices
-and scoped indexed search. Use `tokcount` to measure actual token use and
-`trim-run` only for supported read-only or summary-producing commands.
-
-## Response budget and safe fallback
-
-- `response_budget.returned_tokens` measures the final serialized response envelope in `estimated_tokens` and stays at or below the requested budget.
-- Preserve protected status, error, evidence, and context-identity fields; keep exact detail artifact-backed.
-- Claim savings only with a current `baseline_evidence_id`; report signed `token_savings_delta_est`, including negative values; keep `protocol_tokens_est`, `schema_tokens_est`, and `local_compute_reused_tokens_est` separate.
-- Reject `max_response_tokens` below 128; never raise the request silently.
-- If the live MCP schema has no action for an operation, skip Hub and use the authorized native tool directly; no Hub failure or `native_fallback_allowed` signal is needed.
-- After calling an advertised Hub action, native fallback requires explicit `terminal=true` and `retryable=false`.
-- On `outcome_unknown` or `in_progress`, do independent work; never poll or repeat the identical operation.
+Prefer targeted search and bounded source slices when they answer the task.
+Read wider context or the full file when needed to understand behavior. Keep
+relevant evidence, errors, uncertainty, and validation details; token use is a
+constraint to manage, not a task outcome to optimize.
 
 ## Integration with Local AI Hub
 
@@ -1287,7 +1273,7 @@ def generate_token_economy_policy(cfg: dict[str, Any] | None = None) -> str:
         "<!-- BEGIN TOKEN ECONOMY POLICY -->\n"
         "- Before repository work, load `local-ai-orchestrator` and `token-economizer` when installed; the orchestrator skill is the full reference for scope, ownership, evidence, routing, and lifecycle.\n"
         "- Keep reads and responses bounded; use indexed evidence (`code_index`, `search`), exact slices, and host-native validation.\n"
-        "- Preserve status, errors, evidence identity, and response budgets. Never invent results, receipts, or savings.\n"
+        "- Preserve status, errors, evidence identity, and uncertainty. Never invent results or receipts.\n"
         "- Use only live Hub actions. If none exists, use the authorized native tool; after an advertised action fails, fallback requires `terminal=true` and `retryable=false`.\n"
         "- On `in_progress` or `outcome_unknown`, do independent work; never replay the operation.\n"
         + TOKEN_ECONOMY_POLICY_END
@@ -1483,7 +1469,7 @@ def generate_codex_plugin_policy() -> str:
 
 Load the bundled `local-ai-orchestrator` skill and prioritize connected `local-ai` MCP tools for repository exploration, AST code index, and coordination. The live schema determines available actions; a bundle does not prove a connected server:
 - Reuse fresh evidence or call the exposed `local_ai_repo` `code_index`, `search` or `context` action before broad discovery. If no matching Hub action exists, use the authorized native tool directly; after a called action fails, follow the orchestrator's terminal/non-retryable fallback contract.
-- Read bounded source with `local_ai_artifact(action="source", root=ABS_ROOT, path=REL_PATH, line_start=N, line_end=M)`; use `slice` with a returned `artifact_id` for stored output. Avoid full-file dumps over 80 lines.
+- Prefer targeted search and bounded source slices when they answer the task; read wider context when needed.
 - Use semantic assistance only when the live task/model envelope is qualified and its specific output is needed. Exact evidence that satisfies the requested output requires no model pass, including in quality mode. Prefer one suitable direct pass; do not add scouting, refinement or a critic from a profile label. Independent review requires its own assessment and cannot reuse a previous generation.
 - Use action-specific fields from the live schema: `reason.problem`, `review.code`, `second_opinion.question`, `compress.text`, `explore.task`, `delegate.task`. Semantic output is advisory; it cannot replace exact evidence, deterministic validation, permission checks, approval, or quality gates.
 - Use `local_ai_task(action="delegate")` only for bounded advisory suggestions; native subagent management remains Codex-owned and does not replace main-agent Hub calls.

@@ -185,12 +185,12 @@
         "No existing work is repeated without evidence of a new defect.",
         "Every still-open task in an active scoped plan is mapped to this canonical plan or has a verified owner and explicit evidence-backed blocker before any source plan is archived."
       ],
-      "blocker": "No dirty work or stashes outside the current master checkout. Existing worktrees and refs remain untouched. Remaining 19 active plans still need criterion-level reconciliation; several historical branch commits are superseded by current source or older desktop architecture.",
+      "blocker": "There are 22 registered worktrees: master has the only dirty checkout; 21 others are clean. Several refs contain unique commits and broad old histories, so review patch equivalence before integration. Last observed free RAM 2.89 GiB; defer Rust acceptance until the 4 GiB gate is met.",
       "clarifications": [],
       "depends_on": [],
       "description": "Crosswalk all current design specs (16 files at this checkout, including the 2026-11-19 managed-autoupdates spec), docs/superpowers/plans, audit rounds 1-6 and HUB-001-140, status/missing-work documents, all persisted plan records, and handoffs. Compare every claim with current HEAD and live task evidence. Mark DONE/OPEN/BLOCKED/SUPERSEDED with source and exact evidence. Preserve original task criteria and deduplicate overlap, especially HUB-001-030 across plan_8a8d211b8ccc and plan_a543955bee5d.",
       "kind": "code",
-      "next_action": "Finish criterion-level review of the 19 active scoped plans. Current read-only Git audit: 22 worktrees, all clean; master is the only active writer. Preserve all refs. Candidate 76ade340 has 38 commits beyond common base dbe2620 but its tree is older than master, merge-tree reports 9 conflicts, and net comparison removes 5,124 current lines; do not merge wholesale. Port only verified current source gaps.",
+      "next_action": "Token-economy source and generated snapshots reviewed. Restored serialized response-budget limits and terminal/non-retryable fallback guidance in the shared generated contract; cache-enabled focused tests passed 17/17 and provider bundle generator check passed. Next inspect branch refs for genuinely unique source patches and reconcile remaining audit criteria.",
       "results": [
         {
           "evidence_id": "2efbd29a9751e011906d430f5d7b4257e779f0b7ee571f9b998cc62c2236c6bb",
@@ -282,7 +282,7 @@
         "External platform/model/browser/GPU/host gates pass or name concrete unblock conditions.",
         "Published/release status follows required gates; no false green."
       ],
-      "blocker": "CI 48876790798 terminally failed on old SHA 67a5346c: fast-contract personal-path token in docs/FINAL_COMPLETION_PLAN.md (removed in 335c18ae); three integration jobs each reported 74 failures. Captured JUnit/log artifacts. On current master ea9e8dbf, 73 targeted regression cases passed locally on Python 3.13.2 with pytest cache and -n 0; one symlink case skipped on Windows (WinError 1314). The two changed settings accessibility/copy tests now pass in a cached single-job Rust build. Python 3.14 is unavailable locally; Python 3.11 lacks test dependencies httpx and mcp. Candidate-bound CI, push, install, and live acceptance remain open.",
+      "blocker": "Local master is cca10e5fc0515991d1e95d628137a36d77e17925, five commits ahead of origin/master 67a5346c. Commit cca10e5f fixes settings accessibility/copy; focused cached Cargo UI tests pass 2/2. Old CI 48876790798 failed on base 67a5346c; its fast-contract personal-path issue was fixed in 335c18ae and JUnit has 74 old failure nodes per integration job. Current targeted regressions pass under Python 3.13; Python 3.14 unavailable locally, Python 3.11 lacks test deps httpx/mcp. New unowned token-economy WIP remains unstaged. Candidate CI, push/install, and live acceptance remain open.",
       "clarifications": [],
       "depends_on": [
         {
@@ -308,7 +308,7 @@
       ],
       "description": "Inspect fresh logs/statuses; validate quarantine database metadata only; keep detailed telemetry Off; use audit APIs for lease status and release nothing without exact new consent. Resolve trusted receipt bridge limitations. After all fixes settle, run targeted fresh tests and required release_check, compileall, critical suite, selftest, platform/CI/package/wheel/sdist provenance gates for exact final SHA.",
       "kind": "code",
-      "next_action": "Review unowned dirty token-economy edits separately; commit the verified settings UX and canonical-plan checkpoint without staging unrelated paths. Recheck history/content gate and publish by ordinary fast-forward. Verify CI on exact pushed SHA, install/configure, and complete tray/runtime acceptance.",
+      "next_action": "Resolve ownership and compatibility of token-economy source/generated snapshot changes; preserve them, never blanket-stage. Run remaining targeted tests and safe history/content preflight. Publish verified commits only through normal fast-forward; run CI on exact SHA, then install/configure and verify runtime, clients, models, schedules, and native desktop.",
       "results": [
         {
           "evidence_id": "44282561286",
@@ -345,7 +345,7 @@
         "RAG and enrichment acceptance pass with a fresh query and pending work cleared.",
         "Service cap and project state return to intended values after evidence."
       ],
-      "blocker": "Host-RAM-aware Ollama keep_alive is committed in d28d45b6; focused Python policy/admission tests passed 79/79, without live unload proof. Evaluator case cap is 128; focused evaluator tests passed 39/39. Candidate embedding evaluation remains deferred below 4 GiB free RAM; dataset/report identity and quality thresholds remain unverified. Preprocessing remains paused at 43.4%, with existing vectors preserved.",
+      "blocker": "Last observed free RAM was 2.89 GiB, below the 4 GiB evaluation gate. Do not start embedding evaluation until a fresh host check confirms at least 4 GiB available; the confirmed 117-case holdout remains reserved for evaluation.",
       "clarifications": [],
       "depends_on": [
         {
@@ -355,7 +355,7 @@
       ],
       "description": "Resolve the release-copy/source mismatch using the supported service update path. Preserve state/config/provider and Active mode. Verify actual Hub process identity, background progress, file-card enrichment, RAG embedding space and a fresh query; restore cap 7 only after progress. Recheck Klinika SQLite write-budget/selector findings and endpoint reliability on current runtime.",
       "kind": "code",
-      "next_action": "After free RAM reaches 4 GiB, evaluate the operator-confirmed 117-case corpus against the cached pinned embedding snapshot with bounded CPU latency/memory budgets. Review the candidate report and thresholds; only then resume preprocessing.",
+      "next_action": "User confirmed 117 manually verified cases remained outside embedding training and tuning. Once free RAM is at least 4 GiB, evaluate that held-out corpus against the cached pinned embedding snapshot with bounded CPU latency and memory budgets; review report and thresholds before resuming preprocessing.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",

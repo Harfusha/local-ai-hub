@@ -1,9 +1,8 @@
 # Token economy and bounded context
 
-Use the smallest source and output slices that answer the current question,
-then measure whether this reduced the cost of the complete task. Indexes,
-local models, compact replies and cached context have overhead; none implies a
-general token, latency or monetary saving.
+Use targeted source and output slices when they answer the task. Do not assume
+that an index, local model, compact reply, or cache reduced overall cost. Measure
+complete matched tasks only when evaluating token tooling or its economics.
 
 Installation belongs in [installation](INSTALLATION.md), model selection in
 [model capabilities](MODEL_CAPABILITIES.md), and host integration policy in

@@ -229,8 +229,7 @@ incident candidate. Preserve provenance and unresolved blockers.
 The output envelope and context-content budgets are separate. The active
 `[mcp.response_budget]` configuration and explicit `max_response_tokens` govern
 the final response. Use bounded artifact slices for details; a smaller requested
-budget must not silently grow. Claim cloud-token savings only with the explicit
-measured baseline; see [token economy](TOKEN_ECONOMY.md).
+budget must not silently grow.
 
 Ordinary MCP and HTTP responses omit the `response_budget` accounting object,
 including when a request sets `max_response_tokens` or lists that name in
