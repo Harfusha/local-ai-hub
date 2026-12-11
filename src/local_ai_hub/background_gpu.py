@@ -17,10 +17,10 @@ from .ollama import OllamaRuntime
 
 def _host_memory_admission() -> str | None:
     """Return a defer reason when current shared RAM is low or unknown."""
-    from .hardware import _memory_bytes
+    from .hardware import _cached_memory_bytes
 
     try:
-        total, available = _memory_bytes()
+        total, available = _cached_memory_bytes()
         if type(total) is not int or type(available) is not int or not 0 <= available <= total or total <= 0:
             return "system_memory_telemetry_unavailable"
         # Respect Linux cgroup v2 limits when present; malformed or partial

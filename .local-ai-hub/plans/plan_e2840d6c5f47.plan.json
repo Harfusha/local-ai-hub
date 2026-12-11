@@ -37,7 +37,7 @@
         "Install and configure the published version on AdamPC, verify runtime/MCP/model workflows and native desktop behavior, and preserve rollback plus user data.",
         "Each remaining live runtime, model, install, signing, integration, or release gate is independently verified or reported NOT_VERIFIED with its exact blocker and resolution condition."
       ],
-      "blocker": "Published master a9056cfc matches local HEAD. Candidate-bound hosted CI has not yet registered runs. Free RAM was 2.56 GiB, so Rust/native build remains deferred; installation and live desktop/runtime acceptance are NOT VERIFIED.",
+      "blocker": "Run 48876790798 on origin/master 67a5346c is still in progress. fast-contract grouped pytest step failed; three integration matrix jobs were still running at last check, so GitHub withheld logs. Completed jobs otherwise passed. Free RAM 1.59 GiB; no heavy local validation.",
       "clarifications": [],
       "depends_on": [
         {
@@ -47,7 +47,7 @@
       ],
       "description": "Reconcile overlapping HUB-001–030, 031–048, 049–075, 076–112, 113–140, audit rounds 3–6, plans and handoffs. Carry forward only current items. Preserve authentic history and receipts. 11 Dec 2026 user steering supersedes earlier scope: work only in the existing master checkout, with no new branches, worktrees, stashes or PRs. Local tests must be targeted, cached, and resource-bounded. Commit verified work, prepare a clean fast-forward publication directly to origin/master after validating the exact source tree and preserving a recovery ref, then install and configure the published version. Restart is authorized when required after data backup and rollback checks. Report every remaining NOT_VERIFIED or fail-closed state with its evidence and resolution condition.",
       "kind": "code",
-      "next_action": "Check candidate-bound hosted workflows for a9056cfc when registered; then continue remaining snapshot triage, targeted Rust/native desktop checks once RAM permits, and install/live acceptance.",
+      "next_action": "Wait for CI run 48876790798 to finish; inspect the exact fast-contract failure log, reproduce only the failing test locally with cache and one worker, then repair on master and validate a new candidate.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
@@ -147,7 +147,7 @@
         "Each client has separate dynamic handshake evidence.",
         "Shadow evaluation has representative labels and adjudication; identity/quality limits remain explicit."
       ],
-      "blocker": "Source review confirmed protect_window_close only sets a transient status string and flag; draft_dialogs does not render the flag. Current free RAM is 2.25 GiB, so native Rust tests/build are deferred. Exact-head CI #1766 for 31cf8452 waits behind queued #1762; install remains gated.",
+      "blocker": "Free RAM measured 2.02 GiB, below the 4 GiB native Rust build gate. Source/tests exist but are not candidate-bound by a Rust run; installed native tray behavior remains NOT_VERIFIED.",
       "clarifications": [],
       "depends_on": [
         {
@@ -157,7 +157,7 @@
       ],
       "description": "Verify login persistence and scheduled-task registration without duplicate Hub; restart Codex/Antigravity separately and prove live MCP handshake. Compare preserved instructions and inspect plugins through supported management. Close endpoint-routing shadow gaps with representative proposed/not_proposed data, double independent review and adjudication. Concrete IDE/client adapters remain deferred.",
       "kind": "code",
-      "next_action": "Add a persistent accessible tray-unavailable warning with localized Keep working and explicit Exit desktop actions. Route Exit through existing unsaved-draft confirmation. Write a focused AccessKit regression first; defer Cargo build/test until free RAM is safely above 4 GiB. Then complete candidate-bound startup, MCP handshake, X-to-tray restore, minimize and exit checks.",
+      "next_action": "Source and AccessKit regressions already render the persistent tray-unavailable warning, localize EN/CZ and route Exit through the draft guard. Run the exact focused Rust tests after RAM reaches 4 GiB; then verify the installed Windows close-to-tray, same-process restore, minimize and explicit-exit flow.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
@@ -175,7 +175,7 @@
         }
       ],
       "title": "Complete startup, client, and host-neutral shadow acceptance",
-      "work_phase": "implementation",
+      "work_phase": "verification",
       "work_status": "in_progress"
     },
     "task_inventory": {
@@ -185,12 +185,12 @@
         "No existing work is repeated without evidence of a new defect.",
         "Every still-open task in an active scoped plan is mapped to this canonical plan or has a verified owner and explicit evidence-backed blocker before any source plan is archived."
       ],
-      "blocker": "Criterion-level proof across the 19 active plans remains incomplete. Agent OS task task_478cb03c15d8 became stale after master commits; task_get, task_resume and task_checkpoint return terminal HTTP 409 task_snapshot_conflict. Do not retry unchanged calls. The two UI changes need targeted cached Rust validation when RAM exceeds 4 GiB. Publication remains blocked until clean-source candidate and candidate-bound CI are verified; current master history contains nine >5 MiB blobs.",
+      "blocker": "Read-only inventory reviewed 45 plans and 18 distinct non-ancestor snapshot trees; 19 active plans remain to reconcile at criterion level. Existing Agent OS task task_478cb03c15d8 returned terminal 409 task_snapshot_conflict; do not retry those stale task operations.",
       "clarifications": [],
       "depends_on": [],
       "description": "Crosswalk all current design specs (16 files at this checkout, including the 2026-11-19 managed-autoupdates spec), docs/superpowers/plans, audit rounds 1-6 and HUB-001-140, status/missing-work documents, all persisted plan records, and handoffs. Compare every claim with current HEAD and live task evidence. Mark DONE/OPEN/BLOCKED/SUPERSEDED with source and exact evidence. Preserve original task criteria and deduplicate overlap, especially HUB-001-030 across plan_8a8d211b8ccc and plan_a543955bee5d.",
       "kind": "code",
-      "next_action": "Read-only Git inventory is complete: 28 local branches, 0 unmerged branches; 5 remote refs have 0 unique patch commits vs master; 22 worktrees including root (21 others clean); 0 stashes. Only current master has the two primary-agent UI files dirty. Preserve all existing refs/worktrees; do not delete or inspect ignored contents. Plan-list crosswalk has 19 unique active plans. Continue exact per-criterion mapping for active plans; GCI, PR9 and V4 steering now reflect current master-only and no-PR scope. The two GCI records share task ID/title but their five acceptance criteria differ, so preserve both.",
+      "next_action": "Finish criterion-level review of active scoped plans and remaining snapshot trees; port only current source gaps to master and preserve stale conflicting refs.",
       "results": [
         {
           "evidence_id": "2efbd29a9751e011906d430f5d7b4257e779f0b7ee571f9b998cc62c2236c6bb",
@@ -252,7 +252,7 @@
         "Candidate labels/reviews retain distinct provenance.",
         "No advisory activation or training before its separate gates."
       ],
-      "blocker": "Source discovery/status contract is fixed, but no qualified Laya model is resident. Natural inference/capture, idle unload, human labels, paired evaluation/export and active provider acceptance remain NOT_VERIFIED. Embedding retrieval also awaits operator held-out attestation for the 117-case corpus.",
+      "blocker": "No qualified Laya model is resident. Natural inference/capture, idle unload, human labels, paired evaluation/export and active provider acceptance remain NOT_VERIFIED. Embedding retrieval is separately tracked by task_runtime; operator confirmed the 117-case holdout, and its bounded candidate evaluation awaits adequate RAM.",
       "clarifications": [],
       "depends_on": [
         {
@@ -282,7 +282,7 @@
         "External platform/model/browser/GPU/host gates pass or name concrete unblock conditions.",
         "Published/release status follows required gates; no false green."
       ],
-      "blocker": "e3a12b87 Documentation run #418 succeeded; CI #1764 is still waiting for #1762. Three targeted GCI regression tests now pass locally with cache in uncommitted changes. Latest candidate CI, installation/version proof, native tray and package/signing gates remain open.",
+      "blocker": "Current published master remains 67a5346c. CI 48876790798 is not green because fast-contract failed; logs unavailable until the run finishes. Local 11-file follow-up remains uncommitted. Install/live acceptance not started.",
       "clarifications": [],
       "depends_on": [
         {
@@ -308,7 +308,7 @@
       ],
       "description": "Inspect fresh logs/statuses; validate quarantine database metadata only; keep detailed telemetry Off; use audit APIs for lease status and release nothing without exact new consent. Resolve trusted receipt bridge limitations. After all fixes settle, run targeted fresh tests and required release_check, compileall, critical suite, selftest, platform/CI/package/wheel/sdist provenance gates for exact final SHA.",
       "kind": "code",
-      "next_action": "Commit/push reviewed master-only follow-up after exact path/size check. Verify exact-SHA CI. Install only after required gates pass; preserve config/data/rollback; verify runtime, MCP clients and tray.",
+      "next_action": "Resolve the exact fast-contract failure for CI run 48876790798 on 67a5346c. Then commit reviewed master-only changes, push via ordinary fast-forward, verify candidate-bound CI and install only after gates pass.",
       "results": [
         {
           "evidence_id": "44282561286",
@@ -345,7 +345,7 @@
         "RAG and enrichment acceptance pass with a fresh query and pending work cleared.",
         "Service cap and project state return to intended values after evidence."
       ],
-      "blocker": "Preprocessing remains paused in RAG at 43.4% because embedding retrieval evidence is unavailable; existing vectors are preserved. The 117-case corpus has no normalized query or query+label overlap with the 50-case benchmark and is not referenced by training scripts, but operator held-out attestation is still pending. No route change or qualification evidence without it.",
+      "blocker": "Evaluator case cap was 100; raised to 128 and documented. Targeted tests/test_qualify_embedding_retrieval.py passed 39/39 on the working tree. Candidate evaluation is deferred while free RAM is below 4 GiB; dataset path/report identity and quality thresholds remain unverified. Preprocessing remains paused at 43.4%, with existing vectors preserved.",
       "clarifications": [],
       "depends_on": [
         {
@@ -355,7 +355,7 @@
       ],
       "description": "Resolve the release-copy/source mismatch using the supported service update path. Preserve state/config/provider and Active mode. Verify actual Hub process identity, background progress, file-card enrichment, RAG embedding space and a fresh query; restore cap 7 only after progress. Recheck Klinika SQLite write-budget/selector findings and endpoint reliability on current runtime.",
       "kind": "code",
-      "next_action": "Embedding retrieval remains unqualified. Await operator confirmation that the separate 117-case manually verified corpus was held out from embedding training and tuning. Then run bounded candidate evaluation, obtain reviewer-set quality and host thresholds, and promote only reviewed exact evidence. The task projection and context approval HTTP failures now return bounded live responses.",
+      "next_action": "After free RAM reaches 4 GiB, evaluate the operator-confirmed 117-case corpus against the cached pinned embedding snapshot with bounded CPU latency/memory budgets. Review the candidate report and thresholds; only then resume preprocessing.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",

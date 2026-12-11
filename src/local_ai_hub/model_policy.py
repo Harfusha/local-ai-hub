@@ -313,6 +313,7 @@ class ModelExecutionPolicy:
         background: bool = False,
         preserve_explicit_think: bool = True,
         vram_free_mb: int | None = None,
+        host_memory_free_mb: int | None = None,
         context_budget_factor: float = 1.0,
     ) -> tuple[dict[str, Any], ExecutionProfile]:
         clean = dict(payload) if isinstance(payload, Mapping) else {}
@@ -339,6 +340,15 @@ class ModelExecutionPolicy:
                 clean["keep_alive"] = "0s"
             elif safe_vram < 4096:
                 clean["keep_alive"] = "1m"
+        safe_host_memory = _safe_optional_nonnegative_int(host_memory_free_mb)
+        if safe_host_memory is None:
+            from .hardware import available_memory_mb
+
+            safe_host_memory = _safe_optional_nonnegative_int(available_memory_mb())
+        if safe_host_memory is not None and safe_host_memory < 4096:
+            # Finish the current request, then release its resident weights so
+            # Ollama's process does not pin host RAM under sustained pressure.
+            clean["keep_alive"] = "0s"
         options["num_ctx"] = profile.num_ctx
         if self._is_small_model(model) or "qwen2.5-coder:7b" in _clean_str(model).lower():
             if "repeat_penalty" not in options:

@@ -45,7 +45,7 @@ from typing import Any
 from local_ai_hub.cache import stable_hash
 
 MAX_DATASET_BYTES = 50_000_000
-MAX_CASES = 100
+MAX_CASES = 128
 MAX_DOCUMENTS = 500
 MAX_TEXT_BYTES = 16_384
 MAX_SNAPSHOT_FILES = 20_000

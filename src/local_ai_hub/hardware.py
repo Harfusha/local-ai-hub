@@ -8,6 +8,7 @@ import platform
 import re
 import shutil
 import subprocess
+import time
 from functools import lru_cache
 from typing import Any
 
@@ -80,6 +81,26 @@ def _memory_bytes() -> tuple[int, int]:
         return int(page_size * total_pages), int(page_size * avail_pages)
     except Exception:
         return 0, 0
+
+
+@lru_cache(maxsize=3)
+def _memory_bytes_for_bucket(bucket: int) -> tuple[int, int]:
+    """Share one inexpensive host-memory probe for each two-second window."""
+    del bucket
+    return _memory_bytes()
+
+
+def _cached_memory_bytes() -> tuple[int, int]:
+    return _memory_bytes_for_bucket(int(time.monotonic() // 2))
+
+
+def available_memory_mb() -> int | None:
+    """Return a short-lived cached physical-memory availability sample."""
+    total, available = _cached_memory_bytes()
+    if (type(total) is not int or type(available) is not int or total <= 0
+            or not 0 <= available <= total):
+        return None
+    return available // (1024 * 1024)
 
 
 def sys_platform() -> str:

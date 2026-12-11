@@ -40,6 +40,32 @@ def _dataset() -> dict:
     }
 
 
+def test_dataset_case_limit_accepts_117_and_rejects_above_128():
+    dataset = _dataset()
+    dataset["cases"] = [
+        {
+            "case_id": f"q{index}",
+            "text": "alpha",
+            "language": "en",
+            "relevant_document_ids": ["a"],
+        }
+        for index in range(117)
+    ]
+    qualification._validate_dataset(dataset)
+
+    dataset["cases"] = [
+        {
+            "case_id": f"q{index}",
+            "text": "alpha",
+            "language": "en",
+            "relevant_document_ids": ["a"],
+        }
+        for index in range(129)
+    ]
+    with pytest.raises(ValueError, match="1..128 cases"):
+        qualification._validate_dataset(dataset)
+
+
 def _write_review_inputs(tmp_path: Path, *, ranking_mode: str = "perfect", expires_at: str | None = None):
     dataset_path = tmp_path / "dataset.json"
     dataset_bytes = json.dumps(_dataset(), sort_keys=True).encode("utf-8")

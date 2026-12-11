@@ -109,6 +109,7 @@ def test_execution_profile_helpers_and_policy_nan_inf_bool_resilience() -> None:
         },
         role="reasoning",
         vram_free_mb=True,  # type: ignore[arg-type]
+        host_memory_free_mb=8192,
     )
     assert "keep_alive" not in clean_payload
     assert clean_payload["options"]["num_ctx"] == applied_prof.num_ctx
@@ -327,7 +328,7 @@ def test_multidigit_model_size_uses_large_model_vram_admission() -> None:
     assert small.num_ctx == 32768
     assert large.num_ctx == 8192
 
-    small_payload, _ = policy.apply_payload("model:3b", {}, vram_free_mb=6144)
-    large_payload, _ = policy.apply_payload("model:13b", {}, vram_free_mb=6144)
+    small_payload, _ = policy.apply_payload("model:3b", {}, vram_free_mb=6144, host_memory_free_mb=8192)
+    large_payload, _ = policy.apply_payload("model:13b", {}, vram_free_mb=6144, host_memory_free_mb=8192)
     assert "keep_alive" not in small_payload
     assert large_payload["keep_alive"] == "0s"

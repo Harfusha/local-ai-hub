@@ -7,6 +7,44 @@ from local_ai_hub.background_gpu import IdleGPUWorker
 from local_ai_hub.scheduler import AffinityScheduler
 
 
+@pytest.fixture(autouse=True)
+def clear_system_memory_sample_cache(monkeypatch):
+    from local_ai_hub import hardware
+
+    hardware._memory_bytes_for_bucket.cache_clear()
+    monkeypatch.setattr(hardware, "_memory_bytes", lambda: (16 * 1024**3, 8 * 1024**3))
+    yield
+    hardware._memory_bytes_for_bucket.cache_clear()
+
+
+def test_available_memory_sample_cache_reuses_two_second_bucket_and_refreshes(monkeypatch):
+    from local_ai_hub import hardware
+
+    clock = {"seconds": 10.0, "available": 8 * 1024**3}
+    samples = []
+
+    def sample_memory():
+        samples.append(clock["seconds"])
+        return 16 * 1024**3, clock["available"]
+
+    monkeypatch.setattr(
+        hardware,
+        "time",
+        SimpleNamespace(monotonic=lambda: clock["seconds"]),
+    )
+    monkeypatch.setattr(hardware, "_memory_bytes", sample_memory)
+
+    assert hardware.available_memory_mb() == 8 * 1024
+    clock["seconds"] = 11.99
+    clock["available"] = 2 * 1024**3
+    assert hardware.available_memory_mb() == 8 * 1024
+    assert len(samples) == 1
+
+    clock["seconds"] = 12.0
+    assert hardware.available_memory_mb() == 2 * 1024
+    assert len(samples) == 2
+
+
 @pytest.mark.parametrize(
     ("memory", "reason"),
     [

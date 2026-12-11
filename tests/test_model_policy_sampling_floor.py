@@ -1,6 +1,7 @@
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -10,6 +11,9 @@ from local_ai_hub.model_policy import ModelExecutionPolicy
 
 class ModelPolicySamplingFloorTests(unittest.TestCase):
     def setUp(self):
+        self.memory_sample = patch("local_ai_hub.hardware.available_memory_mb", return_value=8192)
+        self.memory_sample.start()
+        self.addCleanup(self.memory_sample.stop)
         self.policy = ModelExecutionPolicy({
             "models": {
                 "background_code": "qwen2.5-coder:0.5b",
@@ -104,6 +108,52 @@ class ModelPolicySamplingFloorTests(unittest.TestCase):
         )
 
         self.assertEqual(payload["keep_alive"], "0s")
+
+    def test_low_host_ram_releases_large_model_without_rejecting_the_request(self):
+        payload, profile = self.policy.apply_payload(
+            "qwen3.5:9b",
+            {"keep_alive": "10m", "options": {"num_predict": 8}},
+            role="tool_agent",
+            input_tokens=4,
+            output_tokens=8,
+            host_memory_free_mb=2048,
+        )
+
+        self.assertEqual(payload["keep_alive"], "0s")
+        self.assertGreater(profile.num_ctx, 0)
+        self.assertEqual(payload["options"]["num_ctx"], profile.num_ctx)
+
+    def test_high_host_ram_preserves_requested_model_keep_alive(self):
+        payload, _ = self.policy.apply_payload(
+            "qwen3.5:9b",
+            {"keep_alive": "10m", "options": {"num_predict": 8}},
+            role="tool_agent",
+            host_memory_free_mb=8192,
+        )
+
+        self.assertEqual(payload["keep_alive"], "10m")
+
+    def test_policy_samples_cached_host_ram_when_caller_does_not_supply_it(self):
+        with patch("local_ai_hub.hardware.available_memory_mb", return_value=2048):
+            payload, _ = self.policy.apply_payload(
+                "qwen3.5:9b", {"keep_alive": "10m"}, role="tool_agent",
+            )
+
+        self.assertEqual(payload["keep_alive"], "0s")
+
+    def test_unavailable_or_invalid_host_ram_does_not_override_keep_alive(self):
+        with patch("local_ai_hub.hardware.available_memory_mb", return_value=None):
+            payload, _ = self.policy.apply_payload(
+                "qwen3.5:9b", {"keep_alive": "10m"}, role="tool_agent",
+            )
+        self.assertEqual(payload["keep_alive"], "10m")
+
+        for value in (-1, True, "invalid"):
+            payload, _ = self.policy.apply_payload(
+                "qwen3.5:9b", {"keep_alive": "10m"}, role="tool_agent",
+                host_memory_free_mb=value,
+            )
+            self.assertEqual(payload["keep_alive"], "10m")
 
     def test_missing_vram_sample_keeps_existing_policy_behavior(self):
         payload, _ = self.policy.apply_payload(
