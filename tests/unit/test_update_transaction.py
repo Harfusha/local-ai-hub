@@ -54,6 +54,107 @@ class UpdateTransactionTests(unittest.TestCase):
     def _installed_payload(name: str) -> str:
         return f"baseline {name}\n" if name in {"skills", "plugins"} else f"old {name}\n"
 
+    def _enable_verified_asset_baseline(self):
+        (self.install / "pyproject.toml").write_text('[project]\nversion = "8.2.0"\n', encoding="utf-8")
+        files = {
+            f"{name}/payload.txt": hashlib.sha256(
+                (self.install / name / "payload.txt").read_bytes()
+            ).hexdigest()
+            for name in ("skills", "plugins")
+        }
+        legacy = self.root / "legacy_release_assets.json"
+        legacy.write_text(json.dumps({
+            "schema_version": 1,
+            "releases": {"8.2.0": {"files": files}},
+        }), encoding="utf-8")
+        return patch.object(update_transaction, "_LEGACY_RELEASE_ASSETS", legacy, create=True)
+
+    def _publish_verified_assets(self) -> None:
+        (self.source / "skills" / "payload.txt").write_bytes(b"shipped skill release one\n")
+        (self.source / "plugins" / "payload.txt").write_bytes(b"shipped plugin release one\n")
+        with self._enable_verified_asset_baseline():
+            success, detail = update_transaction.replace_install_payload(
+                self.source, self.install, self.config, (), incoming_verified=True,
+            )
+        self.assertTrue(success, detail)
+
+    def test_verified_asset_baseline_is_anchored_in_install_ownership_manifest(self) -> None:
+        self._publish_verified_assets()
+
+        sidecar = self.install / ".local-ai-hub-release-assets.json"
+        ownership_path = self.install / ".local-ai-hub-install-ownership.json"
+        ownership = json.loads(ownership_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(
+            ownership["release_assets_sha256"], hashlib.sha256(sidecar.read_bytes()).hexdigest(),
+        )
+        ownership_module = update_transaction._install_ownership_module()
+        ownership_module.write_install_manifest(self.install)
+        preserved = ownership_module.read_install_manifest(self.install)
+        self.assertEqual(
+            preserved["release_assets_sha256"], hashlib.sha256(sidecar.read_bytes()).hexdigest(),
+        )
+
+    def test_tampered_asset_baseline_refuses_update_without_changing_installed_payload(self) -> None:
+        self._publish_verified_assets()
+        sidecar = self.install / ".local-ai-hub-release-assets.json"
+        baseline = json.loads(sidecar.read_text(encoding="utf-8"))
+        baseline["files"]["skills/payload.txt"] = hashlib.sha256(b"forged shipped file").hexdigest()
+        sidecar.write_text(json.dumps(baseline, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+        old_skill = (self.install / "skills" / "payload.txt").read_bytes()
+        old_plugin = (self.install / "plugins" / "payload.txt").read_bytes()
+        old_ownership = (self.install / ".local-ai-hub-install-ownership.json").read_bytes()
+        (self.source / "skills" / "payload.txt").write_bytes(b"shipped skill release two\n")
+
+        success, detail = update_transaction.replace_install_payload(
+            self.source, self.install, self.config, (), incoming_verified=True,
+        )
+
+        self.assertFalse(success)
+        self.assertIn("anchor", detail)
+        self.assertEqual((self.install / "skills" / "payload.txt").read_bytes(), old_skill)
+        self.assertEqual((self.install / "plugins" / "payload.txt").read_bytes(), old_plugin)
+        self.assertEqual((self.install / ".local-ai-hub-install-ownership.json").read_bytes(), old_ownership)
+
+    def test_tampered_asset_baseline_anchor_refuses_update_without_changing_installed_payload(self) -> None:
+        self._publish_verified_assets()
+        ownership_path = self.install / ".local-ai-hub-install-ownership.json"
+        ownership = json.loads(ownership_path.read_text(encoding="utf-8"))
+        ownership["release_assets_sha256"] = "0" * 64
+        ownership_path.write_text(json.dumps(ownership, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+        old_skill = (self.install / "skills" / "payload.txt").read_bytes()
+        old_sidecar = (self.install / ".local-ai-hub-release-assets.json").read_bytes()
+        (self.source / "skills" / "payload.txt").write_bytes(b"shipped skill release two\n")
+
+        success, detail = update_transaction.replace_install_payload(
+            self.source, self.install, self.config, (), incoming_verified=True,
+        )
+
+        self.assertFalse(success)
+        self.assertIn("anchor", detail)
+        self.assertEqual((self.install / "skills" / "payload.txt").read_bytes(), old_skill)
+        self.assertEqual((self.install / ".local-ai-hub-release-assets.json").read_bytes(), old_sidecar)
+
+    def test_failed_verified_asset_update_rolls_back_baseline_and_anchor(self) -> None:
+        self._publish_verified_assets()
+        sidecar = self.install / ".local-ai-hub-release-assets.json"
+        ownership = self.install / ".local-ai-hub-install-ownership.json"
+        old_sidecar = sidecar.read_bytes()
+        old_ownership = ownership.read_bytes()
+        old_skill = (self.install / "skills" / "payload.txt").read_bytes()
+        (self.source / "skills" / "payload.txt").write_bytes(b"shipped skill release two\n")
+
+        success, detail = update_transaction.replace_install_payload(
+            self.source, self.install, self.config, (), incoming_verified=True,
+            after_swap=lambda: (False, "injected activation failure"),
+        )
+
+        self.assertFalse(success)
+        self.assertIn("rollback completed", detail)
+        self.assertEqual(sidecar.read_bytes(), old_sidecar)
+        self.assertEqual(ownership.read_bytes(), old_ownership)
+        self.assertEqual((self.install / "skills" / "payload.txt").read_bytes(), old_skill)
+
     def tearDown(self) -> None:
         self.temp.cleanup()
 

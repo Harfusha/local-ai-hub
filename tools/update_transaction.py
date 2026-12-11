@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fnmatch
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -31,7 +32,19 @@ PAYLOAD_FILES = (
 RETIRED_INSTALL_FILES = ("auto-update-dashboard.json",)
 _LEGACY_RELEASE_ASSETS = Path(__file__).with_name("legacy_release_assets.json")
 _RELEASE_ASSET_BASELINE = ".local-ai-hub-release-assets.json"
+_INSTALL_OWNERSHIP = ".local-ai-hub-install-ownership.json"
 _ASSET_DIRS = ("skills", "plugins")
+
+
+def _install_ownership_module() -> Any:
+    spec = importlib.util.spec_from_file_location(
+        "local_ai_hub_update_install_ownership", Path(__file__).with_name("install_ownership.py")
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError("could not load install_ownership.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def legacy_dashboard_manifests(install_dir: Path) -> tuple[tuple[str, ...], dict[str, str]]:
@@ -217,6 +230,19 @@ def _read_release_asset_marker(install_dir: Path) -> bytes | None:
     if len(data) > 1024 * 1024:
         raise ValueError("bundled asset baseline exceeds the supported size; update refused")
     return data
+
+
+def _read_install_ownership_marker(install_dir: Path) -> tuple[bytes | None, dict[str, Any] | None]:
+    path = install_dir / _INSTALL_OWNERSHIP
+    if _has_link_component(path):
+        raise ValueError("install ownership marker contains a link; update refused")
+    if not path.exists():
+        return None, None
+    if not stat.S_ISREG(path.lstat().st_mode) or path.stat().st_size > 1_000_000:
+        raise ValueError("install ownership marker is not a bounded regular file")
+    data = path.read_bytes()
+    ownership = _install_ownership_module().read_install_manifest(install_dir)
+    return data, ownership
 
 
 def _release_asset_digests(install_dir: Path, marker: bytes | None) -> dict[str, str]:
@@ -613,6 +639,15 @@ def replace_install_payload(
         replaced_asset_roots = {target.name for _, target, is_tree in entries if is_tree and target.name in _ASSET_DIRS}
         records_release_assets = incoming_verified and bool(replaced_asset_roots)
         marker = _read_release_asset_marker(install_dir) if records_release_assets else None
+        ownership_marker, ownership = (
+            _read_install_ownership_marker(install_dir) if records_release_assets else (None, None)
+        )
+        if records_release_assets and ownership is not None:
+            anchored_digest = ownership.get("release_assets_sha256")
+            if ((marker is None and anchored_digest is not None)
+                    or (marker is not None and anchored_digest is not None
+                        and anchored_digest != hashlib.sha256(marker).hexdigest())):
+                raise ValueError("release asset baseline anchor mismatch; preserve files for manual recovery")
         release_baseline = _release_asset_digests(install_dir, marker) if records_release_assets else {}
         shipped_assets = (
             {path.relative_to(payload_root).as_posix(): _file_digest(path)
@@ -643,6 +678,16 @@ def replace_install_payload(
             baseline_path.write_text(baseline + "\n", encoding="utf-8")
             source_digests[baseline_path] = _file_digest(baseline_path)
             entries.append((baseline_path, install_dir / _RELEASE_ASSET_BASELINE, False))
+            ownership_path = payload_root / _INSTALL_OWNERSHIP
+            ownership_image = _install_ownership_module().build_release_asset_anchor_manifest(
+                install_dir, source_digests[baseline_path],
+            )
+            ownership_path.write_text(
+                json.dumps(ownership_image, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
+                encoding="utf-8", newline="\n",
+            )
+            source_digests[ownership_path] = _file_digest(ownership_path)
+            entries.append((ownership_path, install_dir / _INSTALL_OWNERSHIP, False))
 
         # A killed process must leave an identifiable recovery boundary before
         # stopping the service or moving the first live file.
@@ -657,6 +702,8 @@ def replace_install_payload(
             runtime_stopped = True
         if records_release_assets and _read_release_asset_marker(install_dir) != marker:
             raise OSError("bundled asset baseline changed during update staging")
+        if records_release_assets and _read_install_ownership_marker(install_dir)[0] != ownership_marker:
+            raise OSError("install ownership marker changed during update staging")
         for name, expected in checked_replacements.items():
             path = install_dir / name
             if _has_link_component(path) or not path.is_file() or _file_digest(path) != expected:

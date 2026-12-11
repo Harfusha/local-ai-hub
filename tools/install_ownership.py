@@ -92,6 +92,9 @@ def _read_valid_manifest(root: Path) -> dict[str, Any] | None:
         or not data["install_id"].strip()
         or data.get("install_root") != str(root)
         or not isinstance(data.get("managed_paths"), list)
+        or (data.get("release_assets_sha256") is not None
+            and (not isinstance(data.get("release_assets_sha256"), str)
+                 or not re.fullmatch(r"[0-9a-f]{64}", data["release_assets_sha256"])))
     ):
         raise ValueError("ownership marker identity or schema is invalid")
     entries = data.get("external_ownership", [])
@@ -163,8 +166,31 @@ def write_install_manifest(
         "managed_paths": _relative_paths(managed_paths),
         "external_ownership": external_ownership if external_ownership is not None else (prior or {}).get("external_ownership", []),
     }
+    if prior and prior.get("release_assets_sha256"):
+        manifest["release_assets_sha256"] = prior["release_assets_sha256"]
     _atomic_json(manifest_path, manifest)
     return manifest_path
+
+
+def build_release_asset_anchor_manifest(install_dir: Path, release_assets_sha256: str) -> dict[str, Any]:
+    """Return an ownership marker image anchored to the installed release asset baseline."""
+    if not isinstance(release_assets_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", release_assets_sha256):
+        raise ValueError("release asset baseline digest is invalid")
+    root = _canonical(Path(install_dir))
+    if not root.is_absolute() or root == Path(root.anchor) or _has_link_component(root):
+        raise ValueError("invalid or linked install root for release asset anchor")
+    if root.exists() and not root.is_dir():
+        raise ValueError("install root is not a directory")
+    prior = _read_valid_manifest(root) if root.is_dir() else None
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "product": "local-ai-hub",
+        "install_id": prior["install_id"] if prior else uuid.uuid4().hex,
+        "install_root": str(root),
+        "managed_paths": _relative_paths((prior or {}).get("managed_paths", [])),
+        "external_ownership": (prior or {}).get("external_ownership", []),
+        "release_assets_sha256": release_assets_sha256,
+    }
 
 
 def adopt_external_block(
