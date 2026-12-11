@@ -185,12 +185,12 @@
         "No existing work is repeated without evidence of a new defect.",
         "Every still-open task in an active scoped plan is mapped to this canonical plan or has a verified owner and explicit evidence-backed blocker before any source plan is archived."
       ],
-      "blocker": "There are 22 registered worktrees: master has the only dirty checkout; 21 others are clean. Several refs contain unique commits and broad old histories, so review patch equivalence before integration. Last observed free RAM 2.89 GiB; defer Rust acceptance until the 4 GiB gate is met.",
+      "blocker": "Archived commit ae16ad0b introduces 8,987,871-byte generated docs/API_COVERAGE.json and downloaded WinApp binaries. Preserve its ref; exclude generated report and binaries from master/publication. The native desktop commits still need source review and targeted Rust validation after free RAM reaches 4 GiB.",
       "clarifications": [],
       "depends_on": [],
       "description": "Crosswalk all current design specs (16 files at this checkout, including the 2026-11-19 managed-autoupdates spec), docs/superpowers/plans, audit rounds 1-6 and HUB-001-140, status/missing-work documents, all persisted plan records, and handoffs. Compare every claim with current HEAD and live task evidence. Mark DONE/OPEN/BLOCKED/SUPERSEDED with source and exact evidence. Preserve original task criteria and deduplicate overlap, especially HUB-001-030 across plan_8a8d211b8ccc and plan_a543955bee5d.",
       "kind": "code",
-      "next_action": "Token-economy source and generated snapshots reviewed. Restored serialized response-budget limits and terminal/non-retryable fallback guidance in the shared generated contract; cache-enabled focused tests passed 17/17 and provider bundle generator check passed. Next inspect branch refs for genuinely unique source patches and reconcile remaining audit criteria.",
+      "next_action": "Initial ref inventory: 22 worktrees, only master dirty; all worktree refs and six additional branches reviewed for patch-equivalence. Integrate valid source-only patches individually with focused tests. Do not merge ae16ad0b wholesale; first extract useful source while excluding generated/downloaded artifacts.",
       "results": [
         {
           "evidence_id": "2efbd29a9751e011906d430f5d7b4257e779f0b7ee571f9b998cc62c2236c6bb",
@@ -282,7 +282,7 @@
         "External platform/model/browser/GPU/host gates pass or name concrete unblock conditions.",
         "Published/release status follows required gates; no false green."
       ],
-      "blocker": "Local master is cca10e5fc0515991d1e95d628137a36d77e17925, five commits ahead of origin/master 67a5346c. Commit cca10e5f fixes settings accessibility/copy; focused cached Cargo UI tests pass 2/2. Old CI 48876790798 failed on base 67a5346c; its fast-contract personal-path issue was fixed in 335c18ae and JUnit has 74 old failure nodes per integration job. Current targeted regressions pass under Python 3.13; Python 3.14 unavailable locally, Python 3.11 lacks test deps httpx/mcp. New unowned token-economy WIP remains unstaged. Candidate CI, push/install, and live acceptance remain open.",
+      "blocker": "Local master is now six commits ahead of origin/master. Current candidate CI and publication are pending. Last observed free RAM 2.89 GiB; Rust native acceptance and held-out embedding evaluation await the 4 GiB resource gate.",
       "clarifications": [],
       "depends_on": [
         {
@@ -308,7 +308,7 @@
       ],
       "description": "Inspect fresh logs/statuses; validate quarantine database metadata only; keep detailed telemetry Off; use audit APIs for lease status and release nothing without exact new consent. Resolve trusted receipt bridge limitations. After all fixes settle, run targeted fresh tests and required release_check, compileall, critical suite, selftest, platform/CI/package/wheel/sdist provenance gates for exact final SHA.",
       "kind": "code",
-      "next_action": "Resolve ownership and compatibility of token-economy source/generated snapshot changes; preserve them, never blanket-stage. Run remaining targeted tests and safe history/content preflight. Publish verified commits only through normal fast-forward; run CI on exact SHA, then install/configure and verify runtime, clients, models, schedules, and native desktop.",
+      "next_action": "Token-economy guidance committed as 45b53105 after cached focused tests 17/17, provider bundle synchronization and check passing, and git diff --check. Continue patch-equivalence review of existing clean branch refs before integrating valid unique source changes. Keep publication/install paused until inventory, targeted gates and safe history preflight finish.",
       "results": [
         {
           "evidence_id": "44282561286",
