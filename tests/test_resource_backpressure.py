@@ -207,6 +207,17 @@ def test_system_power_status_probe_failure_preserves_unknown(platform, monkeypat
     assert gpu_monitor.get_system_power_status() == {}
 
 
+def test_macos_power_status_malformed_output_preserves_unknown(monkeypatch, isolated_gpu_platform) -> None:
+    monkeypatch.setattr(gpu_monitor.os, "name", "posix")
+    monkeypatch.setattr(gpu_monitor.sys, "platform", "darwin")
+    monkeypatch.setattr(
+        gpu_monitor.subprocess, "run",
+        lambda *_args, **_kwargs: SimpleNamespace(returncode=0, stdout=None),
+    )
+
+    assert gpu_monitor.get_system_power_status() == {}
+
+
 def test_foreground_vram_rejection_is_not_mislabeled_as_background():
     scheduler = _scheduler(None, {"available": True, "telemetry_stale": False, "sample_age_seconds": 0.0,
                                   "pressure_level": "nominal", "context_budget_factor": 1.0,
