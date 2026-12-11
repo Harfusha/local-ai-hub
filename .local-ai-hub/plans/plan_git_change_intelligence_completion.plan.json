@@ -22,12 +22,12 @@
         "All approved changes are committed and pushed on master via a reviewed safe fast-forward; no branches, worktrees, stashes or PRs are created.",
         "The final local candidate is installed and its required native desktop/runtime acceptance is verified, or the exact external/host blocker is recorded."
       ],
-      "blocker": "Last published candidate 205ab29f matches origin/master. GitHub CI #1769 is pending behind serialized #1766; Documentation #423 is running. Candidate-bound Python evidence includes 37 accelerator tests and 3 platform power-probe failure regressions; a separate malformed macOS stdout regression passed 1 test in the current follow-up but is not yet CI-bound. Five focused Rust tray/refresh tests, cargo fmt --check and pyflakes passed on earlier candidate only. Bounded-deadline/cold-start branch behavior is already represented in master. Free RAM is 2.26 GiB; Rust UI/staging, installation and live Windows tray acceptance remain NOT_VERIFIED.",
+      "blocker": "Published master 5d406a47 matches local HEAD. CI run 48876330142 is pending and Documentation run 48876330118 passed. Free RAM is below 4 GiB; Rust/native desktop validation and live acceptance remain NOT VERIFIED.",
       "clarifications": [],
       "depends_on": [],
       "description": "Implement, audit, verify and document GCI §§6–28 on the existing master checkout. Preserve no-legacy except one-time update migration. Finish locally and publish only an exact reviewed safe fast-forward to master; create no branches, worktrees, stashes or PRs. Install and verify the resulting local candidate only after required gates.",
       "kind": "code",
-      "next_action": "Publish the malformed-output regression and handoff checkpoint; resolve CI on the exact new candidate; continue the remaining unique GCI/snapshot source triage; when RAM permits run only relevant focused Rust UI/staging checks, then install and verify.",
+      "next_action": "Check candidate-bound hosted workflows for 5d406a47; continue remaining unique snapshot/GCI source triage, targeted Rust UI/staging checks only after RAM reaches 4 GiB, then install and verify live GCI workflows.",
       "spec_refs": [
         {
           "path": "docs/GIT_CHANGE_INTELLIGENCE.md",
