@@ -175,6 +175,38 @@ def test_macos_power_status_reads_pmset_output(monkeypatch, isolated_gpu_platfor
     assert gpu_monitor.get_system_power_status() == {"on_battery": True, "battery_percent": 79}
 
 
+@pytest.mark.parametrize("platform", ["windows", "linux", "macos"])
+def test_system_power_status_probe_failure_preserves_unknown(platform, monkeypatch, isolated_gpu_platform) -> None:
+    def fail_probe(*_args, **_kwargs):
+        raise RuntimeError("probe failed")
+
+    if platform == "windows":
+        monkeypatch.setattr(gpu_monitor.os, "name", "nt")
+        monkeypatch.setattr(
+            gpu_monitor.ctypes, "windll",
+            SimpleNamespace(kernel32=SimpleNamespace(
+                GetSystemPowerStatus=fail_probe,
+            )),
+            raising=False,
+        )
+    elif platform == "linux":
+        monkeypatch.setattr(gpu_monitor.os, "name", "posix")
+        monkeypatch.setattr(gpu_monitor.sys, "platform", "linux")
+        monkeypatch.setattr(
+            gpu_monitor, "Path",
+            lambda _path: SimpleNamespace(iterdir=fail_probe),
+        )
+    else:
+        monkeypatch.setattr(gpu_monitor.os, "name", "posix")
+        monkeypatch.setattr(gpu_monitor.sys, "platform", "darwin")
+        monkeypatch.setattr(
+            gpu_monitor.subprocess, "run",
+            fail_probe,
+        )
+
+    assert gpu_monitor.get_system_power_status() == {}
+
+
 def test_foreground_vram_rejection_is_not_mislabeled_as_background():
     scheduler = _scheduler(None, {"available": True, "telemetry_stale": False, "sample_age_seconds": 0.0,
                                   "pressure_level": "nominal", "context_budget_factor": 1.0,

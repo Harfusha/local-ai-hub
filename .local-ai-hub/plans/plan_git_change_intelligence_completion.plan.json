@@ -22,12 +22,12 @@
         "All approved changes are committed and pushed on master via a reviewed safe fast-forward; no branches, worktrees, stashes or PRs are created.",
         "The final local candidate is installed and its required native desktop/runtime acceptance is verified, or the exact external/host blocker is recorded."
       ],
-      "blocker": "Candidate 80eb1325 is pushed and matches origin/master. GitHub CI #1767 waits behind serialized #1766; #1762 failed at pyflakes, but current candidate pyflakes passed locally. Focused Python evidence: 37 tests passed, including automatic embedding candidate ordering. Five focused Rust tray/refresh tests and cargo fmt --check passed. A stage-preview Rust test remains deferred below 4 GiB free RAM (last pre-test reading 3.17 GiB). Windows install and interactive tray/restore/minimize/explicit-exit remain NOT_VERIFIED.",
+      "blocker": "Candidate e280db15 is pushed and matches origin/master. GitHub CI #1768 is queued behind serialized #1766. Current source pyflakes, the 37 focused Python accelerator tests, and five focused Rust tray/refresh tests plus cargo fmt --check passed; the new power-probe failure regression passed 3/3 with normal pytest cache. The bounded-deadline/cold-start branch’s timeout handling and start-lock tests are already represented in master; unrelated stale tree differences were not merged. Focused Rust UI/staging remains deferred below 4 GiB free RAM (last reading 2.57 GiB). Windows install and interactive tray/restore/minimize/explicit-exit remain NOT_VERIFIED.",
       "clarifications": [],
       "depends_on": [],
       "description": "Implement, audit, verify and document GCI §§6–28 on the existing master checkout. Preserve no-legacy except one-time update migration. Finish locally and publish only an exact reviewed safe fast-forward to master; create no branches, worktrees, stashes or PRs. Install and verify the resulting local candidate only after required gates.",
       "kind": "code",
-      "next_action": "Review remaining unique commits and current GCI source without merging stale branch trees; resolve candidate-bound CI; when RAM is above 4 GiB, run only relevant focused Rust UI/staging checks, then install and verify the passing published candidate.",
+      "next_action": "Review the remaining unique commit diffs and current GCI source without merging stale branch trees; resolve CI for the exact published candidate; when RAM is above 4 GiB run only relevant focused Rust UI/staging checks, then install and verify the passing candidate.",
       "spec_refs": [
         {
           "path": "docs/GIT_CHANGE_INTELLIGENCE.md",

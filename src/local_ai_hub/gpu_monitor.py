@@ -656,7 +656,9 @@ def get_system_power_status() -> dict[str, Any]:
         try:
             if not ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(status)):
                 return {}
-        except (AttributeError, OSError):
+        except Exception:
+            # Power telemetry is advisory. A failed platform API call must not
+            # make the runtime watchdog fail or infer a battery state.
             return {}
         result: dict[str, Any] = {}
         if status.ac_line_status in (0, 1):
@@ -669,7 +671,7 @@ def get_system_power_status() -> dict[str, Any]:
         supplies = Path("/sys/class/power_supply")
         try:
             entries = tuple(supplies.iterdir())
-        except OSError:
+        except Exception:
             return {}
         battery_percent = None
         external_online: list[bool] = []
@@ -687,7 +689,7 @@ def get_system_power_status() -> dict[str, Any]:
                     value = (entry / "online").read_text(encoding="ascii").strip()
                     if value in {"0", "1"}:
                         external_online.append(value == "1")
-            except OSError:
+            except Exception:
                 continue
         if external_online:
             on_battery = not any(external_online)
@@ -707,7 +709,9 @@ def get_system_power_status() -> dict[str, Any]:
                 ["/usr/bin/pmset", "-g", "batt"], capture_output=True, text=True,
                 timeout=2.0, check=False,
             )
-        except (OSError, subprocess.TimeoutExpired):
+        except Exception:
+            return {}
+        if not isinstance(result.stdout, str):
             return {}
         if result.returncode != 0:
             return {}
