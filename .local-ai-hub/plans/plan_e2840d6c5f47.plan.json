@@ -37,7 +37,7 @@
         "Install and configure the published version on AdamPC, verify runtime/MCP/model workflows and native desktop behavior, and preserve rollback plus user data.",
         "Each remaining live runtime, model, install, signing, integration, or release gate is independently verified or reported NOT_VERIFIED with its exact blocker and resolution condition."
       ],
-      "blocker": "CI #1766 for 31cf8452 remains Waiting behind #1762; #1762 is Queued with lint exit 1. Local targeted checks passed: 7 Python regressions; tray warning/draft guard 3 Rust tests; active-request refresh 1; queued locale snapshot 1. Free RAM must stay above 4 GiB for Cargo. Windows installation and interactive tray/restore/minimize/explicit-exit remain NOT_VERIFIED.",
+      "blocker": "80eb1325 is pushed and matches origin/master. GitHub CI #1767 is waiting behind serialized #1766; #1762 failed at pyflakes, while current-master `python -m pyflakes src tools` passes. Focused Python evidence: 37 tests passed, including automatic embedding candidate ordering. Five focused Rust tray/refresh tests and `cargo fmt --check` passed. Rust UI/staging test remains deferred while free RAM is below 4 GiB (last reading 3.17 GiB). Windows install and interactive tray/restore/minimize/explicit-exit remain NOT_VERIFIED.",
       "clarifications": [],
       "depends_on": [
         {
@@ -47,7 +47,7 @@
       ],
       "description": "Reconcile overlapping HUB-001–030, 031–048, 049–075, 076–112, 113–140, audit rounds 3–6, plans and handoffs. Carry forward only current items. Preserve authentic history and receipts. 11 Dec 2026 user steering supersedes earlier scope: work only in the existing master checkout, with no new branches, worktrees, stashes or PRs. Local tests must be targeted, cached, and resource-bounded. Commit verified work, prepare a clean fast-forward publication directly to origin/master after validating the exact source tree and preserving a recovery ref, then install and configure the published version. Restart is authorized when required after data backup and rollback checks. Report every remaining NOT_VERIFIED or fail-closed state with its evidence and resolution condition.",
       "kind": "code",
-      "next_action": "Review unique source commits in preserved refs against current master and integrate only validated nonduplicate work. Continue focused cached Python and Rust checks; then verify clean fast-forward publication, exact-head CI, install and native runtime acceptance.",
+      "next_action": "Review remaining unique commits and current source without merging stale branch trees; resolve candidate-bound CI; when RAM is safely above 4 GiB run only the focused Rust UI/staging tests, then install and verify the passing published candidate.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
@@ -58,7 +58,7 @@
         }
       ],
       "title": "Close still-valid audit findings HUB-001 through HUB-140",
-      "work_phase": "integration",
+      "work_phase": "verification",
       "work_status": "in_progress"
     },
     "task_canonical_cleanup": {

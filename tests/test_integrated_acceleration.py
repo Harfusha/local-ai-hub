@@ -527,3 +527,53 @@ def test_reranker_device_switch_to_unqualified_gpu_fails_before_cache_write(monk
     assert reranker.cache.get(gpu_key) is None
     assert result["success"] is False
     assert loads == ["NPU", "NPU"]
+
+
+def test_automatic_embedding_candidates_order_mixed_hardware_and_gate_directml(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        hardware,
+        "detect_hardware",
+        lambda _profile: {
+            "npus": [{"vendor": "intel", "name": "Intel AI Boost"}],
+            "gpus": [
+                {"vendor": "intel", "name": "Intel Arc A770", "integrated": False},
+                {"vendor": "intel", "name": "Intel Arc Graphics", "integrated": True},
+            ],
+        },
+    )
+    # Deliberately repeat devices to exercise automatic-candidate de-duplication.
+    monkeypatch.setattr(
+        accelerators,
+        "openvino_device_candidates",
+        lambda _config, _requested: ["NPU", "GPU.0", "GPU.0", "GPU.1"],
+    )
+    monkeypatch.setattr(
+        accelerators,
+        "openvino_runtime",
+        lambda: {
+            "device_names": {
+                "GPU.0": "Intel Arc A770",
+                "GPU.1": "Intel(R) Arc(TM) Graphics",
+            }
+        },
+    )
+    monkeypatch.setattr(accelerators, "_torch_gpu_route_for_hardware", lambda _gpus: None)
+
+    monkeypatch.setattr(accelerators, "_onnx_providers", lambda: set())
+    without_directml = accelerators.automatic_embedding_candidates({})
+    assert without_directml == [
+        ("openvino", "NPU"),
+        ("openvino", "GPU.0"),
+        ("openvino", "GPU.1"),
+    ]
+
+    monkeypatch.setattr(accelerators, "_onnx_providers", lambda: {"DmlExecutionProvider"})
+    with_directml = accelerators.automatic_embedding_candidates({})
+    assert with_directml == [
+        ("openvino", "NPU"),
+        ("openvino", "GPU.0"),
+        ("onnx-directml", "DmlExecutionProvider"),
+        ("openvino", "GPU.1"),
+    ]
