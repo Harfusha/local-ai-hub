@@ -46,6 +46,22 @@ def test_legacy_dependency_graph_fails_closed():
     assert "current dependency graph contract" in result["error"]
 
 
+def test_incomplete_dependency_evidence_is_not_verified_grouping():
+    plan = _plan(("a.py", "M "))
+    plan["clusters"][0]["hard_dependency_group_candidates_omitted"] = 1
+    plan["clusters"][0]["dependency_component_keys_omitted"] = 1
+    plan["git_snapshot_metadata"] = {"index_tree_oid": "b" * 40}
+
+    result = commit_preflight(plan, ["a.py"], "a" * 64)
+
+    assert "incomplete_hard_dependency_context" in result["blockers"]
+    assert result["verification_status"] == "unknown"
+    assert result["staging_preview_available"] is False
+    assert result["prospective_index_tree_oid"] is None
+    assert result["index_scope_matches_selection"] is False
+    assert result["commit_ready"] is False
+
+
 def test_staged_scope_does_not_prove_validation():
     result = commit_preflight(_plan(("a.py", "M ")), ["a.py"], "a" * 64)
     assert result["index_scope_matches_selection"]

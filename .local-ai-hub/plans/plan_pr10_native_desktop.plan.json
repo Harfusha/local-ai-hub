@@ -288,7 +288,7 @@
         "Compact navigation and project/scope identity connect project, plan, task, run and result context.",
         "Theme, responsive panels, accessible controls, semantic empty/loading/error/offline/stale states are shared and consistent."
       ],
-      "blocker": "Windows Settings shows both current local-ai-hub-desktop.exe notification items On; the exact installed bin/desktop/8.2.1 path has IsPromoted=1. The setting is already enabled. Actual taskbar icon rendering, tooltip, and menu are still unverified because the Windows tray is not exposed as an actionable app window. PID 25000 still holds the installed build.",
+      "blocker": "No installed desktop process with executable name local-ai-hub-desktop.exe was found on 2026-12-11; stale PID 25000 lock is cleared. Installed tray/taskbar icon, tooltip and native menu remain unverified. Wait for exact-SHA CI before install.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -387,7 +387,7 @@
       ],
       "description": "Implement shared desktop UX foundation. See UX addendum in the bound PR #10 specification and implementation plan.",
       "kind": "code",
-      "next_action": "Navigation 26/26 with four threads, including search visibility at 800 × 500. Windows candidate 827959e4b7e62216fe64ce7efb650fb26cb7463f09246daec5386458aa4db769 connected to the existing Hub using temporary desktop settings. Opened Models from the sidebar and observed all four workflow groups; confirmed compact toggle and clicked toolbar Exit desktop, receiving process exit 0. Verify installed candidate and native tray after the executable is released.",
+      "next_action": "After exact-SHA CI for e3a12b87 completes, install that published revision and verify installed executable path/hash/version, tray icon/tooltip/menu, and same-process X-to-tray restore. Preserve backup and rollback.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
@@ -470,7 +470,7 @@
         "Selecting a registered project switches to its exact root and preserves draft/navigation guards.",
         "Preprocessing error and waiting details are shown only for matching current states across Projects, Home and archive readiness; healthy and paused states hide historical details."
       ],
-      "blocker": "Installed runtime acceptance remains unavailable. plan_reconcile_steering is blocked because the execution task has no matching bound session; no session repair was authorized.",
+      "blocker": "Installed UI acceptance remains open. The previous PID 25000 process blocker is cleared; exact-SHA CI run #1764 for e3a12b87 is waiting behind run #1762.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -503,7 +503,7 @@
       ],
       "description": "Complete operator workflow journeys. See UX addendum in the bound PR #10 specification and implementation plan.",
       "kind": "code",
-      "next_action": "Canonical project_state drives tray counts, state and drilldown; focused Rust checks passed: 23 tray tests, 6 project records, 2 preprocessing summaries, 1 export readiness, 3 navigation/menu tests, 1 exact trace-link test, 1 active-request UI/accessibility regression. Python active-request identity and live-status tests passed 33 under `-n 4 --dist=loadfile`, covering >24 pages, exact IDs with diagnostics off, stale/disabled gating and invalid offsets. `cargo check --manifest-path desktop/Cargo.toml --jobs 2` passed. Next: verify current installed UI workflows, live paging and tray visibility; build/install exact candidate only after PID 25000 exits gracefully. Full suite remains for after implementation.",
+      "next_action": "After exact-SHA CI #1764 completes, install revision e3a12b87, verify Home/project/task/run/knowledge/models/diagnostics/settings journeys, keyboard navigation, draft guards and native tray behavior. Capture candidate-bound evidence; keep local tests targeted and cached.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",

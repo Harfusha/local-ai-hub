@@ -549,6 +549,46 @@ def test_staged_python_ast_summary_is_structural_not_verification(tmp_path):
     assert result["verification_status"] == "unknown"
 
 
+def test_staged_python_ast_summary_reports_exact_symbols_and_ranges(tmp_path):
+    _repo(tmp_path)
+    path = tmp_path / "payment.py"
+    before = "class Billing:\n    def charge(self, amount):\n        return amount\n"
+    after = (
+        "class Billing:\n"
+        "    def charge(self, amount, fee=0):\n"
+        "        return amount + fee\n"
+        "\n"
+        "    def refund(self, amount):\n"
+        "        return amount\n"
+    )
+    path.write_text(before, encoding="utf-8")
+    _git(tmp_path, "add", "payment.py")
+    _git(tmp_path, "commit", "-m", "python symbol fixture")
+    path.write_text(after, encoding="utf-8")
+    _git(tmp_path, "add", "payment.py")
+
+    result = _plan(tmp_path)
+    semantic = result["clusters"][0]["changes"][0]["atoms"][0]["semantic"]
+
+    assert semantic["status"] == "observed"
+    assert semantic["method"] == "python_ast_v2"
+    assert semantic["symbols"] == [
+        {
+            "symbol": "Billing.charge",
+            "types": ["modified"],
+            "before_range": [2, 3],
+            "after_range": [2, 3],
+        },
+        {
+            "symbol": "Billing.refund",
+            "types": ["added"],
+            "before_range": None,
+            "after_range": [5, 6],
+        },
+    ]
+    assert not semantic["behavior_equivalence_proven"]
+
+
 def test_polyglot_source_fact_summary_reuses_only_valid_cache_entries(tmp_path):
     from local_ai_hub.change_semantics import _SOURCE_CACHE, _SOURCE_CACHE_LOCK, summarize_source_bytes
     from local_ai_hub.cache import SQLiteCache

@@ -21,14 +21,14 @@
         "Requirement traceability, source review, targeted and platform validation, and current-head CI evidence are complete.",
         "PR #11 is updated; it remains Draft until all gates pass, then merges through the standard workflow."
       ],
-      "blocker": "§7 core now records exact pre/post digests and Git blob IDs with task, registered session, attempt, owner, scope, lease and fence identity. Missing session fails closed; exact links cover full-blob tracked atoms without mode changes and absent-to-file untracked atoms. Authorship and verification reuse remain false. Process-kill/cross-process replay proof, resource stress, full §§8–25 acceptance, current-head CI, publication and PR integration remain open.",
+      "blocker": "Working tree on e3a12b87 now has focused GCI §8–10 regressions: exact Python symbol/signature identifiers and ranges; uncertain dependency evidence stays unknown and cannot prepare staging; verification-only delta preserves semantic cache. All three targeted tests pass with pytest cache. Full §§10–15 acceptance, process replay/resource proof, exact-SHA CI and installed desktop acceptance remain open.",
       "clarifications": [],
       "depends_on": [],
       "description": "Implement, audit, verify and document all §§6–28, preserve no-legacy contract, update PR #11 and perform standard integration only when gates pass.",
       "kind": "code",
-      "next_action": "Continue open §§8–15 GCI requirements on current master only. Use targeted cached tests; local full suite is excluded by current user instruction. Keep deterministic verification and session-identity fail-closed behavior. PR #11 submission/merge wording is superseded; reconcile criterion evidence with the canonical plan before lifecycle changes.",
+      "next_action": "Continue remaining §10 MCP wire-budget/pagination checks and §§11–15 acceptance on existing master. Keep cached targeted tests only, `-n 0` while RAM is low. CI #1764 for e3a12b87 still waits behind #1762; preserve that state and do not claim release acceptance.",
       "title": "Close GCI end-to-end acceptance",
-      "work_phase": "implementation",
+      "work_phase": "verification",
       "work_status": "in_progress"
     }
   },

@@ -37,7 +37,7 @@
         "Install and configure the published version on AdamPC, verify runtime/MCP/model workflows and native desktop behavior, and preserve rollback plus user data.",
         "Each remaining live runtime, model, install, signing, integration, or release gate is independently verified or reported NOT_VERIFIED with its exact blocker and resolution condition."
       ],
-      "blocker": "Published 5f30ee2e is not CI-green: the Documentation workflow failed on stale docs/API_COVERAGE.json; exact local generator check now passes, but the fix is not yet committed or published. CI remains pending. Native Windows install/tray acceptance is still pending.",
+      "blocker": "Published e3a12b87 fixes stale API coverage; Documentation run #418 passed and `surface_inventory --check` passes for 681 rows. Full CI #1764 remains queued behind #1762. Three focused GCI §8–10 regression tests pass in the current uncommitted working tree; native installed tray acceptance remains open.",
       "clarifications": [],
       "depends_on": [
         {
@@ -47,7 +47,7 @@
       ],
       "description": "Reconcile overlapping HUB-001–030, 031–048, 049–075, 076–112, 113–140, audit rounds 3–6, plans and handoffs. Carry forward only current items. Preserve authentic history and receipts. 11 Dec 2026 user steering supersedes earlier scope: work only in the existing master checkout, with no new branches, worktrees, stashes or PRs. Local tests must be targeted, cached, and resource-bounded. Commit verified work, prepare a clean fast-forward publication directly to origin/master after validating the exact source tree and preserving a recovery ref, then install and configure the published version. Restart is authorized when required after data backup and rollback checks. Report every remaining NOT_VERIFIED or fail-closed state with its evidence and resolution condition.",
       "kind": "code",
-      "next_action": "Current published SHA 5f30ee2e has local/remote parity. Documentation run 48846039959 failed specifically at `python tools/surface_inventory.py --check`; previous steps passed. Root cause: source contract change left tracked coverage JSON stale. `python tools/surface_inventory.py --write-doc --task-id task_audits` refreshed docs/API_COVERAGE.json (681 rows, 3,880,954 bytes); exact `--check` now passes with artifact_matches=true, coverage_matches=true. Prior focused Python 7/7, model/VRAM 4/4, desktop Rust 1/1 and `pyflakes src tools` pass. Next commit this generated-but-contract-required JSON update plus status evidence, publish by normal FF, verify fresh CI; no local full suite.",
+      "next_action": "Review and commit only the current tested GCI regressions plus plan updates on master, then push by normal fast-forward. Verify hosted CI on exact new SHA; continue remaining audit reconciliation from current evidence.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
@@ -72,12 +72,12 @@
         "Final integrated revision passes release, focused migration/contract/generator/provider checks, with live runtime/provider acceptance recorded separately."
       ],
       "accountable_role": "primary-agent",
-      "blocker": "Fresh status at 2026-12-10: service running/ready, last_error empty, restarts=0; hub PID 30544 and supervisor PID 25204 match current owner markers; service.disabled absent. Last 120 log lines show identity/marker failures only before the managed restart at 15:54 local. Current health does not reproduce them; historical cause remains unverified because old event-time process/token evidence is unavailable in the current owner records.",
+      "blocker": "No current service fault observed; continue the bounded read-only stability window.",
       "clarifications": [],
       "depends_on": [],
       "description": "New user-approved scope (2026-11-24): remove obsolete runtime compatibility and repository ballast; upgrades convert supported prior state through explicit versioned migrations; unify MCP/provider/skill/instruction surfaces and docs. Execute from docs/superpowers/plans/2026-11-24-local-ai-hub-canonical-cleanup.md; initial source findings in docs/audits/2026-11-24-local-ai-hub-canonical-cleanup.md. Preserve current user work and reconcile active scoped plans before overlapping edits.",
       "kind": "code",
-      "next_action": "Continue read-only stability observation for the current supervisor instance and retain exact logs/owner records. Diagnose historical identity/marker failures only if event-time evidence remains available; do not change ACLs or restart service absent a proven current failure and exact safe cutover need.",
+      "next_action": "Read-only service check on 2026-12-11 reports supervisor PID 32200 and Hub PID 26052 with matching current owner markers; hub_ready=true, status_stale=false, restarts=0, last_error empty, Ollama online. Continue bounded observation; restart only if new evidence requires it.",
       "order": 8,
       "results": [
         {
@@ -282,7 +282,7 @@
         "External platform/model/browser/GPU/host gates pass or name concrete unblock conditions.",
         "Published/release status follows required gates; no false green."
       ],
-      "blocker": "5f30ee2e documentation CI failed because tracked docs/API_COVERAGE.json was stale. The generated JSON is now refreshed and python tools/surface_inventory.py --check passes locally; this fix is uncommitted. Fresh exact-SHA CI is pending. Native Windows install/tray and signing/package acceptance remain unverified.",
+      "blocker": "e3a12b87 Documentation run #418 succeeded; CI #1764 is still waiting for #1762. Three targeted GCI regression tests now pass locally with cache in uncommitted changes. Latest candidate CI, installation/version proof, native tray and package/signing gates remain open.",
       "clarifications": [],
       "depends_on": [
         {
@@ -308,7 +308,7 @@
       ],
       "description": "Inspect fresh logs/statuses; validate quarantine database metadata only; keep detailed telemetry Off; use audit APIs for lease status and release nothing without exact new consent. Resolve trusted receipt bridge limitations. After all fixes settle, run targeted fresh tests and required release_check, compileall, critical suite, selftest, platform/CI/package/wheel/sdist provenance gates for exact final SHA.",
       "kind": "code",
-      "next_action": "Commit and normally fast-forward the verified coverage JSON and plan evidence update on master. Then verify fresh CI against the published exact SHA; proceed to install only after required gates pass.",
+      "next_action": "Commit/push reviewed master-only follow-up after exact path/size check. Verify exact-SHA CI. Install only after required gates pass; preserve config/data/rollback; verify runtime, MCP clients and tray.",
       "results": [
         {
           "evidence_id": "44282561286",

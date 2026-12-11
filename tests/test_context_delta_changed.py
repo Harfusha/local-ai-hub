@@ -28,6 +28,25 @@ def test_changed_metadata_does_not_repeat_unchanged_context(monkeypatch):
     assert "request_id" not in result["delta"]["changed"]
 
 
+def test_verification_state_delta_preserves_semantic_context_cache(monkeypatch):
+    first = {
+        "success": True,
+        "context": "semantic group: unchanged analysis",
+        "request_id": "first",
+        "context_id": "ctx",
+        "evidence_ids": ["evidence-1"],
+        "stale": False,
+    }
+    result = _project_pair(monkeypatch, first, {**first, "request_id": "second", "stale": True})
+
+    assert result["delta"]["changed"] == {"stale": True}
+    assert result["request_id"] == "second"
+    assert "context" not in result
+    assert "evidence_ids" not in result["delta"]["changed"]
+    assert "delta-changed-regression" in mcp_server._REUSE_DIGESTS
+    assert "delta-changed-regression" in mcp_server._REUSE_VALUES
+
+
 @pytest.mark.parametrize("budget", [128, 256, 512, 3200])
 def test_changed_context_must_be_delivered_or_explicitly_rejected(monkeypatch, budget):
     first = {"success": True, "context": "x" * 22000, "request_id": "first", "context_id": "ctx", "root": "C:/fixture", "evidence_ids": ["evidence"]}
