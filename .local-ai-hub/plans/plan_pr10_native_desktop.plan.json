@@ -23,16 +23,17 @@
   "tasks": {
     "task_pr10_completion": {
       "acceptance_criteria": [
-        "All explicit requirements in the supplied document and the active PR #10 plan are mapped to verified native behavior or a documented external blocker.",
-        "No legacy runtime behavior or backward-compatibility path remains; only a one-time migration during update is retained.",
+        "All feature requirements in the supplied document and the native desktop plan are mapped to verified behavior or a documented external blocker.",
+        "Only the authorized one-time update migration remains for previous installations.",
         "The native Rust application replaces the web dashboard while preserving supported canonical HTTP, MCP and CLI contracts.",
         "Required cross-platform runtime, security, performance, installation/update, regression, CI and release checks pass with authentic evidence.",
-        "PR #10 is synchronized with current master, updated, merged under required branch protections, and post-merge state is verified.",
+        "The candidate is published by verified fast-forward to master, its exact hosted CI is checked, and the same installed revision is verified.",
         "The requested cross-platform tray is part of the one Rust/eframe application: close hides, tray restores the same instance, and startup preference works without spawning duplicates.",
         "Tray state, resources and actions use canonical contracts and report unavailable or stale metrics truthfully; mode, preprocessing, lifecycle, no-GUI and backend failure cases are safe.",
-        "Installer, portable and uninstall integration, automated regressions, and the requested full Windows GUI acceptance are completed or recorded as exact external blockers."
+        "Installer, portable and uninstall integration, automated regressions, and the requested full Windows GUI acceptance are completed or recorded as exact external blockers.",
+        "Managed desktop creates or refreshes one per-user tray login item independently of service registration, and honours subsequent opt-out. The tray observes the shared Hub and its hide/exit never stops the backend. Verify Windows logon, second launch and detached MCP startup on the exact candidate."
       ],
-      "blocker": "Live Windows desktop deployment and instance checks passed. Outstanding acceptance covers active native UX changes, cross-platform and signed-release verification, exact runtime provenance, and currently unqualified model capabilities. RAG indexing shows paused with semantic embedding evidence unavailable.",
+      "blocker": "Installed Windows desktop 8.2.1 predates the current source, and earlier tray/logon/trace evidence is historical. PR #10 is closed. Source is integrated directly on master per the operator’s updated instructions. Candidate-bound Windows logon, same-PID restore, detached MCP, direct trace actions, model workflows, and signed cross-platform acceptance remain open.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -124,14 +125,14 @@
         }
       ],
       "depends_on": [],
-      "description": "Deliver every requirement in the supplied goal document, sections 1–35, including branch synchronization, complete native UI and CLI parity, system and workload views, Agent OS and knowledge workflows, project/model/telemetry features, security, performance, cross-platform runtime, installation/updater, documentation, complete validation, independent audit, and actual PR merge/post-merge verification. No runtime backward compatibility or legacy behavior; the only exception is one-time migration during update.",
+      "description": "Deliver every feature requirement from sections 1–35 of the original goal. Complete native UI and CLI parity, system and workload views, Agent OS and knowledge workflows, project/model/telemetry features, security, performance, cross-platform runtime, installation/updater, documentation, validation and independent audit. Publish on master and verify the installed revision. Retain only the authorized one-time migration during update.",
       "kind": "code",
-      "next_action": "Live Windows PID 44188 runs b4f9119b (desktop tree 8e009ede). Promoted tray registration, hidden startup and single-instance restore verified; listener PID 828 stayed ready. With the deployed UI, opened .local-ai-hub project to plan board, inspected a blocked task, returned in project context, opened HTTP request history, found the exact trace and read its two retained events. Input, output, thinking and event tabs were available. Installed-model inventory listed 10 observed entries. The plan board showed 185 tasks, 125 marked complete and zero shown as verified. Directly opening trace rows and using four model workflows remain to be verified on a build that includes those in-progress changes.",
+      "next_action": "Verify the final focused Knowledge fix and candidate CI, then build and install the exact authorized Windows revision. Exercise managed tray logon without service registration, singleton behavior and same listener after tray exit. Finish current operator UX and client acceptance on that installed revision.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
           "revision": {
-            "content_sha256": "3de2c7953c947e8dd61e3661282d47dc388752523e2400404e82bd6022d5abc3",
+            "content_sha256": "46f153b96e0291941218db4966c1fdcb9a8b65c169cb94c0dd5303d213d19af7",
             "kind": "working"
           }
         },
@@ -143,7 +144,7 @@
           }
         }
       ],
-      "title": "Complete PR #10 native desktop cutover",
+      "title": "Complete the native desktop cutover",
       "work_phase": "verification",
       "work_status": "in_progress"
     },

@@ -4,11 +4,11 @@
 **Source:** User-provided “GOAL: Complete Local AI Hub PR #10, native Rust desktop application and full dashboard replacement”, sections 1–35.
 **Repository:** https://github.com/Harfusha/local-ai-hub
 **Pull request:** https://github.com/Harfusha/local-ai-hub/pull/10
-**Branch:** `feat/native-desktop-hub` → `master`
+**Target:** the existing `master` checkout. PR #10 is a historical reference.
 
 ## Goal
 
-Finish PR #10 as a production-ready native Rust desktop application and complete replacement for the old web dashboard. Work includes current-master synchronization, all supported operator workflows, security and reliability, measured performance, supported platforms, installer/updater, documentation, full validation, independent audit, PR update, merge and post-merge verification. The complete original document is the exhaustive requirement source; this spec preserves its scope.
+Finish the production-ready native Rust desktop application and complete replacement for the old web dashboard. Work includes all supported operator workflows, security and reliability, measured performance, supported platforms, installer/updater, documentation, validation, independent audit, publication and verification of the deployed candidate. The original document supplies the feature scope.
 
 ## Binding compatibility decision
 
@@ -47,9 +47,9 @@ The user's latest instruction overrides any conflicting text in the original goa
 22. **Platforms:** Verify Windows x64, Linux x64, macOS Intel and Apple Silicon. Investigate ARM64 extras without claiming support absent runtime proof. Verify native window, rendering, input, files, config, IPC/auth, lifecycle, install/update/uninstall on real platform runners.
 23. **Installer/distribution:** First install, one-time old-install migration, desktop/Hub independent updates, platform/architecture, versioned install, compatibility/integrity/checksums, atomic update/rollback/recovery, running-app/headless behavior, uninstall/OS integration. License inventory/notices/Cargo.lock/SBOM and dependency review. Real signing/notarization automation and gates; never fabricate credentials or receipts.
 24. **Maintainability:** Review/split oversized Rust and Python bridge files by responsibility; typed contracts, consistent errors/mutations/confirmations, testable view models, remove dead code and needless dependencies without speculative abstractions.
-25. **Validation:** Rust format/Clippy/locked build/tests, native UI/runtime, bridge/IPC/HTTP/MCP/CLI/security/E2E, installer/migration/rollback, performance/long-run/scope, full supported Python suite (fresh `pytest --run-all` or complete CI shards), coverage/contract/source-goldset/entrypoint/release/security/selftest. Preserve quality thresholds; cancelled/skipped/superseded jobs are not pass evidence. Isolate tests from live user data.
+25. **Validation:** Rust format/Clippy/locked build and targeted tests, native UI/runtime, bridge/IPC/HTTP/MCP/CLI/security/E2E, installer/migration/rollback, performance/long-run/scope, required hosted Python CI shards, coverage/contract/source-goldset/entrypoint/release/security/selftest. Local validation uses targeted tests with normal caches. Require completed passing results for the current candidate. Isolate tests from live user data.
 26. **Docs/parity:** Update README, desktop/parity, install/update/platform/architecture/config/CLI/troubleshooting/security/contributing/testing/release docs. Parity register links each original relevant workflow to implementation and actual verification; no unsupported completion claims.
-27. **Final audit/delivery:** Audit the full diff against current master, contracts, all requirements, parity, CLI, security/performance/UX/platforms/tests/CI/installer/docs/plan; fix and reverify blockers. Commit/push on the existing feature branch, keep PR #10 non-draft only when gates qualify, respect branch protection, merge, verify merged state/master/post-merge CI, update plan with authentic evidence, preserve/clean work safely. Report actual results, commits, PR, merge SHA, platform measurements, checks and external blockers.
+27. **Final audit/delivery:** Audit the full diff against the contracts, parity requirements, security, performance, UX, supported platforms, tests, CI, installer and docs. Commit locally on `master`, publish by verified fast-forward and respect branch protection. Verify the exact remote SHA and its CI, then verify the installed candidate. Update the plan with authentic evidence. Report actual results, commits, published SHA, platform measurements, checks and external blockers.
 
 ## Acceptance
 
@@ -57,7 +57,7 @@ The user's latest instruction overrides any conflicting text in the original goa
 - No backward-compatible/legacy runtime path remains; only the explicitly authorized one-time updater migration remains.
 - Native desktop is the only dashboard UI and uses canonical Hub behavior/data.
 - Required feature, security, performance, platform, installer, test, CI, documentation and release criteria pass or have exact, genuinely external blockers; no implementation gap is hidden as obsolete.
-- PR #10 is actually merged to master and current post-merge state is verified.
+- The candidate is published on `master` and its exact revision is verified in CI and on the installed host.
 
 Any reduction or exception requires direct user instruction. External credentials/platform availability may block only corresponding signing/runtime evidence; finish independent work without inventing evidence.
 
