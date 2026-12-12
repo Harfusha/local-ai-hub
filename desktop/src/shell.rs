@@ -593,12 +593,8 @@ impl Desktop {
                 ui.add_enabled_ui(self.can_navigate(), |ui| {
                     ui.add_space(6.0);
                     egui::ScrollArea::vertical()
-                        .id_salt("primary_navigation")
-                        .max_height(if compact {
-                            ui.available_height()
-                        } else {
-                            306.0
-                        })
+                        .id_salt("navigation_content")
+                        .max_height(ui.available_height())
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 4.0;
@@ -612,11 +608,11 @@ impl Desktop {
                                     self.open_destination(ctx, page, default_view(page));
                                 }
                             }
+                            if !compact {
+                                ui.separator();
+                                self.shell_section_views(ui, ctx, false);
+                            }
                         });
-                    if !compact {
-                        ui.separator();
-                        self.shell_section_views(ui, ctx, false);
-                    }
                 });
             });
     }
@@ -661,54 +657,46 @@ impl Desktop {
             ));
             return;
         }
-        egui::ScrollArea::vertical()
-            .id_salt(("all_section_views", self.page))
-            .max_height(ui.available_height().clamp(150.0, 440.0))
+        let filter_active = !self.shell.navigation_query.trim().is_empty();
+        let active_group = view_group(self.current());
+        let mut start = 0;
+        while start < matches.len() {
+            let first = views[matches[start]];
+            let group = view_group(first);
+            let mut end = start + 1;
+            while end < matches.len() && view_group(views[matches[end]]) == group {
+                end += 1;
+            }
+            let group_matches = &matches[start..end];
+            active_group_was_rendered |= reveal_active_group && group == active_group;
+            egui::CollapsingHeader::new(format!(
+                "{} ({})",
+                localized_view_group(self.locale, first),
+                group_matches.len(),
+            ))
+            .id_salt(("section_views_group", self.page, group))
+            .default_open(group == active_group || filter_active)
+            .open((filter_active || (reveal_active_group && group == active_group)).then_some(true))
             .show(ui, |ui| {
-                let filter_active = !self.shell.navigation_query.trim().is_empty();
-                let active_group = view_group(self.current());
-                let mut start = 0;
-                while start < matches.len() {
-                    let first = views[matches[start]];
-                    let group = view_group(first);
-                    let mut end = start + 1;
-                    while end < matches.len() && view_group(views[matches[end]]) == group {
-                        end += 1;
-                    }
-                    let group_matches = &matches[start..end];
-                    active_group_was_rendered |= reveal_active_group && group == active_group;
-                    egui::CollapsingHeader::new(format!(
-                        "{} ({})",
-                        localized_view_group(self.locale, first),
-                        group_matches.len(),
-                    ))
-                    .id_salt(("section_views_group", self.page, group))
-                    .default_open(group == active_group || filter_active)
-                    .open(
-                        (filter_active || (reveal_active_group && group == active_group))
-                            .then_some(true),
-                    )
-                    .show(ui, |ui| {
-                        for &index in group_matches {
-                            let view = views[index];
-                            if ui
-                                .selectable_label(
-                                    self.view == index,
-                                    localized_view_label(self.locale, view),
-                                )
-                                .on_hover_text(localized_view_description(self.locale, view))
-                                .clicked()
-                            {
-                                self.open_destination(ctx, self.page, index);
-                                if close_on_select {
-                                    ui.close();
-                                }
-                            }
+                for &index in group_matches {
+                    let view = views[index];
+                    if ui
+                        .selectable_label(
+                            self.view == index,
+                            localized_view_label(self.locale, view),
+                        )
+                        .on_hover_text(localized_view_description(self.locale, view))
+                        .clicked()
+                    {
+                        self.open_destination(ctx, self.page, index);
+                        if close_on_select {
+                            ui.close();
                         }
-                    });
-                    start = end;
+                    }
                 }
             });
+            start = end;
+        }
         if active_group_was_rendered {
             self.shell.navigation_reveal_pending = false;
         }
@@ -724,11 +712,7 @@ impl Desktop {
             || ((self.current() == "Overview" || self.is_task_result()) && !self.raw_view);
         let selected_trace = self.has_selected_trace();
         let show_shell_refresh = !selected_trace || self.raw_view || self.shell.expanded_actions;
-        let quick = if narrow_heading {
-            &[]
-        } else {
-            quick_navigation(self.page, short)
-        };
+        let quick = quick_navigation(self.page, short);
         fn quick_label(locale: crate::settings::Locale, view: &'static str) -> &'static str {
             match view {
                 "Models & search" => navigation::localized_page_label(locale, "Overview"),
@@ -757,38 +741,23 @@ impl Desktop {
                             }
                         }
                         if PAGES[self.page].1.len() > quick.len() {
-                            let active_advanced = narrow_heading
-                                || (!quick.contains(&self.current())
-                                    && self.view != default_view(self.page));
-                            let label = if active_advanced {
-                                localized_view_label(self.locale, self.current()).to_owned()
-                            } else {
-                                localized(self.locale, "More views").into()
-                            };
+                            let label = localized(self.locale, "Find a view in {}").replace(
+                                "{}",
+                                localized_page_label(self.locale, PAGES[self.page].0),
+                            );
                             ui.push_id(("section_views_menu", self.page), |ui| {
-                                egui::containers::menu::MenuButton::new(
-                                    egui::RichText::new(label).color(if active_advanced {
-                                        theme::accent(ui)
-                                    } else {
-                                        theme::muted(ui)
-                                    }),
-                                )
-                                .config(
-                                    egui::containers::menu::MenuConfig::new().close_behavior(
-                                        egui::PopupCloseBehavior::CloseOnClickOutside,
-                                    ),
-                                )
-                                .ui(ui, |ui| {
-                                    ui.set_min_width(270.0);
-                                    self.shell_section_views(ui, ctx, true);
-                                })
-                                .0
-                                .on_hover_text(
-                                    localized(self.locale, "All {} views").replace(
-                                        "{}",
-                                        localized_page_label(self.locale, PAGES[self.page].0),
-                                    ),
-                                );
+                                egui::containers::menu::MenuButton::new(label.clone())
+                                    .config(
+                                        egui::containers::menu::MenuConfig::new().close_behavior(
+                                            egui::PopupCloseBehavior::CloseOnClickOutside,
+                                        ),
+                                    )
+                                    .ui(ui, |ui| {
+                                        ui.set_min_width(270.0);
+                                        self.shell_section_views(ui, ctx, true);
+                                    })
+                                    .0
+                                    .on_hover_text(label);
                             });
                         }
                     }
@@ -826,16 +795,7 @@ impl Desktop {
                         {
                             self.refresh(ctx);
                         }
-                        if self.is_task_result() {
-                            ui.checkbox(
-                                &mut self.raw_view,
-                                localized(self.locale, "Technical data"),
-                            );
-                        } else {
-                            ui.menu_button(localized(self.locale, "View options"), |ui| {
-                                self.shell_view_options(ui)
-                            });
-                        }
+                        self.shell_view_controls(ui);
                     }
                 });
             });
@@ -871,17 +831,7 @@ impl Desktop {
                 },
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.is_task_result() {
-                    ui.checkbox(&mut self.raw_view, localized(self.locale, "Technical data"))
-                        .on_hover_text(localized(
-                            self.locale,
-                            "Inspect the bounded response fields",
-                        ));
-                } else {
-                    ui.menu_button(localized(self.locale, "View options"), |ui| {
-                        self.shell_view_options(ui)
-                    });
-                }
+                self.shell_view_controls(ui);
                 if show_shell_refresh {
                     ui.add_enabled_ui(self.can_edit_context(), |ui| {
                         if theme::quiet_button(ui, localized(self.locale, "Refresh"))
@@ -902,7 +852,7 @@ impl Desktop {
                 .size(12.5)
                 .color(theme::muted(ui)),
         );
-        ui.add_space(16.0);
+        ui.add_space(8.0);
     }
 
     pub(super) fn workspace_mode_in_heading(&self) -> bool {
@@ -954,7 +904,7 @@ impl Desktop {
         }
     }
 
-    fn shell_view_options(&mut self, ui: &mut egui::Ui) {
+    fn shell_view_controls(&mut self, ui: &mut egui::Ui) {
         ui.checkbox(&mut self.raw_view, localized(self.locale, "Technical data"))
             .on_hover_text(localized(
                 self.locale,
@@ -962,8 +912,7 @@ impl Desktop {
             ));
         if self.current() == "Tasks" && !self.shell.expanded_actions {
             ui.separator();
-            if ui
-                .button(localized(self.locale, "Expand workspace"))
+            if theme::quiet_button(ui, localized(self.locale, "Expand workspace"))
                 .on_hover_text(localized(
                     self.locale,
                     "Open all task controls. Your result and edits are kept.",
@@ -971,7 +920,6 @@ impl Desktop {
                 .clicked()
             {
                 self.shell.expanded_actions = true;
-                ui.close();
             }
         }
     }
@@ -1690,7 +1638,7 @@ mod tests {
     }
 
     #[test]
-    fn more_views_opens_a_searchable_advanced_destination_list() {
+    fn section_finder_opens_a_searchable_destination_list() {
         for (page, (_, destinations)) in PAGES.iter().enumerate() {
             let quick_count = match page {
                 0 | 1 => 2,
@@ -1736,10 +1684,12 @@ mod tests {
                 .iter()
                 .find(|(_, node)| {
                     node.role() == egui::accesskit::Role::Button
-                        && node.label() == Some("More views")
+                        && node
+                            .label()
+                            .is_some_and(|label| label.starts_with("Find a view in "))
                 })
                 .and_then(|(_, node)| node.bounds())
-                .unwrap_or_else(|| panic!("More views menu is missing for {}", PAGES[page].0));
+                .unwrap_or_else(|| panic!("Section finder is missing for {}", PAGES[page].0));
             let pos = egui::pos2(
                 ((anchor.x0 + anchor.x1) / 2.0) as f32,
                 ((anchor.y0 + anchor.y1) / 2.0) as f32,
@@ -1835,7 +1785,7 @@ mod tests {
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
                             egui::Pos2::ZERO,
-                            egui::vec2(390.0, 600.0),
+                            egui::vec2(390.0, 700.0),
                         )),
                         ..Default::default()
                     },
@@ -1852,6 +1802,20 @@ mod tests {
                     "Missing quick navigation button label: {label}"
                 );
             }
+            let finder = localized(locale, "Find a view in {}")
+                .replace("{}", localized_page_label(locale, PAGES[page].0));
+            assert!(tree
+                .nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some(finder.as_str())));
+            assert!(tree.nodes.iter().any(|(_, node)| {
+                node.role() == egui::Role::CheckBox
+                    && node.label() == Some(localized(locale, "Technical data"))
+            }));
+            assert!(!tree
+                .nodes
+                .iter()
+                .any(|(_, node)| { matches!(node.label(), Some("More views" | "View options")) }));
         }
     }
 
@@ -1868,7 +1832,7 @@ mod tests {
     }
 
     #[test]
-    fn more_views_filter_and_clear_buttons_update_the_menu_results() {
+    fn section_finder_filter_and_clear_buttons_update_the_results() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         theme::install(&ctx);
@@ -1901,10 +1865,13 @@ mod tests {
             .nodes
             .iter()
             .find(|(_, node)| {
-                node.role() == egui::accesskit::Role::Button && node.label() == Some("More views")
+                node.role() == egui::accesskit::Role::Button
+                    && node
+                        .label()
+                        .is_some_and(|label| label.starts_with("Find a view in "))
             })
             .and_then(|(_, node)| node.bounds())
-            .expect("More views menu anchor");
+            .expect("section finder anchor");
         let click = |app: &mut Desktop, bounds: egui::Rect| {
             let pos = bounds.center();
             for pressed in [true, false] {
@@ -2689,7 +2656,7 @@ mod tests {
     }
 
     #[test]
-    fn compact_more_views_menu_exposes_every_destination_in_each_large_section() {
+    fn compact_section_finder_exposes_destinations_in_each_large_section() {
         let cases = [
             "Tasks",
             "Model inventory",
@@ -2729,10 +2696,12 @@ mod tests {
                 .iter()
                 .find(|(_, node)| {
                     node.role() == egui::accesskit::Role::Button
-                        && node.label() == Some("More views")
+                        && node
+                            .label()
+                            .is_some_and(|label| label.starts_with("Find a view in "))
                 })
                 .and_then(|(_, node)| node.bounds())
-                .unwrap_or_else(|| panic!("More views menu is missing for {}", PAGES[page].0));
+                .unwrap_or_else(|| panic!("Section finder is missing for {}", PAGES[page].0));
             let pos = egui::pos2(
                 ((target_menu_anchor.x0 + target_menu_anchor.x1) / 2.0) as f32,
                 ((target_menu_anchor.y0 + target_menu_anchor.y1) / 2.0) as f32,
@@ -2776,7 +2745,7 @@ mod tests {
             }
             assert!(
                 app.operations.is_empty(),
-                "Opening More views must not dispatch a Hub operation"
+                "Opening the section finder must not dispatch a Hub operation"
             );
             let target = PAGES[page]
                 .1
