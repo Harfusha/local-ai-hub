@@ -684,7 +684,7 @@ impl Desktop {
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
                         ui.set_width(tools_width);
-                        target = self.home_project_tools(ui, ctx);
+                        target = self.home_project_tools(ui);
                     },
                 );
                 ui.allocate_ui_with_layout(
@@ -699,7 +699,7 @@ impl Desktop {
                 );
             });
         } else {
-            target = self.home_project_tools(ui, ctx);
+            target = self.home_project_tools(ui);
             ui.add_space(14.0);
             target = self
                 .home_health_card(ui, ctx, connection, primary, insight_id)
@@ -713,7 +713,7 @@ impl Desktop {
         }
     }
 
-    fn home_monitoring_shortcuts(&self, ui: &mut egui::Ui) -> Option<&'static str> {
+    fn home_monitoring_shortcuts(&mut self, ui: &mut egui::Ui) -> Option<&'static str> {
         let mut target = None;
         theme::card(ui).inner_margin(14).show(ui, |ui| {
             theme::section_heading(
@@ -779,15 +779,47 @@ impl Desktop {
                 });
                 ui.add_space(4.0);
             }
+            ui.add_space(8.0);
+            for (heading, show_jobs) in
+                [("Jobs and queues", true), ("Usage and diagnostics", false)]
+            {
+                ui.label(theme::title(translations::text(self.locale, heading), 14.0));
+                ui.horizontal_wrapped(|ui| {
+                    for &(label, destination) in OVERVIEW_DRILLDOWNS {
+                        let is_job = matches!(
+                            destination,
+                            "Scheduler queue" | "Scheduler running" | "Async jobs" | "Work orders"
+                        );
+                        if is_job != show_jobs || destination == "Active requests" {
+                            continue;
+                        }
+                        if theme::quiet_button(ui, translations::text(self.locale, label)).clicked()
+                        {
+                            target = Some(destination);
+                        }
+                    }
+                    if !show_jobs {
+                        if theme::quiet_button(ui, translations::text(self.locale, "Recent errors"))
+                            .clicked()
+                        {
+                            target = Some("Recent errors");
+                        }
+                        if theme::quiet_button(
+                            ui,
+                            translations::text(self.locale, "Failed request history"),
+                        )
+                        .clicked()
+                        {
+                            self.open_failed_request_history(ui.ctx());
+                        }
+                    }
+                });
+            }
         });
         target
     }
 
-    fn home_project_tools(
-        &mut self,
-        ui: &mut egui::Ui,
-        ctx: &egui::Context,
-    ) -> Option<&'static str> {
+    fn home_project_tools(&mut self, ui: &mut egui::Ui) -> Option<&'static str> {
         let mut target = None;
         ui.label(theme::title(
             translations::text(self.locale, "Workspaces"),
@@ -838,36 +870,16 @@ impl Desktop {
         });
         ui.add_space(5.0);
         ui.horizontal_wrapped(|ui| {
-            if theme::quiet_button(ui, translations::text(self.locale, "Browse projects")).clicked()
-            {
-                target = Some("Projects");
+            for (label, destination) in [
+                ("Browse projects", "Projects"),
+                ("Open tasks", "Tasks"),
+                ("Plans", "Plans"),
+                ("Settings", "Settings"),
+            ] {
+                if theme::quiet_button(ui, translations::text(self.locale, label)).clicked() {
+                    target = Some(destination);
+                }
             }
-            ui.menu_button(translations::text(self.locale, "More tools"), |ui| {
-                for &(label, destination) in OVERVIEW_DRILLDOWNS {
-                    if ui.button(translations::text(self.locale, label)).clicked() {
-                        target = Some(destination);
-                        ui.close();
-                    }
-                }
-                for (label, destination) in [
-                    ("Open tasks", "Tasks"),
-                    ("Plans", "Plans"),
-                    ("Recent errors", "Recent errors"),
-                    ("Settings", "Settings"),
-                ] {
-                    if ui.button(translations::text(self.locale, label)).clicked() {
-                        target = Some(destination);
-                        ui.close();
-                    }
-                }
-                if ui
-                    .button(translations::text(self.locale, "Failed request history"))
-                    .clicked()
-                {
-                    self.open_failed_request_history(ctx);
-                    ui.close();
-                }
-            });
         });
         target
     }
@@ -1318,7 +1330,6 @@ mod tests {
             "Response time",
             "17 ms",
             "Browse projects",
-            "More tools",
         ] {
             let bounds = update
                 .nodes
@@ -1333,7 +1344,8 @@ mod tests {
                 "Project tools and live health should be visible together: {label} at {bounds:?}"
             );
         }
-        for label in ["Browse projects", "More tools"] {
+        {
+            let label = "Browse projects";
             assert!(
                 output.shapes.iter().any(|clipped| {
                     if let egui::Shape::Text(text) = &clipped.shape {
