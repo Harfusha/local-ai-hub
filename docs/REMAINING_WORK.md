@@ -28,6 +28,15 @@ five source/test hashes above, `python -m pytest -n 0 -q --tb=short tests/test_a
 exited 0: 3 passed in 24.50 s. This covers verified completion, repeated
 completion validation, and an ordinary task without receipts; it is not CI.
 
+Read-only review identified further assessment-to-commit windows outside the
+receipt table and task projection: repository knowledge and scope read mutable
+project state, while evidence/artifact stores and command proof files are read
+separately. Their epochs or contents are not bound to the task CAS. The review
+has not reproduced a concrete production race; task checkpoint blockers,
+fences, critic state and open-problem state are covered by projection CAS.
+Unblock VEE acceptance by establishing a shared versioned assessment or safe
+commit-time validation for the external inputs and testing the actual boundary.
+
 ## Launcher identity fixture checks
 
 On overall dirty HEAD `835502a2658c9f293b34dbff7b454946fcceb126`,
