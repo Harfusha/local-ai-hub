@@ -287,9 +287,12 @@
     "task_pr10_ux_foundation": {
       "acceptance_criteria": [
         "Compact navigation and project/scope identity connect project, plan, task, run and result context.",
-        "Theme, responsive panels, accessible controls, semantic empty/loading/error/offline/stale states are shared and consistent."
+        "Theme, responsive panels, accessible controls, semantic empty/loading/error/offline/stale states are shared and consistent.",
+        "Each everyday view shows project context, an understandable state, and a visible next action in Czech and English. Recovery guidance appears beside the affected action.",
+        "Use keyboard-accessible tables for comparison and charts for recorded trends. Charts expose period, units, and available values. Preserve missing data, scoped identities, drafts, confirmation, and reviewed writes.",
+        "Capture and compare representative native Windows before/after journeys at approximately 390 px and standard desktop widths in both languages."
       ],
-      "blocker": "No installed desktop process with executable name local-ai-hub-desktop.exe was found on 2026-12-11; stale PID 25000 lock is cleared. Installed tray/taskbar icon, tooltip and native menu remain unverified. Wait for exact-SHA CI before install.",
+      "blocker": "Source-bound Windows 8.2.1 staging exists. Native Stop, reviewed Knowledge and diagnostic password handling have evidence. Complete the active tray and keyboard journeys, then verify the redesigned candidate at compact and standard widths in Czech and English.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -388,12 +391,12 @@
       ],
       "description": "Implement shared desktop UX foundation. See UX addendum in the bound PR #10 specification and implementation plan.",
       "kind": "code",
-      "next_action": "After exact-SHA CI for e3a12b87 completes, install that published revision and verify installed executable path/hash/version, tray icon/tooltip/menu, and same-process X-to-tray restore. Preserve backup and rollback.",
+      "next_action": "Implement the 2026-12-12 human-first direction in the existing master checkout. Review representative Home, Projects and Work layouts first, then apply their hierarchy, localized language, accessible comparison tables and honest charts across Knowledge, Models, Settings, observability, transfers and Changes.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
           "revision": {
-            "content_sha256": "3de2c7953c947e8dd61e3661282d47dc388752523e2400404e82bd6022d5abc3",
+            "content_sha256": "68fc49a8f1dce1c86d224250e2cbb8d327cde08e209935ef69166932957e00e8",
             "kind": "working"
           }
         },
