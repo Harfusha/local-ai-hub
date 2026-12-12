@@ -71,8 +71,18 @@ def _toml_value(value: Any) -> str:
     if isinstance(value, list):
         return "[" + ", ".join(_toml_value(item) for item in value) + "]"
     if isinstance(value, dict):
-        return "{ " + ", ".join(f"{key} = {_toml_value(item)}" for key, item in value.items()) + " }"
+        return "{ " + ", ".join(
+            f"{_toml_key(key)} = {_toml_value(item)}" for key, item in value.items()
+        ) + " }"
     raise ConfigMigrationError(f"config migration cannot preserve TOML value of type {type(value).__name__}")
+
+
+def _toml_key(key: str) -> str:
+    if not isinstance(key, str):
+        raise ConfigMigrationError(f"config migration cannot preserve TOML key of type {type(key).__name__}")
+    if re.fullmatch(r"[A-Za-z0-9_-]+", key):
+        return key
+    return json.dumps(key, ensure_ascii=False)
 
 
 def _set_table_value(lines: list[str], table: str, key: str, value: Any) -> None:

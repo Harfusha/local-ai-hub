@@ -6,7 +6,21 @@ from pathlib import Path
 import pytest
 
 from local_ai_hub.config import ConfigError, load_config
-from tools.config_migrations import ConfigMigrationError, run_config_migrations
+from tools.config_migrations import ConfigMigrationError, _toml_value, run_config_migrations
+
+
+def test_inline_toml_value_quotes_non_bare_keys_and_roundtrips_nested_values():
+    source = (
+        'value = { bare_key = "kept bare", "literal.dot" = '
+        '{ "space key" = 7, "colon:key" = ["žluťoučký", { "nested.name" = true }] }, '
+        '"ümlaut key" = [{ "value:label" = { "inner key" = 1.25 } }] }\n'
+    )
+    value = tomllib.loads(source)["value"]
+
+    rendered = _toml_value(value)
+
+    assert rendered.startswith("{ bare_key = ")
+    assert tomllib.loads(f"value = {rendered}\n")["value"] == value
 
 
 def test_config_migration_moves_legacy_trace_settings_and_keeps_recovery_copy(tmp_path):
