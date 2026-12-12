@@ -3,6 +3,21 @@ use crate::settings::Locale;
 const CATALOG: &[(&str, &str)] = &[
     ("Outcome needs checking", "Je třeba ověřit výsledek"),
     ("Request failed", "Požadavek selhal"),
+    ("Selected project unavailable", "Vybraný projekt není dostupný"),
+    (
+        "Choose another project, or restore this folder and reload.",
+        "Vyberte jiný projekt nebo obnovte složku a potom zobrazení načtěte znovu.",
+    ),
+    ("Select another project", "Vybrat jiný projekt"),
+    ("Resolve the current prompt first.", "Nejprve vyřešte aktuální potvrzení."),
+    (
+        "The selected project folder isn't available. Choose another project or restore the folder.",
+        "Vybraný projekt není dostupný. Vyberte jiný projekt nebo obnovte složku.",
+    ),
+    (
+        "The requested project path could not be found.",
+        "Požadovanou cestu k projektu se nepodařilo najít.",
+    ),
     ("Local AI Hub isn't responding.", "Local AI Hub neodpovídá."),
     (
         "Couldn't verify the selected project's current state.",

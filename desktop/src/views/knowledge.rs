@@ -1509,6 +1509,21 @@ impl Desktop {
             return;
         }
         let root_ready = !self.repo.trim().is_empty();
+        if root_ready
+            && !std::path::Path::new(&self.repo).is_dir()
+            && self
+                .response_error
+                .as_ref()
+                .is_some_and(|failure| failure.selected_project_unavailable_for(&self.repo))
+        {
+            let select_another = self.response_error.as_ref().is_some_and(|failure| {
+                failure.render_project_unavailable(self.locale, ui, self.can_navigate())
+            });
+            if select_another {
+                self.select_registered_project();
+            }
+            return;
+        }
         if !root_ready {
             ui.label(translations::text(
                 self.locale,
@@ -1995,6 +2010,97 @@ mod tests {
             "success":true,"exit_code":0,"report":{"project_id":project,"mode":"shared","complete":true,"records":records}
         }));
         app
+    }
+
+    #[test]
+    fn selected_project_missing_has_one_recovery_action_in_knowledge() {
+        let mut app = browse_fixture();
+        app.repo = "/nonexistent-knowledge-ui-test-root".into();
+        app.knowledge_workflow.ensure_scope(app.scope_id, &app.repo);
+        app.response_error = Some(crate::feedback::Failure::new(
+            "Knowledge catalog",
+            "[WinError 3] The system cannot find the path specified: '/nonexistent-knowledge-ui-test-root'",
+        ));
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::install(&ctx);
+        let output = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(390.0, 700.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.knowledge(ui, &ctx),
+        );
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let labels: Vec<_> = tree
+            .nodes
+            .iter()
+            .flat_map(|(_, node)| [node.label(), node.value()])
+            .flatten()
+            .collect();
+        assert!(labels.contains(&"Selected project unavailable"));
+        assert!(labels.contains(&"Select another project"));
+        assert!(labels.contains(&"Error details"));
+        assert!(!labels.contains(&"Browse all"));
+    }
+
+    #[test]
+    fn selected_project_missing_renders_one_human_card_while_other_errors_stay_visible() {
+        for (detail, expected) in [
+            (
+                "[WinError 3] The system cannot find the path specified: '/nonexistent-knowledge-ui-test-root'",
+                "Selected project unavailable",
+            ),
+            (
+                "[WinError 5] Access is denied: '/nonexistent-knowledge-ui-test-root'",
+                "Request failed",
+            ),
+        ] {
+            let mut app = browse_fixture();
+            app.repo = "/nonexistent-knowledge-ui-test-root".into();
+            app.knowledge_workflow
+                .ensure_scope(app.scope_id, &app.repo);
+            app.response_error = Some(crate::feedback::Failure::new("Knowledge catalog", detail));
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            theme::install(&ctx);
+            let output = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 500.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            );
+            let update = output.platform_output.accesskit_update.unwrap();
+            let text: Vec<_> = update
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+                .collect();
+            if expected == "Selected project unavailable" {
+                assert!(text.contains(&expected));
+                assert!(!text.contains(&"Request failed"));
+                let action_count = update
+                    .nodes
+                    .iter()
+                    .filter(|(_, node)| {
+                        node.role() == egui::accesskit::Role::Button
+                            && node.label() == Some("Select another project")
+                    })
+                    .count();
+                assert_eq!(action_count, 1);
+            } else {
+                assert!(text.contains(&expected));
+            }
+        }
     }
 
     #[test]

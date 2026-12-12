@@ -444,8 +444,14 @@ impl Desktop {
                 return;
             }
             if let Some(error) = &self.response_error {
-                if error.render(self.locale, ui, self.can_edit_context()) { self.refresh(ctx); }
-                ui.add_space(8.0);
+                let project_recovery_visible = !self.raw_view
+                    && matches!(self.current(), "Projects" | "Knowledge")
+                    && !std::path::Path::new(&self.repo).is_dir()
+                    && error.selected_project_unavailable_for(&self.repo);
+                if !project_recovery_visible {
+                    if error.render(self.locale, ui, self.can_edit_context()) { self.refresh(ctx); }
+                    ui.add_space(8.0);
+                }
             }
             if self.current() == "Settings" && !self.raw_view {
                 if let Some(notice) = self.snapshot.as_ref().and_then(settings::save_notice) {

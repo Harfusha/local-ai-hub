@@ -9,6 +9,7 @@ pub(super) struct Failure {
     label: String,
     detail: String,
     unknown: bool,
+    selected_project_unavailable: bool,
 }
 
 impl Failure {
@@ -27,7 +28,55 @@ impl Failure {
             label: safe(label, 160),
             detail: safe(error, 4_000),
             unknown: error.to_ascii_lowercase().contains("outcome unknown"),
+            selected_project_unavailable: label == "Knowledge catalog"
+                && error.contains("[WinError 3] The system cannot find the path specified"),
         }
+    }
+
+    pub(super) fn selected_project_unavailable_for(&self, root: &str) -> bool {
+        !root.trim().is_empty()
+            && self.selected_project_unavailable
+            && self.detail.contains(&format!("'{root}'"))
+    }
+
+    pub(super) fn render_project_unavailable(
+        &self,
+        locale: crate::settings::Locale,
+        ui: &mut egui::Ui,
+        enabled: bool,
+    ) -> bool {
+        let mut select_another = false;
+        theme::card(ui).inner_margin(12).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(theme::title(
+                translations::text(locale, "Selected project unavailable"),
+                17.0,
+            ));
+            ui.label(translations::text(
+                locale,
+                "Choose another project, or restore this folder and reload.",
+            ));
+            let button = ui
+                .add_enabled_ui(enabled, |ui| {
+                    theme::primary_button(ui, translations::text(locale, "Select another project"))
+                })
+                .inner
+                .on_disabled_hover_text(translations::text(
+                    locale,
+                    "Resolve the current prompt first.",
+                ));
+            if button.clicked() {
+                select_another = true;
+            }
+            ui.collapsing(translations::text(locale, "Error details"), |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(160.0)
+                    .show(ui, |ui| {
+                        ui.add(egui::Label::new(&self.detail).wrap());
+                    });
+            });
+        });
+        select_another
     }
 
     pub(super) fn status(&self) -> String {
@@ -53,6 +102,8 @@ impl Failure {
         }
         let message = if self.detail.starts_with("Hub is not reachable") {
             "Local AI Hub isn't responding."
+        } else if self.selected_project_unavailable {
+            "The requested project path could not be found."
         } else if self
             .detail
             .contains("repository scope changed during task paging")
@@ -243,6 +294,75 @@ mod tests {
             assert!(labels.contains(&details));
             assert!(!labels.contains(&detail));
         }
+    }
+
+    #[test]
+    fn selected_project_missing_error_is_localized_and_matches_its_exact_root() {
+        let detail =
+            "[WinError 3] The system cannot find the path specified: 'C:\\staging\\project'";
+        let failure = Failure::new("Knowledge catalog", detail);
+        assert!(failure.selected_project_unavailable_for("C:\\staging\\project"));
+        assert!(!failure.selected_project_unavailable_for("C:\\staging\\other"));
+        assert!(!failure.selected_project_unavailable_for("C:\\staging"));
+        assert!(!failure.selected_project_unavailable_for("project"));
+
+        for (locale, expected, raw) in [
+            (
+                crate::settings::Locale::English,
+                "The requested project path could not be found.",
+                "WinError 3",
+            ),
+            (
+                crate::settings::Locale::Czech,
+                "Požadovanou cestu k projektu se nepodařilo najít.",
+                "WinError 3",
+            ),
+        ] {
+            assert!(failure.status_for(locale).contains(expected));
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let output = crate::run_ui_frame(&ctx, compact_input(vec![]), |ui| {
+                assert!(!failure.render(locale, ui, true));
+            });
+            let update = output.platform_output.accesskit_update.unwrap();
+            let labels: Vec<_> = update
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+                .collect();
+            assert!(labels.contains(&expected));
+            assert!(!labels.contains(&raw));
+            assert!(labels.contains(&"Knowledge catalog"));
+            assert!(failure.detail.contains(detail));
+        }
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let output = crate::run_ui_frame(&ctx, compact_input(vec![]), |ui| {
+            let _ = failure.render_project_unavailable(crate::settings::Locale::English, ui, false);
+        });
+        let update = output.platform_output.accesskit_update.unwrap();
+        let select = update
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.role() == egui::accesskit::Role::Button
+                    && node.label() == Some("Select another project"))
+                .then_some(node)
+            })
+            .expect("The recovery action remains accessible");
+        assert!(select.is_disabled());
+
+        let permission_error = Failure::new(
+            "Knowledge catalog",
+            "[WinError 5] Access is denied: 'C:\\staging\\project'",
+        );
+        assert!(!permission_error.selected_project_unavailable_for("C:\\staging\\project"));
+        let unrelated_missing_path = Failure::new(
+            "Open source",
+            "[WinError 3] The system cannot find the path specified: 'C:\\staging\\project'",
+        );
+        assert!(!unrelated_missing_path.selected_project_unavailable_for("C:\\staging\\project"));
     }
 
     #[test]

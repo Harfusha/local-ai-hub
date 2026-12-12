@@ -117,6 +117,21 @@ impl Desktop {
             self.project_configuration(ui, ctx);
             return;
         }
+        if !self.repo.trim().is_empty()
+            && !std::path::Path::new(&self.repo).is_dir()
+            && self
+                .response_error
+                .as_ref()
+                .is_some_and(|failure| failure.selected_project_unavailable_for(&self.repo))
+        {
+            let select_another = self.response_error.as_ref().is_some_and(|failure| {
+                failure.render_project_unavailable(self.locale, ui, self.can_navigate())
+            });
+            if select_another {
+                self.select_registered_project();
+            }
+            return;
+        }
         self.project_library_toolbar(ui);
         let snapshot = self
             .snapshot
@@ -1515,6 +1530,35 @@ mod project_context_tests {
             ]}),
         );
         app
+    }
+
+    #[test]
+    fn selected_project_missing_shows_recovery_action_and_preserves_error_details() {
+        let mut app = fixture();
+        app.repo = "/nonexistent-project-ui-test-root".into();
+        app.response_error = Some(feedback::Failure::new(
+            "Knowledge catalog",
+            "[WinError 3] The system cannot find the path specified: '/nonexistent-project-ui-test-root'",
+        ));
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::install(&ctx);
+        let output = frame(&mut app, &ctx, egui::vec2(390.0, 700.0), false, vec![]);
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let labels: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        assert!(labels.contains(&"Selected project unavailable"));
+        assert!(labels.contains(&"Select another project"));
+        assert!(labels.contains(&"Error details"));
+        assert!(!labels.contains(&"Index inventory"));
+        assert!(app
+            .response_error
+            .as_ref()
+            .unwrap()
+            .selected_project_unavailable_for(&app.repo),);
     }
 
     fn frame(
