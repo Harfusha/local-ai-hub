@@ -1,5 +1,16 @@
 # Remaining work
 
+## Outgoing object inventory checkpoint
+
+At local HEAD `05849215c78748027f0ed6072eec2dbe3bd74ba9` and locally known
+`origin/master` `88659629f9b3cea4973f9356fc93e4fc68475c48`,
+`git merge-base --is-ancestor origin/master HEAD` exited 0. PowerShell command
+`git rev-list --objects origin/master..HEAD | ForEach-Object { ($_ -split ' ',2)[0] } | git cat-file --batch-check='%(objecttype) %(objectsize)' | ForEach-Object { if ($_ -match '^blob ([0-9]+)$') { [long]$Matches[1] } } | Measure-Object -Sum -Maximum`
+exited 0: 67 outgoing blobs, 2,735,499 bytes total, largest 197,978 bytes.
+The index was empty and the working tree dirty. This snapshot precedes this
+documentation commit and later work; recheck all objects and remote ancestry
+at publication time. It does not prove CI or deployment.
+
 ## OpenCode Windows reader diagnostic check
 
 On dirty HEAD `778e8de8340e9f5c6ea4564955618d7a5b13d546`,
