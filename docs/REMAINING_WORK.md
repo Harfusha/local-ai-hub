@@ -1,5 +1,20 @@
 # Remaining work
 
+## Completion gates and memory-resume checks
+
+On dirty HEAD `e69e2893a0197839e2670cd3e23ab14c05424095`,
+`python -m pytest -n 0 -q tests/test_agent_completion_waiver.py::test_completion_rejects_invalid_waiver tests/test_agent_completion_waiver.py::test_project_completion_rejects_migrated_empty_contract_before_preflight tests/test_agent_completion_waiver.py::test_completion_verifier_rejects_pending_fenced_work_even_with_waiver`
+initially exited 1 (5 passed, 1 failed) because the fixture used a removed
+internal keyword. After adapting the fixture to `_operator_waiver`, the same
+command exited 0: 6 passed in 2.88 s. The dirty test SHA-256 after correction
+was `918839ac95146b9230d75e078b4a3bba29df228ab4b2a6cd8154d4ef60849d73`;
+the lifecycle, evaluator and bridge were also dirty.
+
+On the same dirty HEAD, `python -m pytest -n 0 -q tests/test_agent_task_memory_adoption.py::test_resume_refreshes_memory_and_checkpoint_keeps_audit_bundle`
+exited 0: 1 passed in 8.89 s. The test file was clean; task source files were
+dirty. This does not establish the cause of the Windows CI failure or prove
+the final candidate.
+
 ## VEE revisionless receipt and gate check
 
 On dirty HEAD `0ac0553b3e85ba044d8879de76a97b4d7befb78d`,
