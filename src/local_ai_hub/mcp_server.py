@@ -410,7 +410,17 @@ def _refresh_assist_capability_projection() -> bool:
         operation_actions(tool_name, FEATURES) != operation_actions(tool_name, fresh)
         for tool_name in ("local_ai_task", "local_ai_repo")
     )
-    if not generation_changed and not actions_changed:
+    # The feature snapshot can already be current while FastMCP's registered
+    # schema is stale (for example after another refresh path updated FEATURES
+    # without reconciling the published tool parameters). Compare the actual
+    # registry against the schema we would publish for this snapshot as well.
+    schemas_changed = any(
+        (registered := _ALL_REGISTERED_TOOLS.get(tool_name)) is not None
+        and hasattr(registered, "parameters")
+        and registered.parameters != _live_input_schema(tool_name, fresh)
+        for tool_name in ("local_ai_task", "local_ai_repo")
+    )
+    if not generation_changed and not actions_changed and not schemas_changed:
         # Refresh request-time route rankings without republishing unchanged schemas.
         FEATURES = fresh
         return False
