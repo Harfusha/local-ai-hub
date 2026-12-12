@@ -1,4 +1,13 @@
 const CATALOG: &[(&str, &str)] = &[
+    ("Loaded model", "Načtený model"),
+    ("None loaded", "Žádný načtený"),
+    ("Not reported", "Bez údajů"),
+    ("Cloud token balance (est.)", "Bilance cloudových tokenů (odhad)"),
+    ("Cloud cost balance (est.)", "Bilance nákladů na cloud (odhad)"),
+    ("Since Hub restart", "Od restartu Hubu"),
+    ("Last {} days", "Za posledních {} dní"),
+    ("A loaded model is not proof of use. Negative estimates mean overhead, not savings.", "Načtení modelu neznamená, že pracoval. Záporný odhad značí režii, ne úsporu."),
+
     ("Last indexing error", "Poslední chyba indexování"),
     ("Waiting", "Čekání"),
     ("Folder unavailable", "Složka není dostupná"),

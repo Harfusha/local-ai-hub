@@ -35,6 +35,145 @@ fn count(component: Option<&Value>, field: &str) -> String {
         .unwrap_or_else(|| "—".into())
 }
 
+fn runtime_metrics(
+    ui: &mut egui::Ui,
+    locale: settings::Locale,
+    snapshot: Option<&Value>,
+    observability: Option<&Value>,
+) -> Option<Action> {
+    let t = |label| translations::text(locale, label);
+    let unknown = t("Not reported");
+    let loaded = snapshot.and_then(|sample| {
+        if sample["dependency_status"]["runtime.loaded_model_details"]["degraded"] == true
+            || sample["dependency_status"]["runtime.loaded_model_details"]["stale"] == true
+        {
+            return None;
+        }
+        let inventory = sample.get("overview_resident_models").unwrap_or(sample);
+        match summary::resident_inventory(inventory) {
+            "None loaded" => Some(t("None loaded").to_owned()),
+            "Loaded" => {
+                let names = inventory["loaded_models"].as_array();
+                let details = inventory["loaded_model_details"].as_array();
+                let mut models = names
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .peekable();
+                let (first, rest) = if let Some(first) = models.next() {
+                    (first, models.count())
+                } else {
+                    let mut models = details
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|row| row["name"].as_str());
+                    (models.next()?, models.count())
+                };
+                Some(if rest == 0 {
+                    first.to_owned()
+                } else {
+                    format!("{first} +{rest}")
+                })
+            }
+            _ => None,
+        }
+    });
+    let measured = observability.filter(|source| {
+        source["enabled"] != false
+            && source["summary_cache_stale"] != true
+            && source["stale"] != true
+    });
+    let token_balance = measured
+        .and_then(|value| value["net_cloud_token_delta_est"].as_i64())
+        .map(|value| {
+            if value == 0 {
+                "0".into()
+            } else {
+                format!("{value:+}")
+            }
+        });
+    let estimate = measured
+        .filter(|value| {
+            value["estimated_savings_pricing_mode"]
+                .as_str()
+                .is_some_and(|mode| mode != "incomplete")
+        })
+        .and_then(|value| {
+            let profile = value["active_pricing_profile"]
+                .as_str()
+                .filter(|name| !name.is_empty())?;
+            let amount = value["estimated_savings_usd"]
+                .as_f64()
+                .filter(|amount| amount.is_finite())?;
+            let name = value["pricing_profiles"][profile]["name"]
+                .as_str()
+                .unwrap_or(profile);
+            let amount = if amount == 0.0 {
+                "$0".into()
+            } else {
+                format!(
+                    "{}${:.4}",
+                    if amount < 0.0 { "-" } else { "+" },
+                    amount.abs()
+                )
+            };
+            Some((amount, name))
+        });
+    let period = measured.and_then(|value| match value["scope"].as_str() {
+        Some("process") => Some(t("Since Hub restart").to_owned()),
+        _ => value["window_days"]
+            .as_u64()
+            .map(|days| t("Last {} days").replace("{}", &days.to_string())),
+    });
+    let mut action = None;
+    ui.add_space(8.0);
+    theme::card(ui).inner_margin(10).show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for (label, metric, destination) in [
+                (
+                    "Loaded model",
+                    loaded.as_deref().unwrap_or(unknown),
+                    "Models & search",
+                ),
+                (
+                    "Cloud token balance (est.)",
+                    token_balance.as_deref().unwrap_or(unknown),
+                    "Telemetry report",
+                ),
+                (
+                    "Cloud cost balance (est.)",
+                    estimate
+                        .as_ref()
+                        .map(|(amount, _)| amount.as_str())
+                        .unwrap_or(unknown),
+                    "Telemetry report",
+                ),
+            ] {
+                ui.group(|ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    ui.small(t(label));
+                    if theme::quiet_button(ui, metric)
+                        .on_hover_text(t(label))
+                        .clicked()
+                    {
+                        action = Some(Action::View(destination));
+                    }
+                });
+            }
+        });
+        if let Some(period) = &period {
+            ui.small(match &estimate {
+                Some((_, profile)) => format!("{period} · {profile}"),
+                None => period.clone(),
+            });
+        }
+        ui.small(t(
+            "A loaded model is not proof of use. Negative estimates mean overhead, not savings.",
+        ));
+    });
+    action
+}
+
 struct ProjectInventory<'a> {
     total: Option<usize>,
     project_groups: Option<usize>,
@@ -692,6 +831,7 @@ impl Desktop {
             });
             ui.small(translations::text(self.locale, "Active requests counts all requests currently running in this process. Open it to page through the list. Running and queued jobs are scheduler totals. — means not reported."));
         });
+        action = runtime_metrics(ui, self.locale, snapshot, observability).or(action);
         ui.horizontal_wrapped(|ui| {
             if theme::quiet_button(ui, translations::text(self.locale, "Performance & health"))
                 .clicked()

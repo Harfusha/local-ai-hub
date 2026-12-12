@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 from urllib.parse import parse_qs, quote, urlsplit
 
 import pytest
@@ -532,6 +532,13 @@ def degraded_health():
             "runtime_stats": {"requests": {"total": 17}}, "error": "Partial status"}
 
 
+def test_overview_reads_resident_model_without_replacing_light_snapshot(hub):
+    status = {"success": True, "observability": {"net_cloud_token_delta_est": -12}}
+    models = {"success": True, "loaded_models_available": True, "loaded_model_details": [{"name": "local:9b"}]}
+    hub.client.get.side_effect = [status, models]
+    assert hub.control.read("Overview") == {**status, "overview_resident_models": models}
+
+
 @pytest.mark.parametrize("view", ["Overview", "Runtime health"])
 @pytest.mark.parametrize("period", ["process", "window"])
 def test_valid_degraded_health_preserves_failure_and_partial_evidence(hub, view, period):
@@ -544,8 +551,11 @@ def test_valid_degraded_health_preserves_failure_and_partial_evidence(hub, view,
     assert result["success"] is False
     assert result["runtime_stats"]["requests"]["total"] == 17
     hub.factory.assert_called_once_with(config_path="selected-config.toml", auto_start=False)
-    hub.client.get.assert_called_once_with(f"/api/live/status?light=1&scope={period}",
-                                          timeout=15.0, requires_heavy_work=False)
+    expected_requests = [call(f"/api/live/status?light=1&scope={period}",
+                              timeout=15.0, requires_heavy_work=False)]
+    if view == "Overview":
+        expected_requests.append(call("/api/models/resident", timeout=1.5, requires_heavy_work=False))
+    assert hub.client.get.call_args_list == expected_requests
     hub.client.post.assert_not_called()
     hub.client.close.assert_called_once()
 
