@@ -24,12 +24,12 @@
         "Model weights and unrelated project source are excluded.",
         "Focused export tests pass and diff has no whitespace errors."
       ],
-      "blocker": "GOAL 07 verified the live loopback HTTP ZIP on source candidate b7c63b01 (PID 58536, port 53160, isolated state and TEMP). Full transfer returned 200 and 15,379,350 bytes of readable AES ZIP. A confirmed zero-byte disconnect and a reset after 4,096 body bytes both removed their temporary export directories. Remaining acceptance is the installed candidate and native one-time password behavior.",
+      "blocker": "GOAL 07 verified the live loopback HTTP ZIP on b7c63b01 (15,379,350 bytes, 2,910 readable AES members). A zero-byte disconnect and a reset after 4,096 body bytes both removed their temporary export directories. GOAL 16 verified the versioned Windows staging installation 04e328fd292e7a9131ad61c770d46660a2348703, EXE SHA-256 4c80d6372c7799279cc0355b5e310816491d452d1665728d4dc43b0ce9038f4e. Keyboard export downloaded 10,718,717 bytes; the revealed password opened all 2,909 AES-256/BZIP2 members and the v2 manifest. Dismissal and navigation left the receipt available without a second reveal or copy. Server export temp was empty. Production installation and an actual archive exceeding 4 GiB remain unverified.",
       "clarifications": [],
       "depends_on": [],
       "description": "Implement installation-wide support ZIP: Local AI Hub source, redacted effective configuration, all retained Hub operational databases/logs/traces across projects; large ZIP64 stream with configurable caps and download password.",
       "kind": "code",
-      "next_action": "Verify the same export flow from an exact Windows desktop candidate, including one-time password display, dismissal and navigation, while keeping the password and archive out of captured evidence. Confirm the installed production version separately.",
+      "next_action": "Verify production readiness on the approved installed revision. Preserve ZIP64 coverage for archives exceeding 4 GiB and record the large-archive result separately if exercised.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-09-encrypted-diagnostic-export-design.md",

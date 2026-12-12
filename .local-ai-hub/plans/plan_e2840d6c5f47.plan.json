@@ -147,7 +147,7 @@
         "Each client has separate dynamic handshake evidence.",
         "Shadow evaluation has representative labels and adjudication; identity/quality limits remain explicit."
       ],
-      "blocker": "124 targeted desktop tests passed. Windows staging build succeeded from 04e328fd292e7a9131ad61c770d46660a2348703, desktop tree 1cd910d64b634adb4a50b040b27d8ff2fd87f6af, executable SHA-256 4C80D6372C7799279CC0355B5E310816491D452D1665728D4DC43B0CE9038F4E. Isolated supervisor `/ready` is HTTP 200 on port 53160, PID 42836. This is a debug staging candidate. Installed production desktop, native tray, keyboard staging, password display and the remaining client checks still await acceptance.",
+      "blocker": "124 targeted desktop tests passed. Windows staging build succeeded from 04e328fd292e7a9131ad61c770d46660a2348703, desktop tree 1cd910d64b634adb4a50b040b27d8ff2fd87f6af, EXE SHA-256 4c80d6372c7799279cc0355b5e310816491d452d1665728d4dc43b0ce9038f4e. GOAL 16 verified keyboard export, encrypted contents, one-time password discard and navigation. GOAL 03 verified title-bar close hides the window without exiting and the tray tooltip relocalizes. A Windows Security dialog interrupted pointer acceptance; tray restore, minimize, draft and Exit remain open. The actual trusted Codex Stop ran in turn 01a26800-fabc-70d1-ac62-56df9151adaf against isolated staging with deterministic model responses, completed in 1,784 ms and gave no continuation. Matching scoped GET and completion POST measured 1,724 ms and 1,738 ms against 750 ms and 1,500 ms client limits. Local Ollama Responses had failed before a hook was invoked. Production login persistence and per-client end-to-end checks remain open.",
       "clarifications": [],
       "depends_on": [
         {
@@ -157,7 +157,7 @@
       ],
       "description": "Verify login persistence and scheduled-task registration without duplicate Hub; restart Codex/Antigravity separately and prove live MCP handshake. Compare preserved instructions and inspect plugins through supported management. Close endpoint-routing shadow gaps with representative proposed/not_proposed data, double independent review and adjudication. Concrete IDE/client adapters remain deferred.",
       "kind": "code",
-      "next_action": "Verify Windows tray close and same-PID restore first with GOAL 03, then perform keyboard Changes staging and one-time diagnostics password journeys on the same staged executable. Verify the signed package and production installation separately.",
+      "next_action": "Profile and reduce scoped Stop read latency with all task fences active, then rerun the trusted native Stop for exactly one continuation. Complete tray restore, minimization, draft and Exit and the Changes keyboard journey in the isolated Windows UI. Repeat required production and client checks on the approved installed revision.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
