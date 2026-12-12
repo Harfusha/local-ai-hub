@@ -1,5 +1,15 @@
 # Remaining work
 
+## VEE revisionless receipt and gate check
+
+On dirty HEAD `0ac0553b3e85ba044d8879de76a97b4d7befb78d`,
+`python -m pytest -n 0 -q tests/test_agent_tasks.py::test_revisionless_waiver_preserves_receipt_without_satisfying_criterion tests/test_agent_tasks.py::test_revisionless_waiver_keeps_revision_bound_execution_gates tests/test_agent_tasks.py::test_revisionless_waiver_rejects_mutated_generation`
+exited 0: 4 passed in 13.89 s. The test file SHA-256 was
+`5856e211f8bb861173f3bc09aa5a3717d3447c9ed24a6eac686a9e1c2265ff60`;
+the test, lifecycle, evaluator and bridge files were dirty. The cases cover
+receipt preservation, knowledge and critic gates, and mutation generation.
+They do not establish the entire hard-blocker matrix or final-SHA acceptance.
+
 ## VEE capability regression check
 
 On dirty HEAD `7929048a2ef65ee2479f46a6465446536c9cd4e2`,
