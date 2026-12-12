@@ -78,8 +78,14 @@ def test_transport_config_applies_only_explicit_profile_feature_gates(tmp_path: 
     from local_ai_hub.features import FeatureSet
 
     features = FeatureSet.from_config(cfg)
-    # Profile gates do not substitute for the execution-evidence admission manifest.
-    assert not {"reason", "review", "second_opinion"} & set(features.supported_task_actions())
+    # A configured profile permits manual model selection, but does not qualify
+    # the automatic semantic route without execution evidence.
+    assert {"reason", "review", "second_opinion"} <= set(features.supported_task_actions())
+    for capability in ("semantic_analysis", "repository_review", "cross_file_design"):
+        status = features.capability_status()[capability]
+        assert status["available"] is False
+        assert status["qualified"] is False
+        assert status["operational_state"] == "unqualified"
     assert features.capability_status()["search_summaries"]["available"] is False
 
 

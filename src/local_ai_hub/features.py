@@ -387,14 +387,17 @@ class FeatureSet:
                 qualified = qualified and self.local_vision_qualified
             elif transcription_capability:
                 qualified = qualified and self.local_transcription_qualified
-            # Evidence measures output quality; these advisory text calls do not
-            # require prior evidence to attempt local execution.
-            usable = bool(enabled and tier_ok and (qualified or semantic_capability))
             if semantic_capability:
                 qualified = bool(qualified and semantic_action in self.semantic_qualified_actions)
+            # Semantic actions may be attempted with an explicitly selected
+            # model, but status describes the automatic qualified route. Keep
+            # that route unavailable until its operation is qualified.
+            usable = bool(enabled and tier_ok and qualified)
             reason = None if usable else (
                 f"requires_{minimum}_profile" if not tier_ok else
-                "qualification_or_feature_gate_disabled" if semantic_capability or qualified else "no_qualified_installed_route"
+                "qualification_or_feature_gate_disabled" if (
+                    not enabled or (not semantic_capability and qualified)
+                ) else "no_qualified_installed_route"
             )
             configured = {
                 "search_summaries": self.search_summaries_opt_in,

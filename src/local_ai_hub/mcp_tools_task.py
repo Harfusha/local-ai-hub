@@ -95,7 +95,9 @@ def local_ai_task(
     Use deterministic/indexed tools for exact facts, symbols, diffs and tests;
     use this worker for semantic generation, exploration, reasoning, review, independent
     second opinions and semantic compression. Explicit model overrides must
-    match a configured model role. Named advisory profiles use read-only
+    match a configured model role. If automatic routing has no qualified route,
+    select an explicitly configured model for the action; without one, the
+    action fails closed. Named advisory profiles use read-only
     repository tooling. Command-failure diagnosis remains opt-in and accepts
     only a narrow artifact-backed preview, never raw logs. This tool is not the
     orchestrator for native Codex subagents. The public action enum is

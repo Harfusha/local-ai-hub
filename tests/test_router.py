@@ -24,7 +24,7 @@ def test_review_score_three_stays_on_fast_model():
     assert route["model"] == "fast"
 
 
-def test_review_score_threshold_is_reachable_and_keeps_quality_floor():
+def test_review_score_threshold_is_reachable_and_manual_override_selects_configured_model():
     from local_ai_hub.router import ModelRouter
 
     router = ModelRouter({
@@ -45,8 +45,14 @@ def test_review_score_threshold_is_reachable_and_keeps_quality_floor():
     assert at_threshold["complexity_score"] == 5
     assert at_threshold["complexity"] == "heavy"
     assert at_threshold["model"] == "smart"
-    with pytest.raises(ValueError, match="quality floor"):
-        router.apply_model_override(at_threshold, "fast")
+    same_model_override = router.apply_model_override(at_threshold, "smart")
+    assert same_model_override["model"] == "smart"
+    assert same_model_override["original_model"] == "smart"
+    assert same_model_override["model_override"] is True
+    overridden = router.apply_model_override(at_threshold, "fast")
+    assert overridden["model"] == "fast"
+    assert overridden["original_model"] == "smart"
+    assert overridden["model_override"] is True
 
 
 def test_explicit_heavy_review_uses_smart_model():
@@ -119,17 +125,19 @@ def test_balanced_profile_reserves_9b_for_extreme_reasoning():
     assert extreme["model"] == "qwen3.5:9b"
 
 
-def test_heavy_review_cannot_be_downgraded_below_configured_quality_floor():
+def test_heavy_review_allows_explicit_configured_model_override():
     router = _router()
     route = router.classify("review one two tri\n" * 161 + "```\n" + "def\n" * 8, complexity="heavy")
 
     assert route["complexity"] == "heavy"
-    with pytest.raises(ValueError, match="quality floor"):
-        router.apply_model_override(route, "fast")
+    overridden = router.apply_model_override(route, "fast")
+    assert overridden["model"] == "fast"
+    assert overridden["original_model"] == "smart"
+    assert overridden["model_override"] is True
 
 
 @pytest.mark.parametrize("profile", ["integrated", "balanced", "high", "max"])
-def test_hardware_profiles_keep_heavy_review_at_or_above_fast_floor(profile):
+def test_hardware_profiles_allow_explicit_fast_model_for_heavy_review(profile):
     from local_ai_hub.hardware import PROFILE_OVERRIDES
     from local_ai_hub.router import ModelRouter
 
@@ -138,15 +146,14 @@ def test_hardware_profiles_keep_heavy_review_at_or_above_fast_floor(profile):
     route = router.classify("review", task_type="review", complexity="heavy")
 
     assert route["model"] == models["heavy_code"]
-    if models["fast_code"] == models["heavy_code"]:
-        assert router.apply_model_override(route, models["fast_code"])["model"] == route["model"]
-    else:
-        with pytest.raises(ValueError, match="quality floor"):
-            router.apply_model_override(route, models["fast_code"])
+    overridden = router.apply_model_override(route, models["fast_code"])
+    assert overridden["model"] == models["fast_code"]
+    assert overridden["original_model"] == route["model"]
+    assert overridden["model_override"] is True
 
 
 @pytest.mark.parametrize("profile", ["integrated", "balanced", "high", "max"])
-def test_reasoning_profiles_reject_override_below_reasoning_tier(profile):
+def test_reasoning_profiles_allow_explicit_heavy_model_override(profile):
     from local_ai_hub.hardware import PROFILE_OVERRIDES
     from local_ai_hub.router import ModelRouter
 
@@ -156,8 +163,10 @@ def test_reasoning_profiles_reject_override_below_reasoning_tier(profile):
 
     assert models["reasoning"] != models["heavy_code"]
     assert route["model"] == models["reasoning"]
-    with pytest.raises(ValueError, match="quality floor"):
-        router.apply_model_override(route, models["heavy_code"])
+    overridden = router.apply_model_override(route, models["heavy_code"])
+    assert overridden["model"] == models["heavy_code"]
+    assert overridden["original_model"] == route["model"]
+    assert overridden["model_override"] is True
 
 
 @pytest.mark.parametrize(
@@ -213,7 +222,7 @@ def test_second_opinion_uses_basic_qwen_by_default():
     assert result["model"] == "qwen2.5-coder:3b"
 
 
-def test_second_opinion_applies_explicit_model_override_and_quality_floor():
+def test_second_opinion_allows_explicit_configured_model_and_rejects_unknown_model():
     from local_ai_hub.router import ModelRouter
     from local_ai_hub.services import LocalAIServices
 
@@ -231,10 +240,11 @@ def test_second_opinion_applies_explicit_model_override_and_quality_floor():
     result = service.second_opinion({**args, "model": "qwen2.5-coder:7b"})
     assert result["model"] == "qwen2.5-coder:7b" and calls == ["qwen2.5-coder:7b"]
     result = service.second_opinion({**args, "model": "qwen2.5-coder:1.5b"})
-    assert result["success"] is False and "quality floor" in result["error"]
+    assert result["success"] is True and result["model"] == "qwen2.5-coder:1.5b"
+    assert calls == ["qwen2.5-coder:7b", "qwen2.5-coder:1.5b"]
     result = service.second_opinion({**args, "model": "unconfigured:latest"})
     assert result["success"] is False and "configured model tier" in result["error"]
-    assert calls == ["qwen2.5-coder:7b"]
+    assert calls == ["qwen2.5-coder:7b", "qwen2.5-coder:1.5b"]
 
 
 def test_semantic_language_marks_local_inference_as_required():
@@ -268,7 +278,7 @@ def test_low_and_cpu_profiles_keep_foreground_quality_targets():
 
 
 @pytest.mark.parametrize("profile", ["cpu", "low", "integrated", "balanced", "medium", "high", "max"])
-def test_fast_route_rejects_background_model_override(profile):
+def test_fast_route_allows_explicit_background_model_override(profile):
     from local_ai_hub.hardware import PROFILE_OVERRIDES
     from local_ai_hub.router import ModelRouter
 
@@ -278,5 +288,7 @@ def test_fast_route_rejects_background_model_override(profile):
     route = router.classify("write a small helper", task_type="code", complexity="fast")
 
     assert route["model"] == models["fast_code"]
-    with pytest.raises(ValueError, match="quality floor"):
-        router.apply_model_override(route, models["background_code"])
+    overridden = router.apply_model_override(route, models["background_code"])
+    assert overridden["model"] == models["background_code"]
+    assert overridden["original_model"] == models["fast_code"]
+    assert overridden["model_override"] is True

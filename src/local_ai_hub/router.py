@@ -165,7 +165,7 @@ class ModelRouter:
     def apply_model_override(self, route: dict[str, Any] | None, requested_model: str = "") -> dict[str, Any]:
         route_dict = dict(route) if isinstance(route, dict) else {}
         requested = str(requested_model or "").replace("\x00", "").strip()
-        if not requested or requested == str(route_dict.get("model", "")):
+        if not requested:
             return route_dict
         configured = {
             str(self.models.get(role))
@@ -174,36 +174,6 @@ class ModelRouter:
         }
         if requested not in configured:
             raise ValueError("model override must match a configured model tier")
-
-        task_type = str(route_dict.get("task_type", ""))
-        complexity = str(route_dict.get("complexity", "fast"))
-        if task_type == "reasoning":
-            required_model = (
-                self.models.get("reasoning") or self.models.get("heavy_code")
-                if complexity == "heavy"
-                else self.models.get("heavy_code") or route_dict.get("model")
-            )
-        elif task_type in {"code", "review"} and complexity == "heavy":
-            required_model = self.models.get("heavy_code") or route_dict.get("model")
-        else:
-            required_model = route_dict.get("model")
-
-        role_ranks = {
-            "background_code": -1,
-            "fast_code": 0,
-            "general": 0,
-            "heavy_code": 1,
-            "reasoning": 2,
-        }
-
-        def model_rank(model: Any) -> int:
-            return max(
-                (rank for role, rank in role_ranks.items() if str(self.models.get(role, "")) == str(model or "")),
-                default=0,
-            )
-
-        if model_rank(requested) < model_rank(required_model):
-            raise ValueError("model override would fall below the configured quality floor")
 
         result = dict(route_dict)
         result["original_model"] = route_dict.get("model")

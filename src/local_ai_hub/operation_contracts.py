@@ -1795,8 +1795,10 @@ def operation_actions(tool: str, features: Any = None) -> tuple[str, ...]:
         if callable(qualification):
             actions = tuple(
                 action for action in actions
-                if capability_feature_gate(tool, action) == "local_semantic_analysis"
-                or qualification(tool, action)
+                if (
+                    tool == "local_ai_task"
+                    and capability_feature_gate(tool, action) == "local_semantic_analysis"
+                ) or qualification(tool, action)
             )
         if tool == "local_ai_task":
             actions = tuple(

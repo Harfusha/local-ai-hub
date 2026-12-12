@@ -270,7 +270,7 @@ class ServiceDelegationMixin:
         try:
             route = self.router.apply_model_override(route, str(args.get("model", "")))
         except ValueError as exc:
-            return {"success": False, "error": str(exc), "error_code": "model_override_below_quality_floor",
+            return {"success": False, "error": str(exc), "error_code": "model_override_not_configured",
                     "status_code": 400, "terminal": True, "retryable": False}
         task_type = route["task_type"]
         laya_model_route = None if laya_checked else self._request_laya_model_route(
@@ -548,7 +548,7 @@ class ServiceDelegationMixin:
         try:
             route = self.router.apply_model_override(route, str(args.get("model", "")))
         except ValueError as exc:
-            return {"success": False, "error": str(exc), "error_code": "model_override_below_quality_floor",
+            return {"success": False, "error": str(exc), "error_code": "model_override_not_configured",
                     "status_code": 400, "terminal": True, "retryable": False}
         project_context, _, _, _ = self._resolve_local_task_project(args.get("root", ""))
         project_settings = project_context.settings if project_context is not None else None

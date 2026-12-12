@@ -292,3 +292,25 @@ def test_only_automatic_default_can_select_a_qualified_alternative(tmp_path, exp
         assert result["strategy"]["selection_reason"] == "qualified_measured_cost"
         assert len(runtime.calls) == len(scheduler.calls) == 1
         assert runtime.calls[0]["payload"]["model"] == MODEL
+
+
+def test_reason_automatic_route_requires_qualification_but_explicit_same_model_override_does_not(tmp_path):
+    service, runtime, scheduler = _service(tmp_path)
+    automatic = service._generate(
+        MODEL, PROMPT, SYSTEM, 64, 0.0, source="delegate:reasoning", priority=5, route={},
+    )
+
+    assert not automatic["success"]
+    assert automatic["error_code"] == "model_task_not_qualified"
+    assert automatic["operation_not_started"] and not automatic["retryable"]
+    assert runtime.calls == scheduler.calls == []
+
+    explicit = service._generate(
+        MODEL, PROMPT, SYSTEM, 64, 0.0, source="delegate:reasoning", priority=5,
+        route={"model": MODEL, "model_override": True},
+    )
+
+    assert explicit["success"], explicit
+    assert explicit["model"] == MODEL
+    assert len(runtime.calls) == len(scheduler.calls) == 1
+    assert runtime.calls[0]["payload"]["model"] == MODEL

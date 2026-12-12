@@ -165,7 +165,9 @@ def admit_transport(runtime: Any, endpoint: str, payload: Mapping[str, Any], *,
     config, source, route = policy
     if not installed_policy(config):
         return None
-    if advisory_text_generation(source, route) and endpoint == "/api/generate" and not payload.get("tools"):
+    if route.get("model_override") is True and endpoint == "/api/generate" and not payload.get("tools"):
+        if not isinstance(route.get("model"), str) or payload.get("model") != route["model"]:
+            return capability_rejection("The explicitly selected model does not match the physical request.")
         options = payload.get("options", {})
         context = options.get("num_ctx") if isinstance(options, Mapping) else None
         output = options.get("num_predict") if isinstance(options, Mapping) else None
@@ -173,7 +175,7 @@ def admit_transport(runtime: Any, endpoint: str, payload: Mapping[str, Any], *,
             return {"success": False, "error_code": "invalid_execution_budget",
                     "error": "Local inference requires a reserved request budget.",
                     "operation_not_started": True, "terminal": True, "retryable": False}
-        budget.check("local advisory inference")
+        budget.check("explicitly selected model inference")
         if type(context) is not int or type(output) is not int or output < 1 or model_input_tokens(payload) + output > context:
             return {"success": False, "error_code": "context_budget_exceeded",
                     "error": "Input and output do not fit the active model context.",

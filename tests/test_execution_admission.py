@@ -150,17 +150,43 @@ def test_transport_rechecks_provider_and_revocation_on_every_attempt(qualified):
         assert admit_transport(runtime, "/api/generate", payload, provider="ollama")["success"] is False
 
 @pytest.mark.parametrize("source", ["delegate:reasoning", "pipeline:worker"])
-def test_advisory_text_transport_uses_reserved_budget_without_quality_receipt(qualified, source):
+def test_automatic_transport_requires_qualification_but_explicit_model_override_is_bounded(qualified, source):
     cfg, _, payload, _, _, runtime = qualified
-    with generation_boundary(cfg, source):
-        assert admit_transport(runtime, "/api/generate", payload, provider="ollama") is not None
+    automatic_route = {}
+    with generation_boundary(cfg, source, automatic_route):
+        budget = ExecutionBudget.from_request(cfg, {})
+        with execution_budget_scope(budget):
+            budget.reserve(payload["model"], 64, 128)
+            rejected = admit_transport(runtime, "/api/generate", payload, provider="ollama")
+            assert rejected is not None
+            assert rejected["error_code"] == "model_task_not_qualified"
+            assert rejected["operation_not_started"] and not rejected["retryable"]
+
+    explicit_route = {**automatic_route, "model_override": True, "model": payload["model"]}
+    with generation_boundary(cfg, source, explicit_route):
         budget = ExecutionBudget.from_request(cfg, {})
         with execution_budget_scope(budget):
             budget.reserve(payload["model"], 64, 128)
             assert admit_transport(runtime, "/api/generate", payload, provider="ollama") is None
-            assert admit_transport(runtime, "/api/generate", {**payload, "tools": [{"name": "tool"}]},
-                                   provider="ollama") is not None
-            assert admit_transport(runtime, "/api/generate", {**payload, "options": {"num_predict": 128, "num_ctx": 64}},
-                                   provider="ollama") is not None
-    with execution_budget_scope(budget), generation_boundary(cfg, source, {"recipe_version": "bounded-tool-loop-v1"}):
+            oversized_tools = admit_transport(
+                runtime, "/api/generate",
+                {**payload, "tools": [{"description": "tool schema " * 4000}]}, provider="ollama",
+            )
+            assert oversized_tools is not None
+            assert oversized_tools["operation_not_started"] and not oversized_tools["retryable"]
+            insufficient_context = admit_transport(
+                runtime, "/api/generate",
+                {**payload, "options": {"num_predict": 128, "num_ctx": 64}}, provider="ollama",
+            )
+            assert insufficient_context is not None
+            assert insufficient_context["error_code"] == "context_budget_exceeded"
+            mismatched_model = admit_transport(
+                runtime, "/api/generate", {**payload, "model": "other:1.5b"}, provider="ollama",
+            )
+            assert mismatched_model is not None
+            assert mismatched_model["operation_not_started"] and not mismatched_model["retryable"]
+
+    with execution_budget_scope(budget), generation_boundary(
+        cfg, source, {"recipe_version": "bounded-tool-loop-v1"},
+    ):
         assert admit_transport(runtime, "/api/generate", payload, provider="ollama") is not None
