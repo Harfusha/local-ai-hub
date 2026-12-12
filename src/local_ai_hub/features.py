@@ -370,7 +370,6 @@ class FeatureSet:
                     self.execution_manifest is not None
                     and self.model_task_available("bounded_local_work", purpose="local_ai_work.submit")
                 )
-            usable = bool(enabled and tier_ok and qualified)
             semantic_capability = capability_id in {"semantic_analysis", "repository_review", "cross_file_design"}
             vision_capability = capability_id == "vision"
             transcription_capability = capability_id == "transcription"
@@ -388,10 +387,14 @@ class FeatureSet:
                 qualified = qualified and self.local_vision_qualified
             elif transcription_capability:
                 qualified = qualified and self.local_transcription_qualified
-            usable = bool(enabled and tier_ok and qualified)
+            # Evidence measures output quality; these advisory text calls do not
+            # require prior evidence to attempt local execution.
+            usable = bool(enabled and tier_ok and (qualified or semantic_capability))
+            if semantic_capability:
+                qualified = bool(qualified and semantic_action in self.semantic_qualified_actions)
             reason = None if usable else (
                 f"requires_{minimum}_profile" if not tier_ok else
-                "no_qualified_installed_route" if not qualified else "qualification_or_feature_gate_disabled"
+                "qualification_or_feature_gate_disabled" if semantic_capability or qualified else "no_qualified_installed_route"
             )
             configured = {
                 "search_summaries": self.search_summaries_opt_in,
@@ -469,7 +472,7 @@ class FeatureSet:
                 "reason": reason,
                 "backend": definition.get("backend", "local_model"),
                 "feature_gate": definition.get("feature_gate"),
-                "provider_readiness": "measured" if usable and self.execution_manifest is not None else "not_checked",
+                "provider_readiness": "measured" if usable and qualified and self.execution_manifest is not None else "not_checked",
                 "authority": definition.get("authority", "advisory"),
                 "quality_gate": definition.get("quality_gate", "task_specific_review"),
                 "generation_id": self.capability_generation,

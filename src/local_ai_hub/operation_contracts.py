@@ -251,13 +251,13 @@ CAPABILITY_REGISTRY = {
         "operations": (("local_ai_repo", "review_diff"), ("local_ai_task", "review"), ("local_ai_task", "review_diff")), "minimum_profile": "balanced",
         "backend": "local_model", "authority": "advisory", "quality_gate": "diff_review_evaluation",
         "feature_gate": "local_semantic_analysis",
-        "unavailable_reason": "requires_balanced_profile_and_role_qualification",
+        "unavailable_reason": "requires_balanced_profile",
     },
     "repo.solve": {
         "operations": (("local_ai_repo", "solve"),), "minimum_profile": "medium",
         "backend": "local_model", "authority": "advisory", "quality_gate": "task_specific_evaluation",
         "feature_gate": "local_semantic_analysis",
-        "unavailable_reason": "requires_high_profile_and_task_qualification",
+        "unavailable_reason": "requires_medium_profile",
     },
     "task.semantic_analysis": {
         "operations": (("local_ai_repo", "delegate"),) + tuple(("local_ai_task", action) for action in (
@@ -1793,7 +1793,11 @@ def operation_actions(tool: str, features: Any = None) -> tuple[str, ...]:
         )
         qualification = getattr(features, "operation_qualified", None)
         if callable(qualification):
-            actions = tuple(action for action in actions if qualification(tool, action))
+            actions = tuple(
+                action for action in actions
+                if capability_feature_gate(tool, action) == "local_semantic_analysis"
+                or qualification(tool, action)
+            )
         if tool == "local_ai_task":
             actions = tuple(
                 action for action in actions

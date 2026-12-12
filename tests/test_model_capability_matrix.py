@@ -470,21 +470,30 @@ def test_specific_review_operation_is_not_implicitly_promoted_by_general_analysi
     assert ("local_ai_task", "review") not in TASK_ACTIONS["semantic_analysis"]
 
 
-def test_http_semantic_admission_uses_current_execution_manifest(monkeypatch):
+def test_advisory_semantic_endpoints_do_not_require_quality_evidence(monkeypatch):
     from local_ai_hub import model_capability_matrix
+    from local_ai_hub.features import FeatureSet
     from local_ai_hub.http_server import _http_hardware_capability_error
 
-    monkeypatch.setattr(model_capability_matrix, "load_execution_manifest", lambda _cfg: {
-        "schema_version": 2,
-        "tasks": {"cross_file_design": {"state": "grey", "routes": []}},
-    })
-    error = _http_hardware_capability_error("/api/solve/repo", {}, {
-        **config("high"), "features": {"local_semantic_analysis": True},
-    })
+    manifest = {"schema_version": 2, "tasks": {
+        "cross_file_design": {"state": "grey", "routes": []},
+        "semantic_analysis": {"state": "grey", "routes": []},
+    }}
+    monkeypatch.setattr(model_capability_matrix, "load_execution_manifest", lambda _cfg: manifest)
+    cfg = {**config("high"), "features": {"local_semantic_analysis": True, "bounded_local_work": True}}
 
-    assert error["error_code"] == "semantic_action_not_qualified"
-    assert error["terminal"] is True
-    assert error["retryable"] is False
+    assert _http_hardware_capability_error("/api/solve/repo", {}, cfg) is None
+    assert _http_hardware_capability_error("/api/reason", {}, cfg) is None
+    features = FeatureSet({**cfg, "_execution_manifest": manifest})
+    assert "solve" in features.supported_repo_actions()
+    assert "reason" in features.supported_task_actions()
+    assert "submit" not in features.supported_work_actions()
+    for name in ("semantic_analysis", "cross_file_design"):
+        status = features.capability_status()[name]
+        assert status["available"] is True
+        assert status["qualified"] is False
+        assert status["state"] == "grey"
+        assert status["provider_readiness"] == "not_checked"
 
 
 def test_file_evidence_is_revalidated_not_trusted_as_a_green_flag(tmp_path):

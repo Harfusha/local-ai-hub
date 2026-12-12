@@ -2092,7 +2092,7 @@ def test_direct_http_model_routes_share_capability_tier_registry(monkeypatch):
 
     assert _http_hardware_capability_error("/api/reason", {}, low)["minimum_profile"] == "balanced"
     assert _http_hardware_capability_error("/api/reason", {}, balanced) is None
-    assert _http_hardware_capability_error("/api/second-opinion", {}, balanced)["error_code"] == "semantic_action_not_qualified"
+    assert _http_hardware_capability_error("/api/second-opinion", {}, balanced) is None
     assert _http_hardware_capability_error("/api/delegate/repo", {}, balanced) is None
     assert _http_hardware_capability_error("/api/delegate/repo", {}, low)["minimum_profile"] == "balanced"
     high = {"features": {"local_semantic_analysis": True}, "hardware": {"profile": "high"}}

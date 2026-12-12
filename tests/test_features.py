@@ -148,9 +148,9 @@ def test_capability_status_reports_profile_ceiling_and_non_quality_gates():
     assert balanced["search_summaries"]["available"] is False
     assert balanced["search_summaries"]["reason"] == "no_qualified_repository_search_summary_route"
     assert qualified["search_summaries"]["available"] is True
-    assert balanced["semantic_analysis"]["available"] is False
+    assert balanced["semantic_analysis"]["available"] is True
     assert balanced["semantic_analysis"]["state"] == "grey"
-    assert balanced["semantic_analysis"]["operational_state"] == "unqualified"
+    assert balanced["semantic_analysis"]["operational_state"] == "available"
     assert balanced["semantic_analysis"]["provider_readiness"] == "not_checked"
     assert balanced["semantic_analysis"]["feature_gate"] == "local_semantic_analysis"
     assert balanced["bounded_local_work"]["reason"] == "requires_high_profile"
@@ -196,7 +196,8 @@ def test_capability_status_uses_evidence_states_and_exact_semantic_actions():
     assert {item["state"] for item in status.values()} <= {"green", "amber", "red", "grey"}
     assert status["semantic_analysis"]["state"] == "green"
     assert status["repository_review"]["state"] == "grey"
-    assert status["repository_review"]["available"] is False
+    assert status["repository_review"]["available"] is True
+    assert status["repository_review"]["qualified"] is False
     assert status["cross_file_design"]["state"] == "grey"
 
 

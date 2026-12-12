@@ -123,6 +123,17 @@ def measured_usage(result: Mapping[str, Any], field: str) -> int | None:
     return value if type(value) is int and value >= 0 else None
 
 
+def advisory_text_generation(source: str, route: Mapping[str, Any]) -> bool:
+    """Plain advisory generation can run without a previously scored model."""
+    prefix = source.replace("-", "_").split(":", 1)[0]
+    return (prefix in {"delegate", "repo", "pipeline", "review", "review_diff", "second_opinion", "reason", "solve"}
+            and route.get("modality", "text") == "text"
+            and route.get("recipe_version", "direct-v1") == "direct-v1"
+            and not route.get("qualification")
+            and not route.get("task_kind")
+            and not route.get("purpose"))
+
+
 @contextmanager
 def generation_boundary(config: Mapping[str, Any], source: str, route: Mapping[str, Any] | None = None):
     """Carry the admitted task to the final physical provider and retry boundary."""
@@ -153,6 +164,20 @@ def admit_transport(runtime: Any, endpoint: str, payload: Mapping[str, Any], *,
                 if isinstance(config, Mapping) and installed_policy(config) else None)
     config, source, route = policy
     if not installed_policy(config):
+        return None
+    if advisory_text_generation(source, route) and endpoint == "/api/generate" and not payload.get("tools"):
+        options = payload.get("options", {})
+        context = options.get("num_ctx") if isinstance(options, Mapping) else None
+        output = options.get("num_predict") if isinstance(options, Mapping) else None
+        if budget is None or budget.snapshot()["usage"]["physical_calls"] < 1:
+            return {"success": False, "error_code": "invalid_execution_budget",
+                    "error": "Local inference requires a reserved request budget.",
+                    "operation_not_started": True, "terminal": True, "retryable": False}
+        budget.check("local advisory inference")
+        if type(context) is not int or type(output) is not int or output < 1 or model_input_tokens(payload) + output > context:
+            return {"success": False, "error_code": "context_budget_exceeded",
+                    "error": "Input and output do not fit the active model context.",
+                    "operation_not_started": True, "terminal": True, "retryable": False}
         return None
     actual_route = {**route, "provider": provider}
     if device_kind:

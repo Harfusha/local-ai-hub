@@ -148,3 +148,19 @@ def test_transport_rechecks_provider_and_revocation_on_every_attempt(qualified):
         updated["qualifications"][0]["revoked"] = True
         path.write_text(json.dumps(updated))
         assert admit_transport(runtime, "/api/generate", payload, provider="ollama")["success"] is False
+
+@pytest.mark.parametrize("source", ["delegate:reasoning", "pipeline:worker"])
+def test_advisory_text_transport_uses_reserved_budget_without_quality_receipt(qualified, source):
+    cfg, _, payload, _, _, runtime = qualified
+    with generation_boundary(cfg, source):
+        assert admit_transport(runtime, "/api/generate", payload, provider="ollama") is not None
+        budget = ExecutionBudget.from_request(cfg, {})
+        with execution_budget_scope(budget):
+            budget.reserve(payload["model"], 64, 128)
+            assert admit_transport(runtime, "/api/generate", payload, provider="ollama") is None
+            assert admit_transport(runtime, "/api/generate", {**payload, "tools": [{"name": "tool"}]},
+                                   provider="ollama") is not None
+            assert admit_transport(runtime, "/api/generate", {**payload, "options": {"num_predict": 128, "num_ctx": 64}},
+                                   provider="ollama") is not None
+    with execution_budget_scope(budget), generation_boundary(cfg, source, {"recipe_version": "bounded-tool-loop-v1"}):
+        assert admit_transport(runtime, "/api/generate", payload, provider="ollama") is not None

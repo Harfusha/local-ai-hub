@@ -3,7 +3,7 @@ from __future__ import annotations
 from .trace_context import observer
 from .monotonic_deadline import DeadlineExceededError, current_deadline
 from .prompt_contracts import MODEL_SUBSTITUTION_CONTRACT_VERSION, can_substitute_model
-from .execution_admission import (admit_generation, generation_boundary, installed_policy,
+from .execution_admission import (admit_generation, advisory_text_generation, generation_boundary, installed_policy,
                                  measured_usage, model_input_tokens, qualified_generation_routes, request_budgeted)
 from .request_budget import BudgetExceededError, ExecutionBudget, current_execution_budget, execution_budget_scope
 from .monotonic_deadline import MonotonicDeadline
@@ -215,7 +215,9 @@ class ServiceGenerationMixin:
 
         qualification: dict[str, Any] | None = None
         preferred_model = model
-        if installed_policy(self.config):
+        installed = installed_policy(self.config)
+        requires_qualification = installed and not advisory_text_generation(source, effective_route)
+        if requires_qualification:
             qualified_routes = qualified_generation_routes(self.config, system=system, source=source, route=effective_route)
             candidates = [model]
             if (allow_model_fallback and effective_route.get("model_override") is not True
@@ -305,7 +307,17 @@ class ServiceGenerationMixin:
             admitted["strategy"]["preference"] = preference
             admitted["strategy"]["quality_comparison"] = "same_corpus_95_percent_intervals_no_regressions"
         else:
-            prepared, base_payload, execution_profile = prepare_candidate(model)
+            try:
+                prepared, base_payload, execution_profile = prepare_candidate(model)
+            except ValueError as error:
+                if not installed:
+                    raise
+                return {"success": False, "error_code": "context_budget_exceeded", "error": str(error),
+                        "operation_not_started": True, "terminal": True, "retryable": False}
+            if installed and prepared.truncated:
+                return {"success": False, "error_code": "context_budget_exceeded",
+                        "error": "The complete input does not fit the active context; narrow the evidence.",
+                        "operation_not_started": True, "terminal": True, "retryable": False}
         options = dict(base_payload.get("options", {}))
         if not semantic_query and prompt:
             clean_first = re.sub(r"^(TASK|QUESTION|INSTRUCTION|PROMPT|Problem|PROBLEM):\s*", "", prompt.strip(), flags=re.I)
@@ -640,7 +652,7 @@ class ServiceGenerationMixin:
 
                     def request_candidate() -> dict[str, Any]:
                         current_qualification = qualification
-                        if installed_policy(self.config):
+                        if requires_qualification:
                             current_admission = admit_generation(
                                 self.config, self.runtime, model=candidate_model,
                                 prompt=candidate_prepared.text, system=system,
