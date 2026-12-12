@@ -52,10 +52,21 @@ def test_sdist_manifest_prunes_internal_superpowers_docs_after_docs_include():
 
 
 def test_shipping_agent_policy_advertises_compact_workflow():
-    policy = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    policy = " ".join((ROOT / "AGENTS.md").read_text(encoding="utf-8").split())
     assert "local-ai-orchestrator" in policy
-    assert "docs/WORKTREE_INTEGRATION.md" in policy
-    assert "local_ai_coord" in policy
+    assert "Work only on the existing default branch (`master`)" in policy
+    assert "preserve unrelated edits" in policy
+    assert (
+        "Routine personal development does not require a plan, receipt, manual hash pin, backup, approval, or full test run."
+        in policy
+    )
+    assert (
+        "Use plans, tasks and receipts only for requested tracking, formal acceptance, or coordination across owners and sessions."
+        in policy
+    )
+    assert "The active MCP `tools/list` schema is authoritative" in policy
+    assert "native fallback requires explicit `terminal=true` and `retryable=false`." in policy
+    assert "[Git Change Intelligence](docs/GIT_CHANGE_INTELLIGENCE.md)" in policy
     assert "active hardware profile and user overrides" in policy
     assert "`docs/MODEL_CAPABILITIES.md`" in policy
     assert "check the effective backend and installed models before inference" in policy

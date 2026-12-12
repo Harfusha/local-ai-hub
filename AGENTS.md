@@ -38,16 +38,15 @@ Hub ownership, scope, MCP contract, lifecycle, memory, budget, GPU, and receipt
 rules. The active MCP `tools/list` schema is authoritative; bundled action lists
 are snapshots and vary with hardware profile and feature configuration.
 
-- Prefer indexed `local_ai_repo` evidence and exact `local_ai_artifact` source
-  or artifact slices. Reuse fresh evidence; do not repeat broad discovery.
-- Use exposed `local_ai_coord` actions for the current plan, task state,
-  checkpoints, leases and authentic verification receipts. Read the existing
-  plan before creating another task. Keep task and plan revisions current.
+- Use indexed Hub evidence when it saves effort. Native source reads are fine
+  for ordinary, focused edits.
+- Use plans, tasks and receipts only for requested tracking, formal acceptance,
+  or coordination across owners and sessions.
 - `local_ai_work` submission depends on the active profile, feature gates,
   qualified model, explicit bounded delegation and operation permissions.
   A visible tool name does not imply that `submit` is available.
-- Use native commands for bounded tests, lint and builds. A plan validation,
-  source review or model response is not a test receipt.
+- Tests, lint and builds are optional for ordinary local changes. Run them
+  when requested or useful to diagnose a concrete issue.
 - For a Hub-managed Git sequence, follow the Changes preview, exact-tree
   verification and approved-publication workflow in
   [Git Change Intelligence](docs/GIT_CHANGE_INTELLIGENCE.md). Native repository
@@ -76,22 +75,13 @@ examples, follow [documentation maintenance](docs/DOCUMENTATION.md). Edit
 canonical instruction templates in `src/local_ai_hub/generator.py` or
 `src/local_ai_hub/repo_plan/host_adapters.py`, then regenerate snapshots. Do not
 hand-edit every provider copy or copy an installed machine's generated output
-into the repository. Record the actual focused validation result and any
-remaining blocker once, in the commit or existing task; no separate report is
-required.
+into the repository. Test results are optional; record only checks that were
+requested or run to diagnose a concrete issue.
 
 <!-- BEGIN LOCAL AI HUB PLANNER -->
-## LOCAL AI HUB FILE-BACKED PROJECT PLANNER & AGENT WORKFLOW
-- **Authoritative Plans**: Hub-managed project goals, tasks, dependencies, and deliverables are stored in `.local-ai-hub/plans/<plan-id>.plan.json`.
-- **Single Source of Truth**: Use the supported file-backed planner via `local_ai_coord(action="plan_*")`; do not maintain a competing Markdown task board. Specifications and dated evidence reports may explain a plan, but do not replace its current task state.
-- **Same-change maintenance**: Update the canonical plan and affected technical docs/links in the same source change. Remove completed actions from the live view only after verifying current acceptance; preserve plan history and authentic receipts.
-- **Availability**: Inspect the host's actual MCP schema before calling a plan action. A source checkout does not connect a Hub. If the required plan interface is unavailable, report that limitation, preserve existing state, and do not edit plan JSON or invent successful synchronization. Follow the contributor workflow for authorized work outside an installed Hub.
-- **Pre-execution Resolution**: Resolve the repository root, then inspect `plan_list` or `plan_board_view` through the available plan interface. Adopt or reuse an existing plan and task rather than duplicating goals. Update an existing task with `plan_task_edit` and the current `expected_revision` when the live schema exposes it.
-- **Contract & Clarifications**: Create or update the specification through the available specification workflow (Superpowers when installed). For changed requirements, record the clarification on the task and call `plan_reconcile_steering` with a stable steering ID, current plan revision, current spec revision, spec path/content, summary, and acceptance criteria before dependent edits when exposed by the active MCP schema. If unavailable, use the Hub's supported project-plan interface or report the precise blocker; never edit plan storage directly.
-- **Agent OS Checkpoint Sync**: Checkpoint progress through `local_ai_coord(action="task_checkpoint")`. Bound tasks automatically synchronize progress, phase, next action, and blockers to the plan file.
-- **Checkpoint Recovery**: If a checkpoint persisted but plan sync failed, resolve the error, reread the plan revision, and call `plan_bind_task` again with the same task and session. `checkpoint_sync="reconciled"` confirms the pending projection was applied; `not_pending` does not prove the task and plan agree. Do not overwrite conflicting plan edits or repeat the persisted task mutation.
-- **Kanban & Briefings**: `plan_board_view(root=<absolute repository path>)` and `session_briefing(root=<absolute repository path>)` read the authoritative plan files.
-- **Authentic Verification**: Use `plan_validate` for plan validity; it does not replace authentic per-criterion command receipts. Complete bound tasks through the receipt-gated Agent OS workflow.
-- **Commit Planning**: Before committing, use `local_ai_repo(action="split_changes", root=<absolute repository path>)` when exposed. Read compact groups first, request a specific path or details only for unresolved changes, and use semantic mode for advisory local grouping and commit messages. For a reviewed explicit selection use preflight with the complete observed change-set ID; inspect blockers and recheck the actual staged scope. Review unowned or uncovered changes and validate required checks for the actual commit scope. A summary or cache hit is not a receipt or authorization to stage or commit. Never blanket-stage an unrelated dirty worktree.
-- **Interruption & Resumption**: On interruption, preserve explicit blockers and next actions in the checkpoint rather than restarting with a blank plan.
+## Optional Local AI Hub Planner
+- Use a file-backed plan when the user asks for tracking, or when work spans sessions or owners.
+- Routine solo changes need no plan, task record, checkpoint, receipt, or plan validation.
+- When a plan is useful, reuse an existing plan and task. Never hand-edit plan storage.
+- Run tests or formal acceptance checks only when requested or useful for a concrete issue.
 <!-- END LOCAL AI HUB PLANNER -->

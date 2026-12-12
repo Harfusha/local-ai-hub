@@ -9,7 +9,7 @@ The active tool surface reflects your configuration:
 - `local_ai_artifact`: exact `E...` evidence or artifact slices.
 - `local_ai_coord`: edit leases, Agent OS task lifecycle, scoped memory/relations, context, verification, negative knowledge, and coordination primitives.
 - `local_ai_status`: compact Hub/model readiness with `detail="brief"`; use the operator desktop/API for detailed telemetry and traces. No polling loops.
-- Qualified semantic assistance is optional: first obtain the smallest sufficient deterministic/indexed evidence. Call an exposed `local_ai_task` action only when its specific output is needed, qualified for the task and worth the measured cost. Choose a suitable direct strong route for connected reasoning instead of mandatory small-model scouting; do not repeat unchanged input or add a critic merely because the profile is high. This profile advertises `local_ai_task(action="compress")`. Skip when exact evidence already satisfies the requested output, when model qualification or capacity is unknown, or when the cost outweighs expected benefit. State the concrete gate when an otherwise suitable call is unavailable. Semantic output is advisory and never replaces deterministic facts, tests, permissions, user approval, or model capability limits. For large evidence after deterministic compression is insufficient, call `local_ai_task(action="compress", text="...")` with optional instructions in `task`. Actions unavailable under this profile are omitted.
+- Qualified semantic assistance is optional: first obtain the smallest sufficient deterministic/indexed evidence. Call an exposed `local_ai_task` action only when its specific output is needed, qualified for the task and worth the measured cost. Choose a suitable direct strong route for connected reasoning instead of mandatory small-model scouting; do not repeat unchanged input or add a critic merely because the profile is high. This profile advertises `local_ai_task(action="compress")`. Skip when exact evidence already satisfies the requested output, when model qualification or capacity is unknown, or when the cost outweighs expected benefit. State the concrete gate when an otherwise suitable call is unavailable. Semantic output is advisory and never replaces deterministic facts, permissions, or model capability limits. Tests and independent review are optional for ordinary local changes. For large evidence after deterministic compression is insufficient, call `local_ai_task(action="compress", text="...")` with optional instructions in `task`. Actions unavailable under this profile are omitted.
 
 ## Categorized Operational Triggers (Prioritize over shell / raw reads)
 
@@ -36,8 +36,8 @@ The active tool surface reflects your configuration:
 - **Git Status & Diffs**: Inspect working tree state without shell git -> `local_ai_repo(action="git_status"|"git_diff", root=ABS_ROOT)`
 
 ### 5. Planning & Agent OS Coordination (`local_ai_coord`)
-- **Mandatory First Entrypoint**: Inspect active plan, status and `spec_refs` -> `local_ai_coord(action="plan_board_view"|"plan_list", root=ABS_ROOT)`
-- **Milestone Progress**: Record checkpoint with affected paths -> `local_ai_coord(action="task_checkpoint", root=ABS_ROOT, task_id="...", checkpoint={...})`; for a session-bound task, include the current claim fence, exact session binding and checkpoint revision from `task_get`.
+- **Optional Planning**: Use an existing plan when tracking helps -> `local_ai_coord(action="plan_board_view"|"plan_list", root=ABS_ROOT)`
+- **Optional Progress Records**: Checkpoint only tracked work or handoffs -> `local_ai_coord(action="task_checkpoint", root=ABS_ROOT, task_id="...", checkpoint={...})`; for a session-bound task, include the current claim fence, exact session binding and checkpoint revision from `task_get`.
 - **Scoped Memory & Git Knowledge**: Query task/session memory with `memory_find`; record task/session-scoped findings with `memory_record`. Read durable repository knowledge with `local_ai_repo(action="knowledge_query", root=ABS_ROOT, query=...)`; publish it through the operator-reviewed Git workflow at `/api/repo/knowledge/manage`.
 - **Negative Knowledge**: Check known failure modes before repeating mistakes -> `local_ai_coord(action="negative_knowledge_find", root=ABS_ROOT, query=...)`
 
@@ -52,7 +52,7 @@ The active tool surface reflects your configuration:
 
 ## Agent OS trigger and lifecycle
 
-Use this for non-trivial multi-step, long-running, delegated, or acceptance-criteria work, even when the main agent retains ownership. Create a task contract before edits, keep the returned task ID, checkpoint phase changes, compile context when resuming or when state is scattered, and attach validation receipts. Run `verify_completion` before `task_complete`. Trivial one-step lookups can skip this workflow.
+Use this only when the user requests tracking, coordination across owners, or formal acceptance. Routine solo edits do not need a task, checkpoint, receipt, plan, test, or `verify_completion` call.
 
 
 ## Evidence and tool results

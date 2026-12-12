@@ -22,19 +22,11 @@ PLANNER_BLOCK_START = "<!-- BEGIN LOCAL AI HUB PLANNER -->"
 PLANNER_BLOCK_END = "<!-- END LOCAL AI HUB PLANNER -->"
 
 MANAGED_PLANNER_INSTRUCTIONS = f"""{PLANNER_BLOCK_START}
-## LOCAL AI HUB FILE-BACKED PROJECT PLANNER & AGENT WORKFLOW
-- **Authoritative Plans**: Hub-managed project goals, tasks, dependencies, and deliverables are stored in `.local-ai-hub/plans/<plan-id>.plan.json`.
-- **Single Source of Truth**: Use the supported file-backed planner via `local_ai_coord(action="plan_*")`; do not maintain a competing Markdown task board. Specifications and dated evidence reports may explain a plan, but do not replace its current task state.
-- **Same-change maintenance**: Update the canonical plan and affected technical docs/links in the same source change. Remove completed actions from the live view only after verifying current acceptance; preserve plan history and authentic receipts.
-- **Availability**: Inspect the host's actual MCP schema before calling a plan action. A source checkout does not connect a Hub. If the required plan interface is unavailable, report that limitation, preserve existing state, and do not edit plan JSON or invent successful synchronization. Follow the contributor workflow for authorized work outside an installed Hub.
-- **Pre-execution Resolution**: Resolve the repository root, then inspect `plan_list` or `plan_board_view` through the available plan interface. Adopt or reuse an existing plan and task rather than duplicating goals. Update an existing task with `plan_task_edit` and the current `expected_revision` when the live schema exposes it.
-- **Contract & Clarifications**: Create or update the specification through the available specification workflow (Superpowers when installed). For changed requirements, record the clarification on the task and call `plan_reconcile_steering` with a stable steering ID, current plan revision, current spec revision, spec path/content, summary, and acceptance criteria before dependent edits when exposed by the active MCP schema. If unavailable, use the Hub's supported project-plan interface or report the precise blocker; never edit plan storage directly.
-- **Agent OS Checkpoint Sync**: Checkpoint progress through `local_ai_coord(action="task_checkpoint")`. Bound tasks automatically synchronize progress, phase, next action, and blockers to the plan file.
-- **Checkpoint Recovery**: If a checkpoint persisted but plan sync failed, resolve the error, reread the plan revision, and call `plan_bind_task` again with the same task and session. `checkpoint_sync="reconciled"` confirms the pending projection was applied; `not_pending` does not prove the task and plan agree. Do not overwrite conflicting plan edits or repeat the persisted task mutation.
-- **Kanban & Briefings**: `plan_board_view(root=<absolute repository path>)` and `session_briefing(root=<absolute repository path>)` read the authoritative plan files.
-- **Authentic Verification**: Use `plan_validate` for plan validity; it does not replace authentic per-criterion command receipts. Complete bound tasks through the receipt-gated Agent OS workflow.
-- **Commit Planning**: Before committing, use `local_ai_repo(action="split_changes", root=<absolute repository path>)` when exposed. Read compact groups first, request a specific path or details only for unresolved changes, and use semantic mode for advisory local grouping and commit messages. For a reviewed explicit selection use preflight with the complete observed change-set ID; inspect blockers and recheck the actual staged scope. Review unowned or uncovered changes and validate required checks for the actual commit scope. A summary or cache hit is not a receipt or authorization to stage or commit. Never blanket-stage an unrelated dirty worktree.
-- **Interruption & Resumption**: On interruption, preserve explicit blockers and next actions in the checkpoint rather than restarting with a blank plan.
+## Optional Local AI Hub Planner
+- Use a file-backed plan when the user asks for tracking, or when work spans sessions or owners.
+- Routine solo changes need no plan, task record, checkpoint, receipt, or plan validation.
+- When a plan is useful, reuse an existing plan and task. Never hand-edit plan storage.
+- Run tests or formal acceptance checks only when requested or useful for a concrete issue.
 {PLANNER_BLOCK_END}"""
 
 

@@ -114,7 +114,7 @@ def _semantic_handoff_contract(fs: FeatureSet) -> str:
     return (
         "Qualified semantic assistance is optional: first obtain the smallest sufficient deterministic/indexed evidence. Call an exposed `local_ai_task` action only when its specific output is needed, qualified for the task and worth the measured cost. Choose a suitable direct strong route for connected reasoning instead of mandatory small-model scouting; do not repeat unchanged input or add a critic merely because the profile is high. "
         + (f"This profile advertises `local_ai_task(action={selector})`. " if selector else "No semantic task action is advertised at this profile. ")
-        + "Skip when exact evidence already satisfies the requested output, when model qualification or capacity is unknown, or when the cost outweighs expected benefit. State the concrete gate when an otherwise suitable call is unavailable. Semantic output is advisory and never replaces deterministic facts, tests, permissions, user approval, or model capability limits."
+        + "Skip when exact evidence already satisfies the requested output, when model qualification or capacity is unknown, or when the cost outweighs expected benefit. State the concrete gate when an otherwise suitable call is unavailable. Semantic output is advisory and never replaces deterministic facts, permissions, or model capability limits. Tests and independent review are optional for ordinary local changes."
         + actionable_guidance
         + " Actions unavailable under this profile are omitted."
     )
@@ -237,9 +237,9 @@ def _categorized_operational_triggers(fs: FeatureSet) -> list[str]:
     # 5. Planning & Agent OS Coordination
     coord_items: list[str] = []
     if "plan_board_view" in coord_actions or "plan_list" in coord_actions:
-        coord_items.append('- **Mandatory First Entrypoint**: Inspect active plan, status and `spec_refs` -> `local_ai_coord(action="plan_board_view"|"plan_list", root=ABS_ROOT)`')
+        coord_items.append('- **Optional Planning**: Use an existing plan when tracking helps -> `local_ai_coord(action="plan_board_view"|"plan_list", root=ABS_ROOT)`')
     if "task_checkpoint" in coord_actions:
-        coord_items.append('- **Milestone Progress**: Record checkpoint with affected paths -> `local_ai_coord(action="task_checkpoint", root=ABS_ROOT, task_id="...", checkpoint={...})`; for a session-bound task, include the current claim fence, exact session binding and checkpoint revision from `task_get`.')
+        coord_items.append('- **Optional Progress Records**: Checkpoint only tracked work or handoffs -> `local_ai_coord(action="task_checkpoint", root=ABS_ROOT, task_id="...", checkpoint={...})`; for a session-bound task, include the current claim fence, exact session binding and checkpoint revision from `task_get`.')
     if "memory_find" in coord_actions or "memory_record" in coord_actions:
         coord_items.append('- **Scoped Memory & Git Knowledge**: Query task/session memory with `memory_find`; record task/session-scoped findings with `memory_record`. Read durable repository knowledge with `local_ai_repo(action="knowledge_query", root=ABS_ROOT, query=...)`; publish it through the operator-reviewed Git workflow at `/api/repo/knowledge/manage`.')
     if "negative_knowledge_find" in coord_actions:
@@ -251,7 +251,7 @@ def _categorized_operational_triggers(fs: FeatureSet) -> list[str]:
     # 6. Semantic Review & Local AI Tasks
     task_items: list[str] = []
     if "review" in task_actions:
-        task_items.append('- **Adversarial Code Review**: Skeptical review of changes before commit -> `local_ai_task(action="review", ...)`')
+        task_items.append('- **Optional Code Review**: Review only when requested or useful -> `local_ai_task(action="review", ...)`')
     if "reason" in task_actions or "second_opinion" in task_actions:
         task_items.append('- **Local Reasoning / 2nd Opinion**: Bounded local reasoning or alternative perspective -> `local_ai_task(action="reason"|"second_opinion", ...)`')
     if "compress" in task_actions:
@@ -794,7 +794,7 @@ def generate_skill_references(cfg: dict[str, Any]) -> dict[str, str]:
         agent_os_reference = """
 ## Agent OS trigger and lifecycle
 
-Use this for non-trivial multi-step, long-running, delegated, or acceptance-criteria work, even when the main agent retains ownership. Create a task contract before edits, keep the returned task ID, checkpoint phase changes, compile context when resuming or when state is scattered, and attach validation receipts. Run `verify_completion` before `task_complete`. Trivial one-step lookups can skip this workflow.
+Use this only when the user requests tracking, coordination across owners, or formal acceptance. Routine solo edits do not need a task, checkpoint, receipt, plan, test, or `verify_completion` call.
 """
 
     categorized_section = "\n".join(_categorized_operational_triggers(fs))
@@ -1073,7 +1073,7 @@ def generate_global_policy(cfg: dict[str, Any]) -> str:
         "> - **Plan budgets**: For a large plan, use `plan_board_view` with `plan_id` and the exact task ID in `query`; retain `plan_file_revision`. On budget rejection, narrow the query or fetch a smaller artifact slice; never replay the oversized request or raise its cap."
     )
     prioritization_bullets.append(
-        "> - **Tests, builds, lint, execution**: Use the agent host's native command tool for bounded checks in the target repository."
+        "> - **Optional checks**: Use native tests, builds, or lint only when requested or useful to diagnose a concrete issue."
     )
     prioritization_bullets.append(
         "> - **Retries and retrieval**: Reuse fresh evidence and stop when sufficient. For `in_progress`/`outcome_unknown`, do independent work; never poll, repeat, or duplicate retrieval. After an advertised Hub action, fallback requires `terminal=true` and `retryable=false`."
@@ -1084,7 +1084,7 @@ def generate_global_policy(cfg: dict[str, Any]) -> str:
         )
     if fs.agent_os or fs.coord:
         prioritization_bullets.append(
-            "> - **Agent OS Lifecycle & Project Memory**: Call `local_ai_coord(action=\"task_create\"|\"task_checkpoint\"|\"memory_record\"|\"memory_find\"|\"verify_completion\", ...)`. Initialize task contracts, query and record task/session memory, and read repository knowledge with `local_ai_repo(action=\"knowledge_query\", ...)`; publish durable repository knowledge through the operator-reviewed Git workflow at `/api/repo/knowledge/manage`."
+            "> - **Optional task tracking**: Use task, memory, or receipt actions only when the user asks for tracking, coordination, or formal acceptance."
         )
     if fs.agent_os:
         prioritization_bullets.append(
@@ -1272,11 +1272,10 @@ def generate_token_economy_policy(cfg: dict[str, Any] | None = None) -> str:
     """Generate the compact global policy; the installed skill holds details."""
     return (
         "<!-- BEGIN TOKEN ECONOMY POLICY -->\n"
-        "- Before repository work, load `local-ai-orchestrator` and `token-economizer` when installed; the orchestrator skill is the full reference for scope, ownership, evidence, routing, and lifecycle.\n"
-        "- Keep reads and responses bounded; use indexed evidence (`code_index`, `search`), exact slices, and host-native validation.\n"
-        "- Preserve status, errors, evidence identity, and uncertainty. Never invent results or receipts.\n"
-        "- Use only live Hub actions. If none exists, use the authorized native tool; after an advertised action fails, fallback requires `terminal=true` and `retryable=false`.\n"
-        "- On `in_progress` or `outcome_unknown`, do independent work; never replay the operation.\n"
+        "- Use Local AI Hub and token-economizer skills when they save effort; ordinary local edits can use native tools directly.\n"
+        "- Keep large reads bounded when useful. Preserve errors and uncertainty; never invent results.\n"
+        "- Tests, lint, builds, plans, receipts, hashes, backups, and independent review are optional for ordinary solo development.\n"
+        "- Ask only when scope is unclear or an action has an external, paid, secret-exposing, privileged, or explicitly destructive effect.\n"
         + TOKEN_ECONOMY_POLICY_END
     )
 
@@ -1289,10 +1288,10 @@ def generate_autosetup_policy(skills_dir: Path) -> str:
     return (
         f"{AUTOSETUP_POLICY_BEGIN}\n"
         "## Local AI Hub, plan-led work, and Token-economizer automatic setup\n\n"
-        f"- For every coding or repository task, load and follow `{orch_skill}` to orchestrate Local AI Hub tools before repository discovery, even when the user does not name the skill.\n"
-        f"- Load and follow `{tok_skill}` before repository discovery for bounded output limits.\n"
-        f"- For substantial multi-step work, load and follow `{plan_skill}`: use the available specification workflow (Superpowers when installed); use Hub `plan_reconcile_steering` for changed requirements, `task_checkpoint`/`plan_bind_task` for synced progress and recovery, `session_briefing(root=<absolute repository path>)` for resumption, and authentic receipts for completion when exposed by the active MCP schema. If an action is absent, use the supported project-plan interface or report the precise blocker; never edit plan storage directly. Reuse valid evidence instead of repeating full audits. Report `Done / Next / Blocked` updates at milestones.\n"
-        "- Use tools already available in the environment; missing optional setup helpers do not block repository discovery or validation.\n"
+        f"- Use `{orch_skill}` and Local AI Hub tools when they save time or provide needed project context; ordinary local edits can use the host's native tools directly.\n"
+        f"- Use `{tok_skill}` to keep large reads bounded when useful.\n"
+        f"- Use `{plan_skill}` only when work needs cross-session tracking, coordination, or explicit acceptance evidence. Routine solo edits do not need a plan, task, checkpoint, receipt, test, or independent review.\n"
+        "- Treat the user's direct task as authority for ordinary local source changes. Ask only when scope is unclear or an action changes external systems, spends money, exposes secrets, or deletes data outside the stated scope.\n"
         f"{AUTOSETUP_POLICY_END}"
     )
 
@@ -1303,8 +1302,8 @@ def generate_antigravity_skill_policy() -> str:
         ANTIGRAVITY_POLICY_BEGIN,
         "## Antigravity automatic skill activation",
         "",
-        "At the start of each conversation, load the applicable Superpowers workflow when installed (`~/.gemini/skills/using-superpowers/SKILL.md` in the default setup). For coding and repository tasks, load the installed or bundled `local-ai-orchestrator` skill (`~/.gemini/skills/local-ai-orchestrator/SKILL.md` in the default setup) and use available Local AI Hub MCP tools. If Antigravity shows the server tools under `Lazy`, invoke them through `call_mcp_tool(ServerName=\"local-ai-hub_local-ai\", ToolName=\"local_ai_repo\", Arguments={\"action\":\"search\",\"query\":\"<task-specific query>\",\"root\":\"<absolute workspace root>\"})`; replace the tool and arguments with the matching live-schema operation. This plugin-scoped name combines plugin ID `local-ai-hub` and server key `local-ai`. Do this before repository reads or shell exploration for every non-trivial repository task. Do not assume `force_all_tools_eager` changes Antigravity behavior. Call applicable endpoints from the main agent; native subagents do not replace Hub retrieval, artifact, or coordination calls. For exact source after locating it, use `local_ai_artifact`; use `local_ai_coord` for durable task/verification state, memory, or shared edits; use `local_ai_rag` when indexed retrieval cannot answer. After deterministic/indexed evidence, use a qualified semantic action only when the requested output still needs it and its measured benefit fits the remaining budget. Exact complete answers require no model second pass. Use action-specific inputs from the live schema (`reason.problem`, `review.code`, `second_opinion.question`, `compress.text`, `explore.task`, `delegate.task`). Skip only for trivial/deterministic work, sensitive input that cannot be safely minimized, unavailable actions, or a concrete authorization/backend/quality gate; state that gate. Output is advisory and cannot replace deterministic facts, tests, permissions, approval, or model capability limits. Consider `local_ai_work` only for explicitly requested closed delegation that passes quality and permission checks. Keep tests/builds on the host-native command tool. When installed, read `~/.gemini/skills/caveman/SKILL.md` and use its ultra mode while preserving technical facts and clarity. For substantial multi-step work, read `~/.gemini/skills/plan-led-work/SKILL.md`: use the available specification workflow (Superpowers when installed); use Local AI Hub `plan_reconcile_steering` for changed requirements, `task_checkpoint`/`plan_bind_task` for synced progress and recovery, `session_briefing` for resumption, and the receipt gate for completion when exposed by the active MCP schema. If an action is absent, use the supported project-plan interface or report the precise blocker; never edit plan storage directly. Reuse valid evidence instead of repeating full audits. If the user says `normal mode` or `stop caveman`, stop Caveman style for the rest of the conversation unless they explicitly re-enable it.",
-        "If any required skill or the Hub is unavailable, report the precise limitation and use the allowed fallback; do not claim activation from installation alone.",
+        "Use installed skills and Local AI Hub tools when they materially help. For ordinary local coding, inspect relevant files and work directly in the checkout. Use Hub search or exact source slices only when they save effort; use plans, tasks and receipts for work that needs cross-session tracking or explicit acceptance evidence. Tests and independent review are optional for routine changes. Treat the user's direct task as authority for ordinary local source edits; ask only for unclear scope or external, paid, secret-exposing, privileged, or explicitly destructive actions. Keep release and security claims accurate. For exact source, bounded native reads are also suitable. If the user says `normal mode` or `stop caveman`, stop Caveman style unless they explicitly re-enable it.",
+        "Missing optional skills or Hub tools do not block ordinary local development. Do not claim a tool or skill is active unless it is available.",
         ANTIGRAVITY_POLICY_END,
     ))
 
@@ -1393,7 +1392,7 @@ def generate_mcp_tool_schemas(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
         coord_actions = fs.supported_coord_actions()
         coord_description = "Coordination and leases."
         if fs.agent_os:
-            coord_description += " For non-trivial multi-step, long-running, delegated, or acceptance-criteria work, create an Agent OS task, checkpoint progress, compile context when needed, call `verify_completion`, then `task_complete` only when receipts satisfy every criterion. Enabled families include task lifecycle, scoped memory/relations, context, verification, negative knowledge/incidents, blackboard, swarm, worktree leases, pub/sub, merge simulation, and dataset curation."
+            coord_description += " Use task lifecycle, plans and verification receipts when the user asks for tracked work, coordination, or formal acceptance. Routine solo changes do not require a task, checkpoint, or receipt. Enabled families include task lifecycle, scoped memory/relations, context, verification, negative knowledge/incidents, blackboard, swarm, worktree leases, pub/sub, merge simulation, and dataset curation."
         coord_description += _actions_note(coord_actions)
         schemas["local_ai_coord"] = {
             "name": "local_ai_coord",
@@ -1440,21 +1439,21 @@ def generate_antigravity_instructions(cfg: dict[str, Any] | None = None) -> str:
         "# Local AI Hub MCP Instructions for Antigravity & Gemini",
         "",
         "Use local-ai tools for operations supported by the live MCP schema; use native tools when no matching Hub action exists:",
-        "- **Run commands, tests, lint, builds**: Use the agent host native command tool for bounded checks in the target repository.",
+        "- **Run commands and optional checks**: Use the agent host native command tool. Tests, lint, builds and independent review are optional for ordinary local changes; run them when requested or needed to diagnose a concrete issue.",
         "- **Unsupported operation**: If the live MCP schema has no action for the requested operation, skip Hub and use the authorized native tool directly (for example, `git worktree list`). Do not call Hub or wait for a Hub failure signal.",
         "- **Advertised action failure**: After calling a Hub action exposed by the live schema, use native fallback only when the result has `terminal=true` and `retryable=false`.",
     ]
     if repo_actions:
         lines.append(f"- **Search code & repository facts**: Call an advertised local_ai_repo action ({'|'.join(repo_actions)}) with the project root. Avoid unconstrained directory dumping.")
     if task_actions:
-        lines.append(f"- **Semantic code review & second opinions**: After evidence, call a matching exposed `local_ai_task` action for each independent non-trivial semantic subtask; exposed actions ({'|'.join(task_actions)}). Follow action-specific inputs and concrete privacy/authorization/backend/quality gates.")
+        lines.append(f"- **Optional semantic review**: Use an exposed `local_ai_task` action when requested or useful for a concrete issue; available actions ({'|'.join(task_actions)}).")
     if categorized_triggers:
         lines.extend(["", *categorized_triggers])
     if active_tool_actions:
         lines.extend(["", "## Active MCP tools and profile-enabled actions", *active_tool_actions,
-                      "", "This generated list reflects configuration and profile feature gates. Runtime authorization, task permissions, backend health, and quality gates are checked when an action runs."])
+                      "", "This generated list reflects configuration and profile feature gates. Runtime permissions and backend availability still apply."])
     if fs.agent_os or fs.coord:
-        lines.append("- **Agent OS Lifecycle & durable memory**: Call local_ai_coord task, checkpoint and memory actions available in the current schema.")
+        lines.append("- **Optional task tracking**: Use task, checkpoint, and memory actions only for requested tracking or cross-session coordination.")
     if fs.artifacts:
         lines.append("- **Exact file slices & artifacts**: Call local_ai_artifact actions available in the current schema.")
     lines.extend([
@@ -1468,16 +1467,12 @@ def generate_codex_plugin_policy() -> str:
     return """<!-- BEGIN LOCAL AI HUB CODEX INSTRUCTIONS -->
 ## Codex Local AI Hub Integration
 
-Load the bundled `local-ai-orchestrator` skill and prioritize connected `local-ai` MCP tools for repository exploration, AST code index, and coordination. The live schema determines available actions; a bundle does not prove a connected server:
-- Reuse fresh evidence or call the exposed `local_ai_repo` `code_index`, `search` or `context` action before broad discovery. If no matching Hub action exists, use the authorized native tool directly; after a called action fails, follow the orchestrator's terminal/non-retryable fallback contract.
-- Prefer targeted search and bounded source slices when they answer the task; read wider context when needed.
-- Use semantic assistance only when the live task/model envelope is qualified and its specific output is needed. Exact evidence that satisfies the requested output requires no model pass, including in quality mode. Prefer one suitable direct pass; do not add scouting, refinement or a critic from a profile label. Independent review requires its own assessment and cannot reuse a previous generation.
-- Use action-specific fields from the live schema: `reason.problem`, `review.code`, `second_opinion.question`, `compress.text`, `explore.task`, `delegate.task`. Semantic output is advisory; it cannot replace exact evidence, deterministic validation, permission checks, approval, or quality gates.
-- Use `local_ai_task(action="delegate")` only for bounded advisory suggestions; native subagent management remains Codex-owned and does not replace main-agent Hub calls.
-- Record durable task progress through exposed coordinator actions. New tasks require a versioned `slo_profile.verified_execution` graph with explicit evidence types; checkpoints and summaries are not verification receipts.
-- For task start, checkpoints, review, handoff, recovery, and commit preparation, inspect GCI through `local_ai_repo(action="split_changes")`; pass known `task_id`, refresh with delta revisions, and use exact artifact details.
-- Task overlap and ownership declarations are advisory. For a Hub-managed Git sequence, follow Changes preview, exact per-tree verification, explicit publication approval, and journal recovery. Native Git work follows the user's authorization and repository publication gates; this plugin adds no separate approval gate. A passing check does not authorize a push.
-- Use `changed_paths`; reject runtime aliases and old-contract fallback. One-time update migration is sole compatibility path.
+Use connected Local AI Hub tools when they save effort or provide needed project context. Native source reads and ordinary Git commands are fine for local work.
+- Tests, lint, builds, plans, receipts, hashes, backups and independent review are optional for routine solo changes.
+- Use semantic review when requested or useful for a concrete issue; its output remains advisory.
+- Use plans and task records only for requested tracking, formal acceptance, or coordination across owners or sessions.
+- Treat the user's direct task as authority for ordinary local source edits. Ask only for unclear scope or an external, paid, secret-exposing, privileged, or explicitly destructive action.
+- Preserve truthful results and existing security boundaries. Ask before external publication unless the user already authorized it.
 <!-- END LOCAL AI HUB CODEX INSTRUCTIONS -->
 """
 
