@@ -1,5 +1,41 @@
 # Remaining work
 
+## GOAL 00 integration checkpoint (2026-12-12)
+
+Published `origin/master` is `88659629f9b3cea4973f9356fc93e4fc68475c48`.
+Documentation run 48975537759 passed; CI run 48975537767 has failed Ubuntu
+3.14 and Windows 3.11 integration jobs, with Windows 3.14 still running at this
+checkpoint. The local candidate `6e6725e453cb47d331f2b35103ab70da86390795`
+is not yet published or CI-verified. The shared checkout was dirty for every
+local check below; unrelated changes were retained, and results are not clean-tree
+or live-installation evidence. No pytest result cache was used.
+
+| Revision | Focused command | Exit and result |
+| --- | --- | --- |
+| `88659629f9b3cea4973f9356fc93e4fc68475c48` | `python -m pytest -n 0 -q tests/test_surface_audit_policy.py::test_current_surface_has_no_missing_or_stale_audit_disposition tests/test_mcp_wire_contract.py::test_measurement_ranking_refreshes_features_without_republishing_schema tests/test_inprocess_transport.py::test_inprocess_transport_fails_closed_in_restricted_operational_mode` | 0; 3 passed |
+| `88659629f9b3cea4973f9356fc93e4fc68475c48` | `python -m pytest -n 0 -q tests/test_status_snapshot_quality.py::test_realtime_status_bounds_runtime_health_probes[managed_profile_status]` | 1; 1 failed, 0.268 s versus 0.1 s limit; cause unconfirmed under high CPU load |
+| `88659629f9b3cea4973f9356fc93e4fc68475c48` | `python -m pytest -n 0 -q tests/test_desktop_control.py::test_live_period_is_allowlisted_and_not_injected` | 0; 1 passed; corrected test was dirty before commit `8787be3f` |
+| `8787be3f957abb789813a0e44b463539e4d41dff` | `python -m pytest -n 0 tests/test_agent_ergonomics.py::test_task_unknown_action_is_rejected_without_dispatch -q` | 0; 1 passed; corrected test was dirty before commit `f1df040a` |
+| `f1df040aa5948cefef6376ae4d121ef98caf13d7` | `python -m pytest -q -n 0 tests/test_router.py` | 0; 34 passed; router and test were dirty before commit `208f3afb` |
+| `f1df040aa5948cefef6376ae4d121ef98caf13d7` | `python -m pytest -n 0 -q tests/test_execution_admission.py::test_automatic_transport_requires_qualification_but_explicit_model_override_is_bounded tests/test_generation_execution_policy.py::test_reason_automatic_route_requires_qualification_but_explicit_same_model_override_does_not` | 0; 3 passed; source and tests were dirty before `208f3afb` |
+| `f1df040aa5948cefef6376ae4d121ef98caf13d7` | `python -m pytest -n 0 -q tests/test_execution_admission.py::test_transport_rechecks_provider_and_revocation_on_every_attempt tests/test_execution_admission.py::test_explicit_evaluation_forwards_cached_vram_pressure_to_runtime` | 0; 2 passed; admission source was dirty before `208f3afb` |
+| `f1df040aa5948cefef6376ae4d121ef98caf13d7` | `python -m pytest -n 0 -q 'tests/test_mcp_agent_routing.py::test_live_mcp_catalog_uses_feature_specific_batch_schema[enabled]'` | 0; 1 passed; feature and action sources were dirty before `208f3afb` |
+| `f1df040aa5948cefef6376ae4d121ef98caf13d7` | `python -m pytest -n 0 -q tests/test_config_hardware.py::test_transport_config_applies_only_explicit_profile_feature_gates` | 0; 2 passed; feature, action and test files were dirty before `208f3afb` |
+| `f1df040aa5948cefef6376ae4d121ef98caf13d7` | `python -m pytest -n 0 -q tests/test_mcp_live_wire_schema.py::test_stdio_auto_profile_exposes_manual_model_field_for_semantic_actions` | 0; 1 passed; MCP source and test were dirty before `208f3afb` |
+| `f1df040aa5948cefef6376ae4d121ef98caf13d7` | `python -m pytest -n 0 -q tests/test_features.py::test_capability_status_reports_profile_ceiling_and_non_quality_gates tests/test_features.py::test_repository_semantic_actions_use_shared_tier_registry tests/test_features.py::test_capability_status_uses_evidence_states_and_exact_semantic_actions` | 0; 3 passed; feature, action and test files were dirty before `208f3afb` |
+| `f1df040aa5948cefef6376ae4d121ef98caf13d7` | `python tools/sync_provider_docs.py --check` | 0; 67 files checked, 0 stale; templates and snapshots were dirty before commit `fa3bf5ae` |
+| `f1df040aa5948cefef6376ae4d121ef98caf13d7` | `python tools/check_provider_assets.py` | 0; seven provider bundles and canonical prompt policies matched the dirty generators |
+| `f1df040aa5948cefef6376ae4d121ef98caf13d7` | `python -m pytest -n 0 -q tests/test_provider_documentation_sync.py::test_provider_snapshots_match_canonical_sources_without_hardware_probe` | 0; 1 passed; templates and snapshots were dirty before `fa3bf5ae` |
+| `f1df040aa5948cefef6376ae4d121ef98caf13d7` | `python -m pytest -n 0 -q tests/test_surface_and_packaging.py::test_shipping_agent_policy_advertises_compact_workflow` | 0; 1 passed; guide and test were dirty before `fa3bf5ae` |
+| `fa3bf5ae013fdf1e4cf8c0874a21e7326808ef71` | `python -m pytest -n 0 -q tests/unit/test_completion_revision_pin.py::test_completion_fingerprint_typeerror_does_not_retry_old_signature tests/unit/test_completion_revision_pin.py::test_completion_snapshot_fallback_rejects_dirty_status tests/unit/test_completion_revision_pin.py::test_completion_fingerprint_is_used_before_snapshot_fallback` | 0; 3 passed; source and test were dirty before commit `4baf2354` |
+| `6e6725e453cb47d331f2b35103ab70da86390795` | `python -m pytest -n 0 -q tests/test_agent_completion_waiver.py::test_completion_requires_explicit_operator_waiver` | 1; 1 failed on the dirty VEE lifecycle change; fix and retest pending |
+
+The live installation shares the dirty source checkout. A separate install
+target, state ownership and locking, safe migration and verified rollback are
+not established. An existing setup report records a 512 MiB snapshot failure,
+but its code revision and the current relevant data size are unknown. Do not
+infer candidate installation or successful migration from the isolated CI setup.
+
 ## Master checkpoint (2026-12-12)
 
 The [canonical completion plan](../.local-ai-hub/plans/plan_e2840d6c5f47.plan.json)
