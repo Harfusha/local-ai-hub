@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { EventEmitter } from "node:events"
 import path from "node:path"
 import test from "node:test"
-import plugin, { appendHubContextGuidance, appendPostEditContext, appendProactivePlanContext, makeOpenCodeContextHook, openCodeSessionMeta, openManagedMcpPipe, opencodeEditedPath, opencodeMcpCallParams, opencodePermissionCommand, opencodePreToolTarget, routeHubAutoModelRequest, routeHubModelRequest, selectHubTools, selectManagedHubTools, usesManagedMcpPipe, usesNativeMcp } from "./index.js"
+import plugin, { appendHubContextGuidance, appendPostEditContext, appendProactivePlanContext, makeOpenCodeContextHook, openCodeSessionMeta, openManagedMcpPipe, openMcp, opencodeEditedPath, opencodeMcpCallParams, opencodePermissionCommand, opencodePreToolTarget, routeHubAutoModelRequest, routeHubModelRequest, selectHubTools, selectManagedHubTools, usesManagedMcpPipe, usesNativeMcp } from "./index.js"
 
 const coreTools = ["local_ai_status", "local_ai_repo", "local_ai_task", "local_ai_coord", "local_ai_artifact", "local_ai_rag"]
 const tool = name => ({ name, description: name, inputSchema: { type: "object" } })
@@ -21,6 +21,44 @@ test("OpenCode extension leaves Hub tool transport to the native MCP client when
   assert.equal(usesNativeMcp({ nativeMcp: true }), true)
   assert.equal(usesNativeMcp({ nativeMcp: false }), false)
   assert.equal(usesNativeMcp({}), false)
+})
+
+test("stdio MCP tool cancellation preserves the worker and sibling request", async () => {
+  class Stream extends EventEmitter {
+    writes = []
+    write(data) { this.writes.push(String(data)); return true }
+    resume() {}
+    destroy() {}
+  }
+  class Child extends EventEmitter {
+    stdin = new Stream()
+    stdout = new Stream()
+    stderr = new Stream()
+    killed = false
+    kill() { this.killed = true }
+  }
+  const child = new Child()
+  const mcp = openMcp({
+    command: [process.execPath, "-m", "local_ai_hub.mcp_server"],
+    cwd: path.resolve("repo"),
+    environment: {},
+  }, { spawnProcess: () => child })
+  const controller = new AbortController()
+  const cancelled = mcp.request("tools/call", { name: "slow" }, controller.signal)
+  const sibling = mcp.request("tools/call", { name: "sibling" })
+  const [cancelledCall, siblingCall] = child.stdin.writes.slice(0, 2).map(line => JSON.parse(line))
+
+  controller.abort()
+  await assert.rejects(cancelled, /MCP request cancelled; outcome may be unknown/)
+  const cancellation = JSON.parse(child.stdin.writes[2])
+  assert.equal(cancellation.method, "notifications/cancelled")
+  assert.deepEqual(cancellation.params, { requestId: cancelledCall.id })
+  assert.equal(child.killed, false)
+
+  child.stdout.emit("data", Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: siblingCall.id, result: { ok: true } }) + "\n"))
+  assert.deepEqual(await sibling, { ok: true })
+  assert.equal(child.killed, false)
+  mcp.stop()
 })
 
 test("OpenCode supplies the configured output limit only when the wire request omits one", async () => {

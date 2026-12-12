@@ -660,7 +660,7 @@ export function makeOpenCodeContextHook(ctx, serverConfig) {
   }
 }
 
-export function openMcp(server) {
+export function openMcp(server, { spawnProcess = spawn } = {}) {
   if (!server || !Array.isArray(server.command) || server.command.length !== 3 ||
       typeof server.command[0] !== "string" || !path.isAbsolute(server.command[0]) ||
       server.command[1] !== "-m" || server.command[2] !== "local_ai_hub.mcp_server" ||
@@ -669,7 +669,7 @@ export function openMcp(server) {
       Object.entries(server.environment).some(([k, v]) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) || typeof v !== "string" || v.includes("\0"))) {
     throw new Error("invalid local MCP adapter configuration")
   }
-  const child = spawn(server.command[0], server.command.slice(1), {
+  const child = spawnProcess(server.command[0], server.command.slice(1), {
     cwd: server.cwd, env: { ...process.env, ...server.environment }, stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
   })
   child.stderr.resume()
@@ -727,8 +727,18 @@ export function openMcp(server) {
         signal?.removeEventListener("abort", cancel)
         callback(value)
       }
-      const cancel = () => { pending.delete(id); finish(reject)(new Error("MCP request cancelled; outcome may be unknown")); stop("MCP request outcome unknown") }
-      const timer = setTimeout(() => { pending.delete(id); finish(reject)(new Error("MCP request timed out; outcome may be unknown")); stop("MCP request outcome unknown") }, REQUEST_TIMEOUT_MS)
+      const cancelRequest = message => {
+        pending.delete(id)
+        finish(reject)(new Error(message))
+        if (method !== "tools/call") {
+          stop("MCP request outcome unknown")
+          return
+        }
+        try { notify("notifications/cancelled", { requestId: id }) }
+        catch { stop("MCP cancellation could not be sent") }
+      }
+      const cancel = () => cancelRequest("MCP request cancelled; outcome may be unknown")
+      const timer = setTimeout(() => cancelRequest("MCP request timed out; outcome may be unknown"), REQUEST_TIMEOUT_MS)
       pending.set(id, { resolve: finish(resolve), reject: finish(reject) })
       signal?.addEventListener("abort", cancel, { once: true })
       try {
