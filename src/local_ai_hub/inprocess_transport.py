@@ -160,6 +160,10 @@ class InProcessTransport:
         transport = self
 
         class MemoryHandler(http_server.Handler):
+            def _close_rejected_post(self) -> None:
+                # The in-memory request has no socket or in-flight network body.
+                return None
+
             def _require_authorized(self) -> bool:
                 if not super()._require_authorized():
                     return False
