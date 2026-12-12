@@ -14,6 +14,27 @@ from local_ai_hub.laya_decisions import (
 )
 
 
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("Authorization: Basic Zml4dHVyZTpyZWRhY3Q=\nstatus=401", "Authorization: [REDACTED]\nstatus=401"),
+        ("Proxy-Authorization: Basic Zml4dHVyZTpyZWRhY3Q=", "Proxy-Authorization: [REDACTED]"),
+        ("""{'password': 'fixture\"secret', 'ok': True}""", "{'password': '[REDACTED]', 'ok': True}"),
+        (r'{"password": "fixture\"secret", "ok": true}', '{"password": "[REDACTED]", "ok": true}'),
+    ],
+    ids=["basic", "proxy-basic", "single-quoted", "escaped-json"],
+)
+def test_decision_input_redacts_whole_credential_in_tool_output(raw, expected):
+    decision_input = DecisionInput.from_mapping({
+        "state": {"gap_code": "missing_verification"},
+        "training_content": {"tool_output_excerpt": raw},
+    })
+
+    assert decision_input.training_content == {"tool_output_excerpt": expected}
+    assert decision_input.model_state()["raw_tool_output_excerpt"] == expected
+    assert decision_input.redacted_fields == ("tool_output_excerpt",)
+
+
 def test_decision_input_separates_typed_state_and_redacted_training_content():
     decision_input = DecisionInput.from_mapping(
         {

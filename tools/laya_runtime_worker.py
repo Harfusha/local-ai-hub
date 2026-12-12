@@ -22,8 +22,11 @@ sys.stdout = sys.stderr
 
 def _reply(value: dict[str, Any]) -> None:
     raw = json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=_json_default)
-    protocol_stdout.write(raw + "\n")
-    protocol_stdout.flush()
+    frame = (raw + "\n").encode("utf-8")
+    if len(frame) > MAX_LINE_BYTES:
+        raise ValueError("Laya worker response exceeds the size limit")
+    protocol_stdout.buffer.write(frame)
+    protocol_stdout.buffer.flush()
 
 
 def _json_default(value: Any) -> Any:
@@ -152,10 +155,7 @@ def main() -> int:
                 result = router.predict(state, questions, model=MODEL_NAME)
                 if type(result) is not dict:
                     raise ValueError("Laya returned an invalid result")
-                encoded = json.dumps(result, ensure_ascii=False, separators=(",", ":"), default=_json_default)
-                if len(encoded.encode("utf-8")) > MAX_LINE_BYTES:
-                    raise ValueError("Laya result exceeds the size limit")
-                _reply({"success": True, "result": json.loads(encoded)})
+                _reply({"success": True, "result": result})
             elif action == "close" and router is not None:
                 router.unload(MODEL_NAME)
                 loaded = getattr(router, "loaded", None)

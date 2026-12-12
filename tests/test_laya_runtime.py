@@ -1,6 +1,9 @@
 import importlib
+import importlib.util
+import io
 import json
 import os
+import sys
 import threading
 from dataclasses import replace
 from pathlib import Path
@@ -876,3 +879,43 @@ def test_laya_retries_pending_capacity_release_before_reacquiring(tmp_path):
     assert model._capacity_lease_release_pending is False
 
 
+def test_worker_bounds_complete_predict_response_frame(monkeypatch):
+    worker_path = Path(__file__).resolve().parents[1] / "tools" / "laya_runtime_worker.py"
+    spec = importlib.util.spec_from_file_location("laya_runtime_worker_fixture", worker_path)
+    worker = importlib.util.module_from_spec(spec)
+    original_stdout = sys.stdout
+    try:
+        spec.loader.exec_module(worker)
+    finally:
+        sys.stdout = original_stdout
+
+    class FakeRouter:
+        loaded = set()
+
+        def predict(self, *_args, **_kwargs):
+            return result
+
+        def unload(self, *_args, **_kwargs):
+            pass
+
+    empty_response = {"success": True, "result": {"answer": ""}}
+    envelope_bytes = len(json.dumps(empty_response, separators=(",", ":")).encode("utf-8"))
+    result = {"answer": "x" * (worker.MAX_LINE_BYTES - envelope_bytes)}
+    result_bytes = len(json.dumps(result, separators=(",", ":")).encode("utf-8"))
+    assert result_bytes <= worker.MAX_LINE_BYTES
+    oversized_frame = json.dumps({"success": True, "result": result}, separators=(",", ":")) + "\n"
+    assert len(oversized_frame.encode("utf-8")) > worker.MAX_LINE_BYTES
+
+    requests = b'{"action":"load"}\n{"action":"predict","state":"","questions":{}}\n'
+    monkeypatch.setattr(worker, "_open", lambda _payload: (FakeRouter(), "cpu", "fixture"))
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(requests), encoding="utf-8"))
+    output = io.BytesIO()
+    monkeypatch.setattr(worker, "protocol_stdout", io.TextIOWrapper(output, encoding="utf-8", newline="\n"))
+
+    exit_code = worker.main()
+    frames = output.getvalue().splitlines(keepends=True)
+    reply = json.loads(frames[-1])
+    assert reply["success"] is False
+    assert "size limit" in reply["error"]
+    assert exit_code == 1
+    assert all(len(frame) <= worker.MAX_LINE_BYTES for frame in frames)

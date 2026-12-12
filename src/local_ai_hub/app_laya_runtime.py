@@ -35,6 +35,15 @@ def _current_laya_provider_label() -> str:
         return "generic_mcp"
 
 
+def _configured_laya_checkpoint_revision(runtime_cfg: Mapping[str, Any]) -> str:
+    from .trained_models import laya_checkpoint_configuration
+
+    source, missing = laya_checkpoint_configuration(runtime_cfg)
+    if source is None or missing:
+        raise RuntimeError("pinned Laya checkpoint is unavailable locally or could not be verified")
+    return str(runtime_cfg["revision" if source == "local" else "hf_revision"])
+
+
 class AppLayaRuntimeMixin:
     def __enter__(self) -> "LocalAIApp":
         return self
@@ -51,6 +60,16 @@ class AppLayaRuntimeMixin:
         if not callable(close):
             return False
         return close(session) is True
+
+    def _resolve_laya_request_checkpoint(self, runtime_cfg: Mapping[str, Any]) -> tuple[str, str, dict[str, str]]:
+        from .trained_models import resolve_laya_checkpoint
+
+        models_cfg = self.config.get("models", {})
+        allow_download = isinstance(models_cfg, Mapping) and models_cfg.get("allow_laya_downloads") is True
+        try:
+            return resolve_laya_checkpoint(runtime_cfg, {"allow_laya_downloads": allow_download})
+        except Exception as exc:
+            raise RuntimeError("pinned Laya checkpoint is unavailable locally or could not be verified") from exc
 
     def _get_laya_runtime_adapter(
         self,
@@ -272,17 +291,7 @@ class AppLayaRuntimeMixin:
         # Keep the service route available; the model itself loads lazily below.
         if not isinstance(runtime_cfg, dict):
             runtime_cfg = {}
-        from .trained_models import resolve_laya_checkpoint
-        try:
-            checkpoint_path, revision, expected_sha256 = resolve_laya_checkpoint(
-                runtime_cfg, self.config.get("models", {})
-            )
-        except Exception as exc:
-            raise RuntimeError("pinned Laya checkpoint is unavailable locally or could not be verified") from exc
-        if not isinstance(revision, str) or not revision:
-            raise RuntimeError("Laya checkpoint revision is not configured")
-        if not isinstance(expected_sha256, dict) or not expected_sha256:
-            raise RuntimeError("Laya checkpoint hashes are not configured")
+        configured_revision = _configured_laya_checkpoint_revision(runtime_cfg)
         if type(runtime_cfg.get("allow_cpu", True)) is not bool:
             raise RuntimeError("laya.runtime.allow_cpu must be a boolean")
 
@@ -326,7 +335,7 @@ class AppLayaRuntimeMixin:
             "source_record_ids": list(evidence.source_record_ids),
             "options": list(request.options),
             "language": "und",
-            "preprocessing": {"name": "laya-runtime", "version": revision},
+            "preprocessing": {"name": "laya-runtime", "version": configured_revision},
             "evidence_ids": list(request.evidence_ids),
         })
         self.laya_candidates._validate_context_source_evidence(
@@ -357,6 +366,11 @@ class AppLayaRuntimeMixin:
                 "evidence_id": evidence.evidence_ids[selected_index],
             }
 
+        checkpoint_path, revision, expected_sha256 = self._resolve_laya_request_checkpoint(runtime_cfg)
+        if not isinstance(revision, str) or not revision:
+            raise RuntimeError("Laya checkpoint revision is not configured")
+        if not isinstance(expected_sha256, dict) or not expected_sha256:
+            raise RuntimeError("Laya checkpoint hashes are not configured")
         adapter = self._get_laya_runtime_adapter(
             runtime_cfg,
             checkpoint_path=checkpoint_path,
@@ -447,13 +461,7 @@ class AppLayaRuntimeMixin:
         # Keep the service route available; the model itself loads lazily below.
         if not isinstance(runtime_cfg, dict):
             runtime_cfg = {}
-        from .trained_models import resolve_laya_checkpoint
-        try:
-            checkpoint_path, revision, expected_sha256 = resolve_laya_checkpoint(
-                runtime_cfg, self.config.get("models", {})
-            )
-        except Exception as exc:
-            raise RuntimeError("pinned Laya checkpoint is unavailable locally or could not be verified") from exc
+        configured_revision = _configured_laya_checkpoint_revision(runtime_cfg)
 
         canonical_root = str(Path(root).resolve(strict=True))
         project = resolve_project_context(canonical_root, Path(self.config["server"]["state_dir"]))
@@ -490,9 +498,11 @@ class AppLayaRuntimeMixin:
             "state": decision_input.model_state(),
             "options": list(request.options),
             "language": "und",
-            "preprocessing": {"name": "laya-runtime", "version": revision},
+            "preprocessing": {"name": "laya-runtime", "version": configured_revision},
             "evidence_ids": list(request.evidence_ids),
         })
+        if self.evidence is None:
+            raise ValueError("Laya evidence is not authorized and current")
         self.laya_candidates._validate_context_source_evidence(
             candidate, evidence_store=self.evidence, canonical_root=canonical_root
         )
@@ -530,6 +540,7 @@ class AppLayaRuntimeMixin:
         elif baseline is None:
             raise ValueError("Laya decision has no deterministic server baseline")
 
+        checkpoint_path, revision, expected_sha256 = self._resolve_laya_request_checkpoint(runtime_cfg)
         adapter = self._get_laya_runtime_adapter(
             runtime_cfg,
             checkpoint_path=checkpoint_path,

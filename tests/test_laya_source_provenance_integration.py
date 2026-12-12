@@ -340,7 +340,7 @@ def test_typed_retrieval_advisory_accepts_pipeline_hybrid_baseline(tmp_path, mon
 
 
 def test_taskless_context_source_uses_repository_scope_and_skips_supervised_capture(tmp_path, monkeypatch):
-    checkpoint = tmp_path / "checkpoint"
+    checkpoint = tmp_path / "revision-1"
     checkpoint.mkdir()
     evidence_ids = ("E" + "a" * 20, "F" + "b" * 20)
     app = LocalAIApp.__new__(LocalAIApp)

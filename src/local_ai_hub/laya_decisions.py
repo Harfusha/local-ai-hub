@@ -61,12 +61,13 @@ _RAW_CONTENT_FIELDS = frozenset({
 _CONTEXT_SOURCE_CONTENT_FIELDS = frozenset({"task_input", "context_excerpt"})
 _SECRET_PATTERNS = (
     re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+"),
+    re.compile(r"(?i)(\b(?:proxy-)?authorization[ \t]*:)([ \t]*)(Basic[ \t]+[^\s,;]+)"),
     re.compile(r"(?i)[a-z][a-z0-9+.-]*://[^:/@\s]+:[^/@\s]+(?=@)"),
     re.compile(r"(?i)(\b(?:set-cookie|cookie)\s*:)(\s*)([^\r\n]*)"),
     re.compile(r"(?i)(\bcredentials?\s*[:=])(\s*)([^\r\n]*)"),
     re.compile(r"(?is)\b([a-z0-9_-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?id|session[_-]?key|cookie|csrf|xsrf|signature|token|password|passwd|secret|private[_-]?key|encryption[_-]?key|signing[_-]?key|authorization)[a-z0-9_-]*)(\s*[:=]\s*)([\"'])((?:\\.|(?!\3).)*)(\3)"),
     re.compile(r"(?i)\b([a-z0-9_-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?id|session[_-]?key|cookie|csrf|xsrf|signature|token|password|passwd|secret|private[_-]?key|encryption[_-]?key|signing[_-]?key|authorization)[a-z0-9_-]*)(\s*[:=]\s*)(?![\"'])([^\s,;]+)"),
-    re.compile(r"(?i)([\"'][a-z0-9_-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?id|session[_-]?key|cookie|csrf|xsrf|signature|token|password|passwd|secret|private[_-]?key|encryption[_-]?key|signing[_-]?key|authorization)[a-z0-9_-]*)([\"']\s*:\s*[\"'])((?:\\.|[^\"\\])*)([\"'])"),
+    re.compile(r"(?is)([\"'][a-z0-9_-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?id|session[_-]?key|cookie|csrf|xsrf|signature|token|password|passwd|secret|private[_-]?key|encryption[_-]?key|signing[_-]?key|authorization)[a-z0-9_-]*[\"'])(\s*:\s*)([\"'])((?:\\.|(?!\3)[^\\])*)(\3)"),
     re.compile(r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16})\b"),
     re.compile(r"\b(?:github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{20,}|AIza[0-9A-Za-z_-]{35})\b"),
     re.compile(r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\b"),

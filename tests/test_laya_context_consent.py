@@ -2,8 +2,107 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
+from local_ai_hub import project_config, trained_models
 from local_ai_hub.app import LocalAIApp, _redact_laya_training_text
+from local_ai_hub.laya_candidates import LayaCandidateStore
 from local_ai_hub.laya_decisions import DecisionResult, DecisionStatus
+
+
+@pytest.fixture(params=["context-source", "typed-decision"])
+def laya_request(request, tmp_path, monkeypatch):
+    context_sources = {"E" + "a" * 20: "indexed", "E" + "b" * 20: "rag"}
+    app = LocalAIApp.__new__(LocalAIApp)
+    app.config = {
+        "server": {"state_dir": str(tmp_path / "state")},
+        "laya": {"runtime": {
+            "hf_repo_id": "Harfusha/local-ai-hub-laya-run-expanded",
+            "hf_revision": "a" * 40,
+            "hf_sha256": {"model.safetensors": "b" * 64},
+        }},
+    }
+    app.laya_candidates = LayaCandidateStore
+    app.agent_memory = None
+    app.evidence = SimpleNamespace(
+        get_many=lambda ids, *, verify, root: [
+            {"success": verify, "root": root, "evidence_id": evidence_id, "stale": False}
+            for evidence_id in ids
+        ],
+        validate_source_provenance=lambda ids, sources, *, root: (
+            root == str(tmp_path.resolve()) and list(zip(ids, sources, strict=True)) == list(context_sources.items())
+        ),
+    )
+    monkeypatch.setattr(
+        project_config, "resolve_project_context", lambda *_args: SimpleNamespace(coordination_id="repo-test"),
+    )
+
+    if request.param == "context-source":
+        operation = {
+            "action": "evaluate_context_source",
+            "evidence": {
+                "gap_code": "unresolved_evidence_gap",
+                "source_codes": list(context_sources.values()),
+                "freshness_codes": ["current", "current"],
+                "coverage_codes": ["partial", "partial"],
+                "evidence_ids": list(context_sources),
+                "training_content": {},
+            },
+        }
+        method = app.evaluate_laya_context_source
+    else:
+        operation = {
+            "action": "evaluate_decision",
+            "decision": {
+                "category": "context_budget",
+                "evidence_ids": ["ev-test"],
+                "options": ["compact", "standard"],
+                "state": {"current_tokens": "1200"},
+                "training_content": {},
+            },
+        }
+        method = app.evaluate_laya_decision
+
+    return app, lambda: method(operation, root=str(tmp_path))
+
+
+@pytest.mark.parametrize(
+    ("models", "expected"),
+    [
+        ({"allow_hf_downloads": True}, False),
+        ({"allow_hf_downloads": True, "allow_laya_downloads": False}, False),
+        ({"allow_hf_downloads": False, "allow_laya_downloads": True}, True),
+    ],
+    ids=["general-only", "laya-disabled", "laya-opt-in"],
+)
+def test_laya_request_requires_laya_specific_download_opt_in(laya_request, monkeypatch, models, expected):
+    app, evaluate = laya_request
+    app.config["models"] = models
+    download_permissions = []
+
+    def missing_checkpoint(*_args, allow_download):
+        download_permissions.append(allow_download)
+        raise FileNotFoundError("fixture checkpoint is missing")
+
+    monkeypatch.setattr(trained_models, "download_trained_model", missing_checkpoint)
+    with pytest.raises(RuntimeError, match="pinned Laya checkpoint is unavailable locally"):
+        evaluate()
+
+    assert download_permissions == [expected]
+
+
+@pytest.mark.parametrize("store_available", [True, False], ids=["evidence-rejected", "store-unavailable"])
+def test_laya_request_checks_evidence_before_resolving_checkpoint(laya_request, monkeypatch, store_available):
+    app, evaluate = laya_request
+    app.config["models"] = {"allow_laya_downloads": True}
+    app.evidence = SimpleNamespace(get_many=lambda *_args, **_kwargs: []) if store_available else None
+
+    def unexpected_checkpoint(*_args, **_kwargs):
+        pytest.fail("checkpoint accessed before verifying request evidence")
+
+    monkeypatch.setattr(trained_models, "download_trained_model", unexpected_checkpoint)
+    with pytest.raises(ValueError, match="evidence is not authorized and current"):
+        evaluate()
 
 
 def test_laya_training_text_redacts_common_credentials():
@@ -24,8 +123,6 @@ def test_laya_training_text_redacts_common_credentials():
 
 
 def test_evaluate_decision_keeps_memory_ids_out_of_model_input(tmp_path, monkeypatch):
-    from local_ai_hub import project_config
-
     app = LocalAIApp.__new__(LocalAIApp)
     app.config = {
         "laya": {"runtime": {
