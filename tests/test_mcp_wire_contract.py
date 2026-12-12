@@ -119,8 +119,8 @@ def test_running_tools_list_refreshes_task_schema_when_capability_generation_cha
         },
     )
     monkeypatch.setattr(mcp_server, "operation_tool_output_schema", lambda name, features: {})
-    monkeypatch.setattr(mcp_server, "_desc_task", lambda: "Current capability evidence")
-    monkeypatch.setattr(mcp_server, "_desc_repo", lambda: "Current repository capabilities")
+    monkeypatch.setattr(mcp_server, "_desc_task", lambda _features=None: "Current capability evidence")
+    monkeypatch.setattr(mcp_server, "_desc_repo", lambda _features=None: "Current repository capabilities")
     monkeypatch.setattr(mcp_server, "_project_repo_batch_schema", lambda *_args: None)
 
     try:
@@ -142,19 +142,24 @@ def test_running_tools_list_refreshes_task_schema_when_capability_generation_cha
 
 
 def test_measurement_ranking_refreshes_features_without_republishing_schema(monkeypatch) -> None:
-    from types import SimpleNamespace
-
     from local_ai_hub import config as config_module, mcp_server
 
-    old = SimpleNamespace(assist_manifest={
-        "generation_id": "stable", "tasks": {"classify": {"routes": [{"p95_total_ms": 1800}]}},
-    })
-    fresh = SimpleNamespace(
-        assist_manifest={
-            "generation_id": "stable", "tasks": {"classify": {"routes": [{"p95_total_ms": 1700}]}},
-        },
-        local_code_generation_opt_in=False,
-    )
+    base_config = dict(mcp_server.CFG)
+    base_config.pop("_assist_evidence_path", None)
+
+    def feature_snapshot(p95_total_ms: int):
+        return mcp_server.FeatureSet.from_config(
+            {
+                **base_config,
+                "_assist_manifest": {
+                    "generation_id": "stable",
+                    "tasks": {"classify": {"routes": [{"p95_total_ms": p95_total_ms}]}},
+                },
+            }
+        )
+
+    old = feature_snapshot(1800)
+    fresh = feature_snapshot(1700)
     monkeypatch.setattr(mcp_server, "FEATURES", old)
     monkeypatch.setattr(config_module, "refresh_mcp_host_snapshot", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(mcp_server.FeatureSet, "from_config", classmethod(lambda _cls, _cfg: fresh))

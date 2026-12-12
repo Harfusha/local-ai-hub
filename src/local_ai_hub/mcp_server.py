@@ -348,9 +348,10 @@ def _desc_status() -> str:
 
 
 
-def _desc_task() -> str:
+def _desc_task(features: FeatureSet | None = None) -> str:
+    snapshot = FEATURES if features is None else features
     return describe_task(
-        FEATURES,
+        snapshot,
         LEAN_SCHEMAS,
         _actions_note,
         mcp_lifecycle_contracts.semantic_handoff_contract,
@@ -438,7 +439,7 @@ def _refresh_assist_capability_projection() -> bool:
         if hasattr(metadata, "output_schema"):
             metadata.output_schema = output_schema
             getattr(registered, "__dict__", {}).pop("output_schema", None)
-        description = _desc_task() if tool_name == "local_ai_task" else _desc_repo()
+        description = _desc_task(fresh) if tool_name == "local_ai_task" else _desc_repo(fresh)
         registered.description = _client_adapter.mutate_tool_description(tool_name, description)
     return True
 
@@ -470,9 +471,10 @@ def _tier_repo_description(description: str) -> str:
     return description + " The current MCP schema action enum is authoritative."
 
 
-def _desc_repo() -> str:
+def _desc_repo(features: FeatureSet | None = None) -> str:
+    snapshot = FEATURES if features is None else features
     return describe_repo(
-        FEATURES,
+        snapshot,
         LEAN_SCHEMAS,
         _tier_repo_description,
         _actions_note,
