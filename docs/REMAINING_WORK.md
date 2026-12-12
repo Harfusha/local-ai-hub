@@ -1,5 +1,16 @@
 # Remaining work
 
+## Install identity unit checks
+
+On overall dirty HEAD `7066543a5a5035cb86413677dec4644dff49dfb9`,
+`python -m pytest -n 0 -q --tb=short tests/unit/test_install_identity.py::test_state_owner_manifest_mismatch_or_malformed_data_is_rejected tests/unit/test_install_identity.py::test_transfer_and_restore_preserve_exact_previous_manifest_bytes tests/unit/test_install_identity.py::test_restore_refuses_compare_and_swap_conflict_without_overwriting_it`
+exited 0: 3 passed in 1.20 s. Both paths were untracked: source SHA-256
+`1392bd598203ebd689af1335bc3828194aa34b7f1356b0c0c76ec70a6a3cedb8`,
+test SHA-256 `8093435a426168efbbb222bcd1e6bec70b9bbb67cfb47a94d34be8e589f9e374`.
+The source differed from its original handoff SHA; its owner reviewed and
+released this exact version. These checks do not prove cross-process locking,
+service stop, payload rollback, integration, or a live upgrade.
+
 ## Outgoing object inventory checkpoint
 
 At local HEAD `05849215c78748027f0ed6072eec2dbe3bd74ba9` and locally known
