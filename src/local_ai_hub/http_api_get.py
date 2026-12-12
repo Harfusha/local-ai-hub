@@ -10,7 +10,105 @@ _OPERATIONAL_PAGE_LIMIT = 100
 _OPERATIONAL_MAX_OFFSET = 100_000
 
 
+def _host_stop_continuation(completion: dict, config: dict) -> str | None:
+    execution = completion.get("execution")
+    if not isinstance(execution, dict) or execution.get("checkpoint_blocker_count") != 0:
+        return None
+    scope = execution.get("scope_check")
+    if scope and (not isinstance(scope, dict) or scope.get("complete") is not True):
+        return None
+    knowledge = execution.get("knowledge_check")
+    if config.get("knowledge_guard") is True and (
+        not isinstance(knowledge, dict) or knowledge.get("complete") is not True
+    ):
+        return None
+    progress = execution.get("progress", {}).get("status")
+    if progress in {
+        "checkpoint_blocked", "no_recent_verified_evidence",
+        "repeated_failed_verification", "repeated_completion_attempts",
+        "completion_attempt_history_unavailable", "repeated_checkpoint_pattern",
+        "checkpoint_cycle", "checkpoint_churn_without_evidence",
+    }:
+        return None
+    next_obligation = execution.get("next_obligation")
+    if isinstance(next_obligation, dict) and next_obligation.get("criterion") in execution.get(
+        "problems", {},
+    ).get("owner_handoff_criteria", []):
+        return None
+    if progress == "open_blocking_problem":
+        return "resolve_blocking_problem"
+    if execution.get("ready_for_completion_attempt") is True and completion.get("complete") is True:
+        return "verify_completion"
+    if completion.get("complete") is False and isinstance(next_obligation, dict):
+        return "remaining_work"
+    return None
+
+
 class HttpGetMixin:
+    def _handle_host_stop_decision(self, root: str, query: dict[str, list[str]]) -> None:
+        from .agent_task_models import TaskScopeSnapshot, TaskStatus
+        from .verification_rules import evaluate_project_completion
+        from .verified_execution import EXECUTION_KEY
+
+        if set(query) != {"root", "stop_session_id"} or any(len(values) != 1 for values in query.values()):
+            self._send(400, {"success": False, "error": "Stop requires one root and one session ID",
+                             "terminal": True, "retryable": False})
+            return
+        session_id = query["stop_session_id"][0]
+        if not session_id or session_id != session_id.strip() or len(session_id) > 256 or "\x00" in session_id:
+            self._send(400, {"success": False, "error": "Invalid Stop session ID",
+                             "terminal": True, "retryable": False})
+            return
+        app = services_module.APP
+        tasks = app.agent_tasks
+        verifier = getattr(app, "agent_verification", None)
+        allow = {"success": True, "continuation": None}
+        if verifier is None or not verifier.state_store.enabled:
+            self._send(200, allow)
+            return
+        try:
+            scope = TaskScopeSnapshot.capture(root)
+
+            def bound_tasks():
+                return tasks.list_tasks(
+                    status=TaskStatus.ACTIVE, limit=2, repo_root=root, observed_scope=scope,
+                    bound_session_id=session_id,
+                )
+
+            page = bound_tasks()
+            if page.query_truncated or len(page.tasks) != 1:
+                self._send(200, allow)
+                return
+            task = page.tasks[0]
+            config = task.contract.slo_profile.get(EXECUTION_KEY)
+            if (not scope.matches(task) or task.is_stale or task.checkpoint.blockers
+                    or not isinstance(config, dict) or config.get("host_continuation") is not True):
+                self._send(200, allow)
+                return
+            revision, revision_stop = services_module._completion_revision_or_stop(
+                root, getattr(app, "repo_tools", None), getattr(app, "repo_state", None),
+            )
+            if revision_stop:
+                self._send(200, allow)
+                return
+            result = evaluate_project_completion(
+                verifier, task.task_id, root=root, current_revision=revision,
+                state_dir=verifier.state_store.db_path.parent, obligation_limit=1,
+            )
+            continuation = _host_stop_continuation(result.to_dict(), config)
+            if continuation is not None:
+                if services_module.authorized_repository_root(app.config, root) != root or not scope.is_current():
+                    self._send(200, allow)
+                    return
+                latest = bound_tasks()
+                if latest.query_truncated or latest.tasks != (task,) or latest.tasks[0].is_stale:
+                    self._send(200, allow)
+                    return
+        except (OSError, RuntimeError, TypeError, ValueError, RepoPlanValidationError):
+            self._send(200, allow)
+            return
+        self._send(200, {"success": True, "continuation": continuation})
+
     @staticmethod
     def _operational_inventory_page(query: dict[str, list[str]], *, default_limit: int) -> tuple[int, int]:
         values = []
@@ -335,6 +433,9 @@ class HttpGetMixin:
             if path == "/api/agent-state/tasks":
                 if not getattr(services_module.APP, "agent_tasks", None) or not services_module.APP.agent_tasks.state_store.enabled:
                     self._send(403, {"success": False, "error": "agent_state is disabled", "terminal": True, "retryable": False}); return
+                if "stop_session_id" in query_params:
+                    self._handle_host_stop_decision(query["root"][0], query_params)
+                    return
                 request_root = (query.get("root") or [""])[0]
                 if not request_root:
                     self._send(400, {"success": False, "error": "canonical task listing requires root", "error_code": "root_required", "terminal": True, "retryable": False}); return

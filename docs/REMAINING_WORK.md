@@ -12,6 +12,13 @@ the branch and push status in the dated records below.
   [48916694600](https://github.com/Harfusha/local-ai-hub/actions/runs/48916694600)
   passed. Exact-SHA [CI run 48916694572](https://github.com/Harfusha/local-ai-hub/actions/runs/48916694572)
   was queued behind an earlier integration run at this checkpoint.
+- Published candidate `054643050d49ab12514c8e7901d46c6aeca9afca` also includes
+  the knowledge dependency fix for Git LF/CRLF conversions. Documentation
+  [48919463991](https://github.com/Harfusha/local-ai-hub/actions/runs/48919463991)
+  passed and exact-SHA [CI 48919463951](https://github.com/Harfusha/local-ai-hub/actions/runs/48919463951)
+  was queued. The repository Actions configuration lists neither required
+  Windows signing secret. Public signed installer publication needs signing
+  material from the release owner and an exact-tag Authenticode receipt.
 - Local source checkpoint `04e328fd292e7a9131ad61c770d46660a2348703` includes
   Projects, Knowledge and Work accessibility and recovery. The focused desktop
   cohort passed 124/124 on the same desktop tree. The staged Windows executable

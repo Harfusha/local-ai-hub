@@ -14,8 +14,10 @@ def installation(root, host="codex"):
     return ManagedHostInstallation(root, host)
 
 
-@pytest.mark.parametrize("has_more,query_truncated", [(False, False), (True, False), (False, True)])
-def test_codex_stop_uses_complete_project_task_page(tmp_path, monkeypatch, has_more, query_truncated):
+@pytest.mark.parametrize(("success", "continuation", "blocked"), [
+    (True, "remaining_work", True), (False, "remaining_work", False), (True, "untrusted task text", False),
+])
+def test_codex_stop_uses_one_scoped_decision(tmp_path, monkeypatch, success, continuation, blocked):
     from urllib.parse import parse_qs, urlsplit
 
     from local_ai_hub import client
@@ -28,28 +30,10 @@ def test_codex_stop_uses_complete_project_task_page(tmp_path, monkeypatch, has_m
         def __init__(self, *, config_path, auto_start):
             assert auto_start is False
 
-        def _online(self, *, timeout):
-            return True
-
-        def get(self, path, *, timeout):
+        def get(self, path, *, timeout, requires_heavy_work):
             parsed = urlsplit(path)
             calls.append((parsed.path, parse_qs(parsed.query)))
-            return {
-                "success": True, "has_more": has_more, "query_truncated": query_truncated,
-                "tasks": [{
-                    "task_id": "active-task", "repo_root": root, "status": "active", "stale": False,
-                    "context": {"session_id": "current-session"},
-                    "contract": {"slo_profile": {"verified_execution": {"host_continuation": True}}},
-                }],
-            }
-
-        def post(self, path, payload, *, timeout):
-            calls.append((path, payload))
-            if path == "/api/agent-state/verification":
-                return {"success": True, "completion": {"complete": False, "execution": {
-                    "checkpoint_blocker_count": 0, "next_obligation": {"criterion": "run test"},
-                }}}
-            return {"success": False, "status_code": 404}
+            return {"success": success, "continuation": continuation}
 
         def close(self):
             pass
@@ -57,18 +41,9 @@ def test_codex_stop_uses_complete_project_task_page(tmp_path, monkeypatch, has_m
     monkeypatch.setattr(client, "HubClient", Hub)
     event = {"hook_event_name": "Stop", "cwd": root, "session_id": "current-session", "stop_hook_active": False}
 
-    complete_page = not (has_more or query_truncated)
-    assert handle_host_event(root, "codex", event).get("decision") == ("block" if complete_page else None), calls
+    assert handle_host_event(root, "codex", event).get("decision") == ("block" if blocked else None), calls
     assert handle_host_event(root, "codex", {**event, "stop_hook_active": True}) == {}
-    assert calls[0] == ("/api/agent-state/tasks", {
-        "root": [root], "status": ["active"], "limit": ["20"], "include_counts": ["false"],
-    })
-    if complete_page:
-        assert calls[1:] == [
-            ("/api/agent-state/verification", {"action": "completion", "root": root, "task_id": "active-task"}),
-        ]
-    else:
-        assert len(calls) == 1
+    assert calls == [("/api/agent-state/tasks", {"root": [root], "stop_session_id": ["current-session"]})]
 
 
 def advertise_laya_guidance(monkeypatch):

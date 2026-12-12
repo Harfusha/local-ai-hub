@@ -751,17 +751,14 @@ def ensure_agent_state_projection_current(
     """Refresh canonical projections, including lost derived rows or databases."""
     root = Path(repo_root).resolve(strict=True)
     try:
-        store = RepoKnowledgeStore(root)
+        store = RepoKnowledgeStore(root, read_only=True)
         publication_epoch = store.read_epoch()
         generation = _projection_generation(root)
-        if store._checkout_identity != _projection_generation_checkout(generation):
-            return {"success": False, "error": "Git checkout changed during projection lookup"}
     except (OSError, ValueError, RuntimeError, RepoPlanError) as exc:
         return {"success": False, "error": f"Git checkout snapshot is unavailable: {exc}"}
-    preflight = (generation, store, publication_epoch)
     projection_db = Path(state_dir).resolve() / "agent_state.sqlite"
     if not projection_db.is_file():
-        return _rebuild_agent_state_projection(root, state_dir, preflight=preflight)
+        return _rebuild_after_projection_miss(root, state_dir, generation, publication_epoch)
     try:
         with closing(sqlite3.connect(str(projection_db), timeout=2.0)) as con:
             con.execute("BEGIN")
@@ -791,7 +788,19 @@ def ensure_agent_state_projection_current(
                         return {"success": True, "rebuilt": False, "repo_root": str(root)}
     except (sqlite3.Error, OSError, ValueError, RuntimeError, RepoPlanError) as exc:
         return {"success": False, "error": f"Projection snapshot lookup failed: {exc}"}
-    return _rebuild_agent_state_projection(root, state_dir, preflight=preflight)
+    return _rebuild_after_projection_miss(root, state_dir, generation, publication_epoch)
+
+
+def _rebuild_after_projection_miss(
+    root: Path, state_dir: Path | str, generation: tuple[Any, ...], publication_epoch: str,
+) -> dict[str, Any]:
+    try:
+        store = RepoKnowledgeStore(root)
+    except (OSError, ValueError, RuntimeError, RepoPlanError) as exc:
+        return {"success": False, "error": f"Canonical project state is unavailable: {exc}"}
+    return _rebuild_agent_state_projection(
+        root, state_dir, preflight=(generation, store, publication_epoch),
+    )
 
 
 def _ensure_projection_schema(con: sqlite3.Connection) -> None:

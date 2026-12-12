@@ -185,6 +185,89 @@ def live_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         app.close()
 
 
+def _activate_stop_task(app, client, root, task_id, session_id, *, opt_in=True):
+    contract = _contract(task_id, "Run a scoped test")
+    if opt_in:
+        contract.slo_profile["verified_execution"]["host_continuation"] = True
+    task = app.agent_tasks.create(
+        contract, ScopeContext(repository_id=project_scope_id(root), task_id=task_id, session_id=session_id),
+        task_id=task_id, actor=client.agent, root=root,
+    )
+    if not task.is_active():
+        task = app.agent_tasks.transition(
+            task_id, agent_tasks.TaskStatus.ACTIVE, actor=client.agent,
+            reason="Start the isolated Stop contract", idempotency_key=f"{task_id}-start",
+            expected_binding={"goal": task_id, "session_id": session_id},
+            expected_root=root, expected_criteria=contract.acceptance_criteria,
+        )
+    return task
+
+
+def test_http_host_stop_filters_exact_session_before_limit_and_requires_unique_match(live_api, tmp_path):
+    from urllib.error import HTTPError
+    from urllib.parse import urlencode
+    from urllib.request import urlopen
+
+    app, client = live_api
+    root = str(tmp_path / "project")
+    _activate_stop_task(app, client, root, "bound-task", "current-session")
+    _activate_stop_task(app, client, root, "unrelated-1", "other-session")
+    _activate_stop_task(app, client, root, "unrelated-2", "other-session")
+    _activate_stop_task(app, client, root, "not-opted-in", "opt-out-session", opt_in=False)
+
+    def request(session):
+        query = urlencode({"root": root, "stop_session_id": session})
+        return client.get(f"/api/agent-state/tasks?{query}")
+
+    decision = request("current-session")
+    assert decision.get("success") is True
+    assert decision.get("continuation") == "remaining_work"
+    assert "tasks" not in decision and "completion" not in decision
+    assert request("unbound-session")["continuation"] is None
+    assert request("opt-out-session")["continuation"] is None
+    assert request("")["status_code"] == 400
+    unauthorized_root = tmp_path / "outside-policy"
+    unauthorized_root.mkdir()
+    query = urlencode({"root": str(unauthorized_root), "stop_session_id": "current-session"})
+    with pytest.raises(HTTPError) as forbidden:
+        urlopen(f"{client.base_url}/api/agent-state/tasks?{query}", timeout=5)
+    assert forbidden.value.code == 403
+    _activate_stop_task(app, client, root, "second-bound-task", "current-session")
+    assert request("current-session")["continuation"] is None
+
+
+def test_http_host_stop_rejects_task_cancelled_after_completion_evaluation(live_api, monkeypatch, tmp_path):
+    from urllib.parse import urlencode
+    from local_ai_hub import verification_rules
+
+    app, client = live_api
+    root = str(tmp_path / "project")
+    task = _activate_stop_task(app, client, root, "cancel-during-stop", "race-session")
+    original = verification_rules.evaluate_project_completion
+
+    def evaluate_then_cancel(verifier, settings_or_task_id, **kwargs):
+        result = original(verifier, settings_or_task_id, **kwargs)
+        if not isinstance(settings_or_task_id, str):
+            return result
+        assert result.to_dict()["execution"]["next_obligation"] is not None
+        cancelled = app.agent_tasks.transition(
+            settings_or_task_id, agent_tasks.TaskStatus.CANCELLED, actor=client.agent,
+            reason="Cancel after evaluation and before the Stop decision",
+            idempotency_key="cancel-during-stop-after-evaluation",
+            expected_binding={"goal": task.contract.goal, "session_id": "race-session"},
+            expected_root=root, expected_criteria=task.contract.acceptance_criteria,
+        )
+        assert cancelled.status is agent_tasks.TaskStatus.CANCELLED
+        return result
+
+    monkeypatch.setattr(verification_rules, "evaluate_project_completion", evaluate_then_cancel)
+    query = urlencode({"root": root, "stop_session_id": "race-session"})
+    decision = client.get(f"/api/agent-state/tasks?{query}")
+    assert decision.get("success") is True, decision
+    assert app.agent_tasks.get(task.task_id).status is agent_tasks.TaskStatus.CANCELLED, decision
+    assert decision["continuation"] is None
+
+
 def test_http_task_query_searches_contract_checkpoint_and_owner_before_limit(live_api, tmp_path: Path) -> None:
     from local_ai_hub.agent_identity import ScopeContext
     from urllib.parse import urlencode

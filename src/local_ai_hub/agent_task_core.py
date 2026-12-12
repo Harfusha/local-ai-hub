@@ -635,7 +635,10 @@ class TaskCoreMixin:
         require_current_snapshot: bool = True,
         refresh_projection: bool = True,
         observed_scope: TaskScopeSnapshot | None = None,
+        bound_session_id: str | None = None,
     ) -> TaskPage:
+        if bound_session_id is not None and (not repo_root or not bound_session_id):
+            raise ValueError("session filtering requires a repository root and nonempty session")
         if not self._db_path_available():
             return TaskPage()
         self._init_projection_table()
@@ -673,6 +676,27 @@ class TaskCoreMixin:
         query_terms = [term for term in normalized_query.split() if term]
         page_size = max(1, int(limit))
         page_offset = max(0, int(offset))
+        scope_clauses: list[str] = []
+        scope_params: list[Any] = []
+        if canonical_root is not None:
+            scope_clauses.extend((
+                "json_type(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.version') = 'integer'",
+                "json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.version') = 4",
+                "json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.project_id') = ?",
+                "(owner='canonical-git' OR json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.worktree_id') = ?)",
+            ))
+            scope_params.extend((canonical_project_id, canonical_worktree_id))
+            if require_current_snapshot:
+                scope_clauses.append(
+                    "json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.snapshot_id') = ?"
+                )
+                scope_params.append(canonical_snapshot_id)
+        if bound_session_id is not None:
+            scope_clauses.extend((
+                "json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.repo_root') = ?",
+                "json_extract(CASE WHEN json_valid(context) THEN context ELSE '{}' END, '$.session_id') = ?",
+            ))
+            scope_params.extend((canonical_root, bound_session_id))
 
         def matches_query(row: tuple[Any, ...]) -> bool:
             contract_data = json.loads(row[4] or "{}")
@@ -689,21 +713,6 @@ class TaskCoreMixin:
                 counts = None
                 if include_counts:
                     con.execute("BEGIN")
-                    scope_clauses: list[str] = []
-                    scope_params: list[Any] = []
-                    if canonical_root is not None:
-                        scope_clauses.append(
-                            "json_type(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.version') = 'integer' "
-                            "AND json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.version') = 4 "
-                            "AND json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.project_id') = ? "
-                            "AND (owner='canonical-git' OR json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.worktree_id') = ?)"
-                        )
-                        scope_params.extend((canonical_project_id, canonical_worktree_id))
-                        if require_current_snapshot:
-                            scope_clauses.append(
-                                "json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.snapshot_id') = ?"
-                            )
-                            scope_params.append(canonical_snapshot_id)
                     scope_where = (" WHERE " + " AND ".join(scope_clauses)) if scope_clauses else ""
                     row = con.execute(
                         "SELECT COUNT(1), COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0) "
@@ -711,24 +720,11 @@ class TaskCoreMixin:
                         [TaskStatus.ACTIVE.value, *scope_params],
                     ).fetchone()
                     counts = (int(row[0]), int(row[1])) if row else (0, 0)
-                where_clauses: list[str] = []
-                params: list[Any] = []
+                where_clauses = scope_clauses.copy()
+                params = scope_params.copy()
                 if status is not None:
                     where_clauses.append("status = ?")
                     params.append(status.value)
-                if canonical_root is not None:
-                    where_clauses.append(
-                        "json_type(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.version') = 'integer' "
-                        "AND json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.version') = 4 "
-                        "AND json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.project_id') = ? "
-                        "AND (owner='canonical-git' OR json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.worktree_id') = ?)"
-                    )
-                    params.extend((canonical_project_id, canonical_worktree_id))
-                    if require_current_snapshot:
-                        where_clauses.append(
-                            "json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.snapshot_id') = ?"
-                        )
-                        params.append(canonical_snapshot_id)
                 if not query_terms and not include_stale:
                     where_clauses.append(
                         "(status IN ('completed', 'cancelled', 'failed', 'abandoned') "

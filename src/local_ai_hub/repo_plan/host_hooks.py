@@ -591,76 +591,25 @@ def _verified_execution_stop(root: Path, payload: dict[str, Any]) -> dict[str, A
         from local_ai_hub.client import HubClient
 
         client = HubClient(config_path=os.environ.get("LOCAL_AI_CONFIG") or None, auto_start=False)
-        if not client._online(timeout=0.25):
+        query = urlencode({"root": str(root), "stop_session_id": session})
+        result = client.get(f"/api/agent-state/tasks?{query}", timeout=2.25, requires_heavy_work=False)
+        if result.get("success") is not True:
             return {}
-        query = urlencode({"root": str(root), "status": "active", "limit": 20, "include_counts": "false"})
-        listed = client.get(f"/api/agent-state/tasks?{query}", timeout=0.75)
-        if (
-            listed.get("success") is not True
-            or listed.get("has_more") is not False
-            or listed.get("query_truncated") is not False
-        ):
-            return {}
-        rows = listed.get("tasks")
-        if not isinstance(rows, list):
-            return {}
-        matches = [
-            task for task in rows if isinstance(task, dict)
-            and isinstance(task.get("context"), dict)
-            and task["context"].get("session_id") == session
-            and task.get("status") == "active" and task.get("stale") is False
-            and task.get("repo_root") == str(root)
-        ]
-        if len(matches) != 1:
-            return {}
-        task = matches[0]
-        config = task.get("contract", {}).get("slo_profile", {}).get("verified_execution", {})
-        if not isinstance(config, dict) or config.get("host_continuation") is not True:
-            return {}
-        if task.get("checkpoint", {}).get("blockers"):
-            return {}
-        task_id = task.get("task_id")
-        if not isinstance(task_id, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,200}", task_id):
-            return {}
-        result = client.post("/api/agent-state/verification", {
-            "action": "completion", "root": str(root), "task_id": task_id,
-        }, timeout=1.5)
-        completion = result.get("completion")
-        if result.get("success") is not True or not isinstance(completion, dict):
-            return {}
-        execution = completion.get("execution")
-        if not isinstance(execution, dict) or execution.get("checkpoint_blocker_count") != 0:
-            return {}
-        scope = execution.get("scope_check")
-        if scope and (not isinstance(scope, dict) or scope.get("complete") is not True):
-            return {}
-        knowledge = execution.get("knowledge_check")
-        if config.get("knowledge_guard") is True and (
-            not isinstance(knowledge, dict) or knowledge.get("complete") is not True
-        ):
-            return {}
-        if execution.get("progress", {}).get("status") in {
-            "no_recent_verified_evidence", "repeated_failed_verification",
-            "repeated_completion_attempts", "completion_attempt_history_unavailable",
-            "repeated_checkpoint_pattern", "checkpoint_cycle",
-            "checkpoint_churn_without_evidence",
-        }:
-            return {}
-        next_obligation = execution.get("next_obligation")
-        if isinstance(next_obligation, dict) and next_obligation.get("criterion") in execution.get("problems", {}).get("owner_handoff_criteria", []):
-            return {}
-        if execution.get("progress", {}).get("status") == "open_blocking_problem":
-            reason = ("Local AI Hub reports an open blocking problem. Resolve it with current evidence or use an "
-                      "authorized signed disposition, then recheck the task.")
-        elif execution.get("ready_for_completion_attempt") is True and completion.get("complete") is True:
-            reason = ("Local AI Hub has current verification evidence for the active session task. "
-                      "Recheck it and complete through the authoritative task gate if appropriate.")
-        elif completion.get("complete") is False and isinstance(execution.get("next_obligation"), dict):
-            reason = ("Local AI Hub reports outstanding mandatory work in the active session task. "
-                      "Call verify_completion and continue with the next obligation, or persist a genuine blocker.")
-        else:
-            return {}
-        return {"decision": "block", "reason": reason}
+        reason = {
+            "resolve_blocking_problem": (
+                "Local AI Hub reports an open blocking problem. Resolve it with current evidence or use an "
+                "authorized signed disposition, then recheck the task."
+            ),
+            "verify_completion": (
+                "Local AI Hub has current verification evidence for the active session task. "
+                "Recheck it and complete through the authoritative task gate if appropriate."
+            ),
+            "remaining_work": (
+                "Local AI Hub reports outstanding mandatory work in the active session task. "
+                "Call verify_completion and continue with the next obligation, or persist a genuine blocker."
+            ),
+        }.get(result.get("continuation"))
+        return {"decision": "block", "reason": reason} if reason else {}
     except Exception:
         # Hook transport failure is not authorization to continue or prevent exit.
         return {}
