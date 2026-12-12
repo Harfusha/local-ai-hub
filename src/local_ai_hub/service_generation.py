@@ -3,7 +3,7 @@ from __future__ import annotations
 from .trace_context import observer
 from .monotonic_deadline import DeadlineExceededError, current_deadline
 from .prompt_contracts import MODEL_SUBSTITUTION_CONTRACT_VERSION, can_substitute_model
-from .execution_admission import (admit_generation, generation_boundary, installed_policy,
+from .execution_admission import (admit_generation, advisory_text_generation, generation_boundary, installed_policy,
                                  measured_usage, model_input_tokens, qualified_generation_routes, request_budgeted)
 from .request_budget import BudgetExceededError, ExecutionBudget, current_execution_budget, execution_budget_scope
 from .monotonic_deadline import MonotonicDeadline
@@ -219,7 +219,8 @@ class ServiceGenerationMixin:
         # A caller-selected model is the operator's quality decision. Keep
         # runtime/context admission, but do not require evaluation receipts.
         explicit_model = effective_route.get("model_override") is True
-        requires_qualification = installed and not explicit_model
+        advisory_text = advisory_text_generation(source, effective_route)
+        requires_qualification = installed and not (explicit_model or advisory_text)
         if requires_qualification:
             qualified_routes = qualified_generation_routes(self.config, system=system, source=source, route=effective_route)
             candidates = [model]
@@ -699,7 +700,11 @@ class ServiceGenerationMixin:
                                 return error.result()
                         physical_started = time.perf_counter()
                         try:
-                            with generation_boundary(self.config, source, effective_route):
+                            physical_route = (
+                                {**effective_route, "advisory_model": candidate_model}
+                                if advisory_text and not explicit_model else effective_route
+                            )
+                            with generation_boundary(self.config, source, physical_route):
                                 response = request_candidate_backend()
                         except Exception as error:
                             response = {"success": False, "error": str(error), "error_type": type(error).__name__}

@@ -190,3 +190,18 @@ def test_automatic_transport_requires_qualification_but_explicit_model_override_
         cfg, source, {"recipe_version": "bounded-tool-loop-v1"},
     ):
         assert admit_transport(runtime, "/api/generate", payload, provider="ollama") is not None
+
+def test_advisory_configured_model_keeps_transport_boundaries(qualified):
+    cfg, _, payload, _, _, runtime = qualified
+    route = {"advisory_model": payload["model"]}
+    with generation_boundary(cfg, "pipeline:worker", route):
+        assert admit_transport(runtime, "/api/generate", payload, provider="ollama")["error_code"] == "invalid_execution_budget"
+        budget = ExecutionBudget.from_request(cfg, {})
+        with execution_budget_scope(budget):
+            budget.reserve(payload["model"], 64, 128)
+            assert admit_transport(runtime, "/api/generate", payload, provider="ollama") is None
+            assert admit_transport(runtime, "/api/generate", {**payload, "model": "other:1.5b"}, provider="ollama") is not None
+            assert admit_transport(runtime, "/api/chat", payload, provider="ollama") is not None
+            assert admit_transport(runtime, "/api/generate", {**payload, "tools": [{"name": "untrusted"}]}, provider="ollama") is not None
+            with generation_boundary(cfg, "pipeline:worker", {**route, "recipe_version": "bounded-tool-loop-v1"}):
+                assert admit_transport(runtime, "/api/generate", payload, provider="ollama") is not None

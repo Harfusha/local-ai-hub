@@ -123,6 +123,19 @@ def measured_usage(result: Mapping[str, Any], field: str) -> int | None:
     return value if type(value) is int and value >= 0 else None
 
 
+def advisory_text_generation(source: str, route: Mapping[str, Any]) -> bool:
+    """Advisory text stages can use their configured model without a quality score."""
+    return (
+        source in {
+            "pipeline:explorer", "pipeline:explorer-fallback", "pipeline:worker",
+            "pipeline:worker-refine", "pipeline:critic", "delegate:reasoning",
+        }
+        and route.get("modality", "text") == "text"
+        and route.get("recipe_version", "direct-v1") == "direct-v1"
+        and not any(route.get(key) for key in ("qualification", "task_kind", "purpose"))
+    )
+
+
 @contextmanager
 def generation_boundary(config: Mapping[str, Any], source: str, route: Mapping[str, Any] | None = None):
     """Carry the admitted task to the final physical provider and retry boundary."""
@@ -154,9 +167,12 @@ def admit_transport(runtime: Any, endpoint: str, payload: Mapping[str, Any], *,
     config, source, route = policy
     if not installed_policy(config):
         return None
-    if route.get("model_override") is True and endpoint == "/api/generate" and not payload.get("tools"):
-        if not isinstance(route.get("model"), str) or payload.get("model") != route["model"]:
-            return capability_rejection("The explicitly selected model does not match the physical request.")
+    explicit_model = route.get("model") if route.get("model_override") is True else None
+    advisory_model = route.get("advisory_model") if advisory_text_generation(source, route) else None
+    if (route.get("model_override") is True or advisory_model is not None) and endpoint == "/api/generate" and not payload.get("tools"):
+        expected_model = explicit_model if route.get("model_override") is True else advisory_model
+        if not isinstance(expected_model, str) or payload.get("model") != expected_model:
+            return capability_rejection("The selected model does not match the physical request.")
         options = payload.get("options", {})
         context = options.get("num_ctx") if isinstance(options, Mapping) else None
         output = options.get("num_predict") if isinstance(options, Mapping) else None
@@ -164,7 +180,7 @@ def admit_transport(runtime: Any, endpoint: str, payload: Mapping[str, Any], *,
             return {"success": False, "error_code": "invalid_execution_budget",
                     "error": "Local inference requires a reserved request budget.",
                     "operation_not_started": True, "terminal": True, "retryable": False}
-        budget.check("explicitly selected model inference")
+        budget.check("bounded advisory or explicitly selected model inference")
         if type(context) is not int or type(output) is not int or output < 1 or model_input_tokens(payload) + output > context:
             return {"success": False, "error_code": "context_budget_exceeded",
                     "error": "Input and output do not fit the active model context.",
