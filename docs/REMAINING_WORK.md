@@ -37,6 +37,15 @@ fences, critic state and open-problem state are covered by projection CAS.
 Unblock VEE acceptance by establishing a shared versioned assessment or safe
 commit-time validation for the external inputs and testing the actual boundary.
 
+On dirty HEAD `7b09e2ea1d35d5435116527ec386cc85e80601ff`,
+`python -m pytest -n 0 -q --tb=short tests/test_agent_tasks.py::test_vee_completion_rejects_verification_store_on_different_database`
+exited 0: 1 passed in 7.64 s. The dirty lifecycle, plan, verifier and test
+SHA-256 values were respectively `d0258cddf4442dcc7bb67475ecab72dbd45d86adc8b71bd30f0d5d764c1cc15a`,
+`e9e7324d55c4082d0554eeae3883a1f62d42c8d0b9a3277163536195b9e061b8`,
+`e7eb2de8108b7455da08b83b689237925a991ec53fc8ead7291d2c2341e2f34f`,
+and `42f45e1ed0c7d477b72aef75116ec02dba304f96105a10db68697cb18d3adaf6`.
+This verifies the different-database rejection, not external input atomicity.
+
 ## Launcher identity fixture checks
 
 On overall dirty HEAD `835502a2658c9f293b34dbff7b454946fcceb126`,
