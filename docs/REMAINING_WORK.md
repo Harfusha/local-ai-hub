@@ -1,5 +1,20 @@
 # Remaining work
 
+## Owner-bound replay and repeated completion
+
+On dirty HEAD `9950bb40cd515808f51118ea0029247a84ad524d`,
+`python -m pytest -n 0 -q --tb=short tests/test_repo_plan_storage.py::test_idempotency_key_replay_is_bound_to_owner`
+exited 0: 1 passed in 0.51 s. Dirty test SHA-256
+`df4dbf12342a6f46993ae64e16e2fd61906defd0e936be5613672f771ba8458b`;
+the test was committed in `a10ec000`.
+
+On dirty HEAD `a10ec00049a244a08e6321060ee704618f0a2153`,
+`python -m pytest -n 0 -q --tb=short tests/test_agent_tasks.py::test_repeated_complete_revalidates_completed_task_with_trusted_project_evaluator tests/test_agent_tasks.py::test_completed_rejects_non_boolean_verifier_result tests/test_agent_tasks.py::test_completed_fails_closed_when_project_config_cannot_resolve`
+exited 0: 4 passed in 25.92 s after an earlier run at `9950bb40` exited 1
+with 3 failed and 1 passed due to outdated test adapter arguments. Dirty test
+SHA-256 `0a086306d483f7871507edc64377f27f5f09c26930045561c6c553846e6440d9`;
+lifecycle, bridge and evaluator were dirty. Final-SHA acceptance remains open.
+
 ## Ordinary and verified task completion checks
 
 On dirty HEAD `74fc97c575a5e3faef19a997cf5a34b8216e51fc`,
