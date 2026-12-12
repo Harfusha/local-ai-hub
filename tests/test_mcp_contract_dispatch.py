@@ -296,6 +296,51 @@ def test_live_mcp_schemas_match_registry_for_every_public_tool() -> None:
         assert wire_tools[name].outputSchema == expected_output, name
 
 
+@pytest.mark.parametrize("compact", [False, True])
+def test_live_repo_schema_refreshes_when_feature_gate_changes_without_assist_generation(monkeypatch, compact) -> None:
+    from copy import copy
+    from types import SimpleNamespace
+
+    from local_ai_hub import config, mcp_server
+    from local_ai_hub.operation_contracts import operation_tool_input_schema
+
+    published_features = copy(mcp_server.FEATURES)
+    fresh_features = copy(published_features)
+    fresh_features.serena = not published_features.serena
+    # Simulate a feature-gate change that does not alter the assist manifest.
+    fresh_features.assist_manifest = published_features.assist_manifest
+    monkeypatch.setattr(mcp_server, "FEATURES", published_features)
+    monkeypatch.setattr(mcp_server.FeatureSet, "from_config", classmethod(lambda _cls, _cfg: fresh_features))
+    monkeypatch.setattr(config, "refresh_mcp_host_snapshot", lambda _cfg: None)
+    monkeypatch.setattr(
+        mcp_server, "_client_adapter",
+        SimpleNamespace(
+            capabilities=SimpleNamespace(compact_mcp_schemas=compact),
+            mutate_tool_description=lambda _name, description: description,
+        ),
+    )
+
+    for tool_name in ("local_ai_task", "local_ai_repo"):
+        registered = mcp_server._ALL_REGISTERED_TOOLS[tool_name]
+        monkeypatch.setattr(registered, "parameters", registered.parameters)
+        monkeypatch.setattr(registered, "description", registered.description)
+        metadata = registered.fn_metadata
+        monkeypatch.setattr(metadata, "output_schema", metadata.output_schema)
+    registered = mcp_server._ALL_REGISTERED_TOOLS["local_ai_repo"]
+    registered.parameters = operation_tool_input_schema("local_ai_repo", published_features, compact=compact)
+    repo_function = mcp_server.local_ai_repo
+    monkeypatch.setattr(repo_function, "__signature__", getattr(repo_function, "__signature__", None), raising=False)
+    monkeypatch.setattr(repo_function, "__annotations__", dict(repo_function.__annotations__))
+
+    assert mcp_server._refresh_assist_capability_projection() is True
+    assert mcp_server.FEATURES is fresh_features
+    actions = registered.parameters["properties"]["action"]["enum"]
+    assert ("semantic" in actions) is fresh_features.serena
+    assert ("intelligence" in actions) is fresh_features.serena
+    assert registered.parameters == operation_tool_input_schema("local_ai_repo", fresh_features, compact=compact)
+    assert mcp_server._refresh_assist_capability_projection() is False
+
+
 def test_mcp_solve_is_gated_as_heavy_and_repo_map_read_stays_lightweight(monkeypatch) -> None:
     from types import SimpleNamespace
 

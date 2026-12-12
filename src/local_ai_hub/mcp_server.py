@@ -358,6 +358,27 @@ def _desc_task() -> str:
     )
 
 
+def _live_input_schema(tool_name: str, features: FeatureSet) -> dict[str, Any]:
+    schema = operation_tool_input_schema(
+        tool_name, features, compact=_client_adapter.capabilities.compact_mcp_schemas,
+    )
+    if tool_name == "local_ai_task":
+        schema.setdefault("properties", {})["request_id"] = {
+            "type": "string", "default": "",
+            "description": "Stable async-job idempotency key and request correlation ID.",
+        }
+        non_async_actions = sorted(
+            set(operation_actions(tool_name, features)) - {"submit", "status", "wait", "result", "cancel"}
+        )
+        if non_async_actions:
+            schema.setdefault("if", {})
+            schema.setdefault("then", {}).setdefault("allOf", []).append({
+                "if": {"properties": {"action": {"enum": non_async_actions}}, "required": ["action"]},
+                "then": {"not": {"required": ["request_id"]}},
+            })
+    return schema
+
+
 def _refresh_assist_capability_projection() -> bool:
     """Refresh live MCP task contracts when reviewed evidence changes.
 
@@ -381,7 +402,15 @@ def _refresh_assist_capability_projection() -> bool:
     new_manifest = getattr(fresh, "assist_manifest", None)
     if not isinstance(new_manifest, dict):
         return False
-    if old_manifest.get("generation_id") == new_manifest.get("generation_id"):
+
+    generation_changed = old_manifest.get("generation_id") != new_manifest.get("generation_id")
+
+    # Serena and other feature gates can change without a new assist receipt.
+    actions_changed = any(
+        operation_actions(tool_name, FEATURES) != operation_actions(tool_name, fresh)
+        for tool_name in ("local_ai_task", "local_ai_repo")
+    )
+    if not generation_changed and not actions_changed:
         # Refresh request-time route rankings without republishing unchanged schemas.
         FEATURES = fresh
         return False
@@ -391,26 +420,9 @@ def _refresh_assist_capability_projection() -> bool:
         registered = _ALL_REGISTERED_TOOLS.get(tool_name)
         if registered is None or not hasattr(registered, "parameters"):
             continue
-        schema = operation_tool_input_schema(
-            tool_name, FEATURES,
-            compact=_client_adapter.capabilities.compact_mcp_schemas,
-        )
-        if tool_name == "local_ai_task":
-            actions = operation_actions(tool_name, FEATURES)
-            schema.setdefault("properties", {})["request_id"] = {
-                "type": "string", "default": "",
-                "description": "Stable async-job idempotency key and request correlation ID.",
-            }
-            non_async_actions = sorted(set(actions) - {"submit", "status", "wait", "result", "cancel"})
-            if non_async_actions:
-                schema.setdefault("if", {})
-                schema.setdefault("then", {}).setdefault("allOf", []).append({
-                    "if": {"properties": {"action": {"enum": non_async_actions}}, "required": ["action"]},
-                    "then": {"not": {"required": ["request_id"]}},
-                })
-        registered.parameters = schema
         if tool_name == "local_ai_repo":
-            _project_repo_batch_schema(mcp, local_ai_repo)
+            _project_repo_batch_schema(None, local_ai_repo)
+        registered.parameters = _live_input_schema(tool_name, fresh)
         output_schema = operation_tool_output_schema(tool_name, FEATURES)
         metadata = getattr(registered, "fn_metadata", None)
         if hasattr(metadata, "output_schema"):
@@ -1142,25 +1154,7 @@ if hasattr(mcp, "_tool_manager") and hasattr(mcp, "_mcp_server") and mcp_types i
         if _registered_tool is None or not _actions:
             continue
         if hasattr(_registered_tool, "parameters"):
-            _input_schema = operation_tool_input_schema(
-                _tool_name, FEATURES, compact=_client_adapter.capabilities.compact_mcp_schemas,
-            )
-            if _tool_name == "local_ai_task":
-                _input_schema.setdefault("properties", {})["request_id"] = {
-                    "type": "string", "default": "",
-                    "description": "Stable async-job idempotency key and request correlation ID.",
-                }
-                _non_async_actions = sorted(set(_actions) - {"submit", "status", "wait", "result", "cancel"})
-                if _non_async_actions:
-                    _input_schema.setdefault("if", {})
-                    _input_schema.setdefault("then", {}).setdefault("allOf", []).append({
-                        "if": {
-                            "properties": {"action": {"enum": _non_async_actions}},
-                            "required": ["action"],
-                        },
-                        "then": {"not": {"required": ["request_id"]}},
-                    })
-            _registered_tool.parameters = _input_schema
+            _registered_tool.parameters = _live_input_schema(_tool_name, FEATURES)
         _output_schema = operation_tool_output_schema(_tool_name, FEATURES)
         _fn_metadata = getattr(_registered_tool, "fn_metadata", None)
         if hasattr(_fn_metadata, "output_schema"):
