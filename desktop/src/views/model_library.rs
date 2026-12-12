@@ -438,93 +438,162 @@ impl Desktop {
         name_key: &str,
         destination: &mut Option<(&'static str, Option<String>)>,
     ) {
-        let Some(first) = variants.first() else {
-            return;
-        };
-        let name = first[name_key].as_str().unwrap_or_default();
-        ui.push_id(name, |ui| {
-            theme::card(ui).inner_margin(14).show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                for (index, item) in variants.iter().enumerate() {
-                    let name = item[name_key].as_str().unwrap_or_default();
-                    ui.horizontal_wrapped(|ui| {
-                        if index == 0 {
-                            ui.add(egui::Label::new(theme::title(name, 16.0)).wrap());
-                            let status = if resident {
-                                "In memory"
-                            } else {
-                                "Reported in library"
-                            };
+        for item in variants {
+            let name = item[name_key].as_str().unwrap_or_default();
+            let status = if resident {
+                "In memory"
+            } else {
+                "Reported in library"
+            };
+            let source = ["source", "provider", "backend"]
+                .into_iter()
+                .find_map(|key| item[key].as_str().filter(|value| !value.trim().is_empty()))
+                .unwrap_or(translations::text(self.locale, "Not reported"));
+            let model_memory = model_size_label(self.locale, &item["size_bytes"]);
+            let gpu_memory = model_size_label(self.locale, &item["vram_bytes"]);
+            let utilization = if resident {
+                format!(
+                    "{}: {model_memory}\n{}: {gpu_memory}",
+                    translations::text(self.locale, "Model memory"),
+                    translations::text(self.locale, "GPU memory"),
+                )
+            } else {
+                translations::text(self.locale, "Not loaded").to_owned()
+            };
+            let share = if resident {
+                model_memory_share(item)
+            } else {
+                None
+            };
+
+            ui.push_id(("model_library_row", name), |ui| {
+                if ui.available_width() >= 900.0 {
+                    ui.columns(5, |columns| {
+                        columns[0].add(egui::Label::new(theme::title(name, 15.0)).wrap());
+                        let status_accent = theme::accent(&columns[1]);
+                        theme::badge(
+                            &mut columns[1],
+                            translations::text(self.locale, status),
+                            status_accent,
+                        );
+                        columns[2].label(source);
+                        columns[3].vertical(|ui| {
+                            ui.label(egui::RichText::new(&utilization).strong());
+                            if let Some(share) = share {
+                                ui.add(
+                                    egui::ProgressBar::new(share)
+                                        .desired_width(ui.available_width())
+                                        .text(format!("{:.0}%", share * 100.0)),
+                                )
+                                .on_hover_text(translations::text(
+                                    self.locale,
+                                    "Reported model memory placement, not GPU utilization.",
+                                ));
+                            }
+                        });
+                        columns[4].horizontal_wrapped(|ui| {
+                            if theme::primary_button(ui, translations::text(self.locale, "Details"))
+                                .clicked()
+                            {
+                                self.record_detail = Some((**item).clone());
+                            }
+                            if self.model_benchmark_button(ui, name).clicked() {
+                                *destination = Some(("Benchmark", Some(name.to_owned())));
+                            }
+                            if ui
+                                .small_button(translations::text(self.locale, "Copy name"))
+                                .clicked()
+                            {
+                                ctx.copy_text(name.into());
+                            }
+                        });
+                    });
+                } else {
+                    ui.vertical(|ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.weak(translations::text(self.locale, "Model"));
+                            ui.add(egui::Label::new(theme::title(name, 15.0)).wrap());
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.weak(translations::text(self.locale, "Action"));
+                            if theme::primary_button(ui, translations::text(self.locale, "Details"))
+                                .clicked()
+                            {
+                                self.record_detail = Some((**item).clone());
+                            }
+                            if self.model_benchmark_button(ui, name).clicked() {
+                                *destination = Some(("Benchmark", Some(name.to_owned())));
+                            }
+                            if ui
+                                .small_button(translations::text(self.locale, "Copy name"))
+                                .clicked()
+                            {
+                                ctx.copy_text(name.into());
+                            }
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.weak(translations::text(self.locale, "State"));
                             theme::badge(
                                 ui,
                                 translations::text(self.locale, status),
                                 theme::accent(ui),
                             );
-                        } else {
-                            ui.add(egui::Label::new(name).wrap());
-                        }
-                        if theme::primary_button(ui, translations::text(self.locale, "Details"))
-                            .clicked()
-                        {
-                            self.record_detail = Some((**item).clone());
-                        }
-                        if self.model_benchmark_button(ui, name).clicked() {
-                            *destination = Some(("Benchmark", Some(name.to_owned())));
-                        }
-                        if ui
-                            .small_button(translations::text(self.locale, "Copy name"))
-                            .clicked()
-                        {
-                            ctx.copy_text(name.into());
+                            ui.weak(translations::text(self.locale, "Source"));
+                            ui.label(source);
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.weak(translations::text(self.locale, "Utilization"));
+                            ui.label(&utilization);
+                        });
+                        if let Some(share) = share {
+                            ui.add(
+                                egui::ProgressBar::new(share)
+                                    .desired_width(ui.available_width())
+                                    .text(format!("{:.0}%", share * 100.0)),
+                            )
+                            .on_hover_text(translations::text(
+                                self.locale,
+                                "Reported model memory placement, not GPU utilization.",
+                            ));
                         }
                     });
                 }
-                if variants.len() > 1 {
-                    theme::badge(
-                        ui,
-                        &translations::text(self.locale, "Same weights · {count} tags")
-                            .replace("{count}", &variants.len().to_string()),
-                        theme::muted(ui),
-                    );
-                }
-                let reported_fact = |key: &str| {
-                    first[key]
-                        .as_str()
-                        .filter(|value| !value.trim().is_empty())
-                        .unwrap_or(translations::text(self.locale, "Not reported"))
-                };
-                let facts = [
-                    ("Purpose", reported_fact("purpose")),
-                    ("Device", reported_fact("device")),
-                    ("Parameters", reported_fact("parameter_size")),
-                    ("Quantization", reported_fact("quantization")),
-                ];
-                if ui.available_width() >= 520.0 {
-                    egui::Grid::new(("model-library-comparison", name))
-                        .num_columns(4)
-                        .striped(true)
-                        .show(ui, |ui| {
-                            for row in facts.chunks_exact(2) {
-                                for &(label, value) in row {
-                                    ui.weak(translations::text(self.locale, label));
-                                    ui.add(egui::Label::new(value).wrap());
-                                }
-                                ui.end_row();
+
+                egui::CollapsingHeader::new(translations::text(self.locale, "More details"))
+                    .id_salt(("model_library_details", name))
+                    .show(ui, |ui| {
+                        let reported_fact = |key: &str| {
+                            item[key]
+                                .as_str()
+                                .filter(|value| !value.trim().is_empty())
+                                .unwrap_or(translations::text(self.locale, "Not reported"))
+                        };
+                        let facts = [
+                            ("Purpose", reported_fact("purpose")),
+                            ("Device", reported_fact("device")),
+                            ("Parameters", reported_fact("parameter_size")),
+                            ("Quantization", reported_fact("quantization")),
+                        ];
+                        ui.horizontal_wrapped(|ui| {
+                            for (label, value) in facts {
+                                model_fact(ui, self.locale, label, value.to_owned());
                             }
                         });
-                } else {
-                    ui.horizontal_wrapped(|ui| {
-                        for (label, value) in facts {
-                            model_fact(ui, self.locale, label, value.to_owned());
+                        if resident {
+                            self.model_residency_facts(ui, item);
                         }
                     });
-                }
-                if resident {
-                    self.model_residency_facts(ui, first);
-                }
+                ui.separator();
             });
-        });
-        ui.add_space(6.0);
+        }
+        if variants.len() > 1 {
+            theme::badge(
+                ui,
+                &translations::text(self.locale, "Same weights · {count} tags")
+                    .replace("{count}", &variants.len().to_string()),
+                theme::muted(ui),
+            );
+        }
     }
 
     fn model_residency_facts(&self, ui: &mut egui::Ui, item: &Value) {
@@ -596,48 +665,85 @@ impl Desktop {
         let resident = self.current() == "Resident inventory";
         let view = self.current();
         let mut destination = None;
+        let routes = [
+            (
+                if resident {
+                    translations::text(self.locale, "Installed models")
+                } else {
+                    translations::text(self.locale, "Loaded models")
+                },
+                if resident {
+                    "Model inventory"
+                } else {
+                    "Resident inventory"
+                },
+            ),
+            (
+                translations::text(self.locale, "Routing & configuration"),
+                "Model configuration",
+            ),
+            (
+                translations::text(self.locale, "Task qualification"),
+                "Capabilities",
+            ),
+        ];
         ui.horizontal_wrapped(|ui| {
-            if theme::primary_button(
-                ui,
-                translations::text(self.locale, "Download or remove models"),
-            )
-            .clicked()
-            {
-                destination = Some(("Ollama management", None));
-            }
-            for (label, target) in [
-                (
-                    if resident {
-                        translations::text(self.locale, "Installed models")
-                    } else {
-                        translations::text(self.locale, "Loaded models")
-                    },
-                    if resident {
-                        "Model inventory"
-                    } else {
-                        "Resident inventory"
-                    },
-                ),
-                (
-                    translations::text(self.locale, "Routing & configuration"),
-                    "Model configuration",
-                ),
-                (
-                    translations::text(self.locale, "Task qualification"),
-                    "Capabilities",
-                ),
-            ] {
-                if theme::quiet_button(ui, label).clicked() {
-                    destination = Some((target, None));
+            if ui.available_width() >= 900.0 {
+                if theme::primary_button(
+                    ui,
+                    translations::text(self.locale, "Download or remove models"),
+                )
+                .clicked()
+                {
+                    destination = Some(("Ollama management", None));
                 }
+                for (label, target) in routes {
+                    if theme::quiet_button(ui, label).clicked() {
+                        destination = Some((target, None));
+                    }
+                }
+            } else {
+                egui::ComboBox::from_id_salt(("model_library_more_views", self.scope_id))
+                    .selected_text(translations::text(self.locale, "More model actions"))
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(
+                                false,
+                                translations::text(self.locale, "Download or remove models"),
+                            )
+                            .clicked()
+                        {
+                            destination = Some(("Ollama management", None));
+                        }
+                        for (label, target) in routes {
+                            if ui.selectable_label(false, label).clicked() {
+                                destination = Some((target, None));
+                            }
+                        }
+                    });
             }
         });
-        ui.add_space(4.0);
-        ui.add(egui::Label::new(egui::RichText::new(if resident {
-            translations::text(self.locale, "Inspect model memory use and context size from the last runtime observation.")
+        if ui.available_width() >= 900.0 {
+            ui.add_space(4.0);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(if resident {
+                        translations::text(self.locale, "Inspect model memory use and context size from the last runtime observation.")
+                    } else {
+                        translations::text(self.locale, "Models reported by the Hub. Loading, routing and task quality are shown separately.")
+                    })
+                    .color(theme::muted(ui)),
+                )
+                .wrap(),
+            );
         } else {
-            translations::text(self.locale, "Models reported by the Hub. Loading, routing and task quality are shown separately.")
-        }).color(theme::muted(ui))).wrap());
+            if !resident {
+                ui.weak(translations::text(
+                    self.locale,
+                    "Client handshake not verified",
+                ));
+            }
+        }
         let snapshot = self
             .snapshot
             .as_ref()
@@ -724,6 +830,20 @@ impl Desktop {
                             group_variants: !resident,
                         },
                     );
+                    if ui.available_width() >= 900.0 {
+                        ui.columns(5, |columns| {
+                            for (column, label) in [
+                                (0, "Model"),
+                                (1, "State"),
+                                (2, "Source"),
+                                (3, "Utilization"),
+                                (4, "Action"),
+                            ] {
+                                columns[column].strong(translations::text(self.locale, label));
+                            }
+                        });
+                        ui.separator();
+                    }
                     for (index, (family, variants)) in page.iter().enumerate() {
                         self.model_library_group(
                             ui,

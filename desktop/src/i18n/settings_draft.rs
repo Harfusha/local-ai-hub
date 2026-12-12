@@ -34,6 +34,23 @@ const CATALOG: &[(&str, &str)] = &[
     ("Setting", "Nastavení"),
     ("Current setting", "Aktuální nastavení"),
     ("Proposed", "Navrhovaná hodnota"),
+    ("Effect", "Dopad"),
+    ("More about", "Více o nastavení"),
+    ("Setting key", "Klíč nastavení"),
+    (
+        "Changes resource use for model requests",
+        "Mění využití prostředků při požadavcích na model",
+    ),
+    (
+        "Changes repository indexing and retrieval",
+        "Mění indexování a vyhledávání v repozitářích",
+    ),
+    (
+        "Changes code search and context",
+        "Mění hledání kódu a kontext",
+    ),
+    ("Changes agent workflows", "Mění pracovní postupy agentů"),
+    ("Changes available Hub tools", "Mění dostupné nástroje Hubu"),
     ("On", "Zapnuto"),
     ("Off", "Vypnuto"),
     (

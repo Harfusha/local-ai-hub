@@ -70,15 +70,27 @@ fn click(app: &mut Desktop, ctx: &egui::Context, label: &str) {
 }
 
 fn click_in_window(app: &mut Desktop, ctx: &egui::Context, label: &str, full_window: bool) {
-    let _ = render_frame(app, ctx, 800.0, vec![], full_window);
-    let output = render_frame(app, ctx, 800.0, vec![], full_window);
+    click_at_width(app, ctx, label, 800.0, full_window);
+}
+
+fn click_at_width(
+    app: &mut Desktop,
+    ctx: &egui::Context,
+    label: &str,
+    width: f32,
+    full_window: bool,
+) {
+    let _ = render_frame(app, ctx, width, vec![], full_window);
+    let output = render_frame(app, ctx, width, vec![], full_window);
     let bounds = output
         .platform_output
         .accesskit_update
         .unwrap()
         .nodes
         .iter()
-        .find(|(_, node)| node.label() == Some(label))
+        .find(|(_, node)| {
+            node.label().or_else(|| node.value()) == Some(label) && node.bounds().is_some()
+        })
         .and_then(|(_, node)| node.bounds())
         .unwrap_or_else(|| panic!("Missing model action {label}"));
     let pos = egui::pos2(
@@ -89,7 +101,7 @@ fn click_in_window(app: &mut Desktop, ctx: &egui::Context, label: &str, full_win
         let _ = render_frame(
             app,
             ctx,
-            800.0,
+            width,
             vec![
                 egui::Event::PointerMoved(pos),
                 egui::Event::PointerButton {
@@ -336,10 +348,15 @@ fn named_resident_models_remain_visible_without_fabricated_memory() {
         "Resident inventory",
         json!({"loaded_models":["qwen:7b"], "loaded_model_details":[]}),
     );
-    let output = frame(&mut app, &context(), 600.0, vec![]);
+    let ctx = context();
+    let output = frame(&mut app, &ctx, 600.0, vec![]);
+    let before_details = labels(&output);
+    assert!(before_details.contains(&"qwen:7b"));
+    assert!(before_details.contains(&"In memory"));
+    assert!(before_details.contains(&"More details"));
+    click(&mut app, &ctx, "More details");
+    let output = frame(&mut app, &ctx, 600.0, vec![]);
     let labels = labels(&output);
-    assert!(labels.contains(&"qwen:7b"));
-    assert!(labels.contains(&"In memory"));
     for label in ["Memory", "GPU memory", "Context", "Not reported"] {
         assert!(labels.contains(&label));
     }
@@ -361,7 +378,12 @@ fn model_library_actions_fit_compact_and_wide_layouts() {
             }]}),
         );
         let _ = frame(&mut app, &ctx, width, vec![]);
-        let output = frame(&mut app, &ctx, width, vec![]);
+        let mut output = frame(&mut app, &ctx, width, vec![]);
+        if width < 900.0 {
+            assert!(labels(&output).contains(&"More model actions"));
+            click_at_width(&mut app, &ctx, "More model actions", width, false);
+            output = frame(&mut app, &ctx, width, vec![]);
+        }
         for label in [
             "Download or remove models",
             "Copy name",
@@ -383,10 +405,108 @@ fn model_library_actions_fit_compact_and_wide_layouts() {
                 "{label} overflows at {width}: {bounds:?}"
             );
         }
+        if width < 900.0 {
+            click_at_width(&mut app, &ctx, "More model actions", width, false);
+        }
+        click_at_width(&mut app, &ctx, "More details", width, false);
+        output = frame(&mut app, &ctx, width, vec![]);
         assert!(labels(&output).contains(&"8.00 GiB"));
         assert!(labels(&output).contains(&"6.00 GiB"));
         assert!(labels(&output).contains(&"32768 tokens"));
         assert!(app.pending.is_none());
+        assert!(app.operations.is_empty());
+    }
+}
+
+#[test]
+fn model_library_columns_and_primary_action_reflow_for_compact_windows() {
+    let name = "namespace/model-with-a-long-name-and-explicit-quantization:Q4_K_M";
+    for width in [390.0, 1200.0] {
+        let ctx = context();
+        let mut app = app(
+            "Resident inventory",
+            json!({"loaded_models":[name], "loaded_model_details":[{
+                "name":name, "backend":"Ollama",
+                "size_bytes":8589934592_u64, "vram_bytes":6442450944_u64,
+                "context_length":32768, "gpu_fraction":0.75,
+                "parameter_size":"9B", "quantization":"Q4_K_M"
+            }]}),
+        );
+        let output = render_frame(&mut app, &ctx, width, vec![], true);
+        let update = output.platform_output.accesskit_update.as_ref().unwrap();
+        let labels = labels(&output);
+        for column in ["Model", "State", "Source", "Utilization", "Action"] {
+            assert!(labels.contains(&column), "Missing {column} at {width}px");
+        }
+        assert!(labels.contains(&"Ollama"));
+        for required in [
+            "Model",
+            "State",
+            "Source",
+            "Utilization",
+            "Action",
+            "Ollama",
+        ] {
+            let node = update
+                .nodes
+                .iter()
+                .find(|(_, node)| node.label().or_else(|| node.value()) == Some(required))
+                .unwrap_or_else(|| panic!("Missing {required} at {width}px"));
+            let bounds = node.1.bounds().unwrap();
+            assert!(
+                bounds.x0 >= 0.0
+                    && bounds.x1 <= f64::from(width)
+                    && bounds.y0 >= 0.0
+                    && bounds.y1 <= 720.0,
+                "{required} is outside the viewport at {width}px: {bounds:?}"
+            );
+        }
+        let model = update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some(name) || node.value() == Some(name))
+            .unwrap_or_else(|| panic!("Missing full model name at {width}px"));
+        let model_bounds = model.1.bounds().unwrap();
+        assert!(
+            model_bounds.x0 >= 0.0 && model_bounds.x1 <= f64::from(width),
+            "Model name overflows at {width}px: {model_bounds:?}"
+        );
+        if width < 500.0 {
+            assert!(labels.contains(&"More model actions"));
+            assert!(
+                model_bounds.y1 - model_bounds.y0 >= 28.0,
+                "Long model name did not wrap at compact width: {model_bounds:?}"
+            );
+        }
+        let action = update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Details"))
+            .unwrap_or_else(|| panic!("Missing row action at {width}px"));
+        let action_bounds = action.1.bounds().unwrap();
+        assert!(
+            action_bounds.x0 >= 0.0
+                && action_bounds.x1 <= f64::from(width)
+                && action_bounds.y0 >= 0.0
+                && action_bounds.y1 <= 720.0,
+            "Primary row action is not visible at {width}px: {action_bounds:?}"
+        );
+        for capacity in ["8.00 GiB", "6.00 GiB"] {
+            let node = update
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.label()
+                        .or_else(|| node.value())
+                        .is_some_and(|label| label.contains(capacity))
+                })
+                .unwrap_or_else(|| panic!("Missing {capacity} at {width}px"));
+            let bounds = node.1.bounds().unwrap();
+            assert!(
+                bounds.y0 >= 0.0 && bounds.y1 <= 720.0,
+                "{capacity} is outside the viewport at {width}px: {bounds:?}"
+            );
+        }
         assert!(app.operations.is_empty());
     }
 }
@@ -523,6 +643,7 @@ fn model_library_search_and_paging_keep_every_loaded_name_reachable() {
     assert!(!labels(&output).contains(&"model-050:tag"));
     assert!(!labels(&output).contains(&"Next models"));
     app.filter = "intel npu".into();
+    click(&mut app, &ctx, "More details");
     for width in [390.0, 800.0] {
         let output = frame(&mut app, &ctx, width, vec![]);
         let text = labels(&output);

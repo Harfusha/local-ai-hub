@@ -85,6 +85,19 @@ const CATALOG: &[(&str, &str)] = &[
     ("GPU memory", "Paměť GPU"),
     ("Download Ollama model", "Stáhnout model Ollama"),
     ("Delete Ollama model", "Odstranit model Ollama"),
+    ("Model", "Model"),
+    ("State", "Stav"),
+    ("Source", "Zdroj"),
+    ("Utilization", "Využití"),
+    ("Action", "Akce"),
+    ("Model memory", "Paměť modelu"),
+    ("Not loaded", "Nenačteno"),
+    ("More details", "Další podrobnosti"),
+    ("More model actions", "Další akce modelů"),
+    (
+        "Client handshake not verified",
+        "Spojení s klientem neověřeno",
+    ),
 ];
 
 pub(super) fn text(locale: Locale, english: &'static str) -> &'static str {
@@ -99,5 +112,26 @@ mod tests {
     #[test]
     fn czech_model_library_text_is_translated() {
         assert_eq!(text(Locale::Czech, "Not reported"), "Není nahlášeno");
+    }
+
+    #[test]
+    fn czech_model_table_labels_are_translated() {
+        for (english, czech) in [
+            ("Model", "Model"),
+            ("State", "Stav"),
+            ("Source", "Zdroj"),
+            ("Utilization", "Využití"),
+            ("Action", "Akce"),
+            ("Model memory", "Paměť modelu"),
+            ("Not loaded", "Nenačteno"),
+            ("More details", "Další podrobnosti"),
+            ("More model actions", "Další akce modelů"),
+            (
+                "Client handshake not verified",
+                "Spojení s klientem neověřeno",
+            ),
+        ] {
+            assert_eq!(text(Locale::Czech, english), czech);
+        }
     }
 }

@@ -148,6 +148,30 @@ fn setting_value_label(locale: Locale, value: Option<&Value>) -> &str {
     }
 }
 
+fn setting_effect_label(locale: Locale, key: &str) -> &'static str {
+    let effect = if key == "hardware.profile" {
+        "Changes resource use for model requests"
+    } else if key.starts_with("preprocessing.")
+        || matches!(key, "features.rag" | "features.preprocessing")
+    {
+        "Changes repository indexing and retrieval"
+    } else if key.starts_with("code_intelligence.") || key == "features.code_intelligence" {
+        "Changes code search and context"
+    } else if matches!(
+        key,
+        "features.tasks"
+            | "features.coord"
+            | "features.subagents"
+            | "features.agent_os"
+            | "features.work_orchestrator"
+    ) {
+        "Changes agent workflows"
+    } else {
+        "Changes available Hub tools"
+    };
+    translations::text(locale, effect)
+}
+
 const FLAGS: &[(&str, &str)] = &[
     ("preprocessing.enabled", "Preprocessing enabled"),
     ("code_intelligence.enabled", "Code intelligence enabled"),
@@ -411,6 +435,125 @@ impl Draft {
             });
         });
 
+        if self.revision.is_empty() {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                translations::text(
+                    locale,
+                    "This draft has no current save revision. Refresh to recheck; if the source changed, review your edits, discard them, and refresh again.",
+                ),
+            );
+        }
+        let changes = self.patch();
+        if !changes.is_empty() {
+            ui.add_space(8.0);
+            crate::theme::section(ui, translations::text(locale, "Pending changes"));
+            ui.small(translations::text(
+                locale,
+                "Review these changes before saving. The Hub may need to restart.",
+            ));
+            let current = translations::text(locale, "Current setting");
+            let proposed = translations::text(locale, "Proposed");
+            let rows = changes
+                .iter()
+                .filter_map(|(key, value)| {
+                    let name = if key == "hardware.profile" {
+                        "Hardware profile"
+                    } else {
+                        FLAGS.iter().find(|(flag, _)| *flag == key.as_str())?.1
+                    };
+                    Some((
+                        key.as_str(),
+                        translations::text(locale, name),
+                        setting_value_label(locale, self.active.get(key)),
+                        setting_value_label(locale, Some(value)),
+                        setting_effect_label(locale, key),
+                    ))
+                })
+                .collect::<Vec<_>>();
+            if ui.available_width() >= 560.0 {
+                egui::Grid::new("settings_proposed_changes")
+                    .striped(true)
+                    .show(ui, |ui| {
+                        ui.strong(translations::text(locale, "Setting"));
+                        ui.strong(current);
+                        ui.strong(proposed);
+                        ui.strong(translations::text(locale, "Effect"));
+                        ui.end_row();
+                        for (_, name, previous, next, effect) in &rows {
+                            ui.label(*name);
+                            ui.label(*previous);
+                            ui.label(*next);
+                            ui.label(*effect);
+                            ui.end_row();
+                        }
+                    });
+            } else {
+                for (_, name, previous, next, effect) in &rows {
+                    ui.strong(*name);
+                    ui.label(format!("{current}: {previous}"));
+                    ui.label(format!("{proposed}: {next}"));
+                    ui.label(format!(
+                        "{}: {effect}",
+                        translations::text(locale, "Effect")
+                    ));
+                }
+            }
+            for (key, name, _, _, _) in rows {
+                egui::CollapsingHeader::new(format!(
+                    "{} {name}",
+                    translations::text(locale, "More about")
+                ))
+                .id_salt(("settings_change_details", key))
+                .show(ui, |ui| {
+                    ui.small(format!(
+                        "{}: {key}",
+                        translations::text(locale, "Setting key")
+                    ));
+                    if let Some((_, default, effective, source)) = self
+                        .provenance
+                        .iter()
+                        .find(|(source_key, _, _, _)| source_key == key)
+                    {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(format!(
+                                "{}: {default}",
+                                translations::text(locale, "Default")
+                            ));
+                            ui.label(format!(
+                                "{}: {effective}",
+                                translations::text(locale, "Effective")
+                            ));
+                            ui.label(format!(
+                                "{}: {source}",
+                                translations::text(locale, "Source")
+                            ));
+                        });
+                    } else {
+                        ui.small(translations::text(locale, "No source details"));
+                    }
+                });
+            }
+        }
+        let has_changes = !changes.is_empty();
+        let save = ui
+            .horizontal_wrapped(|ui| {
+                let save = ui
+                    .add_enabled(
+                        has_changes && !self.revision.is_empty(),
+                        egui::Button::new(translations::text(locale, "Review and save changes")),
+                    )
+                    .clicked();
+                if has_changes
+                    && ui
+                        .small_button(translations::text(locale, "Discard edits"))
+                        .clicked()
+                {
+                    self.edited = self.original.clone();
+                }
+                save
+            })
+            .inner;
         egui::CollapsingHeader::new(translations::text(locale, "Advanced features"))
             .id_salt("settings_features")
             .show(ui, |ui| {
@@ -466,79 +609,6 @@ impl Draft {
                     });
                 }
             });
-        if self.revision.is_empty() {
-            ui.colored_label(
-                ui.visuals().warn_fg_color,
-                translations::text(
-                    locale,
-                    "This draft has no current save revision. Refresh to recheck; if the source changed, review your edits, discard them, and refresh again.",
-                ),
-            );
-        }
-        let changes = self.patch();
-        if !changes.is_empty() {
-            ui.add_space(8.0);
-            crate::theme::section(ui, translations::text(locale, "Pending changes"));
-            ui.small(translations::text(
-                locale,
-                "Review these changes before saving. The Hub may need to restart.",
-            ));
-            let current = translations::text(locale, "Current setting");
-            let proposed = translations::text(locale, "Proposed");
-            let rows = changes.iter().filter_map(|(key, value)| {
-                let name = if key == "hardware.profile" {
-                    "Hardware profile"
-                } else {
-                    FLAGS.iter().find(|(flag, _)| *flag == key.as_str())?.1
-                };
-                Some((
-                    translations::text(locale, name),
-                    setting_value_label(locale, self.active.get(key)),
-                    setting_value_label(locale, Some(value)),
-                ))
-            });
-            if ui.available_width() >= 560.0 {
-                egui::Grid::new("settings_proposed_changes")
-                    .striped(true)
-                    .show(ui, |ui| {
-                        ui.strong(translations::text(locale, "Setting"));
-                        ui.strong(current);
-                        ui.strong(proposed);
-                        ui.end_row();
-                        for (name, previous, next) in rows {
-                            ui.label(name);
-                            ui.label(previous);
-                            ui.label(next);
-                            ui.end_row();
-                        }
-                    });
-            } else {
-                for (name, previous, next) in rows {
-                    ui.strong(name);
-                    ui.label(format!("{current}: {previous}"));
-                    ui.label(format!("{proposed}: {next}"));
-                }
-            }
-        }
-        let has_changes = !changes.is_empty();
-        let save = ui
-            .horizontal_wrapped(|ui| {
-                let save = ui
-                    .add_enabled(
-                        has_changes && !self.revision.is_empty(),
-                        egui::Button::new(translations::text(locale, "Review and save changes")),
-                    )
-                    .clicked();
-                if has_changes
-                    && ui
-                        .small_button(translations::text(locale, "Discard edits"))
-                        .clicked()
-                {
-                    self.edited = self.original.clone();
-                }
-                save
-            })
-            .inner;
         egui::CollapsingHeader::new(translations::text(locale, "Defaults and active sources"))
             .id_salt("settings_sources")
             .show(ui, |ui| {
@@ -595,6 +665,43 @@ impl Draft {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn changed_setting_effects_are_localized_by_behavior() {
+        for (locale, expected) in [
+            (
+                Locale::English,
+                [
+                    "Changes resource use for model requests",
+                    "Changes repository indexing and retrieval",
+                    "Changes code search and context",
+                    "Changes agent workflows",
+                    "Changes available Hub tools",
+                ],
+            ),
+            (
+                Locale::Czech,
+                [
+                    "Mění využití prostředků při požadavcích na model",
+                    "Mění indexování a vyhledávání v repozitářích",
+                    "Mění hledání kódu a kontext",
+                    "Mění pracovní postupy agentů",
+                    "Mění dostupné nástroje Hubu",
+                ],
+            ),
+        ] {
+            let keys = [
+                "hardware.profile",
+                "preprocessing.enabled",
+                "code_intelligence.enabled",
+                "features.agent_os",
+                "features.repo",
+            ];
+            for (key, label) in keys.into_iter().zip(expected) {
+                assert_eq!(setting_effect_label(locale, key), label);
+            }
+        }
+    }
 
     #[test]
     fn locale_defaults_to_english_and_round_trips_supported_values() {
