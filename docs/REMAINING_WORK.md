@@ -1,5 +1,15 @@
 # Remaining work
 
+## Project knowledge language checks
+
+On overall dirty HEAD `64ef802f28f3d8ea3999b04a4ae35f0daf35dc1f`,
+`python -m pytest -n 0 -q --tb=short tests/test_repo_knowledge.py::test_cosmetic_change_stays_compact_and_payment_change_gets_business_context tests/test_repo_knowledge.py::test_czech_query_and_changed_paths_select_business_context`
+exited 0: 2 passed in 1.25 s. Both relevant paths were clean: source SHA-256
+`8f62c927b6afae125db95354a91b036dde482209e3c894300f7bf57378fd44e6`,
+test SHA-256 `63afdabca94b1cf2fe582ab9e3e350cf92a6069d31ab53b34b7e2c003779a5d8`.
+These focused EN/CZ retrieval checks do not
+prove human correction provenance or live acceptance.
+
 ## Project verification bridge checks
 
 On dirty HEAD `dd9f9c8a6af23a0ec1bee8b165363deb55d5f2c6`,
