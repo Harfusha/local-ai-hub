@@ -173,6 +173,7 @@ def test_completion_fingerprint_typeerror_does_not_retry_old_signature():
         revision = "snapshot-current"
         degraded = False
         error = None
+        status = {"tracked.py": "clean"}
 
     class RepoTools:
         calls = 0
@@ -190,3 +191,35 @@ def test_completion_fingerprint_typeerror_does_not_retry_old_signature():
     assert stop is None
     assert state.calls == 1
     assert tools.calls == 1
+
+
+def test_completion_snapshot_fallback_rejects_dirty_status():
+    snapshot = SimpleNamespace(
+        revision="head-only",
+        degraded=False,
+        error=None,
+        status={"dirty.py": "modified"},
+    )
+    tools = SimpleNamespace(git_snapshot=lambda _root: snapshot)
+
+    revision, stop = http_server._completion_revision_or_stop("repo", tools)
+
+    assert revision == ""
+    assert stop["stop_code"] == "completion_repository_revision_unavailable"
+    assert stop["terminal"] is True
+    assert stop["retryable"] is False
+
+
+def test_completion_fingerprint_is_used_before_snapshot_fallback():
+    def fingerprint(root, *, force):
+        assert root == "repo"
+        assert force is True
+        return {"success": True, "fingerprint": "fresh-fingerprint", "degraded": False, "stale": False}
+
+    state = SimpleNamespace(fingerprint=fingerprint)
+    tools = SimpleNamespace(git_snapshot=lambda _root: pytest.fail("snapshot fallback must not run"))
+
+    revision, stop = http_server._completion_revision_or_stop("repo", tools, state)
+
+    assert revision == "fresh-fingerprint"
+    assert stop is None

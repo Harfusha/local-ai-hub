@@ -1141,7 +1141,14 @@ def _completion_revision_or_stop(root: Any, repo_tools: Any, repo_state: Any = N
     try:
         snapshot = snapshotter(root_value)
         revision = str(getattr(snapshot, "revision", "") or "").strip()
-        if getattr(snapshot, "degraded", False) or getattr(snapshot, "error", None) or not revision:
+        snapshot_status = getattr(snapshot, "status", None)
+        if (
+            getattr(snapshot, "degraded", False)
+            or getattr(snapshot, "error", None)
+            or not revision
+            or not isinstance(snapshot_status, Mapping)
+            or any(state != "clean" for state in snapshot_status.values())
+        ):
             raise ValueError("repository snapshot revision unavailable")
     except Exception:
         return "", {
