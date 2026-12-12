@@ -1,5 +1,19 @@
 # Remaining work
 
+## Outgoing object inventory checkpoint
+
+At local HEAD `ab16f7a79b57cb6c80ee1588a981a9fa72660432`,
+`git ls-remote origin refs/heads/master` returned
+`88659629f9b3cea4973f9356fc93e4fc68475c48` and
+`git merge-base --is-ancestor refs/remotes/origin/master HEAD` exited 0.
+Enumerating `git rev-list --objects refs/remotes/origin/master..HEAD` and
+checking each object with `git cat-file --batch-check` yielded 79 blobs,
+3,510,280 bytes total, maximum blob 197,978 bytes; 50 commits and 134 trees.
+The first PowerShell grouping attempt misparsed the pipeline and is not
+evidence. The corrected Python subprocess enumeration exited 0. This is a
+checkpoint, not a final outgoing-object or remote-SHA audit; repeat against
+the exact candidate before any push.
+
 ## Verification receipt concurrency investigation
 
 On dirty HEAD `e8091cefd78251cf5b8ce7b79b745f3073641354`,
