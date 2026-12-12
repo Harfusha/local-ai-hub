@@ -576,11 +576,11 @@ def install(binary: Path, root: Path, expected_sha256: str, *, version: str | No
     finally:
         tmp.unlink(missing_ok=True)
     _migrate_unversioned_desktop(root)
-    from tools.desktop_autostart import refresh_autostart_for_install
+    from tools.desktop_autostart import configure_autostart_for_install
 
-    refresh_autostart_for_install(root, target)
     if install_launcher:
         _install_platform_launcher(root, target)
+    configure_autostart_for_install(root, target, register_by_default=install_launcher)
     return target
 
 
@@ -689,7 +689,13 @@ def install_release(root: Path, version: str, revision: str) -> Path:
                          install_launcher=system != "macOS")
     if system == "macOS":
         assert app_archive is not None
-        return _install_verified_macos_release_app(root, app_archive)
+        from tools.desktop_autostart import configure_autostart_for_install
+        from tools.install_ownership import MANIFEST_NAME
+
+        application = _install_verified_macos_release_app(root, app_archive)
+        if (root / MANIFEST_NAME).is_file():
+            configure_autostart_for_install(root, target)
+        return application
     return target
 
 

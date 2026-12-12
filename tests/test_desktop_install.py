@@ -34,6 +34,72 @@ def test_install_verifies_and_places_native_binary(files):
         assert os.access(target, os.X_OK)
 
 
+def test_managed_desktop_installs_tray_login_item_and_keeps_later_opt_out(files, monkeypatch, tmp_path):
+    from tools import desktop_autostart, install_desktop
+    from tools.install_ownership import write_install_manifest
+
+    root, binary = files
+    write_install_manifest(root)
+    monkeypatch.setattr(install_desktop.platform, "system", lambda: "Linux")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+
+    target = install(binary, root, digest, version="8.2.1")
+
+    login_item = tmp_path / "config" / "autostart" / f"{desktop_autostart.NAME}.desktop"
+    assert f"Exec={install_desktop._desktop_exec_argument(target)} --tray" in login_item.read_text(encoding="utf-8")
+    desktop_autostart.set_autostart(False, target)
+
+    install(binary, root, digest, version="8.2.2")
+
+    assert not login_item.exists()
+
+
+@pytest.mark.parametrize("foreign_item", [False, True])
+def test_managed_windows_desktop_registers_only_its_tray_login_item(files, monkeypatch, foreign_item):
+    import subprocess
+    import sys
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from tools import install_desktop
+    from tools.install_ownership import write_install_manifest
+
+    root, binary = files
+    write_install_manifest(root)
+    foreign_command = subprocess.list2cmdline([str(root.parent / "other" / binary.name), "--tray"])
+    entries = {"Local AI Hub": foreign_command} if foreign_item else {}
+
+    def query(_key, name):
+        if name not in entries:
+            raise FileNotFoundError(name)
+        return entries[name], 1
+
+    registry = SimpleNamespace(
+        HKEY_CURRENT_USER=1, KEY_QUERY_VALUE=1, KEY_SET_VALUE=2, REG_SZ=1,
+        OpenKey=lambda *_args: nullcontext(None),
+        CreateKeyEx=lambda *_args: nullcontext(None),
+        QueryValueEx=query,
+        SetValueEx=lambda _key, name, _reserved, _kind, value: entries.__setitem__(name, value),
+    )
+    monkeypatch.setitem(sys.modules, "winreg", registry)
+    monkeypatch.setattr(install_desktop.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(install_desktop, "_checked_windows_shortcut", lambda *_args: None)
+    monkeypatch.setattr(install_desktop, "_install_platform_launcher", lambda *_args: None)
+    digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+
+    if foreign_item:
+        with pytest.raises(ValueError, match="unrelated startup command"):
+            install(binary, root, digest, version="8.2.1")
+        assert entries == {"Local AI Hub": foreign_command}
+        return
+
+    install(binary, root, digest, version="8.2.1")
+    target = install(binary, root, digest, version="8.2.2")
+
+    assert entries == {"Local AI Hub": subprocess.list2cmdline([str(target), "--tray"])}
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows Start Menu integration")
 def test_windows_install_creates_and_updates_owned_start_menu_shortcut(files):
     from tools.install_desktop import read_windows_shortcut_target, remove_platform_launcher

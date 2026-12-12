@@ -269,3 +269,26 @@ def refresh_autostart_for_install(
         except FileNotFoundError:
             return False
     return False
+
+
+def configure_autostart_for_install(
+    install_root: Path, executable: Path, *, register_by_default: bool = True,
+) -> None:
+    """Provision the login item once for a managed desktop, then respect removal."""
+    from tools.install_ownership import MANIFEST_NAME, read_install_manifest
+    from tools.update_transaction import _has_link_component
+
+    refreshed = refresh_autostart_for_install(install_root, executable)
+    if not register_by_default or platform.system() not in {"Windows", "Darwin", "Linux"}:
+        return
+    if not (install_root / MANIFEST_NAME).exists():
+        return
+    read_install_manifest(install_root)
+    marker = install_root / "bin" / "desktop" / ".login-autostart-configured"
+    if _has_link_component(marker) or (marker.exists() and not marker.is_file()):
+        raise ValueError("Desktop login setup marker is not a regular file")
+    if marker.is_file():
+        return
+    if not refreshed:
+        set_autostart(True, executable)
+    _atomic_write(marker, b"1\n")

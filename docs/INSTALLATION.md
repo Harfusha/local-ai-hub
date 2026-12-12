@@ -87,6 +87,17 @@ When service installation is selected, setup creates **one per-user supervisor/s
 The usual platform service identities are Windows `LocalAIHubSupervisor`, macOS `com.localai.hub`, and Linux `local-ai-hub.service`. [Operations](OPERATIONS.md) explains how to inspect the actual registration and distinguish a persistent service from a session-only process.
 On Windows, the default configuration owns the logon registration. An alternate configuration runs with a detached supervisor.
 
+When setup installs the managed native desktop, it registers a per-user login
+item that opens the desktop in the tray. Later desktop updates refresh the
+owned item's executable path. If you turn off desktop startup, updates respect
+that choice. Setup preserves unrelated login items.
+
+The desktop login item is independent of the optional Hub service. Without
+service registration, a stdio MCP adapter can start the shared Hub on its
+first request. The tray reads the same configured backend and can show Offline
+until that backend is available. Hiding or exiting the desktop leaves the Hub
+available to MCP clients. A second launch restores the existing desktop window.
+
 ## Backend and model choices
 
 | Configuration | Installer/runtime behavior |
