@@ -1,5 +1,15 @@
 # Remaining work
 
+## Receipt freshness checks
+
+On dirty HEAD `3c612eda8af9a4b2e2449764d704999e08dcf94c`,
+`python -m pytest -n 0 -q --tb=short tests/test_agent_verification.py::test_completion_rejects_receipt_from_previous_mutation_generation tests/test_agent_verification.py::test_current_revision_rejects_fresh_receipt_from_other_revision`
+exited 0: 2 passed in 0.93 s. Dirty test SHA-256
+`0007cb12b7ef24825c63b11385d64d520d0e2d1e9374edadcf47545a8b090064`;
+dirty evaluator SHA-256
+`e7eb2de8108b7455da08b83b689237925a991ec53fc8ead7291d2c2341e2f34f`.
+Other task sources were dirty. Final-SHA acceptance remains open.
+
 ## Receipt identity and proof checks
 
 On dirty HEAD `ee3a23baad26f920d7c435ab75e4cf653ec35cee`,
