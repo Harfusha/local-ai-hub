@@ -123,17 +123,6 @@ def measured_usage(result: Mapping[str, Any], field: str) -> int | None:
     return value if type(value) is int and value >= 0 else None
 
 
-def advisory_text_generation(source: str, route: Mapping[str, Any]) -> bool:
-    """Plain advisory generation can run without a previously scored model."""
-    prefix = source.replace("-", "_").split(":", 1)[0]
-    return (prefix in {"delegate", "repo", "pipeline", "review", "review_diff", "second_opinion", "reason", "solve"}
-            and route.get("modality", "text") == "text"
-            and route.get("recipe_version", "direct-v1") == "direct-v1"
-            and not route.get("qualification")
-            and not route.get("task_kind")
-            and not route.get("purpose"))
-
-
 @contextmanager
 def generation_boundary(config: Mapping[str, Any], source: str, route: Mapping[str, Any] | None = None):
     """Carry the admitted task to the final physical provider and retry boundary."""
