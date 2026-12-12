@@ -1,5 +1,16 @@
 # Remaining work
 
+## Receipt identity and proof checks
+
+On dirty HEAD `ee3a23baad26f920d7c435ab75e4cf653ec35cee`,
+`python -m pytest -n 0 -q --tb=short tests/test_agent_verification.py::test_newer_failed_receipt_supersedes_older_pass tests/test_agent_verification.py::test_completion_rejects_receipt_with_mismatched_identity tests/test_agent_verification.py::test_completion_rereads_and_rejects_deleted_proof_artifact`
+exited 0: 4 passed in 1.55 s. An earlier run on the same HEAD exited 1 with
+2 failed and 2 passed because the identity fixture stopped at the missing
+trusted revision gate. The updated identity test directly exercises receipt
+evaluation; it does not prove lifecycle integration. Dirty test SHA-256
+`0007cb12b7ef24825c63b11385d64d520d0e2d1e9374edadcf47545a8b090064`;
+the evaluator and lifecycle were dirty. Final-SHA validation remains open.
+
 ## Failed waiver receipt check
 
 On dirty HEAD `b5106cdf93057fb5ced811dace9ed124b6c464d0`,
