@@ -22,6 +22,24 @@ def test_ci_only_cancels_superseded_pr_runs():
     assert "cancel-in-progress: ${{ github.event_name == 'pull_request' }}" in policy
 
 
+def test_ci_master_push_does_not_queue_fast_checks_behind_full_integration():
+    text = WORKFLOW.read_text(encoding="utf-8")
+    workflow_policy = text.split("\nconcurrency:\n", 1)[1].split("\nenv:\n", 1)[0]
+    assert "github.event_name == 'push' && github.ref == 'refs/heads/master'" in workflow_policy
+    assert "github.run_id" in workflow_policy
+
+    integration = text.split("\n  integration:\n", 1)[1].split("\n  critical-coverage:", 1)[0]
+    integration_policy = integration.split("    concurrency:\n", 1)[1].split("\n    timeout-minutes:", 1)[0]
+    group = next(line for line in integration_policy.splitlines() if "group:" in line)
+    assert "matrix.os" in group and "matrix.python-version" in group
+    assert "github.run_id" not in group
+    assert "cancel-in-progress: false" in integration_policy
+
+    package = text.split("\n  package:\n", 1)[1].split("\n  windows-setup:", 1)[0]
+    needs = next(line for line in package.splitlines() if line.startswith("    needs:"))
+    assert "integration" in needs.removeprefix("    needs: [").removesuffix("]").split(", ")
+
+
 def test_ci_tag_releases_enable_full_platform_matrix():
     text = WORKFLOW.read_text(encoding="utf-8")
     # Both platform-smoke and integration must enable full suite on tag push (v*)

@@ -51,6 +51,14 @@ the branch and push status in the dated records below.
   the turn. The model responses came from a deterministic loopback fixture.
   The earlier local Ollama Responses stream failed before Stop was invoked
   in the model-backed turn.
+- The Windows source installer accepted `34979ac5` in a separate managed root.
+  The new environment passed `pip check`, exposed `/ready`, and its generated
+  VS Code profile listed and called the MCP status tool. Repair preserved the
+  effective configuration and all data and schema in the 33-table Agent OS
+  database. A cold rollback restored the original configuration, code and
+  database bytes, then readiness and MCP passed again. The production Hub
+  remained ready throughout the rehearsal. Production cutover still awaits
+  its own matched snapshot and final candidate verification.
 - The offline BGE holdout completed 117 queries. P95 was 136.62 ms and peak
   working set was 1,180,569,600 bytes. Independent review reproduced the retrieval
   scores from ranked outputs. Qualification still needs a pre-established

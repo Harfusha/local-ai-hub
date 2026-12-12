@@ -23,10 +23,10 @@ on:
 permissions:
   contents: read
 
-# New commits supersede stale PR runs; never cancel master, tag, scheduled,
-# or explicitly dispatched verification.
+# Master pushes start independent checks. Matching integration jobs queue below.
+# Only PR updates cancel a running workflow.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('{0}-{1}', github.event_name, github.ref) }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && format('run-{0}', github.run_id) || github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('{0}-{1}', github.event_name, github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -408,6 +408,9 @@ jobs:
         run: git clean -fdX
 
   integration:
+    concurrency:
+      group: ${{ github.workflow }}-integration-${{ github.event_name }}-${{ github.ref }}-${{ matrix.os }}-py${{ matrix.python-version }}
+      cancel-in-progress: false
     timeout-minutes: 120
     strategy:
       fail-fast: false
