@@ -1,5 +1,17 @@
 # Remaining work
 
+## Supervisor shared lease regression checks
+
+On overall dirty HEAD `958371ba4aefaa4b55198c7a88742cee26b27ced`,
+`python -m pytest -n 0 -q --tb=short tests/unit/test_install_identity.py::test_supervisor_guard_and_state_lease_exclude_across_process_termination tests/test_supervisor_legacy_pid_lock.py::test_supervisor_preserves_unstructured_lock_without_owner_proof tests/test_supervisor_legacy_pid_lock.py::test_supervisor_reclaims_structured_owner_proven_stale`
+exited 0: 4 passed in 5.80 s. Dirty supervisor SHA-256
+`ded4ee765ecd4c2bfdd1effbc2bc33570c33498628d7e9dcbc0ef8a68860f533`;
+untracked identity source and test SHA-256 respectively
+`1392bd598203ebd689af1335bc3828194aa34b7f1356b0c0c76ec70a6a3cedb8` and
+`6945730e5921e6575366abb41bed9c047ba064f0c224c2671a9c1118e0cbcadd`.
+Claimed-identity supervisor integration, launcher wiring, migration and
+rollback remain unverified; no service or live installation was started.
+
 ## Cross-process supervisor lock check
 
 On overall dirty HEAD `99abe841461814a59de88ed02964d38cecd83f00`,
