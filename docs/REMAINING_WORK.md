@@ -1,5 +1,17 @@
 # Remaining work
 
+## Supervisor identity publication check
+
+On overall dirty HEAD `4b98246d2df219aa1d9231fd04951cac3533481b`,
+`python -m pytest -n 0 -q --tb=short tests/unit/test_install_identity.py::test_supervisor_acquire_validates_state_owner_before_publishing_process_files`
+exited 0: 1 passed in 1.45 s. The untracked test SHA-256 was
+`9bb73eb6fab42d8a0459d4ac6db1eadfd9d34983dbE8d704bd73355a28113422`;
+the dirty supervisor SHA-256 was
+`ded4ee765ecd4c2bfdd1effbc2bc33570c33498628d7e9dcbc0ef8a68860f533`.
+Markerless and matching identity succeeded; missing or mismatched identity
+failed before PID/owner publication and released the guard. This fixture does
+not start a service or prove launcher integration or live upgrade.
+
 ## Current VEE snapshot matrix
 
 On dirty HEAD `71f20c64de79b4c2c5d119afbbb6967249266581`,
