@@ -1,5 +1,15 @@
 # Remaining work
 
+## Direct bridge missing-root check
+
+On dirty HEAD `683a2c2d55cd7552dddc01f158e8ea4506a5288d`,
+`python -m pytest -n 0 -q --tb=short tests/test_project_verification_rules.py::test_project_completion_without_trusted_root_skips_project_and_receipt_resolution`
+exited 0: 1 passed in 1.96 s. The dirty test SHA-256 was
+`70c4a8bccf281c1a18ad7fd3420eb345da64d5a6bb2527b6a217669d63adcdf2`;
+the bridge and lifecycle were dirty. The regression checks that neither
+project resolution nor receipt evaluation runs without a trusted root.
+Final-SHA validation remains open.
+
 ## Missing task root fail-closed check
 
 On dirty HEAD `442f54161a2e0558bd6070522f7af44fe170fcb2`,
