@@ -292,8 +292,10 @@ def _activate_prepared(source: Path, install: Path, state: Path, wheel: Path, wh
         if _release_crosses_embedding_reset_boundary(previous, version):
             try:
                 active_config = load_config(install / "config.toml", probe_hardware=False)
+                fingerprint = rag_index_fingerprint(active_config)
+                migration["embedding_reset"] = "unconfirmed"
                 reset = apply_embedding_reset(
-                    state, index_fingerprint=rag_index_fingerprint(active_config),
+                    state, index_fingerprint=fingerprint,
                     create_backup=backup_enabled,
                 )
                 embedding_reset_backup = reset.get("backup")
@@ -328,6 +330,11 @@ def _activate_prepared(source: Path, install: Path, state: Path, wheel: Path, wh
         ):
             restore_embedding_reset_backup(state, Path(embedding_reset_backup))
         backups = migration.get("backups", [])
+        if (
+            not backups and not embedding_reset_backup
+            and migration.get("embedding_reset") in {"unconfirmed", "migrated"}
+        ):
+            return False, "previous vector state cannot be verified after an embedding reset without a rollback backup"
         if backups and (start_attempted or projection_migration_attempted or migration.get("status") == "migrated"):
             failed_state = restore_state_backup(state, Path(backups[0]))
         if read_state_version(state) != previous_state_version:

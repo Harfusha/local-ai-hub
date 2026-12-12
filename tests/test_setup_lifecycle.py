@@ -238,13 +238,19 @@ def test_state_migration_imports_dependencies_installed_only_in_candidate_runtim
         sys.modules.pop(dependency_name, None)
 
 
-def test_unconfirmed_same_version_state_restore_retains_all_recovery_and_does_not_restart(lifecycle, monkeypatch):
+@pytest.mark.parametrize("backup_exists", [True, False])
+def test_unconfirmed_same_version_state_restore_retains_all_recovery_and_does_not_restart(
+    lifecycle, monkeypatch, backup_exists,
+):
     (lifecycle.state / "service.managed").write_text("managed", encoding="utf-8")
     backup_path = lifecycle.state.with_name("state.backup-v23-test")
-    shutil.copytree(lifecycle.state, backup_path)
+    if backup_exists:
+        shutil.copytree(lifecycle.state, backup_path)
 
     def failed_conversion(state_dir, **kwargs):
         (state_dir / "user-data.txt").write_text("partially converted data\n", encoding="utf-8")
+        if not backup_exists:
+            raise setup.UnverifiedSetupStateRollbackError("previous state recovery cannot be verified without a backup")
         error = setup._state_migrations_module.StateMigrationError(backup_path, RuntimeError("restore failed"))
         error.original_state_restored = False
         raise error
@@ -255,7 +261,8 @@ def test_unconfirmed_same_version_state_restore_retains_all_recovery_and_does_no
 
     assert setup._state_migrations_module.read_state_version(lifecycle.state) == 23
     assert (lifecycle.state / "user-data.txt").read_text() == "partially converted data\n"
-    assert (backup_path / "user-data.txt").read_bytes() == lifecycle.original[lifecycle.state / "user-data.txt"]
+    if backup_exists:
+        assert (backup_path / "user-data.txt").read_bytes() == lifecycle.original[lifecycle.state / "user-data.txt"]
     assert (lifecycle.install / "src/payload.txt").read_text() == "candidate src\n"
     assert (lifecycle.runtime / "dependency.py").read_text() == "candidate dependency\n"
     recovery = update_recovery_path(lifecycle.install)
@@ -265,7 +272,8 @@ def test_unconfirmed_same_version_state_restore_retains_all_recovery_and_does_no
     assert lifecycle.service_starts == []
     report = json.loads((lifecycle.install / "setup-report.json").read_text())
     assert report["status"] == "requires_manual_migration"
-    assert str(backup_path) in report["migration"]["error"]
+    expected_error = str(backup_path) if backup_exists else "previous state recovery cannot be verified"
+    assert expected_error in report["migration"]["error"]
 
 
 def test_existing_service_restarts_only_after_its_original_payload_and_runtime_are_restored(lifecycle):

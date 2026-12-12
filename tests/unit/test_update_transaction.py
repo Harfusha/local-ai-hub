@@ -155,6 +155,35 @@ class UpdateTransactionTests(unittest.TestCase):
         self.assertEqual(ownership.read_bytes(), old_ownership)
         self.assertEqual((self.install / "skills" / "payload.txt").read_bytes(), old_skill)
 
+    def test_ownership_manifest_publish_failure_restores_verified_payload_bytes(self) -> None:
+        self._publish_verified_assets()
+        sidecar = self.install / ".local-ai-hub-release-assets.json"
+        ownership = self.install / ".local-ai-hub-install-ownership.json"
+        old_sidecar = sidecar.read_bytes()
+        old_ownership = ownership.read_bytes()
+        old_skill = (self.install / "skills" / "payload.txt").read_bytes()
+        (self.source / "skills" / "payload.txt").write_bytes(b"shipped skill release two\n")
+        real_replace = update_transaction.os.replace
+
+        def fail_ownership_publish(source: str | Path, destination: str | Path) -> None:
+            if (Path(source).parent.name == "payload"
+                    and Path(source).name == ownership.name
+                    and Path(destination) == ownership):
+                raise OSError("simulated ownership manifest publish failure")
+            real_replace(source, destination)
+
+        with patch.object(update_transaction.os, "replace", side_effect=fail_ownership_publish):
+            success, detail = update_transaction.replace_install_payload(
+                self.source, self.install, self.config, (), incoming_verified=True,
+            )
+
+        self.assertFalse(success)
+        self.assertIn("simulated ownership manifest publish failure", detail)
+        self.assertIn("rollback completed", detail)
+        self.assertEqual((self.install / "skills" / "payload.txt").read_bytes(), old_skill)
+        self.assertEqual(sidecar.read_bytes(), old_sidecar)
+        self.assertEqual(ownership.read_bytes(), old_ownership)
+
     def tearDown(self) -> None:
         self.temp.cleanup()
 

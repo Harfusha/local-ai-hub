@@ -409,6 +409,81 @@ def test_update_applies_consecutive_steps_or_restores_install(tmp_path, monkeypa
                 pass
 
 
+@pytest.mark.parametrize("backup_enabled", [True, False])
+def test_v8_activation_failure_only_confirms_rollback_when_vectors_are_restored(
+    tmp_path, monkeypatch, backup_enabled,
+):
+    install, source = tmp_path / "install", tmp_path / "source"
+    previous, candidate = "7.0.0", "8.0.0"
+    layout(install, previous)
+    layout(source, candidate)
+    config = install / "config.toml"
+    config.write_text(
+        f"[setup]\nbackup_existing_configs = {str(backup_enabled).lower()}\n",
+        encoding="utf-8",
+    )
+    (install / ".venv").mkdir()
+    state = install / "state"
+    state.mkdir()
+    write_state_version(state, version=CURRENT_STATE_VERSION)
+    (state / "service.managed").touch()
+    database = state / "rag.sqlite3"
+    with closing(sqlite3.connect(database)) as connection:
+        connection.executescript("""
+            CREATE TABLE rag_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            INSERT INTO rag_meta VALUES ('index_fingerprint', 'old-fingerprint');
+            CREATE TABLE chunks(text TEXT, embedding TEXT NOT NULL, embedding_space TEXT NOT NULL);
+            INSERT INTO chunks VALUES ('operator text', '[0.1,0.2]', 'old-space');
+        """)
+
+    def row():
+        with closing(sqlite3.connect(database)) as connection:
+            return connection.execute("SELECT text, embedding, embedding_space FROM chunks").fetchone()
+
+    original = row()
+    starts = []
+
+    def start(_install, _python, version, *, restoring=False):
+        starts.append((version, restoring))
+        if not restoring:
+            assert row() == ("operator text", "[]", "")
+            raise RuntimeError("candidate readiness failed")
+
+    def prepare_venv(command, **_kwargs):
+        assert command[1:3] == ["-m", "venv"]
+        Path(command[-1]).mkdir()
+
+    # This fixture is already at the target schema. Exercise real backup and
+    # restore with its minimal RAG schema, without unrelated numbered checks.
+    monkeypatch.setattr(
+        update_install, "inspect_state_migration_path",
+        lambda path: state_migrations.inspect_state_migration_path(path, migrations=()),
+    )
+    monkeypatch.setattr(
+        update_install, "run_state_migrations",
+        lambda path, **kwargs: state_migrations.run_state_migrations(path, migrations=(), **kwargs),
+    )
+    monkeypatch.setattr(update_install, "configured_state", lambda _install: state)
+    monkeypatch.setattr(update_install, "prepare_dependencies", lambda *_args: None)
+    monkeypatch.setattr(update_install, "install_runtime", lambda *_args: None)
+    monkeypatch.setattr(update_install, "run", prepare_venv)
+    monkeypatch.setattr(update_install, "start_service", start)
+    monkeypatch.setattr(update_install, "stop_existing_runtime", lambda *_args: (True, "stopped"))
+
+    result = update_install.install_candidate(source, install, state, tmp_path / "wheel.whl", candidate, previous)
+
+    assert result["success"] is False
+    assert "candidate readiness failed" in result["message"]
+    assert result.get("previous_install_restored", False) is backup_enabled
+    if backup_enabled:
+        assert row() == original
+        assert starts == [(candidate, False), (previous, True)]
+    else:
+        assert "previous vector state cannot be verified" in result["message"]
+        assert starts == [(candidate, False)]
+        assert (Path(result["recovery_directory"]) / ".venv").is_dir()
+
+
 def test_same_schema_backup_does_not_change_live_state(tmp_path):
     state = tmp_path / "state"
     state.mkdir()

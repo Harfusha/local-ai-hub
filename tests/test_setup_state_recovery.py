@@ -243,6 +243,29 @@ def test_source_setup_reports_unconfirmed_projection_recovery_even_at_same_schem
     assert (state / "operator.json").read_text() == "partial projection"
 
 
+def test_source_setup_reports_unverified_partial_conversion_with_backups_disabled(tmp_path, monkeypatch):
+    state = tmp_path / "state"
+    state_migrations.run_state_migrations(state)
+    operator_file = state / "operator.json"
+    operator_file.write_text("original operator state", encoding="utf-8")
+    source = tmp_path / "source"
+    source.mkdir()
+
+    def fail_projection(path):
+        assert read_state_version(path) == CURRENT_STATE_VERSION
+        operator_file.write_text("partial conversion", encoding="utf-8")
+        raise RuntimeError("projection conversion failed")
+
+    monkeypatch.setattr(setup, "SOURCE_ROOT", source)
+    monkeypatch.setattr(agent_state_migration, "migrate_project_projection_ownership_on_update", fail_projection)
+
+    with pytest.raises(RuntimeError, match="previous state recovery cannot be verified.*backup"):
+        setup.migrate_release_state(state, config={}, create_backup=False)
+
+    assert operator_file.read_text(encoding="utf-8") == "partial conversion"
+    assert not list(tmp_path.glob("state.backup-*"))
+
+
 def test_migration_backup_setting_is_opt_out_and_defaults_safe(tmp_path, monkeypatch):
     seen = []
     monkeypatch.setattr(setup, "SOURCE_ROOT", tmp_path)

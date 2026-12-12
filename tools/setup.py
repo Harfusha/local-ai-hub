@@ -551,6 +551,10 @@ def copy_install_tree(
     return success
 
 
+class UnverifiedSetupStateRollbackError(RuntimeError):
+    """Setup could have modified existing state without a rollback copy."""
+
+
 def migrate_release_state(
     state_dir: Path, *, config: dict[str, Any], create_backup: bool | None = None,
     migrate_project_state: bool = True,
@@ -577,17 +581,21 @@ def migrate_release_state(
     )
     if project_migration is not None:
         result["project_state_migration"] = project_migration
+    conversion_attempted = False
     try:
         if migrate_project_state and state_dir.is_dir():
             from tools.agent_state_migration import migrate_project_projection_ownership_on_update
 
+            conversion_attempted = True
             result["project_projection_ownership_migration"] = (
                 migrate_project_projection_ownership_on_update(state_dir)
             )
         version = tomllib.loads((SOURCE_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
         if version_parts(version) >= (8, 0, 0):
+            fingerprint = rag_index_fingerprint(config)
+            conversion_attempted = True
             reset = apply_embedding_reset(
-                state_dir, index_fingerprint=rag_index_fingerprint(config),
+                state_dir, index_fingerprint=fingerprint,
                 create_backup=create_backup,
             )
             result["embedding_reset"] = reset["status"]
@@ -607,6 +615,14 @@ def migrate_release_state(
                 ))
                 error.original_state_restored = False
                 raise error from migration_failure
+        elif not create_backup and (
+            result.get("status") == "migrated"
+            or (result.get("status") == "current" and conversion_attempted)
+        ):
+            raise UnverifiedSetupStateRollbackError(
+                "previous state recovery cannot be verified after conversion with backups disabled: "
+                f"{str(migration_failure) or type(migration_failure).__name__}"
+            ) from migration_failure
         raise
     return result
 
@@ -6108,6 +6124,8 @@ def install_managed_runtime(
             sys.path[:] = original_sys_path
 
     def restore_runtime_before_rollback() -> tuple[bool, str]:
+        if isinstance(migration_error, UnverifiedSetupStateRollbackError):
+            return False, str(migration_error)
         if (
             isinstance(migration_error, _state_migrations_module.StateMigrationError)
             and migration_error.original_state_restored is not True
