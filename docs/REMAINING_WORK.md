@@ -23,6 +23,11 @@ and `tests/test_agent_tasks.py` `f7e51d1cb11efcfafa0a52c80ff610cc9270f3a33747d0e
 This verifies the two failed-receipt insertion paths only; broader VEE review,
 other independent safety data, exact-candidate CI and live acceptance remain open.
 
+On dirty HEAD `16ca24b94b7c1e14ddbd97dfad068947d6e17561`, with the same
+five source/test hashes above, `python -m pytest -n 0 -q --tb=short tests/test_agent_tasks.py::test_completed_succeeds_when_verified tests/test_agent_tasks.py::test_repeated_complete_revalidates_completed_task_with_trusted_project_evaluator tests/test_agent_tasks.py::test_project_wrapper_completes_ordinary_task_without_receipts`
+exited 0: 3 passed in 24.50 s. This covers verified completion, repeated
+completion validation, and an ordinary task without receipts; it is not CI.
+
 ## Launcher identity fixture checks
 
 On overall dirty HEAD `835502a2658c9f293b34dbff7b454946fcceb126`,
