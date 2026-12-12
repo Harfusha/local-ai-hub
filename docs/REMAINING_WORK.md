@@ -1,5 +1,19 @@
 # Remaining work
 
+## VEE waiver working-tree check
+
+At HEAD `a7f3882027712fe738a560c9b281f909b9740189`, command
+`python -m pytest -n 0 -q tests/test_agent_completion_waiver.py::test_completion_requires_explicit_operator_waiver tests/test_agent_completion_waiver.py::test_project_completion_preserves_unverified_result`
+exited 1: 1 failed, 1 passed in 2.80 s. Direct revisionless waiver failed
+closed with `operator waiver awaits a typed snapshot-bound assessment`;
+the project-wrapper case passed. Lifecycle, evaluator, bridge and test were
+dirty. Their SHA-256 values were respectively
+`b31cbc48c5bb42d7a3e28422f8027f543277859c9c385a747707aef3ea653585`,
+`79dbe17d80039c4b1c4e7e2f1ad70ea34b896fb66c339893a1420af2ad80b246`,
+`bcf674640d0eaac74728d8d9c73d508c6a8efc7f2c8177ede3ce99aa09aff234`, and
+`64bf6efda2b1247ab26594f3d23c8782582f573e9dc2566d7d828dbec1b38037`.
+Safe revisionless waiver and the integrated change remain unverified.
+
 ## GOAL 12 diagnostic follow-up
 
 At dirty parent `733d36331fc1ef9f8254001ef5453af574505b9b`,
