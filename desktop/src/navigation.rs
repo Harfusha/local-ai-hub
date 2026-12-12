@@ -370,11 +370,21 @@ pub(super) fn search_views(query: &str) -> Vec<(usize, usize)> {
     search_views_for_locale(query, crate::settings::Locale::English)
 }
 
-fn view_search_aliases(view: &str) -> &'static str {
+fn view_search_aliases(view: &str) -> &'static [&'static str] {
     match view {
-        "Settings — activity mode" => "Gaming gaming mode herní režim hraní",
-        "Recent errors" => "Transport closed transport disconnected",
-        _ => "",
+        "Settings — activity mode" => &[
+            "gaming",
+            "gaming mode",
+            "game mode",
+            "hern\u{00ed} re\u{017e}im",
+            "hr\u{00e1}n\u{00ed}",
+        ],
+        "Recent errors" => &[
+            "transport closed",
+            "transport disconnected",
+            "spojen\u{00ed} ukon\u{010d}eno",
+        ],
+        _ => &[],
     }
 }
 
@@ -423,24 +433,15 @@ pub(super) fn search_views_for_locale(
             let name = views[view];
             let label = view_label(name);
             let localized_label = localized_view_label(locale, name);
+            let aliases = view_search_aliases(name);
             let keywords = normalized_search_text(&format!(
                 "{section} {label} {name} {} {} {} {} {}",
                 view_group(name),
                 localized_page_label(locale, section),
                 localized_label,
                 localized_view_group(locale, name),
-                view_search_aliases(name),
+                aliases.join(" "),
             ));
-            let aliases: &[&str] = match name {
-                "Settings — activity mode" => &[
-                    "gaming",
-                    "gaming mode",
-                    "game mode",
-                    "hern\u{00ed} re\u{017e}im",
-                ],
-                "Service health" => &["transport closed", "spojen\u{00ed} ukon\u{010d}eno"],
-                _ => &[],
-            };
             let rank = if query.is_empty()
                 || aliases
                     .iter()
@@ -559,22 +560,29 @@ mod catalog_tests {
     #[test]
     fn search_opens_operator_destinations_for_common_terms() {
         let mode = view_destination("Settings — activity mode").unwrap();
-        let logs = view_destination("Service health").unwrap();
+        let errors = view_destination("Recent errors").unwrap();
         for (locale, query, expected) in [
             (crate::settings::Locale::English, "Gaming", mode),
             (crate::settings::Locale::English, "gaming mode", mode),
+            (crate::settings::Locale::English, "game mode", mode),
+            (crate::settings::Locale::Czech, "hr\u{00e1}n\u{00ed}", mode),
+            (
+                crate::settings::Locale::English,
+                "transport disconnected",
+                errors,
+            ),
             (
                 crate::settings::Locale::Czech,
                 "hern\u{00ed} re\u{017e}im",
                 mode,
             ),
             (crate::settings::Locale::Czech, "herni rezim", mode),
-            (crate::settings::Locale::English, "Transport closed", logs),
-            (crate::settings::Locale::Czech, "Transport closed", logs),
+            (crate::settings::Locale::English, "Transport closed", errors),
+            (crate::settings::Locale::Czech, "Transport closed", errors),
             (
                 crate::settings::Locale::Czech,
                 "spojen\u{00ed} ukon\u{010d}eno",
-                logs,
+                errors,
             ),
         ] {
             assert_eq!(
@@ -594,29 +602,6 @@ mod catalog_tests {
             Some(&home_overview),
         );
         assert!(search_views("/").is_empty());
-    }
-
-    #[test]
-    fn legacy_status_terms_open_their_read_only_destinations() {
-        let activity_mode = view_destination("Settings — activity mode").unwrap();
-        for (locale, query) in [
-            (crate::settings::Locale::English, "Gaming"),
-            (crate::settings::Locale::English, "gaming mode"),
-            (crate::settings::Locale::Czech, "herní režim"),
-            (crate::settings::Locale::Czech, "hraní"),
-        ] {
-            assert_eq!(
-                search_views_for_locale(query, locale).first(),
-                Some(&activity_mode),
-                "{query}"
-            );
-        }
-
-        let recent_errors = view_destination("Recent errors").unwrap();
-        assert_eq!(
-            search_views("Transport closed").first(),
-            Some(&recent_errors),
-        );
     }
 
     #[test]
