@@ -1,5 +1,22 @@
 # Remaining work
 
+## Completion verification failures and correction provenance
+
+On dirty HEAD `d6a294f07d5fc2d31f712ea5332f402b408b88bb`,
+`python -m pytest -n 0 -q --tb=short tests/test_agent_tasks.py::test_project_rule_completion_rejects_inventory_receipt_without_alias_proof tests/test_agent_tasks.py::test_nonapplicable_project_rule_does_not_bypass_missing_receipt tests/test_agent_tasks.py::test_completion_verifier_failure_does_not_complete_task_or_add_receipt`
+exited 0: 4 passed in 25.23 s, after two earlier failing runs exposed stale
+mock contracts and an import-error handling defect. Dirty test SHA-256 was
+`c2d4a6ce687309b152105cc148d241f9a75c72743495301cb124d3942eaac5e4`;
+dirty bridge SHA-256 was
+`3a05d8f36f476dc8ac468ed5613a91b5d6e14fae958098b481228b8b6e4b5db8`.
+Lifecycle and evaluator were also dirty; this is not final-SHA evidence.
+
+Human correction provenance remains unverified: the local `save_review`
+route permits loopback clients with desktop-style headers and does not
+authenticate a human reviewer. A proposed `human_review` attribution was
+reverted. Unblock with a trusted reviewer identity/capability and a regression
+that proves the recorded provenance follows that authority.
+
 ## Historical verification projection checks
 
 On dirty HEAD `874a3311f59ff53e47b0e02b41b449e7ada23866`,
