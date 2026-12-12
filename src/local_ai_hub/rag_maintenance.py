@@ -750,7 +750,7 @@ class RAGMaintenanceMixin:
                         con.execute(f"DELETE FROM chunks WHERE workspace=? AND path IN ({placeholders})", (workspace, *batch_rels))
                         con.execute(f"DELETE FROM files WHERE workspace=? AND path IN ({placeholders})", (workspace, *batch_rels))
                         con.execute(f"DELETE FROM rag_documents WHERE workspace=? AND path IN ({placeholders})", (workspace, *batch_rels))
-                    if fts_exists and all_rels:
+                    if all_rels:
                         self._delete_chunk_fts_paths(con, workspace, all_rels)
                     _check_rag_publish_budget(
                         started_at=publish_started, stage="delete_old_rows",

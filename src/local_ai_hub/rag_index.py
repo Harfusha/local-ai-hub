@@ -1467,10 +1467,7 @@ class RAGIndexMixin:
                     con.executemany("DELETE FROM chunks WHERE workspace=? AND path=?", del_paths)
                     con.executemany("DELETE FROM files WHERE workspace=? AND path=?", del_paths)
                     con.executemany("DELETE FROM rag_documents WHERE workspace=? AND path=?", del_paths)
-                    if fts_exists:
-                        self._delete_chunk_fts_paths(
-                            con, workspace, [path for _workspace, path in del_paths]
-                        )
+                    self._delete_chunk_fts_paths(con, workspace, publish_paths)
                 _check_rag_publish_budget(
                     started_at=publish_started, stage="delete_old_rows", budget_seconds=publish_budget_seconds,
                 )

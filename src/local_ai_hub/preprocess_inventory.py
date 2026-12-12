@@ -217,13 +217,7 @@ class PreprocessInventoryMixin:
         _api, project_context = self._project_config_context(root)
         settings = project_context.settings if project_context is not None else services_module.resolve_project_config(root).settings
         config_digest = str(getattr(project_context, "config_digest", ""))
-        root_path = services_module.Path(root)
-        if not root_path.exists():
-            if not root_path.anchor or not services_module.Path(root_path.anchor).exists():
-                raise services_module._RetryablePreprocessingError(
-                    "preprocessing root volume is unavailable", 300,
-                    error_code="preprocess_root_volume_unavailable",
-                )
+        if self._preprocessing_root_was_removed(root):
             self.unregister(root, purge_data=True)
             return True
         dirty_paths = self._consume_dirty_paths(root)
@@ -235,13 +229,7 @@ class PreprocessInventoryMixin:
         # pass. Content hashes are filled by the next checkpointed phase.
         inventory = self.repo_tools.file_inventory(root, include_hashes=False)
         if not inventory.get("success"):
-            root_path = services_module.Path(root)
-            if not root_path.exists() and root_path.anchor and not services_module.Path(root_path.anchor).exists():
-                raise services_module._RetryablePreprocessingError(
-                    "preprocessing root volume is unavailable", 300,
-                    error_code="preprocess_root_volume_unavailable",
-                )
-            if not root_path.exists():
+            if self._preprocessing_root_was_removed(root):
                 self.unregister(root, purge_data=True)
                 return True
             raise RuntimeError(str(inventory.get("error", "inventory failed")))

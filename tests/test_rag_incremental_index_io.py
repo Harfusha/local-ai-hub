@@ -7,6 +7,7 @@ import pytest
 
 from local_ai_hub import async_jobs as async_jobs_module
 from local_ai_hub import rag as rag_module
+from local_ai_hub import rag_storage as rag_storage_module
 from local_ai_hub.rag import RAGStore
 
 
@@ -844,11 +845,29 @@ def test_content_override_may_omit_one_terminal_newline(tmp_path):
     assert [row[0] for row in fts_rows] == ["current and correct text\n"]
 
 
-def test_reindex_deletes_fts_paths_in_one_workspace_scan(tmp_path, monkeypatch):
+@pytest.mark.parametrize("disable_fts", [False, True], ids=["fts-enabled", "fts-unavailable"])
+@pytest.mark.parametrize("incremental", [False, True], ids=["full", "incremental"])
+def test_reindex_deletes_fts_paths_in_one_workspace_scan(tmp_path, monkeypatch, disable_fts, incremental):
     repo = tmp_path / "repo"
     repo.mkdir()
-    for index in range(3):
-        (repo / f"doc-{index}.md").write_text("old text\n", encoding="utf-8")
+    paths = [f"doc-{index}.md" for index in range(3)]
+    for path in paths:
+        (repo / path).write_text("old text\n", encoding="utf-8")
+    if disable_fts:
+        original_sqlite_connect = rag_storage_module.connect_sqlite
+
+        def connect_without_chunk_fts(*args, **kwargs):
+            connection = original_sqlite_connect(*args, **kwargs)
+
+            def deny_chunk_fts(action, table_name, _module_name, _database_name, _trigger_name):
+                if action == sqlite3.SQLITE_CREATE_VTABLE and table_name == "chunk_fts":
+                    return sqlite3.SQLITE_DENY
+                return sqlite3.SQLITE_OK
+
+            connection.set_authorizer(deny_chunk_fts)
+            return connection
+
+        monkeypatch.setattr(rag_storage_module, "connect_sqlite", connect_without_chunk_fts)
     store = RAGStore(
         {
             "server": {"state_dir": str(tmp_path / "state")},
@@ -863,12 +882,21 @@ def test_reindex_deletes_fts_paths_in_one_workspace_scan(tmp_path, monkeypatch):
         has_chunk_fts = con.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunk_fts'"
         ).fetchone() is not None
+        if disable_fts:
+            assert not has_chunk_fts
+            con.executemany(
+                "INSERT INTO chunk_fts_path_rows(fts_rowid,workspace,path) VALUES(?,?,?)",
+                [(1, workspace, paths[0]), (2, "other-workspace", paths[0])],
+            )
+            con.commit()
+    if not disable_fts and not has_chunk_fts:
+        pytest.skip("SQLite build does not provide FTS5")
 
     delete_statements = []
     original_connect = store._connect
 
-    def traced_connect():
-        connection = original_connect()
+    def traced_connect(**kwargs):
+        connection = original_connect(**kwargs)
         def capture_fts_delete(statement):
             normalized = statement.lstrip()
             if re.match(r"DELETE\s+FROM\s+CHUNK_FTS(?:\s|$)", normalized, re.IGNORECASE):
@@ -884,10 +912,14 @@ def test_reindex_deletes_fts_paths_in_one_workspace_scan(tmp_path, monkeypatch):
         return connection
 
     monkeypatch.setattr(store, "_connect", traced_connect)
-    for index in range(3):
-        (repo / f"doc-{index}.md").write_text("updated text\n", encoding="utf-8")
+    for path in paths:
+        (repo / path).write_text("updated text\n", encoding="utf-8")
 
-    assert store.index(str(repo))["success"] is True
+    if incremental:
+        result = store.index_paths_step(str(repo), workspace=workspace, paths=paths)
+    else:
+        result = store.index(str(repo))
+    assert result["success"] is True, result
     assert len(delete_statements) == 1 + int(has_chunk_fts)
     normalized_statements = [statement.upper() for statement in delete_statements]
     path_rows_delete = next(
@@ -909,3 +941,25 @@ def test_reindex_deletes_fts_paths_in_one_workspace_scan(tmp_path, monkeypatch):
         for statement in normalized_statements
         for index in range(3)
     )
+    with closing(store._connect()) as con:
+        chunk_texts = [row[0] for row in con.execute(
+            "SELECT text FROM chunks WHERE workspace=? ORDER BY path,chunk_no", (workspace,)
+        )]
+        published_paths = {row[0] for row in con.execute(
+            "SELECT path FROM chunk_fts_path_rows WHERE workspace=?", (workspace,)
+        )}
+        if has_chunk_fts:
+            fts_texts = [row[0] for row in con.execute(
+                "SELECT text FROM chunk_fts WHERE workspace=? ORDER BY path,chunk_no", (workspace,)
+            )]
+        else:
+            other_paths = [row[0] for row in con.execute(
+                "SELECT path FROM chunk_fts_path_rows WHERE workspace='other-workspace'"
+            )]
+    assert chunk_texts == ["updated text\n"] * 3
+    if has_chunk_fts:
+        assert published_paths == set(paths)
+        assert fts_texts == ["updated text\n"] * 3
+    else:
+        assert not published_paths
+        assert other_paths == [paths[0]]

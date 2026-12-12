@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import sqlite3
+import stat
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 class PreprocessRegistryMixin:
     def _set_project(self, root: str, *, actor_priority: int | None = None, **values: Any) -> None:
@@ -14,6 +15,44 @@ class PreprocessRegistryMixin:
     def _root(root: str) -> str:
         from . import preprocess as services_module
         return services_module.canonical_root(root)
+
+    @staticmethod
+    def _project_root_state(root: str) -> Literal[
+        "directory", "not_directory", "missing", "volume_unavailable", "inaccessible"
+    ]:
+        path = Path(root)
+        try:
+            mode = path.stat().st_mode
+        except (FileNotFoundError, NotADirectoryError):
+            missing = True
+        except (OSError, ValueError):
+            missing = False
+        else:
+            return "directory" if stat.S_ISDIR(mode) else "not_directory"
+
+        if not path.anchor:
+            return "volume_unavailable"
+        try:
+            Path(path.anchor).stat()
+        except OSError:
+            return "volume_unavailable"
+        return "missing" if missing else "inaccessible"
+
+    def _preprocessing_root_was_removed(self, root: str) -> bool:
+        from . import preprocess as services_module
+
+        state = self._project_root_state(root)
+        if state == "volume_unavailable":
+            raise services_module._RetryablePreprocessingError(
+                "preprocessing root volume is unavailable", 300,
+                error_code="preprocess_root_volume_unavailable",
+            )
+        if state == "inaccessible":
+            raise services_module._RetryablePreprocessingError(
+                "preprocessing project root is inaccessible", 300,
+                error_code="preprocess_root_inaccessible",
+            )
+        return state in {"missing", "not_directory"}
 
     def _mark_project_waiting_for_unavailable_volume(self, root: str, now: float) -> None:
         """Update the stored root key without resolving it on this host."""
@@ -1121,27 +1160,14 @@ class PreprocessRegistryMixin:
         for row in rows:
             root = str(row["root"])
             workspace = str(row["workspace"])
-            root_path = Path(root)
-            try:
-                root_exists = root_path.exists()
-            except OSError:
-                # Older pathlib versions propagate inaccessible-volume errors
-                # instead of returning False. Check the anchor before treating
-                # that root as deleted.
-                root_exists = None
-            if root_exists:
+            state = self._project_root_state(root)
+            if state in {"directory", "not_directory"}:
                 continue
-            try:
-                volume_available = bool(
-                    root_path.anchor and Path(root_path.anchor).exists()
-                )
-            except OSError:
-                volume_available = False
-            if not volume_available:
+            if state == "volume_unavailable":
                 now = services_module.time.time()
                 self._mark_project_waiting_for_unavailable_volume(root, now)
                 continue
-            if root_exists is None:
+            if state == "inaccessible":
                 failed.append(root)
                 continue
 

@@ -398,27 +398,45 @@ def test_battery_preprocess_pause_resumes_only_when_battery_policy_owns_pause(tm
         pre.close()
 
 
-def test_idle_maintenance_prunes_missing_roots_before_full_interval(tmp_path: Path):
+@pytest.mark.parametrize("inaccessible_root", [False, True])
+def test_idle_maintenance_prunes_missing_roots_before_full_interval(
+    tmp_path: Path, monkeypatch, inaccessible_root: bool,
+):
     cfg = _cfg(tmp_path)
     repo_tools = RepositoryTools(cfg)
     pre = ProjectPreprocessor(cfg, _Noop(), None, _IdleScheduler(), _Noop(), repo_tools)
     removed = tmp_path / "removed-project"
     removed.mkdir()
     removed.rmdir()
+    retained = tmp_path / "a-retained-project"
+    retained.mkdir()
     try:
         now = time.time()
         with pre._db_lock, closing(pre._connect()) as con:
-            con.execute(
+            con.executemany(
                 "INSERT INTO projects(root,workspace,status,phase,registered_at,updated_at,paused) "
                 "VALUES(?,?,?,?,?,?,1)",
-                (str(removed), "removed-workspace", "error", "inventory", now, now),
+                [
+                    (str(retained), "retained-workspace", "complete", "complete", now, now),
+                    (str(removed), "removed-workspace", "error", "inventory", now, now),
+                ],
             )
             con.commit()
         pre._last_db_maintenance = now
+        if inaccessible_root:
+            original_stat = Path.stat
+
+            def stat(path, **kwargs):
+                if path == retained:
+                    raise PermissionError("project root temporarily inaccessible")
+                return original_stat(path, **kwargs)
+
+            monkeypatch.setattr(Path, "stat", stat)
 
         assert pre._run_idle_database_maintenance() is True
         with closing(pre._connect()) as con:
             assert con.execute("SELECT 1 FROM projects WHERE root=?", (str(removed),)).fetchone() is None
+            assert con.execute("SELECT 1 FROM projects WHERE root=?", (str(retained),)).fetchone() is not None
     finally:
         pre.close()
 

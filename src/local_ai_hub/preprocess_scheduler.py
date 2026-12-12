@@ -700,7 +700,7 @@ class PreprocessSchedulerMixin:
                 self._set_project(str(row["root"]), status="paused")
             return False
         root = str(row["root"])
-        if not services_module.Path(root).is_dir():
+        if self._preprocessing_root_was_removed(root):
             self.unregister(root, purge_data=True)
             return True
         if self._yield():

@@ -12,7 +12,7 @@ import pytest
 from local_ai_hub import sqlite_support
 from local_ai_hub.code_index import CodeIndex
 from local_ai_hub.deterministic import DeterministicEngine
-from local_ai_hub.preprocess import ProjectPreprocessor
+from local_ai_hub.preprocess import ProjectPreprocessor, _RetryablePreprocessingError
 from local_ai_hub.rag import RAGStore
 
 
@@ -507,23 +507,24 @@ def test_cleanup_preserves_registered_root_when_volume_is_unavailable(tmp_path: 
         )
         con.commit()
 
-    original_exists = Path.exists
+    original_stat = Path.stat
     offline_anchor = offline_root.anchor.casefold()
     offline_root_text = str(offline_root).casefold()
 
-    def exists_while_volume_is_offline(path: Path) -> bool:
-        if str(path).casefold() == offline_root_text:
+    def stat_while_volume_is_offline(path: Path, **kwargs):
+        if str(path).casefold() in {offline_root_text, offline_anchor}:
             raise PermissionError("volume is unavailable")
-        if str(path).casefold() == offline_anchor:
-            return False
-        return original_exists(path)
+        return original_stat(path, **kwargs)
 
-    monkeypatch.setattr(Path, "exists", exists_while_volume_is_offline)
+    monkeypatch.setattr(Path, "stat", stat_while_volume_is_offline)
 
     result = preprocessor.cleanup_deleted_projects()
 
     assert result["success"] is True
     assert result["pruned_count"] == 0
+    monkeypatch.setattr(preprocessor, "_background_work_allowed", lambda: True)
+    with pytest.raises(_RetryablePreprocessingError, match="root volume is unavailable"):
+        preprocessor._step({"root": str(offline_root), "phase": "inventory", "status": "waiting"})
     with closing(sqlite3.connect(preprocessor.db_path)) as con:
         project = con.execute(
             "SELECT status,paused,last_error FROM projects WHERE root=?", (str(offline_root),)
@@ -532,6 +533,60 @@ def test_cleanup_preserves_registered_root_when_volume_is_unavailable(tmp_path: 
         assert con.execute(
             "SELECT 1 FROM file_refs WHERE root=? AND path='kept.py'", (str(offline_root),)
         ).fetchone() is not None
+
+
+@pytest.mark.parametrize("entry_point", ["cleanup", "worker", "inventory"])
+def test_inaccessible_project_root_keeps_its_registry_and_index(tmp_path, monkeypatch, request, entry_point):
+    root = tmp_path / "project"
+    root.mkdir()
+    config = {
+        "server": {"state_dir": str(tmp_path / "state")},
+        "preprocessing": {"enabled": False},
+    }
+    preprocessor = ProjectPreprocessor(config, None, None, None, None, None)
+    request.addfinalizer(preprocessor.close)
+    now = time.time()
+    with closing(sqlite3.connect(preprocessor.db_path)) as con:
+        con.execute(
+            "INSERT INTO projects(root,workspace,status,phase,registered_at,updated_at) VALUES(?,?,?,?,?,?)",
+            (str(root), "workspace", "running", "inventory", now, now),
+        )
+        con.execute(
+            "INSERT INTO file_refs(root,path,content_hash,size,generation,updated_at) VALUES(?,?,?,?,?,?)",
+            (str(root), "kept.py", "hash", 1, 1, now),
+        )
+        con.commit()
+
+    original_stat = Path.stat
+    original_exists = Path.exists
+    original_is_dir = Path.is_dir
+
+    def stat(path, **kwargs):
+        if path == root:
+            raise PermissionError("project root temporarily inaccessible")
+        return original_stat(path, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    monkeypatch.setattr(Path, "exists", lambda path, **kwargs: path != root and original_exists(path, **kwargs))
+    monkeypatch.setattr(Path, "is_dir", lambda path, **kwargs: path != root and original_is_dir(path, **kwargs))
+
+    if entry_point == "cleanup":
+        result = preprocessor.cleanup_deleted_projects()
+        assert result["pruned_count"] == 0
+        assert result["failed_projects"] == [str(root)]
+    else:
+        monkeypatch.setattr(preprocessor, "_background_work_allowed", lambda: True)
+        monkeypatch.setattr(preprocessor, "_wait_for_parent_preprocessing", lambda _root: False)
+        monkeypatch.setattr(
+            preprocessor, "_project_config_context", lambda _root: (None, SimpleNamespace(settings=None)),
+        )
+        step = preprocessor._step if entry_point == "worker" else preprocessor._step_inventory
+        with pytest.raises(_RetryablePreprocessingError, match="project root is inaccessible"):
+            step({"root": str(root), "phase": "inventory", "status": "running"})
+
+    with closing(sqlite3.connect(preprocessor.db_path)) as con:
+        assert con.execute("SELECT 1 FROM projects WHERE root=?", (str(root),)).fetchone()
+        assert con.execute("SELECT 1 FROM file_refs WHERE root=? AND path='kept.py'", (str(root),)).fetchone()
 
 
 def test_workspace_cleanup_removes_orphan_rag_paths_and_preserves_unrelated_paths(tmp_path: Path) -> None:

@@ -603,13 +603,7 @@ class PreprocessStorageMixin:
         try:
             with self._db_lock, services_module.closing(self._connect()) as con:
                 roots = [str(row[0]) for row in con.execute("SELECT root FROM projects").fetchall()]
-            missing_on_available_volume = any(
-                not services_module.Path(root).exists()
-                and bool(services_module.Path(root).anchor)
-                and services_module.Path(services_module.Path(root).anchor).exists()
-                for root in roots
-            )
-            if not missing_on_available_volume:
+            if not any(self._project_root_state(root) == "missing" for root in roots):
                 return False
             result = self.cleanup_deleted_projects()
             self._last_db_maintenance = now
