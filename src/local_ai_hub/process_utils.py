@@ -1137,13 +1137,6 @@ def _terminate_tree_unlocked(
     leader_reaped = False
     confirmation_deadline = time.monotonic() + 0.25
     while True:
-        try:
-            os.killpg(group_id, 0)
-        except ProcessLookupError:
-            return True
-        except OSError:
-            return False
-
         if can_reap_leader and not leader_reaped:
             try:
                 waited_pid, wait_status = os.waitpid(pid, os.WNOHANG)
@@ -1153,7 +1146,21 @@ def _terminate_tree_unlocked(
                 elif waited_pid != 0:
                     return False
             except (ChildProcessError, OSError):
+                try:
+                    os.killpg(group_id, 0)
+                except ProcessLookupError:
+                    return True
+                except OSError:
+                    return False
                 return False
+
+        try:
+            # Reaping may remove an empty group; probe it before honoring the deadline.
+            os.killpg(group_id, 0)
+        except ProcessLookupError:
+            return True
+        except OSError:
+            return False
 
         remaining = confirmation_deadline - time.monotonic()
         if remaining <= 0:
