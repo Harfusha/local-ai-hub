@@ -637,7 +637,8 @@ def test_report_link_failure_leaves_no_partial_output_or_temporary_file(tmp_path
     assert list(tmp_path.glob(".*.tmp")) == []
 
 
-def test_prepare_holdout_uses_candidate_commit_and_preserves_file_labels(tmp_path: Path):
+@pytest.mark.parametrize("external_labels", [False, True])
+def test_prepare_holdout_uses_candidate_commit_and_preserves_file_labels(tmp_path: Path, external_labels: bool):
     root = tmp_path / "candidate"
     root.mkdir()
     subprocess.run(["git", "init", "-q", str(root)], check=True)
@@ -673,7 +674,22 @@ def test_prepare_holdout_uses_candidate_commit_and_preserves_file_labels(tmp_pat
 
     source.write_text("dirty replacement text", encoding="utf-8")
     fixture.write_text("{}", encoding="utf-8")
-    holdout = qualification._prepare_holdout(root, revision, "operator-test")
+    if external_labels:
+        labels = tmp_path / "independent-labels.json"
+        corpus["source_revision"] = "0" * 40
+        labels.write_text(json.dumps(corpus), encoding="utf-8")
+        with pytest.raises(ValueError, match="label fixture source_revision"):
+            qualification._prepare_holdout(root, revision, "operator-test", label_fixture=labels)
+        corpus["source_revision"] = revision
+        corpus["queries"][0]["query"] = "independent external query"
+        fixture_bytes = json.dumps(corpus, sort_keys=True).encode("utf-8")
+        labels.write_bytes(fixture_bytes)
+        holdout = qualification._prepare_holdout(root, revision, "operator-test", label_fixture=labels)
+        assert holdout["provenance"]["label_fixture_origin"] == "external"
+        assert holdout["provenance"]["label_fixture_path"] == labels.name
+        assert holdout["cases"][0]["text"] == "independent external query"
+    else:
+        holdout = qualification._prepare_holdout(root, revision, "operator-test")
 
     assert holdout["label_scope"] == "file"
     assert holdout["provenance"]["source_revision"] == revision

@@ -9,6 +9,7 @@ Dataset JSON shape: {"schema":"embedding_retrieval_dataset.v1",
 "text":"...","language":"en"}],"cases":[{"case_id":"...","text":"...",
 "language":"en","relevant_document_ids":["..."]}]}.
 Use --prepare-holdout-from to export file labels and source chunks from a Git commit.
+Use --label-fixture for separately reviewed labels bound to that source revision.
 The file holdout requires a pinned --snapshot-sha256 for measurement.
 
 Candidate-review policy shape:
@@ -139,10 +140,16 @@ def _relative_git_path(path: Any) -> bool:
 def _validate_file_provenance(dataset: dict[str, Any]) -> None:
     origin = dataset.get("provenance")
     if (not isinstance(origin, dict) or not _commit_id(origin.get("source_revision"))
-            or origin.get("label_fixture_path") != LABEL_FIXTURE
             or not _sha256(origin.get("label_fixture_sha256"))
             or origin.get("chunk_max_bytes") != FILE_CHUNK_BYTES):
         raise ValueError("file holdout requires pinned source and label fixture provenance")
+    fixture_path = origin.get("label_fixture_path")
+    fixture_origin = origin.get("label_fixture_origin", "git")
+    if fixture_origin == "external":
+        if not _relative_git_path(fixture_path) or "/" in fixture_path:
+            raise ValueError("external label fixture provenance requires an artifact filename")
+    elif fixture_origin != "git" or fixture_path != LABEL_FIXTURE:
+        raise ValueError("invalid Git label fixture provenance")
     paths = origin.get("source_files_sha256")
     if not isinstance(paths, dict) or not paths or any(
         not _relative_git_path(path) or not _sha256(digest) for path, digest in paths.items()
@@ -192,11 +199,20 @@ def _committed_blobs(root: Path, revision: str, paths: list[str], byte_limit: in
     return {path: _git_output(root, "cat-file", "blob", entries[path]) for path in paths}
 
 
-def _prepare_holdout(root: Path, revision: str, operator_id: str) -> dict[str, Any]:
+def _prepare_holdout(root: Path, revision: str, operator_id: str, *,
+                     label_fixture: Path | None = None) -> dict[str, Any]:
     if not _commit_id(revision) or _git_output(root, "rev-parse", "--verify", f"{revision}^{{commit}}").strip() != revision.encode():
         raise ValueError("provide a complete Git commit SHA for the holdout source")
-    raw = _committed_blobs(root, revision, [LABEL_FIXTURE], MAX_DATASET_BYTES)[LABEL_FIXTURE]
-    source = json.loads(raw, object_pairs_hook=_reject_duplicate_json_keys)
+    if label_fixture is None:
+        raw = _committed_blobs(root, revision, [LABEL_FIXTURE], MAX_DATASET_BYTES)[LABEL_FIXTURE]
+        source = json.loads(raw, object_pairs_hook=_reject_duplicate_json_keys)
+        label_provenance = {"label_fixture_path": LABEL_FIXTURE, "label_fixture_sha256": hashlib.sha256(raw).hexdigest()}
+    else:
+        source, _, label_sha = _read_bound_json(label_fixture, MAX_DATASET_BYTES, "label fixture")
+        if not isinstance(source, dict) or source.get("source_revision") != revision:
+            raise ValueError("label fixture source_revision must equal the pinned source commit")
+        label_provenance = {"label_fixture_origin": "external", "label_fixture_path": label_fixture.name,
+                            "label_fixture_sha256": label_sha}
     rows = source.get("queries") if isinstance(source, dict) else None
     if (not isinstance(rows, list) or not 1 <= len(rows) <= MAX_CASES
             or source.get("schema_version") != "relevance_corpus.v1"
@@ -233,8 +249,8 @@ def _prepare_holdout(root: Path, revision: str, operator_id: str) -> dict[str, A
         "schema": "embedding_retrieval_dataset.v1", "held_out": True, "operator_id": operator_id,
         "label_scope": "file", "cases": cases, "documents": documents,
         "provenance": {
-            "source_revision": revision, "label_fixture_path": LABEL_FIXTURE,
-            "label_fixture_sha256": hashlib.sha256(raw).hexdigest(),
+            "source_revision": revision,
+            **label_provenance,
             "source_files_sha256": {path: hashlib.sha256(body).hexdigest() for path, body in files.items()},
             "chunk_max_bytes": FILE_CHUNK_BYTES,
         },
@@ -1028,6 +1044,8 @@ def main() -> None:
                                help="Export the relevance fixture and source texts from a committed Git tree")
     parser.add_argument("--source-revision", help="Full Git commit SHA for --prepare-holdout-from")
     parser.add_argument("--operator-id", help="Held-out attestation owner for --prepare-holdout-from")
+    parser.add_argument("--label-fixture", type=Path,
+                        help="Separately reviewed relevance_corpus.v1 JSON for --prepare-holdout-from")
     parser.add_argument("--snapshot", type=Path, help="Existing local model snapshot directory; downloads are disabled")
     parser.add_argument("--snapshot-sha256", help="Expected model tree SHA-256, required for the file holdout")
     parser.add_argument("--latency-budget-ms", type=float)
@@ -1045,12 +1063,13 @@ def main() -> None:
                 args.candidate_report, args.review_policy,
             )):
                 parser.error("holdout export requires --source-revision and --operator-id and takes no model or review options")
-            holdout = _prepare_holdout(args.prepare_holdout_from, args.source_revision, args.operator_id)
+            holdout = _prepare_holdout(args.prepare_holdout_from, args.source_revision, args.operator_id,
+                                       label_fixture=args.label_fixture)
             _write_report(args.output, holdout)
             print(json.dumps({"holdout_dataset": str(args.output), "case_count": len(holdout["cases"])}))
             return
-        if args.source_revision is not None or args.operator_id is not None:
-            parser.error("--source-revision and --operator-id require --prepare-holdout-from")
+        if args.source_revision is not None or args.operator_id is not None or args.label_fixture is not None:
+            parser.error("--source-revision, --operator-id and --label-fixture require --prepare-holdout-from")
         if args.candidate_report is not None or args.review_policy is not None:
             if args.candidate_report is None or args.review_policy is None or any(value is not None for value in (
                 args.snapshot, args.snapshot_sha256, args.latency_budget_ms, args.memory_budget_bytes,

@@ -116,6 +116,12 @@ working tree. Keep generated datasets and reports outside the checkout.
 python tools/qualify_embedding_retrieval.py --prepare-holdout-from $repoRoot --source-revision $sourceCommit --operator-id $operatorId --output $dataset
 ```
 
+For a separately reviewed holdout, add `--label-fixture $labelFixture`. This
+fixture must use `relevance_corpus.v1` and name the same full Git commit in
+`source_revision`. The export records the external filename and SHA-256, while
+the text still comes from the pinned Git blobs. Keep the fixture and its label
+review with the dataset. Fix the new holdout's rules before running inference.
+
 The export records the source commit, label fixture SHA-256, source blob
 SHA-256 for each included file, and the original case IDs, categories, languages,
 and labels. It evaluates a closed pool containing the union of the labelled files
