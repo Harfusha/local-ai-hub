@@ -424,6 +424,17 @@ class HttpIdentityMixin:
         store = services_module.APP.agent_tasks if services_module.APP is not None and getattr(services_module.APP, "agent_tasks", None) else None
         if store is None:
             return None
+        if not history:
+            try:
+                task = store.get(task_id, repo_root=root)
+            except RuntimeError:
+                self._task_projection_unavailable()
+                return None
+            # The scoped store lookup already checked the fetched task's snapshot.
+            if task is not None and self._task_matches_request(task, root, require_current_snapshot=False):
+                return task
+
+        # A local read supports historical access and distinguishes a stale snapshot from a missing task.
         try:
             local_task = store.get(task_id)
         except RuntimeError:
@@ -469,16 +480,8 @@ class HttpIdentityMixin:
                     "operation_not_started": True,
                 })
                 return None
-        try:
-            task = store.get(task_id, repo_root=root)
-        except RuntimeError:
-            self._task_projection_unavailable()
-            return None
-        # The scoped store lookup already checked the fetched task's snapshot.
-        if task is None or not self._task_matches_request(task, root, require_current_snapshot=False):
-            self._send(404, {"success": False, "error": "task not found", "terminal": True, "retryable": False})
-            return None
-        return task
+        self._send(404, {"success": False, "error": "task not found", "terminal": True, "retryable": False})
+        return None
 
     def _require_scoped_task(self, task_id: str) -> Any | None:
         root = getattr(self, "_authorization_root", None)

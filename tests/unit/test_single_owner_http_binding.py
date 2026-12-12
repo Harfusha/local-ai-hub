@@ -19,6 +19,7 @@ def bound_handler(monkeypatch, tmp_path):
     coordination_id = resolve_project_context(tmp_path, tmp_path / "state").coordination_id
     stable_project_id = project_scope_id(tmp_path)
     task = SimpleNamespace(
+        task_id="task-one",
         context=SimpleNamespace(repository_id=coordination_id, session_id="chat-one"),
         checkpoint=SimpleNamespace(state_data={"_agent_task_scope": {
             "version": 4, "project_id": stable_project_id, "worktree_id": worktree_scope_id(tmp_path),
@@ -125,17 +126,42 @@ def test_task_repository_ownership_does_not_depend_on_session(bound_handler, tmp
     assert bound_handler.responses[-1][0] == 404
 
 
-@pytest.mark.parametrize("fail_on_call", [1, 2])
-def test_task_projection_failure_returns_bounded_terminal_error(bound_handler, monkeypatch, tmp_path, fail_on_call):
+def test_current_task_is_loaded_only_through_the_scoped_store(bound_handler, monkeypatch, tmp_path):
     original_get = http_server.APP.agent_tasks.get
-    calls = 0
+    lookups = []
 
-    def fail_projection(_task_id, **_kwargs):
-        nonlocal calls
-        calls += 1
-        if calls == fail_on_call:
+    def get(task_id, *, repo_root=None):
+        lookups.append((task_id, repo_root))
+        return original_get(task_id, repo_root=repo_root)
+
+    monkeypatch.setattr(http_server.APP.agent_tasks, "get", get)
+
+    assert bound_handler._request_task("task-one", str(tmp_path)) is not None
+    assert lookups == [("task-one", str(tmp_path))]
+
+
+def test_stale_task_snapshot_remains_a_conflict(bound_handler, monkeypatch, tmp_path):
+    from local_ai_hub import project_identity
+
+    task = http_server.APP.agent_tasks.get("task-one")
+    monkeypatch.setattr(http_server.APP.agent_tasks, "get", lambda _task_id, repo_root=None: (
+        task if repo_root is None else None
+    ))
+    monkeypatch.setattr(project_identity, "repository_snapshot_id", lambda _root: "changed-snapshot")
+
+    assert bound_handler._request_task("task-one", str(tmp_path)) is None
+    status, payload = bound_handler.responses[-1]
+    assert status == 409
+    assert payload["error_code"] == "task_snapshot_conflict"
+    assert bound_handler._request_task("task-one", str(tmp_path), history=True) is task
+
+
+@pytest.mark.parametrize("fail_scoped", [True, False])
+def test_task_projection_failure_returns_bounded_terminal_error(bound_handler, monkeypatch, tmp_path, fail_scoped):
+    def fail_projection(_task_id, *, repo_root=None):
+        if (repo_root is not None) == fail_scoped:
             raise RuntimeError("canonical project task identity conflict with private source")
-        return original_get(_task_id, **_kwargs)
+        return None
 
     monkeypatch.setattr(http_server.APP.agent_tasks, "get", fail_projection)
 
