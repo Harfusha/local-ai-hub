@@ -1153,17 +1153,36 @@ def test_check_mode_with_real_schema_generator_does_not_write_coverage(tmp_path,
             monkeypatch.delitem(sys.modules, name, raising=False)
     monkeypatch.setattr(sys, "dont_write_bytecode", True)
 
-    def snapshot_tree(root):
-        directories = {path.relative_to(root) for path in root.rglob("*") if path.is_dir()}
+    def snapshot_tree(root, *, ignore_python_cache=False):
+        def included(path):
+            if not ignore_python_cache:
+                return True
+            relative = path.relative_to(root)
+            return "__pycache__" not in relative.parts and path.suffix not in {".pyc", ".pyo"}
+
+        directories = {
+            path.relative_to(root)
+            for path in root.rglob("*")
+            if path.is_dir() and included(path)
+        }
         files = {
             path.relative_to(root): path.read_bytes()
             for path in root.rglob("*")
-            if path.is_file() and path.resolve() != coverage_path.resolve()
+            if path.is_file()
+            and path.resolve() != coverage_path.resolve()
+            and included(path)
         }
         return directories, files
 
-    scoped_roots = (tmp_path, ROOT / "src" / "local_ai_hub")
-    before = {root: snapshot_tree(root) for root in scoped_roots}
+    source_root = ROOT / "src" / "local_ai_hub"
+    scoped_roots = (tmp_path, source_root)
+
+    def scoped_snapshot(root):
+        # Other xdist workers may create interpreter caches in shared source.
+        # The process-local write guard below still rejects writes to this root.
+        return snapshot_tree(root, ignore_python_cache=root == source_root)
+
+    before = {root: scoped_snapshot(root) for root in scoped_roots}
 
     def reject_write(file, *args, **kwargs):
         try:
@@ -1239,7 +1258,7 @@ def test_check_mode_with_real_schema_generator_does_not_write_coverage(tmp_path,
     assert "written" not in summary
     assert coverage_path.read_text(encoding="utf-8") == "# Existing coverage\n"
     assert coverage_path.read_bytes() == coverage_before
-    after = {root: snapshot_tree(root) for root in scoped_roots}
+    after = {root: scoped_snapshot(root) for root in scoped_roots}
     assert after == before
     assert coverage_path.is_file()
 
