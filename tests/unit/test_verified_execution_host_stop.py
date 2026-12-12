@@ -1,5 +1,6 @@
 """Opt-in host continuation must fail open on uncertainty and not loop."""
 from unittest.mock import MagicMock
+from urllib.parse import urlencode
 
 import pytest
 
@@ -21,13 +22,26 @@ def _fixture(tmp_path, monkeypatch):
         "next_obligation": {"criterion": "untrusted text that must not enter the host prompt"},
         "ready_for_completion_attempt": False,
     }
-    transport.post.side_effect = [
-        {"success": True, "tasks": [task]},
-        {"success": True, "completion": {"complete": False, "execution": execution}},
-    ]
+    transport.get.return_value = {
+        "success": True,
+        "tasks": [task],
+        "has_more": False,
+        "query_truncated": False,
+    }
+    transport.post.return_value = {
+        "success": True,
+        "completion": {"complete": False, "execution": execution},
+    }
     monkeypatch.setattr(client, "HubClient", lambda **kwargs: transport)
     payload = {"session_id": "session_1", "stop_hook_active": False}
     return transport, task, execution, payload
+
+
+def _assert_task_list_request(transport, tmp_path):
+    query = urlencode({
+        "root": str(tmp_path), "status": "active", "limit": 20, "include_counts": "false",
+    })
+    transport.get.assert_called_once_with(f"/api/agent-state/tasks?{query}", timeout=0.75)
 
 
 def test_verified_execution_host_stop_continues_once_for_exact_session(tmp_path, monkeypatch):
@@ -35,9 +49,13 @@ def test_verified_execution_host_stop_continues_once_for_exact_session(tmp_path,
     decision = _verified_execution_stop(tmp_path, payload)
     assert decision["decision"] == "block"
     assert "untrusted text" not in decision["reason"]
-    assert transport.post.call_count == 2
+    _assert_task_list_request(transport, tmp_path)
+    transport.post.assert_called_once_with("/api/agent-state/verification", {
+        "action": "completion", "root": str(tmp_path), "task_id": "task_1",
+    }, timeout=1.5)
     assert _verified_execution_stop(tmp_path, {**payload, "stop_hook_active": True}) == {}
-    assert transport.post.call_count == 2
+    _assert_task_list_request(transport, tmp_path)
+    assert transport.post.call_count == 1
     transport.close.assert_called_once()
 
 
@@ -51,7 +69,10 @@ def test_verified_execution_host_stop_names_open_problem_recovery(tmp_path, monk
     assert decision["decision"] == "block"
     assert "authorized signed disposition" in decision["reason"]
     assert "untrusted task text" not in decision["reason"]
-    assert transport.post.call_count == 2
+    _assert_task_list_request(transport, tmp_path)
+    transport.post.assert_called_once_with("/api/agent-state/verification", {
+        "action": "completion", "root": str(tmp_path), "task_id": "task_1",
+    }, timeout=1.5)
 
 
 @pytest.mark.parametrize("case", ["other_session", "opt_out", "blocked", "scope", "stagnation", "repeated_failure", "checkpoint_loop", "checkpoint_cycle", "checkpoint_churn", "knowledge_conflict", "knowledge_missing", "owner_handoff", "offline", "background"])
@@ -86,3 +107,14 @@ def test_verified_execution_host_stop_does_not_prevent_exit(tmp_path, monkeypatc
     elif case == "background":
         payload["background_tasks"] = [{"id": "running"}]
     assert _verified_execution_stop(tmp_path, payload) == {}
+    if case in {"offline", "background"}:
+        transport.get.assert_not_called()
+        transport.post.assert_not_called()
+    else:
+        _assert_task_list_request(transport, tmp_path)
+        if case in {"other_session", "opt_out", "blocked"}:
+            transport.post.assert_not_called()
+        else:
+            transport.post.assert_called_once_with("/api/agent-state/verification", {
+                "action": "completion", "root": str(tmp_path), "task_id": "task_1",
+            }, timeout=1.5)
