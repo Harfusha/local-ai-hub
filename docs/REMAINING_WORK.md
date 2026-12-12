@@ -24,6 +24,12 @@ Live RAG remains unverified. Explicit VEE waiver,
 safe live state ownership and rollback, remaining CI failures, and live
 acceptance remain open. No installation or live activation was performed.
 
+On local HEAD `630d178a0789bef74f5a7a7e06af62f6e5812057`, with the named
+paths clean and other checkout files dirty:
+
+- `python -m pytest -n 0 -q tests/test_repo_knowledge_sync.py::test_two_clone_semantic_conflict_is_read_only`: exit 0, 2 passed in 3.76 s. Test SHA-256 `d3777a369c1c1c0bb0a4d61ac6c9b727b6e80aa55770e2930dc699384387a76b`; source SHA-256 `e049b1225061c543773b9ce5da78bfebde174445b512771584554845b4d36f50`. This does not explain the earlier Windows CI failure.
+- `python -m pytest -n 0 -q tests/test_managed_host_hooks.py::test_codex_stop_uses_one_scoped_decision tests/unit/test_verified_execution_host_stop.py::test_verified_execution_host_stop_continues_once_for_exact_session`: exit 0, 4 passed in 1.44 s. Test SHA-256 values `fe341cf167eb4f984926200525cc1a6fc4d58e486d7304c2dfd7465917c6c42f` and `6dcb7212f02e94943ca83963358a1671dc9a07fb3a4677c0316e35e4e69dc0d2`; host-hooks source SHA-256 `d5492cb64702a971a481aa4805f1710ca0724e4848ece18746a29be635148305`. These mocked tests do not establish live Codex Stop behavior.
+
 ## GOAL 00 integration checkpoint (2026-12-12)
 
 Published `origin/master` is `88659629f9b3cea4973f9356fc93e4fc68475c48`.
