@@ -6506,7 +6506,10 @@
         "handler": "post_agent_state_tasks_1",
         "literal_response_fields": [],
         "response_producers": [],
-        "action_literals": []
+        "action_literals": [
+          "checkpoint",
+          "get"
+        ]
       }
     },
     "POST /api/agent-state/verification": {
