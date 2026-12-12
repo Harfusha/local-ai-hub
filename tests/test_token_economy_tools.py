@@ -165,7 +165,7 @@ def test_agent_instructions_keep_safe_fallback_without_token_telemetry(generated
         assert "For a response-budget rejection, reduce the requested envelope or fetch a smaller artifact page/slice" in text
     assert all(compact_fallback in text for text in global_instructions)
     assert detailed_fallback in instructions[6]
-    assert "after an advertised action fails, fallback requires `terminal=true` and `retryable=false`" in instructions[5]
+    assert "ordinary local edits can use native tools directly." in instructions[5]
     assert "If the live schema has no action for an operation, use the authorized native tool directly." in instructions[6]
     assert "A transport failure without those fields does not authorize fallback." in instructions[6]
     assert "Apply terminal/retryable fallback gates only after calling an advertised Hub action." in instructions[7]
