@@ -60,6 +60,14 @@ SHA-256 values were respectively `d0258cddf4442dcc7bb67475ecab72dbd45d86adc8b71b
 and `42f45e1ed0c7d477b72aef75116ec02dba304f96105a10db68697cb18d3adaf6`.
 This verifies the different-database rejection, not external input atomicity.
 
+On dirty HEAD `350135930fd2409707a944e2229348138349160d`,
+`python -m pytest -n 0 -q --tb=short tests/test_agent_tasks.py::test_completion_rejects_repository_scope_change_after_evaluation_before_commit`
+exited 0: 1 passed in 8.74 s, test SHA-256
+`53232ae9bdc745240a39eedda839d1597f4adef70a700653750ac680583f5840`.
+Review found the test could catch a baseline gate error before injecting the
+scope change. It is not evidence that the race was reached or prevented; a
+marker proving the injection point and a fresh run are required.
+
 ## Launcher identity fixture checks
 
 On overall dirty HEAD `835502a2658c9f293b34dbff7b454946fcceb126`,
