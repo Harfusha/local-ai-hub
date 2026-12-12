@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 import shutil
+import threading
 import time
 from contextlib import closing
 from pathlib import Path
@@ -40,7 +41,11 @@ def test_deleted_project_cleanup_prunes_only_its_rag_paths(
     tmp_path: Path, monkeypatch, failure_site: str
 ) -> None:
     state_dir = tmp_path / "state"
-    config = {"server": {"state_dir": str(state_dir)}, "rag": {}}
+    config = {
+        "server": {"state_dir": str(state_dir)},
+        "preprocessing": {"enabled": False},
+        "rag": {},
+    }
     rag = RAGStore(config, _StubEmbeddings())
     code_index = CodeIndex(config, None)
     deterministic = DeterministicEngine(config, code_index=code_index)
@@ -636,3 +641,99 @@ def test_workspace_cleanup_removes_orphan_rag_paths_and_preserves_unrelated_path
             (workspace, "unrelated.md"),
         ).fetchone() is not None
     assert rag.db_path.stat().st_size < before_cleanup_bytes
+
+
+def test_direct_deleted_project_cleanup_waits_for_idle_cleanup_lock(
+    tmp_path: Path, monkeypatch
+) -> None:
+    state_dir = tmp_path / "state"
+    config = {
+        "server": {"state_dir": str(state_dir)},
+        "preprocessing": {"enabled": False},
+        "rag": {},
+    }
+    preprocessor = ProjectPreprocessor(config, None, None, _idle_scheduler(), None, None)
+    missing_root = tmp_path / "removed-project"
+    now = time.time()
+    with closing(sqlite3.connect(preprocessor.db_path)) as con:
+        con.execute(
+            "INSERT INTO projects(root,workspace,status,phase,registered_at,updated_at) VALUES(?,?,?,?,?,?)",
+            (str(missing_root), "removed-workspace", "complete", "complete", now, now),
+        )
+        con.commit()
+
+    idle_entered = threading.Event()
+    direct_entered = threading.Event()
+    direct_lock_attempted = threading.Event()
+    release_idle = threading.Event()
+    call_lock = threading.Lock()
+    maintenance_lock = preprocessor._db_maintenance_lock
+    total_calls = 0
+    active_calls = 0
+    maximum_active_calls = 0
+
+    def blocked_cleanup() -> dict[str, object]:
+        nonlocal total_calls, active_calls, maximum_active_calls
+        with call_lock:
+            total_calls += 1
+            call_number = total_calls
+            active_calls += 1
+            maximum_active_calls = max(maximum_active_calls, active_calls)
+        (idle_entered if call_number == 1 else direct_entered).set()
+        if call_number == 1:
+            release_idle.wait(timeout=5)
+        with call_lock:
+            active_calls -= 1
+        return {"success": True, "pruned_count": 0}
+
+    monkeypatch.setattr(preprocessor, "_cleanup_deleted_projects_locked", blocked_cleanup)
+
+    class _ObservedLock:
+        def acquire(self, blocking: bool = True) -> bool:
+            if threading.current_thread().name == "direct-cleanup":
+                direct_lock_attempted.set()
+            return maintenance_lock.acquire(blocking=blocking)
+
+        def release(self) -> None:
+            maintenance_lock.release()
+
+        def __enter__(self):
+            self.acquire()
+            return self
+
+        def __exit__(self, *_args) -> None:
+            self.release()
+
+    monkeypatch.setattr(preprocessor, "_db_maintenance_lock", _ObservedLock())
+    idle_result: list[bool] = []
+    direct_result: list[dict[str, object]] = []
+
+    idle_thread = threading.Thread(
+        target=lambda: idle_result.append(
+            preprocessor._cleanup_missing_projects_before_interval(time.time())
+        )
+    )
+    direct_thread = threading.Thread(
+        target=lambda: direct_result.append(preprocessor.cleanup_deleted_projects()),
+        name="direct-cleanup",
+    )
+    idle_thread.start()
+    try:
+        assert idle_entered.wait(timeout=2)
+        direct_thread.start()
+        lock_attempted = direct_lock_attempted.wait(timeout=2)
+        overlapped = direct_entered.is_set()
+    finally:
+        release_idle.set()
+        idle_thread.join(timeout=5)
+        if direct_thread.ident is not None:
+            direct_thread.join(timeout=5)
+
+    assert not idle_thread.is_alive()
+    assert not direct_thread.is_alive()
+    assert lock_attempted
+    assert not overlapped
+    assert idle_result == [True]
+    assert direct_result == [{"success": True, "pruned_count": 0}]
+    assert maximum_active_calls == 1
+    assert total_calls == 2

@@ -1152,6 +1152,11 @@ class PreprocessRegistryMixin:
 
     def cleanup_deleted_projects(self) -> dict[str, Any]:
         """Scan all registered projects and remove projects whose root directory no longer exists on disk."""
+        with self._db_maintenance_lock:
+            return self._cleanup_deleted_projects_locked()
+
+    def _cleanup_deleted_projects_locked(self) -> dict[str, Any]:
+        """Run deleted-project cleanup while the database maintenance lock is held."""
         from . import preprocess as services_module
         pruned: list[str] = []
         with self._db_lock, services_module.closing(self._connect()) as con:
