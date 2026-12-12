@@ -810,7 +810,12 @@ class CommandRunMixin:
             )
             if cacheable and not bypass_cache and not uncertain_outcome:
                 (self.success_cache if result.get("success") else self.failure_cache).set(key, raw)
-            if record_verification and not result.get("outcome_unknown"):
+            if (
+                record_verification
+                and not result.get("outcome_unknown")
+                and not state.get("stale")
+                and not state.get("degraded")
+            ):
                 self._record_command_verification(
                     result,
                     task_id=task_id,

@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sys
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,7 @@ project_config = pytest.importorskip("local_ai_hub.project_config")
 from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub.agent_tasks import GoalContract
 from local_ai_hub.app import LocalAIApp
+from local_ai_hub import repo_state
 from local_ai_hub.verification_rules import project_command_environment_sha256
 
 
@@ -81,6 +83,8 @@ def test_structured_project_validation_binds_args_and_private_environment(
             args=["tests/test_smoke.py"], force=True,
         )
         assert positive["success"] is True, positive
+        repository_state = positive["repo_state"]
+        assert not repository_state.get("stale") and not repository_state.get("degraded"), repository_state
         assert positive.get("verification_receipt"), positive
         typed_receipt = positive["verification_receipt"]
         assert typed_receipt["owner"] == "agent"
@@ -312,6 +316,46 @@ def test_command_verification_opt_out_does_not_mint_generic_receipt(tmp_path: Pa
         assert result["success"] is True, result
         assert "verification_receipt" not in result
         assert "verification_evidence_id" not in result
+        assert app.commands.get_command_execution_record(
+            result["execution_id"], task_id=task_id, repository_root=str(repo),
+        ) is None
+    finally:
+        app.close()
+
+
+def test_command_timeout_does_not_mint_receipt_for_stale_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("T06_PRIVATE", "private-project-command-value")
+    app, repo, task_id = _write_project(tmp_path)
+    try:
+        app.repo_state.fingerprint(str(repo), force=True)
+        source = repo / "tests" / "test_smoke.py"
+        source.write_text("def test_smoke():\n    assert 2 + 2 == 4\n", encoding="utf-8")
+
+        original_run_git = repo_state.RepoStateTracker._run_git
+        timed_out_roots: list[str] = []
+
+        def timeout_git_status(root, *args, **kwargs):
+            if str(root).casefold() == str(repo).casefold() and args and args[0] == "status":
+                timed_out_roots.append(str(root))
+                raise subprocess.TimeoutExpired(["git", *args], timeout=1)
+            return original_run_git(root, *args, **kwargs)
+
+        monkeypatch.setattr(
+            repo_state.RepoStateTracker, "_run_git", staticmethod(timeout_git_status),
+        )
+        result = app.commands.run_project_command(
+            "test", str(repo), task_id=task_id, criterion="test",
+            args=["tests/test_smoke.py"], force=True,
+        )
+
+        assert result["success"] is True, result
+        assert timed_out_roots == [str(repo)]
+        assert result["repo_state"]["stale"] is True
+        assert result["repo_state"]["degraded_reason"] == "git status timed out"
+        assert "verification_receipt" not in result, result
+        assert "verification_evidence_id" not in result, result
         assert app.commands.get_command_execution_record(
             result["execution_id"], task_id=task_id, repository_root=str(repo),
         ) is None
