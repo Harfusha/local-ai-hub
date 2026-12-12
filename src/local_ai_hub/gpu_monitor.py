@@ -715,12 +715,12 @@ def get_system_power_status() -> dict[str, Any]:
             return {}
         if result.returncode != 0:
             return {}
-        output = result.stdout
-        on_battery = "Battery Power" in output
-        if not on_battery and "AC Power" not in output:
+        header, _, details = result.stdout.lstrip().partition("\n")
+        source = re.fullmatch(r"Now drawing from '(AC Power|Battery Power)'", header.strip())
+        if source is None:
             return {}
-        percent = re.search(r"\b(\d{1,3})%", output)
-        status = {"on_battery": on_battery}
+        percent = re.search(r"\b(\d{1,3})%", details)
+        status = {"on_battery": source[1] == "Battery Power"}
         if percent and int(percent.group(1)) <= 100:
             status["battery_percent"] = int(percent.group(1))
         return status

@@ -416,6 +416,8 @@ class VRAMBalancer:
                 if battery_saver:
                     result["context_budget_factor"] = min(0.5, float(result.get("context_budget_factor", 1.0)))
                     result["throttle_background"] = True
+                for key in ("on_battery", "battery_percent"):
+                    result.pop(key, None)
                 result.update(host_fields)
                 self._last_status = result
                 self._last_check_time = now

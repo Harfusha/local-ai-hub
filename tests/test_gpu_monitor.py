@@ -141,6 +141,29 @@ class GpuMonitorTests(unittest.TestCase):
 
         self.assertEqual(budget, 16384)
 
+    def test_macos_power_status_uses_header_not_body_phrases(self):
+        cases = (
+            (
+                "Now drawing from 'AC Power'\n"
+                " -InternalBattery-0 (id=1234567) 50%; charging;\n"
+                " Device name: Battery Power Diagnostics\n",
+                {"on_battery": False, "battery_percent": 50},
+            ),
+            (
+                "Power source status unavailable\n"
+                " Device name: Battery Power Diagnostics 50%\n",
+                {},
+            ),
+        )
+        for output, expected in cases:
+            with self.subTest(output=output), \
+                    patch.object(gpu_monitor.os, "name", "posix"), \
+                    patch.object(gpu_monitor.sys, "platform", "darwin"), \
+                    patch.object(gpu_monitor.subprocess, "run") as run:
+                run.return_value.returncode = 0
+                run.return_value.stdout = output
+                self.assertEqual(gpu_monitor.get_system_power_status(), expected)
+
 
 if __name__ == "__main__":
     unittest.main()

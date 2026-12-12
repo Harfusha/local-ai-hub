@@ -35,6 +35,20 @@ def _assert_conservative_unknown(result: dict[str, object], reason: str) -> None
     assert result["telemetry_wait_timed_out"] is False
 
 
+@pytest.mark.parametrize("fresh_power", [{}, {"battery_percent": 60}, {"on_battery": True}])
+def test_unavailable_gpu_does_not_reuse_previous_power_fields(fresh_power: dict[str, object]) -> None:
+    balancer = VRAMBalancer({})
+    previous = balancer._status_from_telemetry(_balanced_sample(on_battery=True, battery_percent=45))
+    assert previous["battery_saver"] is True
+
+    status = balancer._status_from_telemetry({"available": False, **fresh_power})
+
+    assert status["pressure_level"] == "unknown"
+    assert status["throttle_background"] is True
+    assert status["battery_saver"] is False
+    assert {key: status[key] for key in ("on_battery", "battery_percent") if key in status} == fresh_power
+
+
 def test_speculative_recommendation_is_separate_from_configuration_and_runtime() -> None:
     balancer = VRAMBalancer({"models": {"fast_code": "qwen2.5-coder:7b", "draft_code": "qwen2.5-coder:3b"}})
     result = balancer._status_from_telemetry(
