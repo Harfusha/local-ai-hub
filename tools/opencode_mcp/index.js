@@ -73,8 +73,21 @@ export function openMcp(server) {
         signal?.removeEventListener("abort", cancel)
         callback(value)
       }
-      const cancel = () => { pending.delete(id); finish(reject)(new Error("MCP request cancelled; outcome may be unknown")); stop("MCP request outcome unknown") }
-      const timer = setTimeout(() => { pending.delete(id); finish(reject)(new Error("MCP request timed out; outcome may be unknown")); stop("MCP request outcome unknown") }, REQUEST_TIMEOUT_MS)
+      const cancelRequest = (message) => {
+        pending.delete(id)
+        finish(reject)(new Error(message))
+        if (method !== "tools/call") {
+          stop("MCP request outcome unknown")
+          return
+        }
+        try {
+          notify("notifications/cancelled", { requestId: id })
+        } catch {
+          stop("MCP cancellation could not be sent")
+        }
+      }
+      const cancel = () => cancelRequest("MCP request cancelled; outcome may be unknown")
+      const timer = setTimeout(() => cancelRequest("MCP request timed out; outcome may be unknown"), REQUEST_TIMEOUT_MS)
       pending.set(id, { resolve: finish(resolve), reject: finish(reject) })
       signal?.addEventListener("abort", cancel, { once: true })
       try {
