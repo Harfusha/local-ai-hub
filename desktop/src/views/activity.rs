@@ -20,23 +20,91 @@ fn event_severity_label(locale: crate::settings::Locale, severity: &str) -> &str
 impl Desktop {
     pub(super) fn activity(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.current() == "Activity" {
-            let follow_label = if self.activity_follow {
-                translations::text(self.locale, "Following")
-            } else {
-                translations::text(self.locale, "Paused")
-            };
-            egui::CollapsingHeader::new(format!(
-                "{} · {follow_label} · {} {}",
+            theme::section_heading(
+                ui,
                 translations::text(self.locale, "Home activity"),
-                self.activity_events.len(),
-                translations::text(self.locale, "events retained"),
-            ))
-            .id_salt("activity_stream_controls")
-            .default_open(true)
-            .show(ui, |ui| {
-                ui.small(
-                    translations::text(self.locale, "Live updates pause when this window loses focus."),
+                translations::text(self.locale, "Current Hub status and recent events."),
+            );
+            ui.horizontal_wrapped(|ui| {
+                let refresh = translations::text(self.locale, "Refresh now");
+                let response = if self.activity_follow {
+                    ui.button(refresh)
+                } else {
+                    theme::primary_button(ui, refresh)
+                };
+                if response.clicked() {
+                    self.activity_follow = false;
+                    self.refresh(ctx);
+                }
+                if ui
+                    .checkbox(
+                        &mut self.activity_follow,
+                        translations::text(self.locale, "Follow status and events while focused"),
+                    )
+                    .changed()
+                    && self.activity_follow
+                {
+                    self.refresh(ctx);
+                }
+            });
+            ui.small(translations::text(
+                self.locale,
+                "Live updates pause when this window loses focus.",
+            ));
+            if let Some(snapshot) = self
+                .snapshot
+                .as_ref()
+                .filter(|_| self.snapshot_view == "Activity")
+            {
+                if snapshot["success"] == false {
+                    ui.colored_label(
+                        ui.visuals().error_fg_color,
+                        translations::text(self.locale, "Activity status could not be loaded"),
+                    );
+                } else if snapshot.get("watch_status").is_some() {
+                    summary::render_realtime_watch_status(
+                        ui,
+                        &snapshot["watch_status"],
+                        self.locale,
+                    );
+                } else {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        translations::text(
+                            self.locale,
+                            "Activity response did not include watch status.",
+                        ),
+                    );
+                }
+            } else {
+                theme::empty_state(
+                    ui,
+                    translations::text(
+                        self.locale,
+                        "Status has not been loaded for this view yet.",
+                    ),
+                    translations::text(
+                        self.locale,
+                        "Refresh to load Hub status and recent events.",
+                    ),
                 );
+            }
+            if self.activity_reset_from.is_some() {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    translations::text(self.locale, "The activity history was reset."),
+                );
+            }
+            if self.activity_gap.is_some() {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    translations::text(self.locale, "Some events are missing."),
+                );
+            }
+            egui::CollapsingHeader::new(translations::text(self.locale, "Event details"))
+            .id_salt("activity_stream_controls")
+            .default_open(false)
+            .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     let label =
                         ui.label(translations::text(self.locale, "Resume after sequence"));
@@ -54,61 +122,18 @@ impl Desktop {
                         self.rows.clear();
                         self.visible.clear();
                     }
-                    if ui.button(translations::text(self.locale, "Refresh status / replay events")).clicked() {
-                        self.activity_follow = false;
-                        self.refresh(ctx);
-                    }
-                    if ui
-                        .checkbox(
-                            &mut self.activity_follow,
-                            translations::text(self.locale, "Follow status and events while focused"),
-                        )
-                        .changed()
-                        && self.activity_follow
-                    {
-                        self.refresh(ctx);
-                    }
                 });
                 if let Some(snapshot) = self
                     .snapshot
                     .as_ref()
                     .filter(|_| self.snapshot_view == "Activity")
                 {
-                    if snapshot["success"] == false {
-                        ui.colored_label(
-                            ui.visuals().error_fg_color,
-                            snapshot["error"]
-                                .as_str()
-                                .unwrap_or(translations::text(self.locale, "Activity status could not be loaded")),
-                        );
-                    } else if snapshot.get("watch_status").is_some() {
-                        summary::render_realtime_watch_status(ui, &snapshot["watch_status"], self.locale);
-                    } else {
-                        ui.colored_label(
-                            ui.visuals().warn_fg_color,
-                            translations::text(self.locale, "Activity response did not include watch status."),
-                        );
+                    if snapshot["success"] == false && snapshot["error"].is_string() {
+                        let error = inspector::sanitized_record(&snapshot["error"]);
+                        if let Some(message) = error.as_str() {
+                            ui.label(message);
+                        }
                     }
-                } else {
-                    theme::empty_state(
-                        ui,
-                        translations::text(self.locale, "Status has not been loaded for this view yet."),
-                        translations::text(self.locale, "Refresh to load Hub status and recent events."),
-                    );
-                }
-                if let Some(previous) = self.activity_reset_from {
-                    ui.colored_label(ui.visuals().warn_fg_color,
-                        translations::text(self.locale, "Hub event sequence reset after {previous}; intervening process history is unavailable.").replace("{previous}", &previous.to_string()));
-                }
-                if let Some((first, last)) = self.activity_gap {
-                    ui.colored_label(ui.visuals().warn_fg_color,
-                        translations::text(self.locale, "Activity feed gap: sequences {first}–{last} were skipped or are unavailable through this bounded feed.").replace("{first}", &first.to_string()).replace("{last}", &last.to_string()));
-                }
-                if let Some(snapshot) = self
-                    .snapshot
-                    .as_ref()
-                    .filter(|_| self.snapshot_view == "Activity")
-                {
                     ui.small(format!(
                         "{} {}–{} · {} {} · {} {}",
                         translations::text(self.locale, "Retained sequence"),
@@ -119,6 +144,12 @@ impl Desktop {
                         translations::text(self.locale, "local buffer limit"),
                         snapshot["desktop_event_buffer_limit"]
                     ));
+                }
+                if let Some(previous) = self.activity_reset_from {
+                    ui.small(translations::text(self.locale, "Hub event sequence reset after {previous}; intervening process history is unavailable.").replace("{previous}", &previous.to_string()));
+                }
+                if let Some((first, last)) = self.activity_gap {
+                    ui.small(translations::text(self.locale, "Activity feed gap: sequences {first}–{last} were skipped or are unavailable through this bounded feed.").replace("{first}", &first.to_string()).replace("{last}", &last.to_string()));
                 }
             });
             return;
@@ -338,7 +369,10 @@ mod tests {
                 })
                 .map(|(_, node)| node);
             let combo = combo.expect("Selected Event severity ComboBox should be accessible");
-            assert!(combo.bounds().is_some(), "ComboBox should have visible bounds");
+            assert!(
+                combo.bounds().is_some(),
+                "ComboBox should have visible bounds"
+            );
             for key in [egui::Key::Tab, egui::Key::Tab, egui::Key::Enter] {
                 let _ = frame(
                     &mut app,
@@ -365,42 +399,63 @@ mod tests {
 
     #[test]
     fn activity_controls_are_visible_on_open() {
-        let ctx = egui::Context::default();
-        theme::install(&ctx);
-        ctx.enable_accesskit();
-        let mut app = Desktop::new();
-        app.auto_probe = false;
-        app.locale = crate::settings::Locale::English;
-        (app.page, app.view) = crate::navigation::view_destination("Activity").unwrap();
+        for (locale, refresh, follow, details_label, sequence) in [
+            (
+                crate::settings::Locale::English,
+                "Refresh now",
+                "Follow status and events while focused",
+                "Event details",
+                "Resume after sequence",
+            ),
+            (
+                crate::settings::Locale::Czech,
+                "Obnovit nyní",
+                "Sledovat stav a události, když je okno aktivní",
+                "Podrobnosti událostí",
+                "Pokračovat po pořadovém čísle",
+            ),
+        ] {
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            ctx.enable_accesskit();
+            let mut app = Desktop::new();
+            app.auto_probe = false;
+            app.locale = locale;
+            (app.page, app.view) = crate::navigation::view_destination("Activity").unwrap();
 
-        let output = crate::run_ui_frame(
-            &ctx,
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1000.0, 800.0),
-                )),
-                ..Default::default()
-            },
-            |ui| app.activity(ui, &ctx),
-        );
-        let nodes = output.platform_output.accesskit_update.unwrap().nodes;
-        let header = nodes
-            .iter()
-            .find(|(_, node)| {
-                node.label()
-                    .is_some_and(|label| label.starts_with("Home activity"))
-            })
-            .and_then(|(_, node)| node.is_expanded());
+            let output = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 800.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.activity(ui, &ctx),
+            );
+            let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+            let details = nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(details_label))
+                .and_then(|(_, node)| node.is_expanded());
 
-        assert_eq!(
-            header,
-            Some(true),
-            "Activity details should be open immediately"
-        );
-        assert!(nodes
-            .iter()
-            .any(|(_, node)| { node.label() == Some("Follow status and events while focused") }));
+            assert_eq!(
+                details,
+                Some(false),
+                "technical details should start collapsed"
+            );
+            for label in [refresh, follow] {
+                assert!(
+                    nodes.iter().any(|(_, node)| node.label() == Some(label)),
+                    "primary Activity control should be visible: {label}"
+                );
+            }
+            assert!(
+                !nodes.iter().any(|(_, node)| node.label() == Some(sequence)),
+                "technical sequence position should stay inside collapsed details"
+            );
+        }
     }
 
     #[test]

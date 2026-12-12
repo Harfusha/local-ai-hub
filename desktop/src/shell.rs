@@ -343,6 +343,8 @@ impl Desktop {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let compact = self.navigation_is_compact(ctx);
+                    let toolbar_width = ui.available_width();
+                    let narrow = toolbar_width < 560.0;
                     if theme::navigation_toggle(ui, compact, self.locale)
                         .on_hover_text(localized(self.locale, "Expand or collapse navigation"))
                         .clicked()
@@ -350,13 +352,6 @@ impl Desktop {
                         self.shell.collapsed = !compact;
                         self.shell.expanded_navigation = compact;
                     }
-                    if ctx.input(|i| i.content_rect().width() >= 920.0) {
-                        let (mark, _) =
-                            ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
-                        theme::icon(ui.painter(), mark, 4, theme::accent(ui));
-                        ui.label(theme::title("Local AI Hub", 15.0));
-                    }
-                    ui.separator();
                     let project_scope = if self.repo.is_empty() {
                         localized(self.locale, "All projects").to_owned()
                     } else {
@@ -367,17 +362,24 @@ impl Desktop {
                         localized(self.locale, "Select registered project · Ctrl/Cmd+L")
                     );
                     let project_switcher_enabled = self.can_navigate() && !self.shell.project_open;
+                    let project_width = if narrow {
+                        (toolbar_width * 0.40).clamp(92.0, 180.0)
+                    } else {
+                        190.0
+                    };
                     let project_switcher = ui
-                        .add_enabled(
-                            project_switcher_enabled,
-                            egui::Button::new(if self.repo.is_empty() {
-                                localized(self.locale, "Select project…")
-                            } else {
-                                repository_name(&self.repo)
-                            })
-                            .truncate()
-                            .min_size(egui::vec2(190.0, 30.0)),
-                        )
+                        .add_enabled_ui(project_switcher_enabled, |ui| {
+                            ui.add_sized(
+                                egui::vec2(project_width, 30.0),
+                                egui::Button::new(if self.repo.is_empty() {
+                                    localized(self.locale, "Select project…")
+                                } else {
+                                    repository_name(&self.repo)
+                                })
+                                .truncate(),
+                            )
+                        })
+                        .inner
                         .on_hover_text(if self.repo.is_empty() {
                             localized(self.locale, "Select registered project · Ctrl/Cmd+L")
                                 .to_owned()
@@ -398,10 +400,13 @@ impl Desktop {
                     if project_switcher.clicked() {
                         self.select_registered_project();
                     }
-                    for (label, glyph, direction, shortcut) in [
+                    let history = [
                         ("Back", "‹", history::Direction::Back, "Alt+Left"),
                         ("Forward", "›", history::Direction::Forward, "Alt+Right"),
-                    ] {
+                    ];
+                    for (label, glyph, direction, shortcut) in
+                        history.iter().copied().filter(|_| !narrow)
+                    {
                         let target = self.history.target(direction);
                         let hint = target.map_or_else(
                             || {
@@ -444,15 +449,68 @@ impl Desktop {
                             self.open_history(ctx, direction);
                         }
                     }
+                    let find_label = if cfg!(target_os = "macos") {
+                        localized(self.locale, "Find a view  Cmd+K")
+                    } else {
+                        localized(self.locale, "Find a view  Ctrl+K")
+                    };
+                    let can_find = self.can_navigate();
+                    let find = ui
+                        .add_enabled(
+                            can_find,
+                            egui::Button::new(if narrow {
+                                localized(self.locale, "Find")
+                            } else {
+                                localized(self.locale, "Find a view")
+                            }),
+                        )
+                        .on_hover_text(find_label);
+                    find.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, can_find, find_label)
+                    });
+                    if find.clicked() {
+                        self.shell.command_open = true;
+                        self.shell.command_query.clear();
+                        self.shell.command_focus = true;
+                        self.shell.command_index = 0;
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let hub_status = localized(
+                            self.locale,
+                            match self.service {
+                                Some(true) => "Hub online",
+                                Some(false) => "Hub offline",
+                                None if narrow => "Hub: unknown",
+                                None => "Hub not checked",
+                            },
+                        );
                         ui.menu_button(
-                            egui::RichText::new(match self.service {
-                                Some(true) => localized(self.locale, "Hub online"),
-                                Some(false) => localized(self.locale, "Hub offline"),
-                                None => localized(self.locale, "Hub not checked"),
-                            })
-                            .color(theme::status_color(ui, self.service)),
+                            egui::RichText::new(hub_status)
+                                .color(theme::status_color(ui, self.service)),
                             |ui| {
+                                if narrow
+                                    && history.iter().any(|(_, _, direction, _)| {
+                                        self.history.target(*direction).is_some()
+                                    })
+                                {
+                                    ui.strong(localized(self.locale, "Navigation history"));
+                                    for (label, _, direction, shortcut) in history {
+                                        let enabled = self.can_navigate()
+                                            && self.history.target(direction).is_some();
+                                        if ui
+                                            .add_enabled(
+                                                enabled,
+                                                egui::Button::new(localized(self.locale, label)),
+                                            )
+                                            .on_hover_text(shortcut)
+                                            .clicked()
+                                        {
+                                            self.open_history(ctx, direction);
+                                            ui.close();
+                                        }
+                                    }
+                                    ui.separator();
+                                }
                                 ui.strong(localized(self.locale, "Hub service"));
                                 ui.small(format!(
                                     "{}: {}",
@@ -515,43 +573,8 @@ impl Desktop {
                                 }
                             },
                         );
-                        if ctx.input(|input| input.content_rect().width() >= 600.0)
-                            && ui
-                                .button(if cfg!(target_os = "macos") {
-                                    localized(self.locale, "Find a view  Cmd+K")
-                                } else {
-                                    localized(self.locale, "Find a view  Ctrl+K")
-                                })
-                                .clicked()
-                            && self.can_navigate()
-                        {
-                            self.shell.command_open = true;
-                            self.shell.command_query.clear();
-                            self.shell.command_focus = true;
-                            self.shell.command_index = 0;
-                        }
                     });
                 });
-                if ctx.input(|input| input.content_rect().width() < 600.0) {
-                    ui.horizontal(|ui| {
-                        let label = if cfg!(target_os = "macos") {
-                            localized(self.locale, "Find a view  Cmd+K")
-                        } else {
-                            localized(self.locale, "Find a view  Ctrl+K")
-                        };
-                        let enabled = self.can_navigate();
-                        let response = ui.add_enabled(enabled, egui::Button::new(label));
-                        response.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::Role::Button, enabled, label)
-                        });
-                        if response.clicked() {
-                            self.shell.command_open = true;
-                            self.shell.command_query.clear();
-                            self.shell.command_focus = true;
-                            self.shell.command_index = 0;
-                        }
-                    });
-                }
             });
     }
 
@@ -693,12 +716,19 @@ impl Desktop {
 
     pub(super) fn shell_page_heading(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let compact = self.navigation_is_compact(ctx);
-        let short = ctx.input(|i| i.content_rect().height() < 650.0);
-        let inline_tools =
-            short || ((self.current() == "Overview" || self.is_task_result()) && !self.raw_view);
+        let window = ctx.input(|i| i.content_rect().size());
+        let short = window.y < 650.0;
+        let narrow_heading = window.x < 540.0 && !short;
+        let inline_tools = short
+            || narrow_heading
+            || ((self.current() == "Overview" || self.is_task_result()) && !self.raw_view);
         let selected_trace = self.has_selected_trace();
         let show_shell_refresh = !selected_trace || self.raw_view || self.shell.expanded_actions;
-        let quick = quick_navigation(self.page, short);
+        let quick = if narrow_heading {
+            &[]
+        } else {
+            quick_navigation(self.page, short)
+        };
         fn quick_label(locale: crate::settings::Locale, view: &'static str) -> &'static str {
             match view {
                 "Models & search" => navigation::localized_page_label(locale, "Overview"),
@@ -712,7 +742,7 @@ impl Desktop {
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.add_enabled_ui(self.can_navigate(), |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    if compact {
+                    if compact || narrow_heading {
                         for &target in quick {
                             if theme::tab(
                                 ui,
@@ -727,8 +757,9 @@ impl Desktop {
                             }
                         }
                         if PAGES[self.page].1.len() > quick.len() {
-                            let active_advanced = !quick.contains(&self.current())
-                                && self.view != default_view(self.page);
+                            let active_advanced = narrow_heading
+                                || (!quick.contains(&self.current())
+                                    && self.view != default_view(self.page));
                             let label = if active_advanced {
                                 localized_view_label(self.locale, self.current()).to_owned()
                             } else {
@@ -774,7 +805,9 @@ impl Desktop {
                         self.open_destination(ctx, page, view);
                     }
                     if inline_tools {
-                        ui.separator();
+                        if !narrow_heading {
+                            ui.separator();
+                        }
                         if self.workspace_mode_in_heading() {
                             self.shell_workspace_mode(ui, ctx);
                         }
@@ -808,7 +841,7 @@ impl Desktop {
             });
         });
         if !selected_trace || compact || inline_tools {
-            ui.add_space(if short { 4.0 } else { 14.0 });
+            ui.add_space(if short || narrow_heading { 4.0 } else { 14.0 });
         }
         if inline_tools {
             return;

@@ -450,21 +450,23 @@ fn task_inventory_card(
     }
     let next_step = displayed
         .pointer("/checkpoint/next_action")
-        .or_else(|| displayed.get("next_action"))
         .and_then(Value::as_str)
-        .filter(|text| !text.trim().is_empty());
+        .filter(|text| !text.trim().is_empty())
+        .or_else(|| {
+            displayed["next_action"]
+                .as_str()
+                .filter(|text| !text.trim().is_empty())
+        });
     let blocker = displayed
         .pointer("/checkpoint/blockers")
         .and_then(Value::as_array)
-        .and_then(|blockers| blockers.iter().find_map(Value::as_str))
-        .filter(|text| !text.trim().is_empty());
-    let mut tooltip = format!(
-        "{title}\n{}: {}\n{}: {}",
-        translations::text(locale, "Task"),
-        identity.unwrap_or(translations::text(locale, "Identity not reported")),
-        translations::text(locale, "Reported state"),
-        task_state_tooltip(locale, state)
-    );
+        .and_then(|blockers| {
+            blockers
+                .iter()
+                .filter_map(Value::as_str)
+                .find(|text| !text.trim().is_empty())
+        });
+    let mut tooltip = format!("{title}\n{}", task_state_tooltip(locale, state));
     if !metadata.is_empty() {
         tooltip.push('\n');
         tooltip.push_str(&metadata.join(" · "));
@@ -480,28 +482,22 @@ fn task_inventory_card(
             ui.set_min_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 5.0;
             task_inventory_text(ui, title, true, 2);
-            ui.horizontal(|ui| {
-                theme::badge(
-                    ui,
-                    &task_state_label(locale, state),
-                    theme::state_color(ui, state),
-                );
-                if !metadata.is_empty() {
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(metadata.join(" · "))
-                                .size(11.5)
-                                .color(theme::muted(ui)),
-                        )
-                        .truncate()
-                        .selectable(false),
-                    );
-                }
-            });
-            if let Some(blocker) = blocker.filter(|_| state == "blocked") {
+            theme::badge(
+                ui,
+                &task_state_label(locale, state),
+                theme::state_color(ui, state),
+            );
+            if identity.is_none() {
                 task_inventory_text(
                     ui,
-                    &format!("{} · {blocker}", translations::text(locale, "Blocked")),
+                    translations::text(locale, "Reload tasks to open this item."),
+                    false,
+                    2,
+                );
+            } else if let Some(blocker) = blocker.filter(|_| state == "blocked") {
+                task_inventory_text(
+                    ui,
+                    &format!("{} · {blocker}", translations::text(locale, "Waiting on")),
                     false,
                     2,
                 );
@@ -3022,6 +3018,7 @@ impl Desktop {
         let server_loading = self.task_inventory_loading();
         let search_id = egui::Id::unique(("task_inventory_search", self.scope_id, self.current()));
         ui.horizontal_wrapped(|ui| {
+            let search_width = (ui.available_width() - 150.0).clamp(120.0, 220.0);
             let search_tooltip = if self.repo.trim().is_empty() {
                 translations::text(self.locale, "Choose a project to search its tasks.").to_owned()
             } else {
@@ -3041,7 +3038,7 @@ impl Desktop {
                         .id(search_id)
                         .interactive(!server_loading)
                         .hint_text(translations::text(self.locale, "Goal, keyword or task ID…"))
-                        .desired_width(220.0),
+                        .desired_width(search_width),
                 )
                 .labelled_by(label.id);
             query_changed = search.changed();
@@ -3055,6 +3052,16 @@ impl Desktop {
             search_requested = !server_loading
                 && search.lost_focus()
                 && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            search_requested |= ui
+                .add_enabled(
+                    !server_loading && !self.repo.trim().is_empty(),
+                    egui::Button::new(translations::text(self.locale, "Search")),
+                )
+                .on_hover_text(translations::text(
+                    self.locale,
+                    "Search all tasks in this project · Enter",
+                ))
+                .clicked();
             ui.add_enabled_ui(!server_loading, |ui| {
                 egui::ComboBox::from_label(translations::text(self.locale, "State"))
                     .width(112.0)
@@ -3091,16 +3098,6 @@ impl Desktop {
                         });
                     });
             });
-            search_requested |= ui
-                .add_enabled(
-                    !server_loading && !self.repo.trim().is_empty(),
-                    egui::Button::new(translations::text(self.locale, "Search")),
-                )
-                .on_hover_text(translations::text(
-                    self.locale,
-                    "Search all tasks in this project · Enter",
-                ))
-                .clicked();
             ui.menu_button(
                 if self.filter.is_empty() {
                     translations::text(self.locale, "More filters")
@@ -3300,34 +3297,39 @@ impl Desktop {
                 ui.group(|ui| {
                     ui.strong(translations::text(self.locale, "Selected plan task"));
                     ui.label(title);
-                    ui.small(translations::text(self.locale, "Choose an execution task below, or prepare a new one from this plan. Binding requires a saved session and an identical execution contract."));
-                    if let Some(draft) = self.plan_draft.as_ref().cloned() {
-                        if ui.add_enabled(
-                            self.can_edit_context() && draft.execution_graph().is_some() && draft.patch().is_empty()
-                                && !self.task_form_dirty() && self.revision == draft.revision,
-                            egui::Button::new(translations::text(self.locale, "Create execution task from this plan")),
-                        ).on_disabled_hover_text(translations::text(self.locale, "Save the plan with typed acceptance criteria and finish any open task draft first.")).clicked() {
-                            self.draft_execution_from_plan(&draft);
+                    ui.small(translations::text(self.locale, "Pick a task to link, or start a draft from this plan."));
+                    ui.horizontal_wrapped(|ui| {
+                        if let Some(draft) = self.plan_draft.as_ref().cloned() {
+                            let can_start = self.can_edit_context()
+                                && draft.execution_graph().is_some()
+                                && draft.patch().is_empty()
+                                && !self.task_form_dirty()
+                                && self.revision == draft.revision;
+                            let label = translations::text(self.locale, "Create execution task from this plan");
+                            if ui.add_enabled_ui(can_start, |ui| {
+                                if blocker.is_some() && can_start {
+                                    theme::primary_button(ui, label)
+                                } else {
+                                    theme::quiet_button(ui, label)
+                                }
+                            }).inner.on_disabled_hover_text(translations::text(self.locale, "Save the plan with typed acceptance criteria and finish any open task draft first.")).clicked() {
+                                self.draft_execution_from_plan(&draft);
+                            }
                         }
-                    }
-                    if ui
-                        .add_enabled(
-                            blocker.is_none(),
-                            egui::Button::new(translations::text(self.locale, "Bind selected execution task")),
-                        )
-                        .clicked()
-                    {
-                        self.confirm(
-                            translations::text(self.locale, "Bind execution task"),
-                            plan_binding_request(
-                                &self.repo,
-                                &plan_id,
-                                &plan_task_id,
-                                &self.entity,
-                                &revision,
-                            ),
-                        );
-                    }
+                        if ui.add_enabled_ui(blocker.is_none(), |ui| {
+                            let label = translations::text(self.locale, "Bind selected execution task");
+                            if blocker.is_none() {
+                                theme::primary_button(ui, label)
+                            } else {
+                                theme::quiet_button(ui, label)
+                            }
+                        }).inner.clicked() {
+                            self.confirm(
+                                translations::text(self.locale, "Bind execution task"),
+                                plan_binding_request(&self.repo, &plan_id, &plan_task_id, &self.entity, &revision),
+                            );
+                        }
+                    });
                     if let Some(reason) = blocker {
                         ui.small(translations::text(self.locale, reason));
                     }
@@ -4542,12 +4544,12 @@ mod tests {
         use eframe::egui;
         let title = "Review the shared workspace and preserve the original task identity";
         let values = [
-            json!({"task_id":"task_first", "goal":title, "status":"active", "owner":"Team", "checkpoint":{"next_action":"Inspect the current result"}}),
-            json!({"task_id":"task_second", "goal":title, "status":"blocked", "owner":"Team", "checkpoint":{"blockers":["Review evidence is missing"]}}),
+            json!({"task_id":"task_first", "goal":title, "status":"active", "owner":"Team", "checkpoint":{"next_action":" "}, "next_action":"Inspect the current result"}),
+            json!({"task_id":"task_second", "goal":title, "status":"blocked", "owner":"Team", "checkpoint":{"blockers":["", "Review evidence is missing"]}}),
             json!({"goal":"A task without a recorded identity", "status":"planned"}),
         ];
         let records = values.iter().collect::<Vec<_>>();
-        for width in [520.0, 980.0] {
+        for width in [390.0, 520.0, 980.0] {
             let ctx = egui::Context::default();
             crate::theme::install(&ctx);
             ctx.enable_accesskit();
@@ -4609,6 +4611,18 @@ mod tests {
                     .then(left.x0.total_cmp(&right.x0))
             });
             assert_eq!(cards.len(), 2);
+            for expected in [
+                "Next · Inspect the current result",
+                "Waiting on · Review evidence is missing",
+            ] {
+                assert!(
+                    tree.nodes.iter().any(|(_, node)| {
+                        node.role() == egui::accesskit::Role::Label
+                            && node.value() == Some(expected)
+                    }),
+                    "Missing next step or blocker at {width}px: {expected}"
+                );
+            }
             for bounds in &cards {
                 assert!(
                     bounds.x0 >= 0.0 && bounds.x1 <= f64::from(width),

@@ -850,12 +850,12 @@ fn health_ribbon(
     theme::card(ui).inner_margin(12).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 3.0;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
             ui.painter()
                 .circle_filled(rect.center(), 4.0, health.color(ui));
             ui.label(theme::title(health.title(locale), 15.0));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            {
                 let label = match health {
                     Health::Stale => translations::text(locale, "Stale"),
                     Health::Warming => translations::text(locale, "Warming"),
@@ -867,7 +867,7 @@ fn health_ribbon(
                     _ => translations::text(locale, "Latest snapshot"),
                 };
                 theme::badge(ui, label, health.color(ui));
-            });
+            }
         });
         ui.add(
             egui::Label::new(
@@ -875,7 +875,7 @@ fn health_ribbon(
                     .size(12.0)
                     .color(theme::muted(ui)),
             )
-            .truncate(),
+            .wrap(),
         )
         .on_hover_text(health.detail(locale));
     });
@@ -1023,96 +1023,78 @@ fn workload(
         .iter()
         .map(|(_, path, dependency, _)| count(snapshot, service, path, dependency))
         .collect::<Vec<_>>();
-    let maximum = counts
-        .iter()
-        .filter_map(|count| {
-            if let Count::Value(value) = count {
-                Some(*value)
-            } else {
-                None
-            }
-        })
-        .max()
-        .unwrap_or(0);
     let mut selected = None;
-    ui.columns(3, |columns| {
-        for ((ui, (label, _, _, view)), count) in columns.iter_mut().zip(metrics).zip(&counts) {
-            let detail = count.detail(locale);
-            let response = interactive_card(
-                ui,
-                ("observability_metric", view),
-                &format!(
-                    "{}: {}. {}",
-                    translations::text(locale, label),
-                    count.label(locale),
-                    detail
-                ),
-                enabled && view_destination(view).is_some(),
-                |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(translations::text(locale, label))
-                                .size(11.0)
-                                .color(theme::muted(ui)),
-                        )
-                        .truncate(),
-                    );
-                    let color = if matches!(count, Count::Value(_)) {
-                        ui.visuals().text_color()
-                    } else {
-                        theme::muted(ui)
-                    };
-                    ui.add(
-                        egui::Label::new(
-                            theme::title(
-                                count.label(locale),
-                                if matches!(count, Count::Value(_)) {
-                                    24.0
-                                } else {
-                                    17.0
-                                },
-                            )
-                            .color(color),
-                        )
-                        .truncate(),
+    ui.label(theme::title(
+        translations::text(locale, "Work in progress"),
+        13.0,
+    ));
+    let mut row = |ui: &mut egui::Ui, label, view, count: &Count| {
+        let detail = count.detail(locale);
+        let response = interactive_card(
+            ui,
+            ("observability_metric", view),
+            &format!(
+                "{}: {}. {}",
+                translations::text(locale, label),
+                count.label(locale),
+                detail
+            ),
+            enabled && view_destination(view).is_some(),
+            |ui| {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(translations::text(locale, label))
+                            .size(11.0)
+                            .color(theme::muted(ui)),
                     )
-                    .on_hover_text(count.label(locale));
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(&detail)
-                                .size(10.5)
-                                .color(theme::muted(ui)),
+                    .wrap(),
+                );
+                let color = if matches!(count, Count::Value(_)) {
+                    ui.visuals().text_color()
+                } else {
+                    theme::muted(ui)
+                };
+                ui.add(
+                    egui::Label::new(
+                        theme::title(
+                            count.label(locale),
+                            if matches!(count, Count::Value(_)) {
+                                24.0
+                            } else {
+                                17.0
+                            },
                         )
-                        .truncate(),
+                        .color(color),
                     )
-                    .on_hover_text(detail);
-                    // A comparison of observed counts, never a fabricated history.
-                    let (rect, _) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), 3.0),
-                        egui::Sense::hover(),
-                    );
-                    if let Count::Value(value) = count {
-                        ui.painter()
-                            .rect_filled(rect, 2.0, ui.visuals().faint_bg_color);
-                        if maximum > 0 && *value > 0 {
-                            let width = rect.width() * (*value as f64 / maximum as f64) as f32;
-                            ui.painter().rect_filled(
-                                egui::Rect::from_min_size(
-                                    rect.min,
-                                    egui::vec2(width, rect.height()),
-                                ),
-                                2.0,
-                                theme::accent(ui),
-                            );
-                        }
-                    }
-                },
-            );
-            if response.clicked() {
-                selected = Some(view);
-            }
+                    .wrap(),
+                )
+                .on_hover_text(count.label(locale));
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(&detail)
+                            .size(10.5)
+                            .color(theme::muted(ui)),
+                    )
+                    .wrap(),
+                )
+                .on_hover_text(detail);
+            },
+        );
+        if response.clicked() {
+            selected = Some(view);
         }
-    });
+    };
+    if ui.available_width() < 450.0 {
+        for ((label, _, _, view), count) in metrics.into_iter().zip(&counts) {
+            row(ui, label, view, count);
+        }
+    } else {
+        ui.columns(3, |columns| {
+            for ((ui, (label, _, _, view)), count) in columns.iter_mut().zip(metrics).zip(&counts) {
+                row(ui, label, view, count);
+            }
+        });
+    }
     selected
 }
 
@@ -1246,31 +1228,27 @@ impl Desktop {
         let signals = issues(snapshot, self.locale);
         let health = Health::from_snapshot(snapshot, self.service, &signals);
         let enabled = self.can_navigate();
+        let can_refresh = self.can_edit_context() && !self.current_read_is_pending();
+        let mut refresh = false;
         let mut selected = None;
         ui.scope(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(10.0, 8.0);
+            let short = ui.clip_rect().height() < 500.0;
+            ui.spacing_mut().item_spacing = egui::vec2(10.0, if short { 5.0 } else { 8.0 });
             health_ribbon(ui, &health, snapshot, self.locale);
-            ui.columns(3, |columns| {
-                for (ui, (title, detail, icon, view)) in columns.iter_mut().zip([
-                    ("Logs", "Live tail & retained logs", 2, "Service health"),
-                    (
-                        "Request traces",
-                        "Stages, timings & failures",
-                        5,
-                        "Trace index",
-                    ),
-                    (
-                        "Recent errors",
-                        "Structured error records",
-                        0,
-                        "Recent errors",
-                    ),
-                ]) {
-                    if quick_action(ui, title, detail, icon, view, enabled, self.locale) {
-                        selected = Some(view);
-                    }
-                }
-            });
+            if matches!(
+                health,
+                Health::Unavailable | Health::Unverified | Health::Stale
+            ) {
+                refresh = ui
+                    .add_enabled_ui(can_refresh, |ui| {
+                        theme::primary_button(
+                            ui,
+                            translations::text(self.locale, "Check Hub status"),
+                        )
+                    })
+                    .inner
+                    .clicked();
+            }
             selected = attention(
                 ui,
                 &signals,
@@ -1281,8 +1259,58 @@ impl Desktop {
                 self.locale,
             )
             .or(selected);
-            ui.add_space(3.0);
             selected = workload(ui, snapshot, self.service, enabled, self.locale).or(selected);
+            if !short {
+                ui.add_space(3.0);
+            }
+            let shortcuts = [
+                ("Logs", "Live tail & retained logs", 2, "Service health"),
+                (
+                    "Request traces",
+                    "Stages, timings & failures",
+                    5,
+                    "Trace index",
+                ),
+                (
+                    "Recent errors",
+                    "Structured error records",
+                    0,
+                    "Recent errors",
+                ),
+            ];
+            let mut action = |ui: &mut egui::Ui, (title, detail, icon, view)| {
+                let clicked = if short {
+                    ui.add_enabled(
+                        enabled && view_destination(view).is_some(),
+                        egui::Button::new(translations::text(self.locale, title))
+                            .min_size(egui::vec2(0.0, 26.0)),
+                    )
+                    .on_hover_text(translations::text(self.locale, detail))
+                    .clicked()
+                } else {
+                    quick_action(ui, title, detail, icon, view, enabled, self.locale)
+                };
+                if clicked {
+                    selected = Some(view);
+                }
+            };
+            if short {
+                ui.horizontal_wrapped(|ui| {
+                    for shortcut in shortcuts {
+                        action(ui, shortcut);
+                    }
+                });
+            } else if ui.available_width() < 450.0 {
+                for shortcut in shortcuts {
+                    action(ui, shortcut);
+                }
+            } else {
+                ui.columns(3, |columns| {
+                    for (ui, shortcut) in columns.iter_mut().zip(shortcuts) {
+                        action(ui, shortcut);
+                    }
+                });
+            }
             let (telemetry, traces) = recording_labels(snapshot, self.locale);
             ui.horizontal_wrapped(|ui| {
                 let recording_stale = snapshot.is_some_and(|snapshot| {
@@ -1316,7 +1344,9 @@ impl Desktop {
             selected = directory(ui, &mut state, enabled, self.locale).or(selected);
         });
         ctx.data_mut(|data| data.insert_temp(state_id, state));
-        if let Some((page, view)) = selected.and_then(view_destination) {
+        if refresh {
+            self.refresh(ctx);
+        } else if let Some((page, view)) = selected.and_then(view_destination) {
             self.open_destination(ctx, page, view);
         }
     }
@@ -1666,7 +1696,11 @@ mod tests {
 
     #[test]
     fn first_health_signal_and_primary_actions_are_painted_inside_compact_window() {
-        for size in [egui::vec2(800.0, 500.0), egui::vec2(1200.0, 760.0)] {
+        for size in [
+            egui::vec2(390.0, 820.0),
+            egui::vec2(800.0, 500.0),
+            egui::vec2(1200.0, 760.0),
+        ] {
             let ctx = egui::Context::default();
             theme::install(&ctx);
             ctx.enable_accesskit();
@@ -1675,12 +1709,26 @@ mod tests {
             );
             let _ = crate::run_ui_frame(&ctx, input(size, vec![]), |ui| app.render_ui(ui));
             let output = crate::run_ui_frame(&ctx, input(size, vec![]), |ui| app.render_ui(ui));
-            for title in [
-                "Logs",
-                "Request traces",
-                "Recent errors",
-                "Scheduler needs attention",
-            ] {
+            let priority = button_bounds(&output, "Scheduler needs attention");
+            let workload = button_bounds(&output, "Active requests: 3. Reported total");
+            assert!(
+                priority.bottom() <= workload.top(),
+                "review the problem before the workload at {size:?}"
+            );
+            let actions: &[&str] = if size.x < 450.0 {
+                &[
+                    "Active requests: 3. Reported total",
+                    "Scheduler needs attention",
+                ]
+            } else {
+                &[
+                    "Logs",
+                    "Request traces",
+                    "Recent errors",
+                    "Scheduler needs attention",
+                ]
+            };
+            for title in actions {
                 let bounds = button_bounds(&output, title);
                 assert!(
                     bounds.right() <= size.x && bounds.bottom() <= size.y - 35.0,
@@ -1758,7 +1806,9 @@ mod tests {
         let ctx = egui::Context::default();
         theme::install(&ctx);
         ctx.enable_accesskit();
-        let mut app = app(json!({"hub_online":true}));
+        let mut app = app(
+            json!({"hub_online":true,"observability":{"enabled":true,"active_request_count":2}}),
+        );
         let size = egui::vec2(800.0, 500.0);
         let _ = crate::run_ui_frame(&ctx, input(size, vec![]), |ui| {
             app.observability_overview(ui, &ctx)
@@ -1781,8 +1831,8 @@ mod tests {
         }
         assert_eq!(
             app.current(),
-            "Service health",
-            "The first diagnostic action must be usable without a pointer"
+            "Active requests",
+            "The first workload action must be usable without a pointer"
         );
     }
 

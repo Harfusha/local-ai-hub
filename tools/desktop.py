@@ -833,6 +833,36 @@ def dispatch(control: HubControl, request: dict[str, Any], progress=None) -> Any
     if op == "change_plan":
         root = explicit_root(args.get("root"))
         mode = args.get("mode", "summary")
+        if mode == "file_diff":
+            from pathlib import PureWindowsPath
+
+            from local_ai_hub.config import load_config
+            from local_ai_hub.deterministic import DeterministicEngine
+            from local_ai_hub.repository_scope import authorized_repository_root
+
+            path = args.get("path")
+            layer = args.get("layer")
+            if layer not in ("staged", "unstaged"):
+                raise ValueError("Invalid file diff layer")
+            if (not isinstance(path, str) or not path or len(path) > 4096
+                    or "\0" in path or "\\" in path or PureWindowsPath(path).drive
+                    or any(part in ("", ".", "..") for part in path.split("/"))):
+                raise ValueError("Select one exact repository-relative file")
+            config = load_config(control.config, probe_hardware=False)
+            root = authorized_repository_root(config, root)
+            result = DeterministicEngine(config).git_diff(
+                root, path=path, staged=layer == "staged", max_lines=240,
+            )
+            diff = result.get("diff")
+            if not isinstance(diff, str):
+                diff = ""
+            return {
+                "success": result.get("success") is True,
+                "file_diff": True, "path": path, "layer": layer,
+                "diff": diff[:18_000],
+                "truncated": bool(result.get("truncated")) or len(diff) > 18_000,
+                "error": str(result.get("error", ""))[:500],
+            }
         offset = args.get("offset", 0)
         if mode not in {"summary", "details", "semantic", "pr", "release"}:
             raise ValueError("Invalid read-only change plan mode")

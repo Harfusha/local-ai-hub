@@ -1,4 +1,10 @@
 const CATALOG: &[(&str, &str)] = &[
+    ("Recent background transfers", "Přenosy dokončené na pozadí"),
+    ("Transfer", "Přenos"),
+    ("Result", "Výsledek"),
+    ("Transfer in progress. Wait for the result.", "Přenos probíhá. Počkejte na výsledek."),
+    ("Uploading archive", "Odesílání archivu"),
+    ("Downloading archive", "Stahování archivu"),
     ("Project export", "Export projektu"),
     ("Project import", "Import projektu"),
     ("Encrypted support archive", "Šifrovaný archiv podpory"),

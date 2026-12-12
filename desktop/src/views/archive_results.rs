@@ -30,6 +30,12 @@ impl ArchiveKind {
         }
     }
 
+    fn from_operation(operation: &str) -> Option<Self> {
+        [Self::Export, Self::Import, Self::Diagnostics]
+            .into_iter()
+            .find(|kind| kind.operation() == operation)
+    }
+
     fn title(self, locale: crate::settings::Locale) -> &'static str {
         match self {
             Self::Export => translations::text(locale, "Project export"),
@@ -46,6 +52,19 @@ enum ArchiveOutcome {
     Failed,
     NotStarted,
     Unknown,
+}
+
+impl ArchiveOutcome {
+    fn label(&self, kind: ArchiveKind) -> &'static str {
+        match self {
+            Self::Complete if kind == ArchiveKind::Import => "Import completed",
+            Self::Complete => "Archive saved",
+            Self::Incomplete => "Incomplete",
+            Self::Failed => "Failed",
+            Self::NotStarted => "Not started",
+            Self::Unknown => "Outcome unknown",
+        }
+    }
 }
 
 fn receipt_text(value: &Value) -> Option<&str> {
@@ -283,6 +302,55 @@ fn receipt_warnings(
 }
 
 impl Desktop {
+    fn archive_transfer_history(&self, ui: &mut egui::Ui) {
+        let rows: Vec<_> = self
+            .background_results
+            .values()
+            .rev()
+            .filter(|result| result.scope_id == self.scope_id)
+            .filter_map(|result| Some((ArchiveKind::from_label(&result.label)?, &result.result)))
+            .take(8)
+            .collect();
+        if rows.is_empty() {
+            return;
+        }
+        ui.label(theme::title(
+            translations::text(self.locale, "Recent background transfers"),
+            14.0,
+        ));
+        let width = ui.available_width();
+        let name_width = width * 0.58;
+        let status_width = (width - name_width - 12.0).max(0.0);
+        egui::Grid::new("archive_transfer_history")
+            .num_columns(2)
+            .striped(true)
+            .spacing([12.0, 4.0])
+            .show(ui, |ui| {
+                ui.strong(translations::text(self.locale, "Transfer"));
+                ui.strong(translations::text(self.locale, "Result"));
+                ui.end_row();
+                for (kind, result) in rows {
+                    let outcome = if result_outcome_unknown(result) {
+                        ArchiveOutcome::Unknown
+                    } else {
+                        result.as_ref().map_or(ArchiveOutcome::Failed, |receipt| {
+                            receipt_outcome(kind, receipt)
+                        })
+                    };
+                    ui.add_sized(
+                        [name_width, 0.0],
+                        egui::Label::new(kind.title(self.locale)).wrap(),
+                    );
+                    ui.add_sized(
+                        [status_width, 0.0],
+                        egui::Label::new(translations::text(self.locale, outcome.label(kind)))
+                            .wrap(),
+                    );
+                    ui.end_row();
+                }
+            });
+    }
+
     pub(crate) fn dismiss_revealed_archive_password(&mut self) {
         if self.reveal_trace
             && ArchiveKind::from_label(&self.snapshot_view) == Some(ArchiveKind::Diagnostics)
@@ -298,7 +366,48 @@ impl Desktop {
         if self.current() != "Project and diagnostics archives" {
             return false;
         }
+        if let Some((kind, request_id)) = self.operations.iter().find_map(|operation| {
+            if operation.scope_id != self.scope_id {
+                return None;
+            }
+            let kind = operation
+                .key
+                .strip_prefix("mutation:")
+                .and_then(|key| key.split_once(':'))
+                .and_then(|(name, _)| ArchiveKind::from_operation(name))
+                .or_else(|| ArchiveKind::from_label(&operation.label))?;
+            Some((kind, operation.request_id))
+        }) {
+            self.dismiss_revealed_archive_password();
+            theme::empty_state(
+                ui,
+                kind.title(self.locale),
+                translations::text(self.locale, "Transfer in progress. Wait for the result."),
+            );
+            let progress = self
+                .transfer_progress
+                .lock()
+                .ok()
+                .and_then(|progress| progress.get(&request_id).cloned());
+            if let Some(progress) = progress {
+                let direction = translations::text(
+                    self.locale,
+                    if progress.direction == "upload" {
+                        "Uploading archive"
+                    } else {
+                        "Downloading archive"
+                    },
+                );
+                ui.add(egui::ProgressBar::new(progress.fraction()).text(format!(
+                    "{direction}: {} / {} B",
+                    progress.completed, progress.total,
+                )));
+            }
+            self.archive_transfer_history(ui);
+            return true;
+        }
         let Some(kind) = ArchiveKind::from_label(&self.snapshot_view) else {
+            self.archive_transfer_history(ui);
             return false;
         };
         // Diagnostics keep their explicit password controls even in raw mode.
@@ -309,31 +418,11 @@ impl Desktop {
             return false;
         };
         let outcome = receipt_outcome(kind, receipt);
-        let (state, color) = match outcome {
-            ArchiveOutcome::Complete => (
-                if kind == ArchiveKind::Import {
-                    translations::text(self.locale, "Import completed")
-                } else {
-                    translations::text(self.locale, "Archive saved")
-                },
-                theme::status_color(ui, Some(true)),
-            ),
-            ArchiveOutcome::Incomplete => (
-                translations::text(self.locale, "Incomplete"),
-                ui.visuals().warn_fg_color,
-            ),
-            ArchiveOutcome::Failed => (
-                translations::text(self.locale, "Failed"),
-                ui.visuals().error_fg_color,
-            ),
-            ArchiveOutcome::NotStarted => (
-                translations::text(self.locale, "Not started"),
-                ui.visuals().error_fg_color,
-            ),
-            ArchiveOutcome::Unknown => (
-                translations::text(self.locale, "Outcome unknown"),
-                ui.visuals().warn_fg_color,
-            ),
+        let state = translations::text(self.locale, outcome.label(kind));
+        let color = match outcome {
+            ArchiveOutcome::Complete => theme::status_color(ui, Some(true)),
+            ArchiveOutcome::Incomplete | ArchiveOutcome::Unknown => ui.visuals().warn_fg_color,
+            ArchiveOutcome::Failed | ArchiveOutcome::NotStarted => ui.visuals().error_fg_color,
         };
         let back_to_actions = theme::quiet_button(
             ui,
@@ -376,12 +465,12 @@ impl Desktop {
                     ui.small(translations::text(self.locale, "Save the password separately. Closing its display discards it."));
                     if self.reveal_trace {
                         close_password = ui.button(translations::text(self.locale, "Hide and discard archive password")).clicked();
-                    } else if ui.button(translations::text(self.locale, "Reveal archive password")).clicked() {
+                    } else if theme::primary_button(ui, translations::text(self.locale, "Reveal archive password")).clicked() {
                         self.reveal_trace = true;
                     }
                     if self.reveal_trace && !close_password {
                         ui.add(egui::Label::new(egui::RichText::new(password).monospace()).wrap());
-                        if ui.button(translations::text(self.locale, "Copy archive password")).clicked() {
+                        if theme::primary_button(ui, translations::text(self.locale, "Copy archive password")).clicked() {
                             ctx.copy_text(password.to_owned());
                         }
                     }
@@ -419,6 +508,7 @@ impl Desktop {
                 )
             });
         }
+        self.archive_transfer_history(ui);
         true
     }
 }

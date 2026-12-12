@@ -270,7 +270,12 @@ fn diagnostics_password_is_revealed_once_per_saved_receipt_including_raw_mode() 
         let output = click(&mut app, &ctx, "Hide and discard archive password");
         assert!(!labels(&output).contains(&"fixture-secret-password"));
         assert!(!labels(&output).contains(&"Copy archive password"));
-        assert!(app.snapshot.as_ref().unwrap().get("archive_password").is_none());
+        assert!(app
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .get("archive_password")
+            .is_none());
 
         app.raw_view = !raw;
         let output = frame(&mut app, &ctx, 620.0, vec![]);
@@ -278,9 +283,15 @@ fn diagnostics_password_is_revealed_once_per_saved_receipt_including_raw_mode() 
         assert!(!text.contains(&"Reveal archive password"));
         assert!(!text.contains(&"Copy archive password"));
         assert!(!text.contains(&"fixture-secret-password"));
-        assert!(!output.platform_output.commands.iter().any(|command| matches!(command, egui::OutputCommand::CopyText(_))));
+        assert!(!output
+            .platform_output
+            .commands
+            .iter()
+            .any(|command| matches!(command, egui::OutputCommand::CopyText(_))));
 
-        app.snapshot = Some(json!({"success":true,"file":"/new-support.zip","bytes":256,"archive_password":"new-fixture-secret"}));
+        app.snapshot = Some(
+            json!({"success":true,"file":"/new-support.zip","bytes":256,"archive_password":"new-fixture-secret"}),
+        );
         let output = frame(&mut app, &ctx, 620.0, vec![]);
         assert!(labels(&output).contains(&"Reveal archive password"));
         assert!(!labels(&output).contains(&"new-fixture-secret"));
@@ -310,12 +321,69 @@ fn leaving_the_archive_receipt_discards_a_revealed_password() {
         } else {
             click(&mut app, &ctx, "Back to archive actions");
         }
-        assert!(app.snapshot.as_ref().unwrap().get("archive_password").is_none());
+        assert!(app
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .get("archive_password")
+            .is_none());
         let output = frame(&mut app, &ctx, 620.0, vec![]);
         assert!(!labels(&output).contains(&"Reveal archive password"));
         assert!(!labels(&output).contains(&"Copy archive password"));
         assert!(!labels(&output).contains(&"fixture-secret-password"));
     }
+}
+
+#[test]
+fn archive_progress_and_history_show_status_without_paths_or_passwords() {
+    let mut app = app(
+        "Export encrypted diagnostics",
+        json!({"success":true,"file":"/previous.zip","bytes":128,"archive_password":"closed-password"}),
+    );
+    app.reveal_trace = true;
+    app.background_results.insert(1, Completed {
+        request_id: 1,
+        scope_id: app.scope_id,
+        view_id: app.view_id,
+        label: "Export encrypted diagnostics".into(),
+        result: Ok(json!({"success":true,"file":"/history.zip","bytes":128,"archive_password":"history-password"})),
+        probe: false,
+        live: false,
+    });
+    let (_sender, receiver) = mpsc::channel();
+    app.operations.push(RunningOperation {
+        request_id: 2,
+        scope_id: app.scope_id,
+        key: "mutation:diagnostics_export:null".into(),
+        conflict_scope: String::new(),
+        label: "Exportovat šifrovanou diagnostiku".into(),
+        mutating: true,
+        lifecycle_restart: false,
+        receiver,
+    });
+    app.transfer_progress.lock().unwrap().insert(
+        2,
+        TransferProgress {
+            direction: "download",
+            completed: 64,
+            total: 128,
+        },
+    );
+    let output = frame(&mut app, &context(), 390.0, vec![]);
+    let text = labels(&output);
+    assert!(text.contains(&"Transfer in progress. Wait for the result."));
+    assert!(text.iter().any(|label| label.contains("64 / 128 B")));
+    assert!(text.contains(&"Recent background transfers"));
+    assert!(text.contains(&"Archive saved"));
+    assert!(!text
+        .iter()
+        .any(|label| label.contains("password") || label.contains(".zip")));
+    assert!(app
+        .snapshot
+        .as_ref()
+        .unwrap()
+        .get("archive_password")
+        .is_none());
 }
 
 #[test]

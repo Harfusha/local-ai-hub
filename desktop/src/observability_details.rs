@@ -492,6 +492,14 @@ fn daily_chart(ui: &mut egui::Ui, daily: &[Value], locale: crate::settings::Loca
         return;
     }
     let maximum = rows.iter().filter_map(|row| row.total).max().unwrap_or(0);
+    let first_day = rows.iter().map(|row| row.day).min().unwrap_or_default();
+    let last_day = rows.iter().map(|row| row.day).max().unwrap_or_default();
+    ui.label(format!(
+        "{} – {} UTC · {}",
+        first_day,
+        last_day,
+        translations::text(locale, "Events / day"),
+    ));
     ui.horizontal_wrapped(|ui| {
         for (key, label) in OUTCOMES {
             theme::badge(
@@ -624,6 +632,26 @@ fn daily_chart(ui: &mut egui::Ui, daily: &[Value], locale: crate::settings::Loca
             .replace("{}", &(rows.len() - measured).to_string()),
         );
     }
+    egui::CollapsingHeader::new(translations::text(locale, "Daily values"))
+        .id_salt("workflow_daily_values")
+        .show(ui, |ui| {
+            egui::Grid::new("workflow_daily_values_table")
+                .num_columns(2)
+                .striped(true)
+                .show(ui, |ui| {
+                    ui.strong(translations::text(locale, "Date (UTC)"));
+                    ui.strong(translations::text(locale, "Events / day"));
+                    ui.end_row();
+                    for row in &rows {
+                        ui.label(row.day);
+                        ui.label(row.total.map_or_else(
+                            || translations::text(locale, "Not reported").into(),
+                            |total| total.to_string(),
+                        ));
+                        ui.end_row();
+                    }
+                });
+        });
     ui.small(translations::text(
         locale,
         "Outcome events; one workflow can record several outcomes.",
@@ -1454,7 +1482,7 @@ impl Desktop {
                 &format!(
                     "{} {}",
                     number(&usage["days"]),
-                    translations::text(self.locale, "days of recorded activity")
+                    translations::text(self.locale, "days in this report")
                 ),
             );
             if let Some(daily) = usage["daily"].as_array() {
@@ -2282,6 +2310,13 @@ mod tests {
             )
         });
         assert!(painted(&zero).contains("All reported daily outcomes are zero"));
+        let compact = crate::run_ui_frame(&ctx, input(egui::vec2(390.0, 500.0), vec![]), |ui| {
+            daily_chart(ui, &rows, crate::settings::Locale::English);
+        });
+        let labels = painted(&compact);
+        assert!(labels.contains("2026-11-28 – 2026-12-01 UTC"));
+        assert!(labels.contains("Daily values"));
+        assert!(labels.contains("2 days have incomplete measurements"));
     }
 
     #[test]

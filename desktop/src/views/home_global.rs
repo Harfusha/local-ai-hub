@@ -693,14 +693,6 @@ impl Desktop {
             ui.small(translations::text(self.locale, "Active requests counts all requests currently running in this process. Open it to page through the list. Running and queued jobs are scheduler totals. — means not reported."));
         });
         ui.horizontal_wrapped(|ui| {
-            theme::badge(
-                ui,
-                translations::text(self.locale, connection.status.label()),
-                theme::status_color(ui, connection.online),
-            );
-            if connection.checking {
-                ui.spinner();
-            }
             if theme::quiet_button(ui, translations::text(self.locale, "Performance & health"))
                 .clicked()
             {

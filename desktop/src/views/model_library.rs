@@ -195,7 +195,7 @@ fn model_list_page<'a>(
             let response = ui
                 .add(
                     egui::TextEdit::singleline(filter)
-                        .hint_text(translations::text(locale, "Search model names…"))
+                        .hint_text(translations::text(locale, "Search models…"))
                         .desired_width(ui.available_width().clamp(100.0, 320.0)),
                 )
                 .labelled_by(label.id);
@@ -224,7 +224,18 @@ fn model_list_page<'a>(
         .filter(|item| {
             item[name_key].as_str().is_some_and(|name| {
                 !name.trim().is_empty()
-                    && (needle.is_empty() || name.to_lowercase().contains(&needle))
+                    && (needle.is_empty()
+                        || [
+                            name_key,
+                            "purpose",
+                            "device",
+                            "parameter_size",
+                            "quantization",
+                            "backend",
+                        ]
+                        .iter()
+                        .filter_map(|key| item[*key].as_str())
+                        .any(|value| value.to_lowercase().contains(&needle)))
             })
         })
         .collect();
@@ -434,49 +445,77 @@ impl Desktop {
         ui.push_id(name, |ui| {
             theme::card(ui).inner_margin(14).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.add(egui::Label::new(theme::title(name, 16.0)).wrap());
-                ui.horizontal_wrapped(|ui| {
-                    theme::badge(
-                        ui,
-                        if resident {
-                            translations::text(self.locale, "In memory")
-                        } else {
-                            translations::text(self.locale, "Reported in library")
-                        },
-                        theme::accent(ui),
-                    );
-                    if variants.len() > 1 {
-                        theme::badge(
-                            ui,
-                            &translations::text(self.locale, "Same weights · {count} tags")
-                                .replace("{count}", &variants.len().to_string()),
-                            theme::muted(ui),
-                        );
-                    }
-                    for key in ["parameter_size", "quantization"] {
-                        if let Some(value) = first[key].as_str().filter(|value| !value.is_empty()) {
-                            ui.small(value);
-                        }
-                    }
-                });
-                for item in variants {
+                for (index, item) in variants.iter().enumerate() {
                     let name = item[name_key].as_str().unwrap_or_default();
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(name);
-                        if ui
-                            .button(translations::text(self.locale, "Copy name"))
+                        if index == 0 {
+                            ui.add(egui::Label::new(theme::title(name, 16.0)).wrap());
+                            let status = if resident {
+                                "In memory"
+                            } else {
+                                "Reported in library"
+                            };
+                            theme::badge(
+                                ui,
+                                translations::text(self.locale, status),
+                                theme::accent(ui),
+                            );
+                        } else {
+                            ui.add(egui::Label::new(name).wrap());
+                        }
+                        if theme::primary_button(ui, translations::text(self.locale, "Details"))
                             .clicked()
                         {
-                            ctx.copy_text(name.into());
+                            self.record_detail = Some((**item).clone());
                         }
                         if self.model_benchmark_button(ui, name).clicked() {
                             *destination = Some(("Benchmark", Some(name.to_owned())));
                         }
                         if ui
-                            .button(translations::text(self.locale, "Details"))
+                            .small_button(translations::text(self.locale, "Copy name"))
                             .clicked()
                         {
-                            self.record_detail = Some((**item).clone());
+                            ctx.copy_text(name.into());
+                        }
+                    });
+                }
+                if variants.len() > 1 {
+                    theme::badge(
+                        ui,
+                        &translations::text(self.locale, "Same weights · {count} tags")
+                            .replace("{count}", &variants.len().to_string()),
+                        theme::muted(ui),
+                    );
+                }
+                let reported_fact = |key: &str| {
+                    first[key]
+                        .as_str()
+                        .filter(|value| !value.trim().is_empty())
+                        .unwrap_or(translations::text(self.locale, "Not reported"))
+                };
+                let facts = [
+                    ("Purpose", reported_fact("purpose")),
+                    ("Device", reported_fact("device")),
+                    ("Parameters", reported_fact("parameter_size")),
+                    ("Quantization", reported_fact("quantization")),
+                ];
+                if ui.available_width() >= 520.0 {
+                    egui::Grid::new(("model-library-comparison", name))
+                        .num_columns(4)
+                        .striped(true)
+                        .show(ui, |ui| {
+                            for row in facts.chunks_exact(2) {
+                                for &(label, value) in row {
+                                    ui.weak(translations::text(self.locale, label));
+                                    ui.add(egui::Label::new(value).wrap());
+                                }
+                                ui.end_row();
+                            }
+                        });
+                } else {
+                    ui.horizontal_wrapped(|ui| {
+                        for (label, value) in facts {
+                            model_fact(ui, self.locale, label, value.to_owned());
                         }
                     });
                 }

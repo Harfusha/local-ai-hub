@@ -433,6 +433,17 @@ fn operation_result_label(
         Some("vision_review" | "vision_bundle_review") => {
             translations::text(locale, "Vision review").into()
         }
+        Some("bundle_export") => "Export project".into(),
+        Some("bundle_import") => "Import project".into(),
+        Some("diagnostics_export") => "Export encrypted diagnostics".into(),
+        None => match label.as_str() {
+            "Export project" => translations::text(locale, "Export project").into(),
+            "Import project" => translations::text(locale, "Import project").into(),
+            "Export encrypted diagnostics" => {
+                translations::text(locale, "Export encrypted diagnostics").into()
+            }
+            _ => label,
+        },
         _ => label,
     }
 }
@@ -1324,7 +1335,12 @@ impl Desktop {
             self.auto_log = false;
         }
     }
-    fn retain_background_result(&mut self, result: Completed) {
+    fn retain_background_result(&mut self, mut result: Completed) {
+        if result.label == "Export encrypted diagnostics" {
+            if let Some(fields) = result.result.as_mut().ok().and_then(Value::as_object_mut) {
+                fields.remove("archive_password");
+            }
+        }
         self.background_results.insert(result.request_id, result);
         while self.background_results.len() > 32 {
             if let Some(oldest) = self.background_results.keys().next().copied() {
@@ -2939,7 +2955,7 @@ fn native_options(window_visible: bool) -> eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_visible(window_visible)
             .with_inner_size([1200.0, 760.0])
-            .with_min_inner_size([800.0, 500.0]),
+            .with_min_inner_size([390.0, 500.0]),
         renderer: eframe::Renderer::Glow,
         persistence_path,
         ..Default::default()
@@ -3169,6 +3185,80 @@ mod bounded_adapter_tests {
 #[cfg(test)]
 mod async_status_tests {
     use super::*;
+
+    #[test]
+    fn localized_archive_dispatch_keeps_password_only_in_current_receipt() {
+        let locale = settings::Locale::Czech;
+        assert_eq!(
+            operation_result_label(locale, Some("bundle_export"), "Exportovat projekt".into()),
+            "Export project"
+        );
+        assert_eq!(
+            operation_result_label(locale, Some("bundle_import"), "Importovat projekt".into()),
+            "Import project"
+        );
+        let label = operation_result_label(
+            locale,
+            Some("diagnostics_export"),
+            "Exportovat šifrovanou diagnostiku".into(),
+        );
+        assert_eq!(label, "Export encrypted diagnostics");
+
+        for current_view in [true, false] {
+            let mut app = Desktop::new();
+            app.locale = locale;
+            let scope_id = app.scope_id;
+            let view_id = if current_view {
+                app.view_id
+            } else {
+                app.view_id.wrapping_add(1)
+            };
+            let (sender, receiver) = mpsc::channel();
+            sender
+                .send(Completed {
+                    request_id: 1,
+                    scope_id,
+                    view_id,
+                    label: label.clone(),
+                    result: Ok(json!({
+                        "success": true, "file": "support.zip", "bytes": 128,
+                        "archive_password": "fixture-password"
+                    })),
+                    probe: false,
+                    live: false,
+                })
+                .unwrap();
+            app.operations.push(RunningOperation {
+                request_id: 1,
+                scope_id,
+                key: "mutation:diagnostics_export:null".into(),
+                conflict_scope: app.repo.clone(),
+                label: label.clone(),
+                mutating: true,
+                lifecycle_restart: false,
+                receiver,
+            });
+            app.receive();
+
+            assert!(app.rows.iter().all(
+                |row| row.path != "archive_password" && !row.value.contains("fixture-password")
+            ));
+            if current_view {
+                assert_eq!(app.snapshot_view, label);
+                assert_eq!(
+                    app.snapshot.as_ref().unwrap()["archive_password"],
+                    "fixture-password"
+                );
+            } else {
+                assert!(app.background_results[&1]
+                    .result
+                    .as_ref()
+                    .unwrap()
+                    .get("archive_password")
+                    .is_none());
+            }
+        }
+    }
 
     #[test]
     fn user_status_uses_operation_labels_without_request_ids() {

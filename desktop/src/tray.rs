@@ -496,6 +496,8 @@ impl Runtime {
             let (menu, status_items, action_items) = build_menu(locale, &initial)?;
             let icon = TrayIconBuilder::new()
                 .with_menu(Box::new(menu))
+                // The Windows popup on button-down consumes the release used to open the window.
+                .with_menu_on_left_click(!cfg!(target_os = "windows"))
                 .with_icon(app_icon(&initial)?)
                 .with_tooltip(initial.tooltip())
                 .build()
@@ -1333,6 +1335,7 @@ impl Desktop {
 
 pub(super) fn show_main_window(ctx: &egui::Context) {
     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
 }
 

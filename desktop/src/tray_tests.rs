@@ -1030,7 +1030,7 @@ fn tray_marks_a_confirmed_restart_in_progress_and_disables_backend_actions() {
 }
 
 #[test]
-fn tray_command_window_activation_requests_visibility_and_focus() {
+fn tray_command_window_activation_requests_visibility_restore_and_focus() {
     let context = eframe::egui::Context::default();
     let output = crate::run_ui_frame(&context, eframe::egui::RawInput::default(), |_| {
         crate::tray::show_main_window(&context);
@@ -1040,12 +1040,12 @@ fn tray_command_window_activation_requests_visibility_and_focus() {
         .get(&eframe::egui::ViewportId::ROOT)
         .unwrap();
 
-    assert!(root
-        .commands
-        .iter()
-        .any(|command| matches!(command, eframe::egui::ViewportCommand::Visible(true))));
-    assert!(root
-        .commands
-        .iter()
-        .any(|command| matches!(command, eframe::egui::ViewportCommand::Focus)));
+    assert!(root.commands.windows(3).any(|commands| matches!(
+        commands,
+        [
+            eframe::egui::ViewportCommand::Visible(true),
+            eframe::egui::ViewportCommand::Minimized(false),
+            eframe::egui::ViewportCommand::Focus,
+        ]
+    )));
 }

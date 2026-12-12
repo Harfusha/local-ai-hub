@@ -35,12 +35,33 @@ impl Failure {
     }
 
     pub(super) fn status_for(&self, locale: crate::settings::Locale) -> String {
+        let detail = match self.explanation(locale) {
+            Some(message) => message,
+            None => self.detail.as_str(),
+        };
         format!(
             "{}: {} — {}",
             self.label,
-            self.detail,
+            detail,
             translations::text(locale, "reload to obtain fresh state")
         )
+    }
+
+    fn explanation(&self, locale: crate::settings::Locale) -> Option<&'static str> {
+        if self.unknown {
+            return None;
+        }
+        let message = if self.detail.starts_with("Hub is not reachable") {
+            "Local AI Hub isn't responding."
+        } else if self
+            .detail
+            .contains("repository scope changed during task paging")
+        {
+            "Couldn't verify the selected project's current state."
+        } else {
+            return None;
+        };
+        Some(translations::text(locale, message))
     }
 
     pub(super) fn estimated_bytes(&self) -> usize {
@@ -73,14 +94,19 @@ impl Failure {
                 );
                 ui.label(&self.label);
             });
-            let summary: String = self
-                .detail
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .chars()
-                .take(220)
-                .collect();
+            let explanation = self.explanation(locale);
+            let summary = explanation.map_or_else(
+                || {
+                    self.detail
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .chars()
+                        .take(220)
+                        .collect()
+                },
+                str::to_owned,
+            );
             ui.add(egui::Label::new(summary).wrap());
             ui.horizontal_wrapped(|ui| {
                 if ui
@@ -103,7 +129,10 @@ impl Failure {
                     ));
                 }
             });
-            if self.detail.chars().count() > 220 || self.detail.contains('\n') {
+            if explanation.is_some()
+                || self.detail.chars().count() > 220
+                || self.detail.contains('\n')
+            {
                 ui.collapsing(translations::text(locale, "Error details"), |ui| {
                     egui::ScrollArea::vertical()
                         .max_height(160.0)
@@ -178,6 +207,42 @@ mod tests {
         assert_eq!(long.label.chars().count(), 161);
         assert_eq!(long.detail.chars().count(), 4_001);
         assert!(Failure::new("Save", "OUTCOME UNKNOWN after timeout").unknown);
+    }
+
+    #[test]
+    fn known_read_failures_use_plain_language_and_keep_technical_details_available() {
+        for (locale, detail, expected, details) in [
+            (
+                crate::settings::Locale::English,
+                "Hub is not reachable. Start Hub first.",
+                "Local AI Hub isn't responding.",
+                "Error details",
+            ),
+            (
+                crate::settings::Locale::Czech,
+                "repository scope changed during task paging",
+                "Aktuální stav vybraného projektu se nepodařilo ověřit.",
+                "Podrobnosti chyby",
+            ),
+        ] {
+            let failure = Failure::new("Work", detail);
+            assert!(failure.status_for(locale).contains(expected));
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let output = crate::run_ui_frame(&ctx, compact_input(vec![]), |ui| {
+                assert!(!failure.render(locale, ui, true));
+            });
+            let update = output.platform_output.accesskit_update.unwrap();
+            let labels: Vec<_> = update
+                .nodes
+                .iter()
+                .flat_map(|(_, node)| [node.label(), node.value()])
+                .flatten()
+                .collect();
+            assert!(labels.contains(&expected));
+            assert!(labels.contains(&details));
+            assert!(!labels.contains(&detail));
+        }
     }
 
     #[test]

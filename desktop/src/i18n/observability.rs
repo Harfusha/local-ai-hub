@@ -104,6 +104,8 @@ const CATALOG: &[(&str, &str)] = &[
     ("Structured error records", "Strukturované záznamy chyb"),
     ("Active requests", "Aktivní požadavky"),
     ("Queued jobs", "Úlohy ve frontě"),
+    ("Work in progress", "Právě probíhá"),
+    ("Check Hub status", "Ověřit stav Hubu"),
     ("Running jobs", "Běžící úlohy"),
     ("Scheduler queue", "Fronta plánovače"),
     ("Explore diagnostics", "Procházet diagnostiku"),

@@ -1,6 +1,9 @@
 use super::*;
+#[path = "changes/file_review.rs"]
+mod file_review;
 #[path = "i18n/changes.rs"]
 mod translations;
+use file_review::{change_file_catalog, status_label, ChangedFile, LineCounts};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -25,7 +28,10 @@ enum ChangePage {
     #[default]
     First,
     Observation(String),
-    Projection { offset: i64, revision: String },
+    Projection {
+        offset: i64,
+        revision: String,
+    },
 }
 
 impl ChangePage {
@@ -44,21 +50,53 @@ impl ChangePage {
                 .to_owned(),
         })
     }
+
+    fn estimated_bytes(&self) -> usize {
+        match self {
+            Self::First => 0,
+            Self::Observation(token) => token.len(),
+            Self::Projection { revision, .. } => revision.len(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+enum StageOutcome {
+    #[default]
+    Idle,
+    PreviewFailed,
+    ApplyFailed,
+    Applied,
+}
+
+#[derive(Clone)]
+struct FileDiff {
+    layer: &'static str,
+    text: String,
+    truncated: bool,
+    error: Option<String>,
 }
 
 #[derive(Clone)]
 pub(crate) struct State {
     change_page: ChangePage,
+    change_next_page: Option<ChangePage>,
     change_mode: String,
     change_base: String,
     change_head: String,
     selected_change_paths: BTreeSet<String>,
-    change_path_catalog: BTreeMap<String, String>,
+    change_path_catalog: BTreeMap<String, ChangedFile>,
     change_catalog_revision: String,
+    inspected_file: Option<String>,
+    inspected_diff: Option<FileDiff>,
+    change_list_fresh: bool,
+    change_list_failed: bool,
+    change_scan_incomplete: bool,
     change_stage_hunks: BTreeMap<String, BTreeSet<String>>,
     change_revision: String,
     change_tree: String,
     change_stage_preview_ready: bool,
+    stage_outcome: StageOutcome,
     change_mixed: bool,
     change_operation: String,
     selected_annotation_atoms: BTreeSet<String>,
@@ -77,16 +115,23 @@ impl Default for State {
     fn default() -> Self {
         Self {
             change_page: ChangePage::First,
-            change_mode: "summary".into(),
+            change_next_page: None,
+            change_mode: "details".into(),
             change_base: String::new(),
             change_head: "HEAD".into(),
             selected_change_paths: BTreeSet::new(),
             change_path_catalog: BTreeMap::new(),
             change_catalog_revision: String::new(),
+            inspected_file: None,
+            inspected_diff: None,
+            change_list_fresh: false,
+            change_list_failed: false,
+            change_scan_incomplete: false,
             change_stage_hunks: BTreeMap::new(),
             change_revision: String::new(),
             change_tree: String::new(),
             change_stage_preview_ready: false,
+            stage_outcome: StageOutcome::Idle,
             change_mixed: false,
             change_operation: String::new(),
             selected_annotation_atoms: BTreeSet::new(),
@@ -105,7 +150,7 @@ impl Default for State {
 
 impl State {
     pub(crate) fn has_draft(&self) -> bool {
-        self.change_mode != "summary"
+        self.change_mode != "details"
             || !self.change_base.is_empty()
             || self.change_head != "HEAD"
             || self.change_mixed
@@ -122,14 +167,13 @@ impl State {
     }
 
     pub(crate) fn estimated_bytes(&self) -> usize {
-        let page_bytes = match &self.change_page {
-            ChangePage::First => 0,
-            ChangePage::Observation(token) => token.len(),
-            ChangePage::Projection { revision, .. } => revision.len(),
-        };
         self.change_base.len()
             + self.change_head.len()
-            + page_bytes
+            + self.change_page.estimated_bytes()
+            + self
+                .change_next_page
+                .as_ref()
+                .map_or(0, ChangePage::estimated_bytes)
             + self.change_mode.len()
             + self.change_operation.len()
             + self.change_revision.len()
@@ -140,10 +184,16 @@ impl State {
             + self.change_annotation_status.len()
             + self.change_verification_environment.len()
             + self.change_preview_digest.len()
+            + self.inspected_file.as_ref().map_or(0, String::len)
+            + self.inspected_diff.as_ref().map_or(0, |diff| {
+                diff.text.len() + diff.error.as_ref().map_or(0, String::len)
+            })
             + self
                 .change_path_catalog
                 .iter()
-                .map(|(path, status)| path.len() + status.len())
+                .map(|(path, file)| {
+                    path.len() + file.status.len() + std::mem::size_of::<ChangedFile>()
+                })
                 .sum::<usize>()
             + self
                 .change_staged_hunk_catalog
@@ -187,9 +237,17 @@ impl State {
 
     pub(crate) fn observe(&mut self, label: &str, value: &Value) {
         if label == "Changes & commits" {
+            self.change_list_failed = value["success"] == false;
+            self.change_next_page = ChangePage::next(value);
+            self.change_scan_incomplete = value["git_visible_observation_complete"] == false;
+            self.change_list_fresh = !self.change_list_failed
+                && !self.change_scan_incomplete
+                && value["observed_change_set_id"].as_str().is_some();
             if let Some(revision) = value["observed_change_set_id"].as_str() {
                 if self.change_catalog_revision != revision {
                     self.change_path_catalog.clear();
+                    self.inspected_file = None;
+                    self.inspected_diff = None;
                     self.change_staged_hunk_catalog.clear();
                     self.change_unstaged_hunk_catalog.clear();
                     self.selected_change_paths.clear();
@@ -198,6 +256,10 @@ impl State {
                     self.change_sequence_steps.clear();
                     self.change_preview_digest.clear();
                     self.change_stage_preview_ready = false;
+                    self.stage_outcome = StageOutcome::Idle;
+                    self.change_tree.clear();
+                }
+                if self.change_tree.is_empty() {
                     self.change_tree = value["prospective_index_tree_oid"]
                         .as_str()
                         .or_else(|| {
@@ -211,12 +273,29 @@ impl State {
                 self.change_catalog_revision = revision.into();
                 self.change_revision = revision.into();
                 if self.change_mode == "details" {
-                    self.change_path_catalog.extend(change_path_catalog(value));
+                    self.change_path_catalog.extend(change_file_catalog(value));
                     self.change_staged_hunk_catalog
                         .extend(hunk_catalog(value, "staged"));
                     self.change_unstaged_hunk_catalog
                         .extend(hunk_catalog(value, "unstaged"));
                 }
+            }
+        } else if is_operation_label(label, "File diff") {
+            if value["file_diff"] == true
+                && value["path"].as_str().is_some()
+                && self.inspected_file.as_deref() == value["path"].as_str()
+            {
+                self.inspected_diff = Some(FileDiff {
+                    layer: if value["layer"] == "staged" {
+                        "Git index"
+                    } else {
+                        "Working tree"
+                    },
+                    text: value["diff"].as_str().unwrap_or("").into(),
+                    truncated: value["truncated"] == true,
+                    error: (value["success"] != true)
+                        .then(|| value["error"].as_str().unwrap_or("").into()),
+                });
             }
         } else if is_operation_label(label, "Stage preview") {
             let tree = value["prospective_tree_oid"].as_str().filter(|tree| {
@@ -226,12 +305,19 @@ impl State {
             self.change_stage_preview_ready = value["success"] == true && tree.is_some();
             if self.change_stage_preview_ready {
                 self.change_tree = tree.unwrap_or_default().into();
+                self.stage_outcome = StageOutcome::Idle;
             } else {
                 self.change_tree.clear();
+                self.stage_outcome = StageOutcome::PreviewFailed;
             }
         } else if is_operation_label(label, "Apply reviewed staging") {
             self.change_stage_preview_ready = false;
             self.change_tree.clear();
+            self.stage_outcome = if value["success"] == true {
+                StageOutcome::Applied
+            } else {
+                StageOutcome::ApplyFailed
+            };
         }
         if (is_operation_label(label, "Sequence preview")
             || is_operation_label(label, "Verification receipt status"))
@@ -256,6 +342,7 @@ impl State {
             "expected_revision": revision,
         });
         if let ChangePage::Observation(token) = &self.change_page {
+            args["mode"] = json!("summary");
             args["continuation_token"] = json!(token);
         }
         request("change_plan", args)
@@ -306,18 +393,6 @@ fn sequence_steps(value: &Value) -> Vec<CommitStepUi> {
             })
         })
         .collect()
-}
-fn change_path_catalog(value: &Value) -> BTreeMap<String, String> {
-    let mut paths = BTreeMap::new();
-    for group in value["clusters"].as_array().into_iter().flatten() {
-        for change in group["changes"].as_array().into_iter().flatten() {
-            if let (Some(path), Some(status)) = (change["path"].as_str(), change["status"].as_str())
-            {
-                paths.insert(path.to_owned(), status.to_owned());
-            }
-        }
-    }
-    paths
 }
 fn hunk_catalog(value: &Value, scope: &str) -> BTreeMap<String, Vec<String>> {
     let mut catalog = BTreeMap::new();
@@ -532,20 +607,73 @@ fn is_operation_label(label: &str, english: &'static str) -> bool {
     label == english || label == translations::text(crate::settings::Locale::Czech, english)
 }
 
+fn combined_line_counts(file: &ChangedFile) -> LineCounts {
+    match file.status.as_bytes() {
+        b"??" | b"!!" => LineCounts::Unavailable,
+        [b' ', _] => file.unstaged,
+        [_, b' '] => file.staged,
+        [_] => file.committed,
+        [_, _] => match (file.staged, file.unstaged) {
+            (
+                LineCounts::Text { added, removed },
+                LineCounts::Text {
+                    added: more_added,
+                    removed: more_removed,
+                },
+            ) => LineCounts::Text {
+                added: added.saturating_add(more_added),
+                removed: removed.saturating_add(more_removed),
+            },
+            (LineCounts::Binary, _) | (_, LineCounts::Binary) => LineCounts::Binary,
+            _ => LineCounts::Unavailable,
+        },
+        _ => LineCounts::Unavailable,
+    }
+}
+
+fn line_count_text(locale: crate::settings::Locale, counts: LineCounts) -> String {
+    match counts {
+        LineCounts::Text { added, removed } => format!("+{added} / −{removed}"),
+        LineCounts::Binary => translations::text(locale, "Binary").into(),
+        LineCounts::Unavailable => translations::text(locale, "Counts unavailable").into(),
+    }
+}
+
+fn file_diff_layers(file: &ChangedFile) -> (bool, bool) {
+    match file.status.as_bytes() {
+        b"??" | b"!!" => (false, false),
+        [staged, unstaged] => (*staged != b' ', *unstaged != b' '),
+        _ => (false, false),
+    }
+}
+
 impl Desktop {
     fn invalidate_change_preview(&mut self) {
         self.changes.change_preview_digest.clear();
         self.view_id = self.view_id.wrapping_add(1);
     }
 
-    pub(super) fn changes(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    fn reset_changes_query(&mut self) {
+        self.changes.change_page = ChangePage::First;
+        self.changes.change_next_page = None;
+        self.changes.change_list_fresh = false;
+        self.changes.change_list_failed = false;
+        self.changes.change_scan_incomplete = false;
+        self.changes.stage_outcome = StageOutcome::Idle;
+        self.changes.change_stage_preview_ready = false;
+        self.changes.change_tree.clear();
+        self.changes.inspected_diff = None;
+        self.invalidate_change_preview();
+    }
+
+    fn change_review_options(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let mode_name = REVIEW_MODES
             .iter()
             .find_map(|&(value, label)| {
                 (self.changes.change_mode == value)
                     .then_some(translations::text(self.locale, label))
             })
-            .unwrap_or(translations::text(self.locale, "Change groups"));
+            .unwrap_or(translations::text(self.locale, "Files & hunks"));
         ui.horizontal_wrapped(|ui| {
             if egui::ComboBox::from_label(translations::text(self.locale, "Review mode"))
                 .selected_text(mode_name)
@@ -565,8 +693,7 @@ impl Desktop {
                 .inner
                 .unwrap_or(false)
             {
-                self.changes.change_page = ChangePage::First;
-                self.invalidate_change_preview();
+                self.reset_changes_query();
                 self.clear_response();
             }
             if labelled_input(
@@ -576,8 +703,7 @@ impl Desktop {
             )
             .changed()
             {
-                self.changes.change_page = ChangePage::First;
-                self.invalidate_change_preview();
+                self.reset_changes_query();
                 self.clear_response();
             }
             if labelled_input(
@@ -587,8 +713,7 @@ impl Desktop {
             )
             .changed()
             {
-                self.changes.change_page = ChangePage::First;
-                self.invalidate_change_preview();
+                self.reset_changes_query();
                 self.clear_response();
             }
         });
@@ -599,143 +724,515 @@ impl Desktop {
         )
         .changed()
         {
-            self.changes.change_page = ChangePage::First;
-            self.invalidate_change_preview();
+            self.reset_changes_query();
             self.clear_response();
         }
-        ui.horizontal_wrapped(|ui| {
-            if theme::primary_button(ui, translations::text(self.locale, "Load changes")).clicked()
-            {
-                self.changes.change_page = ChangePage::First;
-                self.refresh(ctx);
-            }
-            if ui
-                .add_enabled(
-                    !self.repo.trim().is_empty(),
-                    egui::Button::new(translations::text(self.locale, "Show worktrees")),
-                )
-                .clicked()
-            {
-                self.submit(
-                    ctx,
-                    translations::text(self.locale, "Git worktrees").into(),
-                    request("worktrees", json!({"root": self.repo})),
-                );
-            }
-            let next = self.snapshot.as_ref().and_then(ChangePage::next);
-            if ui
-                .add_enabled(
-                    next.is_some(),
-                    egui::Button::new(translations::text(self.locale, "Next change groups")),
-                )
-                .clicked()
-            {
-                if let Some(page) = next {
-                    self.changes.change_page = page;
-                    self.refresh(ctx);
-                }
-            }
-        });
+        if ui
+            .add_enabled(
+                !self.repo.trim().is_empty(),
+                egui::Button::new(translations::text(self.locale, "Show worktrees")),
+            )
+            .clicked()
+        {
+            self.submit(
+                ctx,
+                translations::text(self.locale, "Git worktrees").into(),
+                request("worktrees", json!({"root": self.repo})),
+            );
+        }
         if matches!(self.changes.change_mode.as_str(), "pr" | "release") {
             ui.small(translations::text(
                 self.locale,
                 "Enter the base ref to compare with Head.",
             ));
         }
+    }
+
+    pub(super) fn changes(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let selection_changed = self.change_file_review(ui, ctx);
         ui.separator();
-        egui::CollapsingHeader::new(translations::text(self.locale, "Stage and commit reviewed changes"))
-            .default_open(true)
-            .show(ui, |ui| {
-            ui.small(translations::text(self.locale, "Local only. No push. Confirm the exact paths, revision and tree; a successful transaction is not proof of verification."));
-            ui.label(translations::text(self.locale, "Select observed repository paths"));
-            if self.changes.change_path_catalog.is_empty() {
-                ui.small(translations::text(self.locale, "Choose Files & hunks and select Load changes to review paths for staging."));
+        self.change_staging(ui, ctx, selection_changed);
+        ui.collapsing(translations::text(self.locale, "Review options"), |ui| {
+            self.change_review_options(ui, ctx);
+        });
+        self.change_advanced(ui, ctx);
+    }
+
+    fn change_file_review(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> bool {
+        ui.heading(translations::text(self.locale, "Changed files"));
+        let next = self.changes.change_next_page.clone();
+        let observed = !self.changes.change_revision.is_empty();
+        let rows = self.changes.change_path_catalog.len();
+        ui.horizontal_wrapped(|ui| {
+            if rows > 0 {
+                ui.label(format!(
+                    "{rows} {}",
+                    translations::text(self.locale, "files shown")
+                ));
             }
-            let path_catalog = self.changes.change_path_catalog.clone();
-            let mut selection_changed = false;
-            egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
-                for (path, status) in &path_catalog {
-                    let mut selected = self.changes.selected_change_paths.contains(path);
-                    if ui.checkbox(&mut selected, format!("{status}  {path}")).changed() {
-                        if selected {
-                            self.changes.selected_change_paths.insert(path.clone());
-                        } else {
-                            self.changes.selected_change_paths.remove(path);
-                            self.changes.change_stage_hunks.remove(path);
-                        }
-                        selection_changed = true;
+            let label = if self.changes.change_list_failed {
+                "Retry loading changes"
+            } else if observed {
+                "Refresh changes"
+            } else {
+                "Load changes"
+            };
+            ui.add_enabled_ui(!self.repo.trim().is_empty(), |ui| {
+                let label = translations::text(self.locale, label);
+                let refresh = if observed && !self.changes.change_list_failed {
+                    ui.button(label)
+                } else {
+                    theme::primary_button(ui, label)
+                };
+                if refresh.clicked() {
+                    self.reset_changes_query();
+                    self.refresh(ctx);
+                }
+            });
+            if let Some(page) = next {
+                let label = match &page {
+                    ChangePage::Observation(_) => "Continue scanning changes",
+                    _ if self.changes.change_mode == "details" => "Load more files",
+                    _ => "Next change groups",
+                };
+                if ui.button(translations::text(self.locale, label)).clicked() {
+                    self.changes.change_page = page;
+                    self.refresh(ctx);
+                }
+            }
+        });
+        if self.changes.change_list_failed {
+            ui.label(translations::text(
+                self.locale,
+                "Changes could not be loaded. Retry to update this view.",
+            ));
+        } else if self.changes.change_scan_incomplete {
+            ui.label(translations::text(self.locale, if self.changes.change_mode == "details" {
+                "The scan is incomplete. Choose Change groups in Review options to scan all paths."
+            } else {
+                "Continue scanning to finish reading the changes."
+            }));
+        } else if !self.changes.change_list_fresh && rows > 0 {
+            ui.label(translations::text(
+                self.locale,
+                "Showing previous results. Refresh to see the current changes.",
+            ));
+        }
+        if rows == 0 {
+            let empty = if self.changes.change_mode != "details" {
+                "Select Files & hunks in Review options to list changed files."
+            } else if self.changes.change_list_failed {
+                return false;
+            } else if self.changes.change_list_fresh {
+                "No changed files in this view."
+            } else {
+                "Load changes to see the files Git reports."
+            };
+            ui.label(translations::text(self.locale, empty));
+            return false;
+        }
+        if ui.available_width() >= 880.0 {
+            ui.columns(2, |columns| {
+                let changed = self.change_file_list(&mut columns[0], ctx);
+                self.change_file_diff(&mut columns[1], ctx);
+                changed
+            })
+        } else {
+            let changed = self.change_file_list(ui, ctx);
+            self.change_file_diff(ui, ctx);
+            changed
+        }
+    }
+
+    fn change_file_list(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> bool {
+        let mut selection_changed = false;
+        let mut opened_path = None;
+        let width = ui.available_width();
+        let table = width >= 430.0;
+        let catalog = &self.changes.change_path_catalog;
+        let inspected = self.changes.inspected_file.as_deref();
+        let selected_paths = &mut self.changes.selected_change_paths;
+        let selected_hunks = &mut self.changes.change_stage_hunks;
+        let locale = self.locale;
+        let mut row_controls = |ui: &mut egui::Ui, path: &str| {
+            ui.push_id(path, |ui| {
+                let mut selected = selected_paths.contains(path);
+                let selection = ui.checkbox(&mut selected, "");
+                selection.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::Role::CheckBox,
+                        ui.is_enabled(),
+                        selected,
+                        format!(
+                            "{} {path}",
+                            translations::text(locale, "Select for staging")
+                        ),
+                    )
+                });
+                if selection.changed() {
+                    if selected {
+                        selected_paths.insert(path.into());
+                    } else {
+                        selected_paths.remove(path);
+                        selected_hunks.remove(path);
+                    }
+                    selection_changed = true;
+                }
+            });
+            let active = inspected == Some(path);
+            let button = egui::Button::new(path).selected(active);
+            let detail = if table {
+                button.truncate()
+            } else {
+                button.wrap()
+            };
+            if ui.add(detail).on_hover_text(path).clicked() {
+                opened_path = Some(path.to_owned());
+            }
+        };
+        egui::ScrollArea::vertical()
+            .id_salt("changed_file_list")
+            .max_height(240.0)
+            .show(ui, |ui| {
+                if table {
+                    egui::Grid::new("changed_file_table")
+                        .num_columns(4)
+                        .max_col_width((width - 300.0).max(120.0))
+                        .striped(true)
+                        .show(ui, |ui| {
+                            for heading in ["Stage", "File", "State", "Added / removed"] {
+                                ui.strong(translations::text(locale, heading));
+                            }
+                            ui.end_row();
+                            for (path, file) in catalog {
+                                row_controls(ui, path);
+                                ui.label(translations::text(locale, status_label(&file.status)));
+                                ui.label(line_count_text(locale, combined_line_counts(file)));
+                                ui.end_row();
+                            }
+                        });
+                } else {
+                    for (path, file) in catalog {
+                        ui.horizontal(|ui| row_controls(ui, path));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(translations::text(locale, status_label(&file.status)));
+                            ui.label(line_count_text(locale, combined_line_counts(file)));
+                        });
+                        ui.separator();
                     }
                 }
             });
-            let paths: Vec<String> = self.changes.selected_change_paths.iter().cloned().collect();
-            let multiple_paths = paths.len() != 1;
-            if multiple_paths && paths.len() > 1 {
-                ui.small(translations::text(self.locale, "Partial staging selects hunks from one path at a time."));
+        if let Some(path) = opened_path {
+            let (staged, unstaged) = self
+                .changes
+                .change_path_catalog
+                .get(&path)
+                .map_or((false, false), file_diff_layers);
+            self.changes.inspected_file = Some(path.clone());
+            self.changes.inspected_diff = None;
+            if unstaged || staged {
+                self.load_change_file_diff(
+                    ctx,
+                    &path,
+                    if unstaged { "unstaged" } else { "staged" },
+                );
             }
-            let unstaged_hunks = self.changes.change_unstaged_hunk_catalog.clone();
-            for path in &paths {
-                if let Some(ids) = unstaged_hunks.get(path) {
-                    ui.collapsing(format!("{} {path}", translations::text(self.locale, "Unstaged hunks:")), |ui| {
+        }
+        selection_changed
+    }
+
+    fn load_change_file_diff(&mut self, ctx: &egui::Context, path: &str, layer: &str) {
+        self.changes.inspected_diff = None;
+        self.submit(
+            ctx,
+            translations::text(self.locale, "File diff").into(),
+            request(
+                "change_plan",
+                json!({
+                    "mode": "file_diff", "root": self.repo, "path": path, "layer": layer
+                }),
+            ),
+        );
+    }
+
+    fn change_file_diff(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.heading(translations::text(self.locale, "File diff"));
+        let Some(path) = self.changes.inspected_file.clone() else {
+            ui.label(translations::text(
+                self.locale,
+                "Open a file to see its diff.",
+            ));
+            return;
+        };
+        let Some(file) = self.changes.change_path_catalog.get(&path) else {
+            return;
+        };
+        ui.add(egui::Label::new(egui::RichText::new(&path).strong()).wrap());
+        let (staged, unstaged) = file_diff_layers(file);
+        if !staged && !unstaged {
+            ui.label(translations::text(
+                self.locale,
+                "No line diff for this file in the current view.",
+            ));
+            return;
+        }
+        let mut clicked_layer = None;
+        ui.horizontal_wrapped(|ui| {
+            for (available, layer, label, counts) in [
+                (unstaged, "unstaged", "Working tree", file.unstaged),
+                (staged, "staged", "Git index", file.staged),
+            ] {
+                if available {
+                    let label = format!(
+                        "{} · {}",
+                        translations::text(self.locale, label),
+                        line_count_text(self.locale, counts),
+                    );
+                    if ui.button(label).clicked() {
+                        clicked_layer = Some(layer);
+                    }
+                }
+            }
+        });
+        if let Some(layer) = clicked_layer {
+            self.load_change_file_diff(ctx, &path, layer);
+        }
+        let Some(diff) = &self.changes.inspected_diff else {
+            if self.operations.iter().any(|operation| {
+                operation.scope_id == self.scope_id
+                    && is_operation_label(&operation.label, "File diff")
+            }) {
+                ui.label(translations::text(self.locale, "Loading file diff…"));
+            }
+            return;
+        };
+        ui.strong(translations::text(self.locale, diff.layer));
+        if let Some(error) = &diff.error {
+            ui.label(translations::text(
+                self.locale,
+                "Diff could not be loaded. Select a layer to retry.",
+            ));
+            if !error.is_empty() {
+                ui.collapsing(translations::text(self.locale, "Git details"), |ui| {
+                    ui.add(egui::Label::new(error).wrap());
+                });
+            }
+        } else if !diff.text.is_empty() {
+            if diff.truncated {
+                ui.label(translations::text(
+                    self.locale,
+                    "Showing the start of this diff.",
+                ));
+            }
+            egui::ScrollArea::vertical()
+                .id_salt(("change_diff", &path, diff.layer))
+                .max_height(240.0)
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(&diff.text).monospace())
+                            .wrap()
+                            .selectable(true),
+                    );
+                });
+        } else {
+            ui.label(translations::text(
+                self.locale,
+                "No line changes in this layer.",
+            ));
+        }
+    }
+
+    fn change_staging(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        mut selection_changed: bool,
+    ) {
+        ui.heading(translations::text(self.locale, "Stage selected files"));
+        let paths: Vec<String> = self.changes.selected_change_paths.iter().cloned().collect();
+        let multiple_paths = paths.len() != 1;
+        if multiple_paths && paths.len() > 1 {
+            ui.small(translations::text(
+                self.locale,
+                "Partial staging selects hunks from one path at a time.",
+            ));
+        }
+        let unstaged_hunks = self.changes.change_unstaged_hunk_catalog.clone();
+        for path in &paths {
+            if let Some(ids) = unstaged_hunks.get(path) {
+                ui.collapsing(
+                    format!(
+                        "{} {path}",
+                        translations::text(self.locale, "Unstaged hunks:")
+                    ),
+                    |ui| {
                         for (index, id) in ids.iter().enumerate() {
-                            let mut selected = self.changes.change_stage_hunks.get(path)
+                            let mut selected = self
+                                .changes
+                                .change_stage_hunks
+                                .get(path)
                                 .is_some_and(|items| items.contains(id));
-                            if ui.add_enabled_ui(!multiple_paths, |ui| {
-                                ui.checkbox(&mut selected, format!("{} {} ({})", translations::text(self.locale, "Hunk"), index + 1, &id[..8]))
-                            }).inner.changed() {
-                                let items = self.changes.change_stage_hunks.entry(path.clone()).or_default();
-                                if selected { items.insert(id.clone()); } else { items.remove(id); }
-                                if items.is_empty() { self.changes.change_stage_hunks.remove(path); }
+                            if ui
+                                .add_enabled_ui(!multiple_paths, |ui| {
+                                    ui.checkbox(
+                                        &mut selected,
+                                        format!(
+                                            "{} {} ({})",
+                                            translations::text(self.locale, "Hunk"),
+                                            index + 1,
+                                            &id[..8]
+                                        ),
+                                    )
+                                })
+                                .inner
+                                .changed()
+                            {
+                                let items = self
+                                    .changes
+                                    .change_stage_hunks
+                                    .entry(path.clone())
+                                    .or_default();
+                                if selected {
+                                    items.insert(id.clone());
+                                } else {
+                                    items.remove(id);
+                                }
+                                if items.is_empty() {
+                                    self.changes.change_stage_hunks.remove(path);
+                                }
                                 selection_changed = true;
                             }
                         }
-                    });
-                }
+                    },
+                );
             }
-            if selection_changed {
-                self.changes.change_sequence_steps.clear();
+        }
+        if selection_changed {
+            self.changes.change_sequence_steps.clear();
+        }
+        if ui
+            .checkbox(
+                &mut self.changes.change_mixed,
+                translations::text(self.locale, "Explicitly leave remaining hunks unstaged"),
+            )
+            .changed()
+            || selection_changed
+        {
+            self.changes.change_stage_preview_ready = false;
+            self.changes.stage_outcome = StageOutcome::Idle;
+            self.changes.change_tree.clear();
+            self.invalidate_change_preview();
+        }
+        let hunks = selected_stage_hunks(
+            &self.changes.selected_change_paths,
+            &self.changes.change_stage_hunks,
+        );
+        let ready = !paths.is_empty()
+            && self.changes.change_revision.len() == 64
+            && self.changes.change_base.is_empty()
+            && self.changes.change_list_fresh
+            && !matches!(self.changes.stage_outcome, StageOutcome::Applied)
+            && hunks.is_some();
+        let tree_ready =
+            self.changes.change_tree.len() == 40 || self.changes.change_tree.len() == 64;
+        let payload = |action: &str, confirmed: bool| {
+            request(
+                "change_transaction",
+                json!({
+                    "action": action, "root": self.repo, "paths": paths, "hunk_ids": hunks.clone().unwrap_or_default(),
+                    "expected_revision": self.changes.change_revision, "expected_tree": self.changes.change_tree,
+                    "allow_mixed_staged": self.changes.change_mixed, "confirmed": confirmed
+                }),
+            )
+        };
+        let preview = payload("stage-preview", false);
+        let stage = payload("stage-apply", true);
+        let can_apply = ready && tree_ready && self.changes.change_stage_preview_ready;
+        let status = match self.changes.stage_outcome {
+            StageOutcome::Applied => "Selection staged. Refresh changes to see the new Git index.",
+            StageOutcome::ApplyFailed => {
+                "Staging did not complete. Refresh changes and preview again."
+            }
+            StageOutcome::PreviewFailed => {
+                "Could not preview staging. Refresh changes and try again."
+            }
+            StageOutcome::Idle if can_apply => {
+                "Preview ready. Review the exact selection before updating the Git index."
+            }
+            StageOutcome::Idle if !self.changes.change_list_fresh && !paths.is_empty() => {
+                "Refresh changes before previewing this selection."
+            }
+            StageOutcome::Idle if paths.is_empty() => "Select files above to preview staging.",
+            StageOutcome::Idle => {
+                "Preview shows what the selected changes will add to the Git index."
+            }
+        };
+        ui.add(egui::Label::new(translations::text(self.locale, status)).wrap());
+        ui.horizontal_wrapped(|ui| {
+            let preview_label = translations::text(self.locale, "Preview selected changes");
+            let apply_label = translations::text(self.locale, "Stage reviewed selection");
+            if ui
+                .add_enabled_ui(ready, |ui| {
+                    if can_apply {
+                        ui.button(preview_label)
+                    } else {
+                        theme::primary_button(ui, preview_label)
+                    }
+                })
+                .inner
+                .clicked()
+            {
+                self.submit(
+                    ctx,
+                    translations::text(self.locale, "Stage preview").into(),
+                    preview,
+                );
+            }
+            if ui
+                .add_enabled_ui(can_apply, |ui| {
+                    if can_apply {
+                        theme::primary_button(ui, apply_label)
+                    } else {
+                        ui.button(apply_label)
+                    }
+                })
+                .inner
+                .clicked()
+            {
                 self.changes.change_stage_preview_ready = false;
-                self.invalidate_change_preview();
                 self.changes.change_tree.clear();
+                self.confirm(
+                    translations::text(self.locale, "Apply reviewed staging"),
+                    stage,
+                );
             }
-            ui.horizontal_wrapped(|ui| {
-                ui.label(translations::text(self.locale, "Observed change-set ID"));
-                ui.monospace(if self.changes.change_revision.is_empty() { translations::text(self.locale, "unknown") } else { &self.changes.change_revision });
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.label(translations::text(self.locale, "Approved tree ID"));
-                ui.monospace(if self.changes.change_tree.is_empty() { translations::text(self.locale, "unknown") } else { &self.changes.change_tree });
-            });
-            if ui.checkbox(&mut self.changes.change_mixed, translations::text(self.locale, "Explicitly leave remaining hunks unstaged")).changed() {
-                self.changes.change_stage_preview_ready = false;
-                self.changes.change_tree.clear();
-                self.invalidate_change_preview();
+        });
+        ui.collapsing(translations::text(self.locale, "Git details"), |ui| {
+            for (title, id) in [
+                (
+                    "Observed change-set ID",
+                    self.changes.change_revision.as_str(),
+                ),
+                ("Git tree ID", self.changes.change_tree.as_str()),
+            ] {
+                ui.label(translations::text(self.locale, title));
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(if id.is_empty() {
+                            translations::text(self.locale, "unknown")
+                        } else {
+                            id
+                        })
+                        .monospace(),
+                    )
+                    .wrap()
+                    .selectable(true),
+                );
             }
-            let hunks = selected_stage_hunks(
-                &self.changes.selected_change_paths,
-                &self.changes.change_stage_hunks,
-            );
-            let ready = !paths.is_empty() && self.changes.change_revision.len() == 64
-                && hunks.is_some();
-            let tree_ready = self.changes.change_tree.len() == 40 || self.changes.change_tree.len() == 64;
-            let payload = |action: &str, confirmed: bool| request("change_transaction", json!({
-                "action": action, "root": self.repo, "paths": paths, "hunk_ids": hunks.clone().unwrap_or_default(),
-                "expected_revision": self.changes.change_revision, "expected_tree": self.changes.change_tree,
-                "allow_mixed_staged": self.changes.change_mixed, "confirmed": confirmed
-            }));
-            let preview = payload("stage-preview", false);
-            let stage = payload("stage-apply", true);
-            ui.horizontal_wrapped(|ui| {
-                if ui.add_enabled(ready, egui::Button::new(translations::text(self.locale, "Preview staging"))).clicked() {
-                    self.submit(ctx, translations::text(self.locale, "Stage preview").into(), preview);
-                }
-                if ui.add_enabled(ready && tree_ready && self.changes.change_stage_preview_ready, egui::Button::new(translations::text(self.locale, "Apply reviewed staging"))).clicked() {
-                    self.changes.change_stage_preview_ready = false;
-                    self.changes.change_tree.clear();
-                    self.confirm(translations::text(self.locale, "Apply reviewed staging"), stage);
-                }
-            });
-            ui.small(translations::text(self.locale, "After staging, refresh the plan and use the new observed revision and staged tree ID. Publish only through the verified sequence panel below."));
-            });
+        });
+    }
+
+    fn change_advanced(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.collapsing(translations::text(self.locale, "Review and assign observed atoms"), |ui| {
             ui.small(translations::text(self.locale, "Local declarations only; not authenticated ownership or verification. Use the observed revision above."));
             labelled_input(ui, translations::text(self.locale, "Actor"), &mut self.changes.change_annotation_actor);
@@ -1154,7 +1651,8 @@ mod integration_tests {
             "prospective_index_tree_oid": "b".repeat(40),
             "clusters": [{"changes": [{
                 "path": "src/lib.rs",
-                "status": "modified",
+                "status": " M",
+                "unstaged_lines": [2, 1],
                 "atoms": [{
                     "atom_id": "atom-1",
                     "scope": "unstaged",
@@ -1190,7 +1688,7 @@ mod integration_tests {
         let controls = frame(&mut app, vec![]);
         assert!(
             controls.nodes.iter().any(|(_, node)| {
-                node.label() == Some("Preview staging")
+                node.label() == Some("Preview selected changes")
                     && node
                         .bounds()
                         .is_some_and(|bounds| bounds.x1 > bounds.x0 && bounds.y1 > bounds.y0)
@@ -1200,7 +1698,9 @@ mod integration_tests {
         let apply = controls
             .nodes
             .iter()
-            .find_map(|(_, node)| (node.label() == Some("Apply reviewed staging")).then_some(node))
+            .find_map(|(_, node)| {
+                (node.label() == Some("Stage reviewed selection")).then_some(node)
+            })
             .expect("apply control remains accessible before a preview");
         assert!(
             apply.is_disabled(),
@@ -1215,7 +1715,9 @@ mod integration_tests {
         let apply = previewed
             .nodes
             .iter()
-            .find_map(|(_, node)| (node.label() == Some("Apply reviewed staging")).then_some(node))
+            .find_map(|(_, node)| {
+                (node.label() == Some("Stage reviewed selection")).then_some(node)
+            })
             .expect("apply control remains accessible after a preview");
         assert!(
             !apply.is_disabled(),
@@ -1262,7 +1764,9 @@ mod integration_tests {
         let apply = changed
             .nodes
             .iter()
-            .find_map(|(_, node)| (node.label() == Some("Apply reviewed staging")).then_some(node))
+            .find_map(|(_, node)| {
+                (node.label() == Some("Stage reviewed selection")).then_some(node)
+            })
             .expect("apply control remains accessible after input edit");
         assert!(
             apply.is_disabled(),
@@ -1281,7 +1785,9 @@ mod integration_tests {
         let apply_id = controls
             .nodes
             .iter()
-            .find_map(|(id, node)| (node.label() == Some("Apply reviewed staging")).then_some(*id))
+            .find_map(|(id, node)| {
+                (node.label() == Some("Stage reviewed selection")).then_some(*id)
+            })
             .expect("fresh staging preview exposes the apply control");
         let key_events = |key| {
             [true, false]
@@ -1311,6 +1817,76 @@ mod integration_tests {
         assert_eq!(pending.payload["args"]["expected_revision"], "a".repeat(64));
         assert_eq!(pending.payload["args"]["expected_tree"], "e".repeat(40));
         assert!(app.operations.is_empty(), "confirmation precedes dispatch");
+    }
+
+    #[test]
+    fn file_review_has_text_counts_and_a_separate_diff_at_both_widths() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.repo = "/repo".into();
+        app.changes.observe(
+            "Changes & commits",
+            &json!({
+                "success": true,
+                "observed_change_set_id": "a".repeat(64),
+                "clusters": [{"changes": [{
+                    "path": "src/lib.rs", "status": " M", "unstaged_lines": [2, 1]
+                }]}],
+            }),
+        );
+        app.changes.inspected_file = Some("src/lib.rs".into());
+        app.changes.observe(
+            "File diff",
+            &json!({
+                "success": true, "file_diff": true, "path": "different.txt", "layer": "unstaged",
+                "diff": "Stale file should be ignored",
+            }),
+        );
+        assert!(app.changes.inspected_diff.is_none());
+        app.changes.observe(
+            "File diff",
+            &json!({
+                "success": true, "file_diff": true, "path": "src/lib.rs", "layer": "unstaged",
+                "diff": "- old text\n+ new text",
+            }),
+        );
+        for width in [390.0, 1_000.0] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let tree = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 700.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.changes(ui, &ctx),
+            )
+            .platform_output
+            .accesskit_update
+            .unwrap();
+            let find = |label| {
+                tree.nodes.iter().find_map(|(_, node)| {
+                    (node.label().or_else(|| node.value()) == Some(label)).then_some(node)
+                })
+            };
+            let file = find("Select for staging src/lib.rs")
+                .expect("staging checkbox has a path-specific accessible name");
+            let detail = find("File diff").expect("diff has a separate heading");
+            assert!(find("Unstaged").is_some());
+            assert!(find("+2 / −1").is_some());
+            assert!(find("- old text\n+ new text").is_some());
+            let file = file.bounds().unwrap();
+            let detail = detail.bounds().unwrap();
+            if width == 390.0 {
+                assert!(detail.y0 > file.y0 && detail.x0 <= file.x0);
+                assert!(detail.x1 < f64::from(width));
+            } else {
+                assert!(detail.x0 > file.x0);
+            }
+        }
     }
 
     #[test]

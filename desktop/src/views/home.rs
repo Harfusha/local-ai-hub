@@ -18,7 +18,7 @@ fn metric(snapshot: Option<&Value>, path: &str) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HomePrimaryAction {
     Resume,
-    AllRequests,
+    ChooseProject,
     StartHub,
     CheckConnection,
     OpenTasks,
@@ -37,7 +37,7 @@ impl HomePrimaryAction {
             locale,
             match self {
                 Self::Resume => "Continue draft",
-                Self::AllRequests => "View all requests",
+                Self::ChooseProject => "Choose project",
                 Self::StartHub => "Start Hub",
                 Self::CheckConnection => "Check connection",
                 Self::OpenTasks => "Open tasks",
@@ -61,7 +61,7 @@ fn home_primary_action(
     ) {
         HomePrimaryAction::CheckConnection
     } else if !has_project {
-        HomePrimaryAction::AllRequests
+        HomePrimaryAction::ChooseProject
     } else {
         HomePrimaryAction::OpenTasks
     }
@@ -73,12 +73,25 @@ fn home_heading(
     title: &str,
     subtitle: &str,
     root: &str,
+    connection: HomeConnection,
 ) {
-    if !root.is_empty() {
-        theme::section(ui, translations::text(locale, "CURRENT PROJECT"));
-    }
     ui.add(egui::Label::new(theme::title(title, 28.0)).truncate())
         .on_hover_text(if root.is_empty() { title } else { root });
+    ui.horizontal_wrapped(|ui| {
+        let color = match connection.status {
+            settings::HubEntryStatus::Error => ui.visuals().error_fg_color,
+            settings::HubEntryStatus::Checking => theme::accent(ui),
+            _ => theme::status_color(ui, connection.online),
+        };
+        theme::badge(
+            ui,
+            translations::text(locale, connection.status.label()),
+            color,
+        );
+        if connection.checking {
+            ui.spinner();
+        }
+    });
     ui.add(egui::Label::new(egui::RichText::new(subtitle).color(theme::muted(ui))).wrap());
 }
 
@@ -292,10 +305,16 @@ fn home_latency_chart(
 }
 
 impl Desktop {
-    fn home_projects_summary(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> bool {
+    fn home_projects_summary(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        show_request_history: bool,
+    ) -> bool {
         let inventory = self.home_projects_inventory();
         let pending = self.home_projects_pending();
         let mut browse = false;
+        let mut requests = false;
         theme::card(ui).inner_margin(10).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
@@ -309,6 +328,15 @@ impl Desktop {
                         egui::Button::new(translations::text(self.locale, "Browse projects")),
                     )
                     .clicked();
+                if show_request_history {
+                    requests = ui
+                        .add_enabled(
+                            self.can_navigate(),
+                            egui::Button::new(translations::text(self.locale, "View all requests"))
+                                .frame(false),
+                        )
+                        .clicked();
+                }
             });
             let rows = inventory.and_then(|(value, _)| value["projects"].as_array());
             let Some(rows) = rows else {
@@ -404,12 +432,14 @@ impl Desktop {
             .join(" · ");
             ui.add(egui::Label::new(egui::RichText::new(summary).size(12.0)).wrap());
         });
-        if browse {
+        if requests {
+            self.open_home_request_history(ctx);
+        } else if browse {
             if let Some((page, view)) = view_destination("Projects") {
                 self.open_destination(ctx, page, view);
             }
         }
-        browse
+        browse || requests
     }
 
     fn continue_working(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> bool {
@@ -544,24 +574,30 @@ impl Desktop {
         let drafts = self.draft_inventory();
         let primary = home_primary_action(entry, !self.repo.is_empty(), !drafts.is_empty());
         let title = if self.repo.is_empty() {
-            translations::text(self.locale, "Workspace overview").to_owned()
+            translations::text(self.locale, "All projects").to_owned()
         } else {
             shell::repository_name(&self.repo).to_owned()
         };
-        let subtitle = translations::text(self.locale, match primary {
-            HomePrimaryAction::Resume => "Continue where you left off. Your draft is still open.",
-            HomePrimaryAction::StartHub => {
-                "Start the local Hub to load project data and run operations."
-            }
-            HomePrimaryAction::AllRequests => {
-                "Browse registered project roots and worktrees, then review recent Hub requests."
-            }
-            HomePrimaryAction::CheckConnection => {
-                "Check the connection to load current project data."
-            }
-            HomePrimaryAction::OpenTasks => "Open project tasks or choose a workspace below.",
-        });
-        let can_act = if primary == HomePrimaryAction::Resume {
+        let subtitle = translations::text(
+            self.locale,
+            match primary {
+                HomePrimaryAction::Resume => {
+                    "Continue where you left off. Your draft is still open."
+                }
+                HomePrimaryAction::StartHub => {
+                    "Start the local Hub to load project data and run operations."
+                }
+                HomePrimaryAction::ChooseProject => "Choose a project to open its tasks and plans.",
+                HomePrimaryAction::CheckConnection => {
+                    "Check the connection to load current project data."
+                }
+                HomePrimaryAction::OpenTasks => "Open project tasks or choose a workspace below.",
+            },
+        );
+        let can_act = if matches!(
+            primary,
+            HomePrimaryAction::Resume | HomePrimaryAction::ChooseProject
+        ) {
             self.can_navigate()
         } else {
             self.can_edit_context()
@@ -576,7 +612,7 @@ impl Desktop {
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
                         ui.set_width(text_width);
-                        home_heading(ui, self.locale, &title, subtitle, &self.repo);
+                        home_heading(ui, self.locale, &title, subtitle, &self.repo, connection);
                     },
                 );
                 ui.vertical(|ui| {
@@ -590,7 +626,7 @@ impl Desktop {
                 });
             });
         } else {
-            home_heading(ui, self.locale, &title, subtitle, &self.repo);
+            home_heading(ui, self.locale, &title, subtitle, &self.repo, connection);
             ui.add_space(3.0);
             primary_clicked = ui
                 .add_enabled_ui(can_act, |ui| {
@@ -608,8 +644,8 @@ impl Desktop {
                         }
                     }
                 }
-                HomePrimaryAction::AllRequests => {
-                    self.open_home_request_history(ctx);
+                HomePrimaryAction::ChooseProject => {
+                    self.choose_repository();
                     return;
                 }
                 HomePrimaryAction::StartHub => self.lifecycle(ctx, "start"),
@@ -628,7 +664,7 @@ impl Desktop {
             return;
         }
         if self.repo.is_empty() {
-            if self.home_projects_summary(ui, ctx) {
+            if self.home_projects_summary(ui, ctx, primary == HomePrimaryAction::ChooseProject) {
                 return;
             }
             ui.add_space(10.0);
@@ -845,23 +881,14 @@ impl Desktop {
         insight_id: egui::Id,
     ) -> Option<&'static str> {
         let HomeConnection {
-            status: entry,
             online: reported_online,
             checking,
+            ..
         } = connection;
         let mut target = None;
         theme::card(ui).inner_margin(16).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.label(theme::title(translations::text(self.locale, "At a glance"), 17.0));
-                let color = match entry {
-                    settings::HubEntryStatus::Error => ui.visuals().error_fg_color,
-                    settings::HubEntryStatus::Checking => theme::accent(ui),
-                    _ => theme::status_color(ui, reported_online),
-                };
-                theme::badge(ui, translations::text(self.locale, entry.label()), color);
-                if checking { ui.spinner(); }
-            });
+            ui.label(theme::title(translations::text(self.locale, "At a glance"), 17.0));
             let snapshot = self.snapshot.as_ref().filter(|_| self.snapshot_view == "Overview");
             if let Some(profile) = snapshot.and_then(|value| value["hardware_profile"].as_str()) {
                 ui.small(format!("{}: {profile}", translations::text(self.locale, "Hardware profile")));
@@ -1113,8 +1140,8 @@ mod tests {
         for state in [Status::Online, Status::Checking] {
             assert_eq!(
                 home_primary_action(state, false, false),
-                HomePrimaryAction::AllRequests,
-                "An online global Home should open aggregate activity without selecting a project"
+                HomePrimaryAction::ChooseProject,
+                "Global Home should offer the project picker without a duplicate connection check"
             );
             assert_eq!(
                 home_primary_action(state, true, false),
@@ -1151,9 +1178,9 @@ mod tests {
             .iter()
             .filter_map(|(_, node)| node.value().map(str::to_owned))
             .collect();
-        assert!(labels.iter().any(|label| {
-            label == "Browse registered project roots and worktrees, then review recent Hub requests."
-        }));
+        assert!(labels
+            .iter()
+            .any(|label| { label == "Choose a project to open its tasks and plans." }));
         assert!(labels.iter().any(|label| {
             label.starts_with("Overview not loaded · Refresh to load registered projects")
         }));
@@ -1634,7 +1661,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    assert!(!app.home_projects_summary(ui, &context));
+                    assert!(!app.home_projects_summary(ui, &context, false));
                 },
             );
             let update = output.platform_output.accesskit_update.unwrap();
@@ -1716,7 +1743,7 @@ mod tests {
                     )),
                     ..Default::default()
                 },
-                |ui| assert!(!app.home_projects_summary(ui, &context)),
+                |ui| assert!(!app.home_projects_summary(ui, &context, false)),
             );
             let update = output.platform_output.accesskit_update.unwrap();
             let labels: Vec<_> = update

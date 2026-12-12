@@ -226,7 +226,7 @@
         "Actual UI screenshots and scenario table cover first run, representative journeys, errors/offline/stale/long operations and scope switching.",
         "Platform measurements cover startup, usable time, idle/active/minimized CPU and RSS, large lists and long runs. Run targeted local tests and verify required hosted checks for the exact revision."
       ],
-      "blocker": "GOAL 04 source and targeted tests are integrated in 04e328fd. Projects 20/20, Knowledge 19/19, Work 47/47 and 38 shared desktop tests passed, with matching test binary SHA-256 AF87BFE4F44F7900FDCDF702D5AB09B2D2FCFC2B1DF7C07AD4445B0215DC021B before and after. Installed Windows journeys, persisted-state migration, screen-reader use, platform/GPU performance and signed release evidence remain open.",
+      "blocker": "GOAL 04 source and targeted tests are integrated in 04e328fd. Projects 20/20, Knowledge 19/19, Work 47/47 and 38 shared desktop tests passed, with matching test binary SHA-256 AF87BFE4F44F7900FDCDF702D5AB09B2D2FCFC2B1DF7C07AD4445B0215DC021B before and after. Installed Windows journeys, persisted-state migration, screen-reader use, platform/GPU performance and signed release evidence remain open. Windows staging on 04e328fd confirmed keyboard selection, invalidation of the earlier change preview, and exact staged-file application. The same staging build kept the Work draft through Projects navigation. It restored the tray-hidden window via the overflow menu; direct click and restore from minimized were open. The integrated human-first Rust run on 37e7923cf430527d78d63cf31487805ac649bc6f plus 40 unchanged dirty desktop/bridge paths compiled. Cached-dependency targeted run: 281 passed, 7 failed, 535 filtered out, exit 101. Compact first-paint or action checks failed for Home, Projects, Knowledge, Models, and Observability. Changes (9/9), localized request presentation and archive password protection passed. UI sources remain pending native rerun and staging.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -263,7 +263,7 @@
       ],
       "description": "Verify UX, accessibility and performance. See UX addendum in the bound PR #10 specification and implementation plan.",
       "kind": "code",
-      "next_action": "Use the same source-bound Windows executable for native project switching, draft preservation, Settings feedback, keyboard staging, and recovery text in Czech and English. Record the actual journeys and platform measurements before accepting the installed candidate.",
+      "next_action": "Correct the seven focused layout and interaction failures in the existing master checkout. Run one bounded Rust test cohort against the frozen UI candidate. Then install that exact executable in isolated Windows staging and verify before/after journeys at compact and standard widths in Czech and English.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
@@ -474,7 +474,7 @@
         "Selecting a registered project switches to its exact root and preserves draft/navigation guards.",
         "Preprocessing error and waiting details are shown only for matching current states across Projects, Home and archive readiness; healthy and paused states hide historical details."
       ],
-      "blocker": "Installed UI acceptance remains open. The previous PID 25000 process blocker is cleared; exact-SHA CI run #1764 for e3a12b87 is waiting behind run #1762.",
+      "blocker": "Targeted desktop suite at 37e7923c with 42 matched source/bridge blobs: 293 passed, zero failed, 531 filtered. Six targeted Python staging and archive checks passed. The API inventory matched all 681 rows. Staging 04e328fd supplied the before journeys and exact keyboard staging. The new Windows installation, after captures and live workflow acceptance remain open.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -507,7 +507,7 @@
       ],
       "description": "Complete operator workflow journeys. See UX addendum in the bound PR #10 specification and implementation plan.",
       "kind": "code",
-      "next_action": "After exact-SHA CI #1764 completes, install revision e3a12b87, verify Home/project/task/run/knowledge/models/diagnostics/settings journeys, keyboard navigation, draft guards and native tray behavior. Capture candidate-bound evidence; keep local tests targeted and cached.",
+      "next_action": "Build the tested Windows candidate, install it in an isolated profile, and compare the real English and Czech journeys at compact and standard widths. Check Projects and Work draft recovery, Knowledge search and browse, model/settings actions, diagnostics, Changes keyboard staging, and tray activation from both the icon and overflow.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",

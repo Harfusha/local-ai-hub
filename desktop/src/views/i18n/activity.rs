@@ -1,7 +1,12 @@
 const CATALOG: &[(&str, &str)] = &[
+    ("The activity history was reset.", "Historie aktivity byla obnovena od začátku."),
+    ("Some events are missing.", "Některé události chybí."),
     ("Following", "Sleduji"),
     ("Paused", "Pozastaveno"),
     ("Home activity", "Aktivita domovské stránky"),
+    ("Current Hub status and recent events.", "Aktuální stav Hubu a nedávné události."),
+    ("Refresh now", "Obnovit nyní"),
+    ("Event details", "Podrobnosti událostí"),
     ("events retained", "uchovaných událostí"),
     ("Live updates pause when this window loses focus.", "Živé aktualizace se pozastaví, když toto okno ztratí fokus."),
     ("Resume after sequence", "Pokračovat po pořadovém čísle"),

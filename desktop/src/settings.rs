@@ -139,6 +139,15 @@ fn profile_label(locale: Locale, key: &str) -> &str {
         })
 }
 
+fn setting_value_label(locale: Locale, value: Option<&Value>) -> &str {
+    match value {
+        Some(Value::Bool(true)) => translations::text(locale, "On"),
+        Some(Value::Bool(false)) => translations::text(locale, "Off"),
+        Some(Value::String(profile)) => profile_label(locale, profile),
+        _ => translations::text(locale, "unavailable"),
+    }
+}
+
 const FLAGS: &[(&str, &str)] = &[
     ("preprocessing.enabled", "Preprocessing enabled"),
     ("code_intelligence.enabled", "Code intelligence enabled"),
@@ -377,24 +386,86 @@ impl Draft {
                 translations::text(locale, "Saved overrides differ from active values."),
             );
         }
-        let pane_id = ui.scope_id().with("settings_draft_pane");
-        let mut show_sources = ui
-            .data(|data| data.get_temp::<bool>(pane_id))
-            .unwrap_or(false);
         ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(
-                &mut show_sources,
-                false,
-                translations::text(locale, "Feature switches"),
+            if let Some(Value::String(profile)) = self.edited.get_mut("hardware.profile") {
+                let label = ui.label(translations::text(locale, "Hardware profile"));
+                egui::ComboBox::from_id_salt("hardware_profile_draft")
+                    .selected_text(profile_label(locale, profile))
+                    .show_ui(ui, |ui| {
+                        for &(key, _, _) in PROFILES {
+                            ui.selectable_value(profile, key.into(), profile_label(locale, key));
+                        }
+                    })
+                    .response
+                    .labelled_by(label.id);
+            } else {
+                ui.label(translations::text(locale, "Hardware profile: unavailable"));
+            }
+            let active = self.detected_profile.as_deref().map_or_else(
+                || translations::text(locale, "unavailable"),
+                |key| profile_label(locale, key),
             );
-            ui.selectable_value(
-                &mut show_sources,
-                true,
-                translations::text(locale, "Defaults and active sources"),
-            );
+            let summary = format!("{} {active}", translations::text(locale, "Active profile:"));
+            ui.small(&summary).widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), &summary)
+            });
         });
-        ui.data_mut(|data| data.insert_temp(pane_id, show_sources));
-        ui.add_space(8.0);
+
+        egui::CollapsingHeader::new(translations::text(locale, "Advanced features"))
+            .id_salt("settings_features")
+            .show(ui, |ui| {
+                for (title, group) in [
+                    ("Indexing & retrieval", 0),
+                    ("Tools & integrations", 1),
+                    ("Agent workflows", 2),
+                ] {
+                    ui.add_space(10.0);
+                    crate::theme::section(ui, translations::text(locale, title));
+                    ui.horizontal_wrapped(|ui| {
+                        for (key, label) in FLAGS.iter().filter(|(key, _)| {
+                            let category = if key.starts_with("preprocessing.")
+                                || key.starts_with("code_intelligence.")
+                                || matches!(
+                                    *key,
+                                    "features.rag"
+                                        | "features.preprocessing"
+                                        | "features.code_intelligence"
+                                ) {
+                                0
+                            } else if matches!(
+                                *key,
+                                "features.tasks"
+                                    | "features.coord"
+                                    | "features.subagents"
+                                    | "features.agent_os"
+                                    | "features.work_orchestrator"
+                            ) {
+                                2
+                            } else {
+                                1
+                            };
+                            category == group
+                        }) {
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(240.0_f32.min(ui.available_width()), 32.0),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.set_min_width(240.0_f32.min(ui.available_width()));
+                                    if let Some(Value::Bool(value)) = self.edited.get_mut(*key) {
+                                        ui.checkbox(value, translations::text(locale, label));
+                                    } else {
+                                        ui.small(format!(
+                                            "{}: {}",
+                                            translations::text(locale, label),
+                                            translations::text(locale, "unavailable")
+                                        ));
+                                    }
+                                },
+                            );
+                        }
+                    });
+                }
+            });
         if self.revision.is_empty() {
             ui.colored_label(
                 ui.visuals().warn_fg_color,
@@ -404,155 +475,118 @@ impl Draft {
                 ),
             );
         }
-        let count = self.patch().len();
-        let mut save = false;
-        ui.horizontal_wrapped(|ui| {
-            save = ui
-                .add_enabled(
-                    count > 0 && !self.revision.is_empty(),
-                    egui::Button::new(translations::text(locale, "Review and save overrides")),
-                )
-                .clicked();
-            if ui
-                .add_enabled(
-                    count > 0,
-                    egui::Button::new(translations::text(locale, "Discard edits")),
-                )
-                .clicked()
-            {
-                self.edited = self.original.clone();
-            }
-            ui.label(format!(
-                "{}: {count}",
-                translations::text(locale, "Changed fields")
+        let changes = self.patch();
+        if !changes.is_empty() {
+            ui.add_space(8.0);
+            crate::theme::section(ui, translations::text(locale, "Pending changes"));
+            ui.small(translations::text(
+                locale,
+                "Review these changes before saving. The Hub may need to restart.",
             ));
-        });
-        ui.separator();
-        if show_sources {
-            if self.provenance.is_empty() {
-                crate::theme::empty_state(
-                    ui,
-                    translations::text(locale, "No source details"),
-                    translations::text(locale, "Setting source details are unavailable."),
-                );
-            } else {
-                for (key, default, effective, source) in &self.provenance {
-                    crate::theme::card(ui).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.add(egui::Label::new(egui::RichText::new(key).strong()).wrap());
-                        ui.horizontal_wrapped(|ui| {
-                            ui.small(format!(
-                                "{}: {default}",
-                                translations::text(locale, "Default")
-                            ));
-                            ui.strong(format!(
-                                "{}: {effective}",
-                                translations::text(locale, "Effective")
-                            ));
-                            if self.active.get(key) != self.original.get(key) {
-                                let saved = self.original[key]
-                                    .as_str()
-                                    .map_or_else(|| self.original[key].to_string(), str::to_owned);
-                                ui.label(format!(
-                                    "{} {saved}",
-                                    translations::text(locale, "Saved override:")
-                                ));
-                            }
-                        });
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(format!(
-                                    "{}: {source}",
-                                    translations::text(locale, "Source")
-                                ))
-                                .small(),
-                            )
-                            .wrap(),
-                        );
-                    });
-                }
-            }
-        } else {
-            ui.horizontal_wrapped(|ui| {
-                if let Some(Value::String(profile)) = self.edited.get_mut("hardware.profile") {
-                    let label = ui.label(translations::text(locale, "Hardware profile"));
-                    egui::ComboBox::from_id_salt("hardware_profile_draft")
-                        .selected_text(profile_label(locale, profile))
-                        .show_ui(ui, |ui| {
-                            for &(key, _, _) in PROFILES {
-                                ui.selectable_value(
-                                    profile,
-                                    key.into(),
-                                    profile_label(locale, key),
-                                );
-                            }
-                        })
-                        .response
-                        .labelled_by(label.id);
+            let current = translations::text(locale, "Current setting");
+            let proposed = translations::text(locale, "Proposed");
+            let rows = changes.iter().filter_map(|(key, value)| {
+                let name = if key == "hardware.profile" {
+                    "Hardware profile"
                 } else {
-                    ui.label(translations::text(locale, "Hardware profile: unavailable"));
-                }
-                let active = self.detected_profile.as_deref().map_or_else(
-                    || translations::text(locale, "unavailable"),
-                    |key| profile_label(locale, key),
-                );
-                let summary = format!("{} {active}", translations::text(locale, "Active profile:"));
-                ui.small(&summary).widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), &summary)
-                });
+                    FLAGS.iter().find(|(flag, _)| *flag == key.as_str())?.1
+                };
+                Some((
+                    translations::text(locale, name),
+                    setting_value_label(locale, self.active.get(key)),
+                    setting_value_label(locale, Some(value)),
+                ))
             });
-            for (title, group) in [
-                ("Indexing & retrieval", 0),
-                ("Tools & integrations", 1),
-                ("Agent workflows", 2),
-            ] {
-                ui.add_space(10.0);
-                crate::theme::section(ui, translations::text(locale, title));
-                ui.horizontal_wrapped(|ui| {
-                    for (key, label) in FLAGS.iter().filter(|(key, _)| {
-                        let category = if key.starts_with("preprocessing.")
-                            || key.starts_with("code_intelligence.")
-                            || matches!(
-                                *key,
-                                "features.rag"
-                                    | "features.preprocessing"
-                                    | "features.code_intelligence"
-                            ) {
-                            0
-                        } else if matches!(
-                            *key,
-                            "features.tasks"
-                                | "features.coord"
-                                | "features.subagents"
-                                | "features.agent_os"
-                                | "features.work_orchestrator"
-                        ) {
-                            2
-                        } else {
-                            1
-                        };
-                        category == group
-                    }) {
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(240.0_f32.min(ui.available_width()), 32.0),
-                            egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| {
-                                ui.set_min_width(240.0_f32.min(ui.available_width()));
-                                if let Some(Value::Bool(value)) = self.edited.get_mut(*key) {
-                                    ui.checkbox(value, translations::text(locale, label));
-                                } else {
-                                    ui.small(format!(
-                                        "{}: {}",
-                                        translations::text(locale, label),
-                                        translations::text(locale, "unavailable")
-                                    ));
-                                }
-                            },
-                        );
-                    }
-                });
+            if ui.available_width() >= 560.0 {
+                egui::Grid::new("settings_proposed_changes")
+                    .striped(true)
+                    .show(ui, |ui| {
+                        ui.strong(translations::text(locale, "Setting"));
+                        ui.strong(current);
+                        ui.strong(proposed);
+                        ui.end_row();
+                        for (name, previous, next) in rows {
+                            ui.label(name);
+                            ui.label(previous);
+                            ui.label(next);
+                            ui.end_row();
+                        }
+                    });
+            } else {
+                for (name, previous, next) in rows {
+                    ui.strong(name);
+                    ui.label(format!("{current}: {previous}"));
+                    ui.label(format!("{proposed}: {next}"));
+                }
             }
         }
+        let has_changes = !changes.is_empty();
+        let save = ui
+            .horizontal_wrapped(|ui| {
+                let save = ui
+                    .add_enabled(
+                        has_changes && !self.revision.is_empty(),
+                        egui::Button::new(translations::text(locale, "Review and save changes")),
+                    )
+                    .clicked();
+                if has_changes
+                    && ui
+                        .small_button(translations::text(locale, "Discard edits"))
+                        .clicked()
+                {
+                    self.edited = self.original.clone();
+                }
+                save
+            })
+            .inner;
+        egui::CollapsingHeader::new(translations::text(locale, "Defaults and active sources"))
+            .id_salt("settings_sources")
+            .show(ui, |ui| {
+                if self.provenance.is_empty() {
+                    crate::theme::empty_state(
+                        ui,
+                        translations::text(locale, "No source details"),
+                        translations::text(locale, "Setting source details are unavailable."),
+                    );
+                } else {
+                    for (key, default, effective, source) in &self.provenance {
+                        crate::theme::card(ui).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.add(egui::Label::new(egui::RichText::new(key).strong()).wrap());
+                            ui.horizontal_wrapped(|ui| {
+                                ui.small(format!(
+                                    "{}: {default}",
+                                    translations::text(locale, "Default")
+                                ));
+                                ui.strong(format!(
+                                    "{}: {effective}",
+                                    translations::text(locale, "Effective")
+                                ));
+                                if self.active.get(key) != self.original.get(key) {
+                                    let saved = self.original[key].as_str().map_or_else(
+                                        || self.original[key].to_string(),
+                                        str::to_owned,
+                                    );
+                                    ui.label(format!(
+                                        "{} {saved}",
+                                        translations::text(locale, "Saved override:")
+                                    ));
+                                }
+                            });
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!(
+                                        "{}: {source}",
+                                        translations::text(locale, "Source")
+                                    ))
+                                    .small(),
+                                )
+                                .wrap(),
+                            );
+                        });
+                    }
+                }
+            });
         save
     }
 }
@@ -640,6 +674,62 @@ mod tests {
             }));
             assert!(draft.detected_profile.is_none());
             assert_eq!(draft.edited["hardware.profile"], "high");
+        }
+    }
+
+    #[test]
+    fn settings_preview_exposes_values_without_internal_keys() {
+        for (locale, current, proposed, field, on, off) in [
+            (
+                Locale::English,
+                "Current setting",
+                "Proposed",
+                "Repository tools",
+                "On",
+                "Off",
+            ),
+            (
+                Locale::Czech,
+                "Aktuální nastavení",
+                "Navrhovaná hodnota",
+                "Nástroje pro repozitáře",
+                "Zapnuto",
+                "Vypnuto",
+            ),
+        ] {
+            for width in [390.0, 980.0] {
+                let mut draft = Draft::from_response(&json!({
+                    "success": true, "config": {"features": {"repo": true}},
+                    "settings_provenance": {"revision": "a".repeat(64), "entries": []}
+                }));
+                draft.edited.insert("features.repo".into(), json!(false));
+                let ctx = egui::Context::default();
+                ctx.enable_accesskit();
+                let output = crate::run_ui_frame(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 1000.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| assert!(!draft.render(ui, locale)),
+                );
+                let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+                let labels: Vec<_> = nodes
+                    .iter()
+                    .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+                    .collect();
+                for expected in [current, proposed, field, on, off] {
+                    assert!(
+                        labels.iter().any(|label| label.contains(expected)),
+                        "missing {expected} at {width}: {labels:?}"
+                    );
+                }
+                assert!(labels.iter().all(|label| !label.contains("features.repo")));
+                assert_eq!(draft.patch()["features.repo"], false);
+            }
         }
     }
 

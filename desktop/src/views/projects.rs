@@ -199,32 +199,35 @@ impl Desktop {
             .iter()
             .filter(|project| project_is_missing(project))
             .count();
-        ui.horizontal_wrapped(|ui| {
-            let count_label = if projects.len() == 1 {
-                "{projects} project loaded · {running} indexing · {errors} need attention"
-            } else {
-                "{projects} projects loaded · {running} indexing · {errors} need attention"
-            };
-            ui.small(
-                translations::text(locale, count_label)
-                    .replace("{projects}", &projects.len().to_string())
-                    .replace(
-                        "{running}",
-                        &if status_stale {
-                            "—".into()
-                        } else {
-                            running.to_string()
-                        },
-                    )
-                    .replace(
-                        "{errors}",
-                        &if status_stale {
-                            "—".into()
-                        } else {
-                            errors.to_string()
-                        },
-                    ),
+        let compact = ui.available_width() < 360.0;
+        let count_label = if projects.len() == 1 {
+            "{projects} project loaded · {running} indexing · {errors} need attention"
+        } else {
+            "{projects} projects loaded · {running} indexing · {errors} need attention"
+        };
+        let summary = translations::text(locale, count_label)
+            .replace("{projects}", &projects.len().to_string())
+            .replace(
+                "{running}",
+                &if status_stale {
+                    "—".into()
+                } else {
+                    running.to_string()
+                },
+            )
+            .replace(
+                "{errors}",
+                &if status_stale {
+                    "—".into()
+                } else {
+                    errors.to_string()
+                },
             );
+        let indexing = (snapshot["enabled"].as_bool(), snapshot["paused"].as_bool());
+        ui.horizontal_wrapped(|ui| {
+            if !compact || projects.is_empty() {
+                ui.small(&summary);
+            }
             if missing > 0
                 && ui
                     .selectable_label(
@@ -244,8 +247,8 @@ impl Desktop {
                 };
                 self.project_page = 0;
             }
-            let (indexing, color) =
-                match (snapshot["enabled"].as_bool(), snapshot["paused"].as_bool()) {
+            if !compact || projects.is_empty() || indexing != (Some(true), Some(false)) {
+                let (label, color) = match indexing {
                     (Some(false), _) => (
                         translations::text(locale, "Indexing disabled"),
                         theme::muted(ui),
@@ -263,7 +266,8 @@ impl Desktop {
                         theme::muted(ui),
                     ),
                 };
-            theme::badge(ui, indexing, color);
+                theme::badge(ui, label, color);
+            }
         });
         if projects.is_empty() {
             theme::empty_state(
@@ -297,37 +301,52 @@ impl Desktop {
             self.project_group_worktrees,
         );
         ui.horizontal_wrapped(|ui| {
-            let label = ui.label(translations::text(locale, "Find project"));
-            ui.add(
+            let search_label = translations::text(locale, "Find project");
+            let label = (!compact).then(|| ui.label(search_label));
+            let width = (ui.available_width() - 138.0).clamp(100.0, 300.0);
+            let search = ui.add(
                 egui::TextEdit::singleline(&mut self.filter)
-                    .hint_text(translations::text(locale, "Name, path or activity…"))
-                    .desired_width((ui.available_width() - 230.0).clamp(150.0, 300.0)),
-            )
-            .labelled_by(label.id);
-            egui::ComboBox::from_label(translations::text(locale, "Status"))
-                .selected_text(project_filter_label(locale, &self.project_status_filter))
-                .show_ui(ui, |ui| {
-                    for (value, label) in [
-                        ("all", translations::text(locale, "All states")),
-                        ("running", translations::text(locale, "Indexing")),
-                        ("waiting", translations::text(locale, "Waiting")),
-                        ("queued", translations::text(locale, "Queued")),
-                        ("error", translations::text(locale, "Needs attention")),
-                        ("missing", translations::text(locale, "Folder missing")),
-                        ("paused", translations::text(locale, "Paused")),
-                        ("degraded", translations::text(locale, "Degraded")),
-                        ("unavailable", translations::text(locale, "Unavailable")),
-                        ("ready", translations::text(locale, "Ready")),
-                        ("unknown", translations::text(locale, "State unknown")),
-                    ] {
-                        ui.selectable_value(
-                            &mut self.project_status_filter,
-                            value.to_owned(),
-                            label,
-                        );
-                    }
+                    .hint_text(if compact {
+                        search_label
+                    } else {
+                        translations::text(locale, "Name, path or activity…")
+                    })
+                    .desired_width(width),
+            );
+            if let Some(label) = label {
+                search.labelled_by(label.id);
+            } else {
+                search.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::TextInput, ui.is_enabled(), search_label)
                 });
-            ui.menu_button(translations::text(locale, "Sort & group"), |ui| {
+            }
+            ui.menu_button(translations::text(locale, "Filters & sort"), |ui| {
+                if compact {
+                    ui.small(&summary);
+                }
+                egui::ComboBox::from_label(translations::text(locale, "Status"))
+                    .selected_text(project_filter_label(locale, &self.project_status_filter))
+                    .show_ui(ui, |ui| {
+                        for value in [
+                            "all",
+                            "running",
+                            "waiting",
+                            "queued",
+                            "error",
+                            "missing",
+                            "paused",
+                            "degraded",
+                            "unavailable",
+                            "ready",
+                            "unknown",
+                        ] {
+                            ui.selectable_value(
+                                &mut self.project_status_filter,
+                                value.to_owned(),
+                                project_filter_label(locale, value),
+                            );
+                        }
+                    });
                 ui.label(translations::text(locale, "Sort projects"));
                 for (value, label) in [
                     (
@@ -502,7 +521,7 @@ impl Desktop {
                 ));
                 if ui
                     .add_enabled_ui(!refresh_in_flight, |ui| {
-                        theme::quiet_button(ui, translations::text(locale, "Reload projects"))
+                        theme::primary_button(ui, translations::text(locale, "Reload projects"))
                     })
                     .inner
                     .clicked()
@@ -616,49 +635,33 @@ impl Desktop {
             theme::card(ui).inner_margin(9).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 5.0;
-                let wide = ui.available_width() >= 620.0;
-                ui.horizontal_top(|ui| {
-                    ui.vertical(|ui| {
-                        if wide {
-                            ui.set_width((ui.available_width() - 238.0).max(200.0));
-                        }
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(theme::title(name, 15.0));
-                            let (label, detail) = project_status_display(self.locale, state);
-                            let badge = theme::badge(ui, &label, project_status_color(ui, state));
-                            if let Some(detail) = detail {
-                                badge.on_hover_text(detail);
-                            }
-                            if !status_stale && project["paused"] == true && state != "paused" {
-                                theme::badge(
-                                    ui,
-                                    translations::text(self.locale, "Paused"),
-                                    ui.visuals().warn_fg_color,
-                                );
-                            }
-                            if !status_stale && project["waiting"] == true && state != "waiting" {
-                                theme::badge(
-                                    ui,
-                                    translations::text(self.locale, "Waiting"),
-                                    ui.visuals().warn_fg_color,
-                                );
-                            }
-                            if root == self.repo {
-                                theme::badge(
-                                    ui,
-                                    translations::text(self.locale, "Current"),
-                                    theme::accent(ui),
-                                );
-                            }
-                            if let Some(branch) =
-                                project["branch"].as_str().filter(|value| !value.is_empty())
-                            {
-                                theme::badge(ui, branch, theme::muted(ui));
-                            }
-                        });
-                    });
-                    if wide {
-                        self.project_entry_actions(ui, ctx, project, name, &root);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(theme::title(name, 15.0));
+                    let (label, detail) = project_status_display(self.locale, state);
+                    let badge = theme::badge(ui, &label, project_status_color(ui, state));
+                    if let Some(detail) = detail {
+                        badge.on_hover_text(detail);
+                    }
+                    if !status_stale && project["paused"] == true && state != "paused" {
+                        theme::badge(
+                            ui,
+                            translations::text(self.locale, "Paused"),
+                            ui.visuals().warn_fg_color,
+                        );
+                    }
+                    if !status_stale && project["waiting"] == true && state != "waiting" {
+                        theme::badge(
+                            ui,
+                            translations::text(self.locale, "Waiting"),
+                            ui.visuals().warn_fg_color,
+                        );
+                    }
+                    if root == self.repo {
+                        theme::badge(
+                            ui,
+                            translations::text(self.locale, "Current"),
+                            theme::accent(ui),
+                        );
                     }
                 });
                 ui.add(
@@ -680,8 +683,9 @@ impl Desktop {
                         ),
                     )
                 });
+                self.project_entry_actions(ui, ctx, project, name, &root);
                 if let Some(progress) = progress {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         let (phase_label, detail) = preprocessing_phase_display(self.locale, phase);
                         let phase_response = ui.label(
                             egui::RichText::new(format!("{phase_label} · {progress:.0}%")).strong(),
@@ -701,54 +705,6 @@ impl Desktop {
                         "Indexing is active; progress has not been reported yet.",
                     ));
                 }
-                ui.horizontal_wrapped(|ui| {
-                    for (label, key) in [
-                        ("Files", "files"),
-                        ("File summaries", "file_cards"),
-                        ("Searchable files", "rag_indexed_files"),
-                        ("Search chunks", "rag_chunks"),
-                    ] {
-                        if let Some(count) = project[key].as_u64() {
-                            ui.small(format!(
-                                "{}: {count}",
-                                translations::text(self.locale, label)
-                            ));
-                        }
-                    }
-                    if project["is_worktree"] == true {
-                        ui.small(translations::text(self.locale, "Worktree"));
-                    }
-                    if matches!(state, "running" | "indexing") {
-                        if let Some(age) = project["progress_age_seconds"]
-                            .as_f64()
-                            .filter(|age| age.is_finite() && *age >= 0.0)
-                        {
-                            ui.small(format!(
-                                "{} {age:.0} {}",
-                                translations::text(self.locale, "Updated"),
-                                translations::text(self.locale, "seconds ago")
-                            ));
-                        }
-                    }
-                    let can_open_knowledge = !project_is_missing(project) && self.can_navigate();
-                    let knowledge_label = translations::text(self.locale, "Project knowledge");
-                    let knowledge = ui
-                        .add_enabled(
-                            can_open_knowledge,
-                            egui::Button::new(knowledge_label).frame(false),
-                        )
-                        .on_hover_text(&root);
-                    knowledge.widget_info(|| {
-                        egui::WidgetInfo::labeled(
-                            egui::Role::Button,
-                            can_open_knowledge,
-                            format!("{knowledge_label}: {name} — {root}"),
-                        )
-                    });
-                    if knowledge.clicked() {
-                        self.open_project_view(ctx, root.clone(), "Knowledge");
-                    }
-                });
                 if !status_stale {
                     if let Some((label, detail)) = records::project_current_detail(project) {
                         let text = if matches!(label, "" | "Waiting") {
@@ -764,9 +720,6 @@ impl Desktop {
                         ui.add(egui::Label::new(egui::RichText::new(text).color(color)).wrap());
                     }
                 }
-                if !wide {
-                    self.project_entry_actions(ui, ctx, project, name, &root);
-                }
             });
         });
     }
@@ -779,6 +732,7 @@ impl Desktop {
         name: &str,
         root: &str,
     ) {
+        let compact = ui.available_width() < 340.0;
         ui.horizontal_wrapped(|ui| {
             let available = !project_is_missing(project);
             let status_stale = self.response_error.is_some()
@@ -814,7 +768,38 @@ impl Desktop {
                 )
             });
             if response.clicked() {
-                self.open_project_view(ctx, root.into(), "Overview");
+                self.open_project_view(ctx, root.to_owned(), "Overview");
+            }
+            let can_open_knowledge = available && self.can_navigate();
+            let knowledge_label = translations::text(self.locale, "Project knowledge");
+            let knowledge_button = if compact {
+                translations::text(self.locale, "Knowledge")
+            } else {
+                knowledge_label
+            };
+            let knowledge = ui
+                .add_enabled(
+                    can_open_knowledge,
+                    egui::Button::new(knowledge_button).frame(false),
+                )
+                .on_hover_text(root)
+                .on_disabled_hover_text(translations::text(
+                    self.locale,
+                    if available {
+                        "Resolve the open prompt before switching projects."
+                    } else {
+                        "This registered folder is missing."
+                    },
+                ));
+            knowledge.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::Role::Button,
+                    can_open_knowledge,
+                    format!("{knowledge_label}: {name} — {root}"),
+                )
+            });
+            if knowledge.clicked() {
+                self.open_project_view(ctx, root.to_owned(), "Knowledge");
             }
             ui.menu_button(translations::text(self.locale, "More"), |ui| {
                 for (label, target) in [
@@ -894,6 +879,17 @@ impl Desktop {
                                     ))
                                     .wrap(),
                                 );
+                            }
+                            if let Some(branch) =
+                                project["branch"].as_str().filter(|v| !v.is_empty())
+                            {
+                                ui.label(format!(
+                                    "{}: {branch}",
+                                    translations::text(self.locale, "Branch")
+                                ));
+                            }
+                            if project["is_worktree"] == true {
+                                ui.label(translations::text(self.locale, "Worktree"));
                             }
                             if let Some(common_dir) = project["git_common_dir"]
                                 .as_str()
@@ -1619,13 +1615,10 @@ mod project_context_tests {
         let _ = frame(&mut app, &ctx, size, true, vec![]);
         let output = frame(&mut app, &ctx, size, true, vec![]);
         let tree = output.platform_output.accesskit_update.as_ref().unwrap();
-        assert!(tree
-            .nodes
-            .iter()
-            .any(|(_, node)| { node.label().or_else(|| node.value()) == Some("Files: 1") }));
         for label in [
             "Index inventory",
             "Open project: Shared — /repo/alpha/shared",
+            "Project knowledge: Shared — /repo/alpha/shared",
         ] {
             let bounds = tree
                 .nodes
@@ -1668,12 +1661,88 @@ mod project_context_tests {
         );
         assert!(output.shapes.iter().any(|clipped| {
             matches!(&clipped.shape, egui::Shape::Text(text)
-                if text.galley.job.text == "Search chunks: 47"
+                if text.galley.job.text == "File processing · 40%"
                     && clipped.clip_rect.contains_rect(text.galley.rect.translate(text.pos.to_vec2())))
+        }));
+        assert!(app.operations.is_empty());
+    }
+
+    #[test]
+    fn narrow_project_card_keeps_identity_status_and_primary_actions_accessible() {
+        let mut app = fixture();
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let size = egui::vec2(390.0, 700.0);
+        let _ = frame(&mut app, &ctx, size, true, vec![]);
+        let output = frame(&mut app, &ctx, size, true, vec![]);
+        let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+        assert!(tree
+            .nodes
+            .iter()
+            .any(|(_, node)| node.value().or_else(|| node.label()) == Some("Indexing")));
+
+        for label in [
+            "Open project: Shared — /repo/alpha/shared",
+            "Project knowledge: Shared — /repo/alpha/shared",
+        ] {
+            let bounds = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.role() == egui::accesskit::Role::Button && node.label() == Some(label)
+                })
+                .and_then(|(_, node)| node.bounds())
+                .unwrap_or_else(|| panic!("Missing {label}"));
+            assert!(
+                bounds.x0 >= 0.0 && bounds.x1 <= 390.0 && bounds.y1 <= 700.0,
+                "Project action must remain visible at 390px: {label} {bounds:?}"
+            );
+        }
+        let text_top = |expected: &str| {
+            output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.job.text == expected => Some(f64::from(
+                        text.galley.rect.translate(text.pos.to_vec2()).top(),
+                    )),
+                    _ => None,
+                })
+                .min_by(f64::total_cmp)
+                .unwrap_or_else(|| panic!("Missing painted text {expected}"))
+        };
+        let button_top = |label: &str| {
+            tree.nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.role() == egui::accesskit::Role::Button && node.label() == Some(label)
+                })
+                .and_then(|(_, node)| node.bounds())
+                .map(|bounds| bounds.y0)
+                .unwrap_or_else(|| panic!("Missing button {label}"))
+        };
+        let name_top = text_top("Shared");
+        let status_top = text_top("Indexing");
+        let path_top = text_top("/repo/alpha/shared");
+        let open_top = button_top("Open project: Shared — /repo/alpha/shared");
+        let knowledge_top = button_top("Project knowledge: Shared — /repo/alpha/shared");
+        assert!(name_top <= status_top, "Name must lead status row");
+        assert!(status_top < path_top, "Path must follow project status");
+        assert!(
+            path_top < open_top,
+            "Primary action must follow project identity"
+        );
+        assert!(
+            open_top <= knowledge_top,
+            "Open action must lead secondary knowledge action"
+        );
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.value().or_else(|| node.label()) == Some("Project root: /repo/alpha/shared")
         }));
         assert!(output.shapes.iter().any(|clipped| {
             matches!(&clipped.shape, egui::Shape::Text(text)
-                if text.galley.job.text == "File processing · 40%"
+                if text.galley.job.text == "/repo/alpha/shared"
                     && clipped.clip_rect.contains_rect(text.galley.rect.translate(text.pos.to_vec2())))
         }));
         assert!(app.operations.is_empty());

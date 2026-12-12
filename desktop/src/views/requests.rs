@@ -148,6 +148,19 @@ fn retained_result_summary_locale(
 }
 
 impl Desktop {
+    pub(crate) fn request_action_title(&self, action: &str) -> String {
+        translations::known_request_action_label(self.locale, action)
+            .unwrap_or_else(|| {
+                let fallback = if action.trim().is_empty() {
+                    "Request"
+                } else {
+                    "Other action"
+                };
+                translations::text(self.locale, fallback)
+            })
+            .to_owned()
+    }
+
     fn render_retained_results(&self, ui: &mut egui::Ui) {
         if self.background_results.is_empty() {
             return;
@@ -219,91 +232,92 @@ impl Desktop {
         let latency = records::endpoint_latency_rows(snapshot, &self.endpoint_type);
         let traffic = records::endpoint_traffic_rows(snapshot, &self.endpoint_type);
         ui.separator();
-        ui.columns(2, |columns| {
-            columns[0].heading(translations::text(self.locale, "Latency · highest p95"));
-            if latency.is_empty() {
-                columns[0].weak(translations::text(
-                    self.locale,
-                    "No active endpoints with measured p95 latency.",
-                ));
-            } else {
-                let maximum = latency[0]["p95_ms"].as_f64().unwrap_or(1.0).max(1.0);
-                for item in latency {
-                    let kind = match item["type"].as_str() {
-                        Some("endpoint") => "HTTP",
-                        Some("mcp") => "MCP",
-                        _ => translations::text(self.locale, "Unknown type"),
-                    };
-                    columns[0].label(format!(
-                        "{kind} · {}",
-                        item["name"]
-                            .as_str()
-                            .unwrap_or(translations::text(self.locale, "Unnamed endpoint"))
-                    ));
-                    let values = format!(
-                        "p50 {} · p95 {} · p99 {}",
-                        endpoint_latency_ms(self.locale, &item["p50_ms"]),
-                        endpoint_latency_ms(self.locale, &item["p95_ms"]),
-                        endpoint_latency_ms(self.locale, &item["p99_ms"]),
-                    );
-                    columns[0].add(
-                        egui::ProgressBar::new(
-                            (item["p95_ms"].as_f64().unwrap_or_default() / maximum).clamp(0.0, 1.0)
-                                as f32,
-                        )
-                        .text(values),
-                    );
-                }
+        for (latency_table, heading, empty, rows) in [
+            (
+                true,
+                "Latency · highest p95",
+                "No active endpoints with measured p95 latency.",
+                latency,
+            ),
+            (
+                false,
+                "Traffic · most calls",
+                "No active endpoints with measured calls.",
+                traffic,
+            ),
+        ] {
+            ui.heading(translations::text(self.locale, heading));
+            if rows.is_empty() {
+                ui.weak(translations::text(self.locale, empty));
+                continue;
             }
-
-            columns[1].heading(translations::text(self.locale, "Traffic · most calls"));
-            if traffic.is_empty() {
-                columns[1].weak(translations::text(
+            if latency_table {
+                ui.small(translations::text(
                     self.locale,
-                    "No active endpoints with measured calls.",
+                    "p95 is the time within which 95% of requests finished.",
                 ));
+            }
+            let width = ui.available_width();
+            let wide = width >= 500.0;
+            let name_width = if wide { width * 0.42 } else { width };
+            let values_width = if wide {
+                width - name_width - 12.0
             } else {
-                let maximum = traffic[0]["calls"].as_u64().unwrap_or(1).max(1);
-                for item in traffic {
-                    let kind = match item["type"].as_str() {
-                        Some("endpoint") => "HTTP",
-                        Some("mcp") => "MCP",
-                        _ => translations::text(self.locale, "Unknown type"),
-                    };
-                    columns[1].label(format!(
-                        "{kind} · {}",
-                        item["name"]
+                width
+            };
+            egui::Grid::new(("endpoint_benchmarks", latency_table))
+                .num_columns(if wide { 2 } else { 1 })
+                .spacing([12.0, 4.0])
+                .striped(wide)
+                .show(ui, |ui| {
+                    for item in rows {
+                        let kind = match item["type"].as_str() {
+                            Some("endpoint") => "HTTP",
+                            Some("mcp") => "MCP",
+                            _ => translations::text(self.locale, "Unknown type"),
+                        };
+                        let name = item["name"]
                             .as_str()
-                            .unwrap_or(translations::text(self.locale, "Unnamed endpoint"))
-                    ));
-                    let calls = item["calls"].as_u64().unwrap_or_default();
-                    let success = item["success_rate"]
-                        .as_f64()
-                        .filter(|value| value.is_finite() && (0.0..=100.0).contains(value));
-                    let color = match success {
-                        Some(value) if value >= 98.0 => egui::Color32::from_rgb(16, 185, 129),
-                        Some(value) if value >= 90.0 => egui::Color32::from_rgb(245, 158, 11),
-                        Some(_) => egui::Color32::from_rgb(239, 68, 68),
-                        None => egui::Color32::GRAY,
-                    };
-                    let success_text = match success {
-                        Some(value) => format!(
-                            "{} {value:.1}%",
-                            translations::text(self.locale, "success"),
-                        ),
-                        None => translations::text(self.locale, "success unknown").into(),
-                    };
-                    columns[1].add(
-                        egui::ProgressBar::new(calls as f32 / maximum as f32)
-                            .fill(color)
-                            .text(format!(
+                            .unwrap_or_else(|| translations::text(self.locale, "Unnamed endpoint"));
+                        let name = format!("{kind} · {name}");
+                        let label =
+                            egui::Label::new(egui::RichText::new(&name).strong()).truncate();
+                        ui.add_sized([name_width, 0.0], label).on_hover_text(&name);
+                        if !wide {
+                            ui.end_row();
+                        }
+                        let values = if latency_table {
+                            format!(
+                                "p50 {} · p95 {} · p99 {}",
+                                endpoint_latency_ms(self.locale, &item["p50_ms"]),
+                                endpoint_latency_ms(self.locale, &item["p95_ms"]),
+                                endpoint_latency_ms(self.locale, &item["p99_ms"]),
+                            )
+                        } else {
+                            let calls = item["calls"].as_u64().unwrap_or_default();
+                            let success = item["success_rate"]
+                                .as_f64()
+                                .filter(|value| value.is_finite() && (0.0..=100.0).contains(value));
+                            let success_text = success.map_or_else(
+                                || translations::text(self.locale, "success unknown").into(),
+                                |value| {
+                                    format!(
+                                        "{} {value:.1}%",
+                                        translations::text(self.locale, "success")
+                                    )
+                                },
+                            );
+                            format!(
                                 "{calls} {} · {success_text}",
-                                translations::text(self.locale, "calls"),
-                            )),
-                    );
-                }
-            }
-        });
+                                translations::text(self.locale, "calls")
+                            )
+                        };
+                        ui.add_sized([values_width, 0.0], egui::Label::new(values).wrap());
+                        ui.end_row();
+                    }
+                });
+            ui.add_space(6.0);
+        }
     }
 
     pub(super) fn requests(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -1761,7 +1775,14 @@ mod endpoint_filter_label_tests {
             ]}));
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
-            let output = crate::run_ui_frame(&ctx, Default::default(), |ui| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(390.0, 650.0),
+                )),
+                ..Default::default()
+            };
+            let output = crate::run_ui_frame(&ctx, input, |ui| {
                 app.render_endpoint_benchmarks(ui);
             });
             let nodes = output.platform_output.accesskit_update.unwrap().nodes;
@@ -1775,6 +1796,26 @@ mod endpoint_filter_label_tests {
                     "Missing benchmark text {expected:?} for {locale:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn request_titles_keep_unknown_keys_in_details() {
+        for (locale, knowledge, unknown, missing) in [
+            (
+                Locale::English,
+                "Knowledge search",
+                "Other action",
+                "Request",
+            ),
+            (Locale::Czech, "Hledání znalostí", "Jiná akce", "Požadavek"),
+        ] {
+            let mut app = Desktop::new();
+            app.locale = locale;
+            assert_eq!(app.request_action_title("local_ai_rag"), knowledge);
+            assert_eq!(app.request_action_title("future_action"), unknown);
+            assert_eq!(app.request_action_title(" "), missing);
+            assert!(request_action_label(locale, "future_action").contains("future_action"));
         }
     }
 

@@ -19,6 +19,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Event payload", "Data události"),
     ("Unknown field", "Neznámé pole"),
     ("Latency · highest p95", "Latence · nejvyšší p95"),
+    ("p95 is the time within which 95% of requests finished.", "Do času p95 skončilo 95 % požadavků."),
     ("unknown", "neznámé"),
     ("No active endpoints with measured p95 latency.", "Žádné aktivní koncové body nemají změřenou latenci p95."),
     ("Traffic · most calls", "Provoz · nejvíce volání"),
@@ -176,6 +177,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("RAG index", "Index RAG"),
     ("Unknown state", "Neznámý stav"),
     ("Other action", "Jiná akce"),
+    ("Request", "Požadavek"),
     ("API request", "Požadavek API"),
     ("Async job", "Asynchronní úloha"),
     ("Unknown trace kind", "Neznámý typ stopy"),
@@ -245,7 +247,10 @@ pub(super) fn trace_state_label(locale: crate::settings::Locale, state: &str) ->
     text(locale, label).into()
 }
 
-pub(super) fn request_action_label(locale: crate::settings::Locale, action: &str) -> String {
+pub(super) fn known_request_action_label(
+    locale: crate::settings::Locale,
+    action: &str,
+) -> Option<&'static str> {
     let label = match action {
         "local_ai_status" => Some("Hub status"),
         "local_ai_repo" => Some("Repository tools"),
@@ -256,9 +261,13 @@ pub(super) fn request_action_label(locale: crate::settings::Locale, action: &str
         "local_ai_work" => Some("Delegated work"),
         _ => None,
     };
-    label.map_or_else(
+    label.map(|label| text(locale, label))
+}
+
+pub(super) fn request_action_label(locale: crate::settings::Locale, action: &str) -> String {
+    known_request_action_label(locale, action).map_or_else(
         || format!("{} · {action}", text(locale, "Other action")),
-        |label| text(locale, label).into(),
+        str::to_owned,
     )
 }
 

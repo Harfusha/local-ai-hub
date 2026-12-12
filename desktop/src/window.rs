@@ -283,8 +283,16 @@ impl Desktop {
         let can_navigate = self.can_edit_context();
         let has_plan_draft = self.plan_draft.is_some();
         let record_detail = self.record_detail.clone();
+        let workspace_width = ctx.input(|input| input.content_rect().width());
+        let workspace_margin = if workspace_width < 540.0 {
+            8
+        } else if workspace_width < 1000.0 {
+            14
+        } else {
+            24
+        };
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(ui.visuals().panel_fill).inner_margin(if ctx.input(|i| i.content_rect().width() < 1000.0) { 14 } else { 24 }))
+            .frame(egui::Frame::new().fill(ui.visuals().panel_fill).inner_margin(workspace_margin))
             .show(ui, |ui| {
             if let Some(record) = record_detail.as_ref() {
                 ui.horizontal_wrapped(|ui| {
@@ -471,7 +479,7 @@ impl Desktop {
             }
             let form_first = matches!(self.current(), "Projects" | "Knowledge" | "Settings" | "Project config" | "Models & search" | "Model configuration" | "Model inventory" | "Resident inventory" | "Ollama management" | "Search runtimes" | "Optimization"
                 | "Vision review" | "Benchmark" | "Agent setup" | "Client integrations" | "Settings — activity mode"
-                | "Search workspaces" | "Project and diagnostics archives" | "Approved actions" | "Maintenance" | "Instruction compression" | "Updates" | "Async jobs" | "Work orders" | "Commands");
+                | "Search workspaces" | "Project and diagnostics archives" | "Changes & commits" | "Approved actions" | "Maintenance" | "Instruction compression" | "Updates" | "Async jobs" | "Work orders" | "Commands");
             let workspace_key = egui::Id::unique(("workspace_panel", self.scope_id, self.current()));
             let mut show_workspace = ctx.data_mut(|data| data.get_temp::<bool>(workspace_key)).unwrap_or(form_first);
             if self.shell.open_plan_editor { self.shell.expanded_actions = true; }
@@ -555,7 +563,7 @@ impl Desktop {
             }
             if self.current() == "Active requests" {
                 ui.vertical(|ui| {
-                    ui.small(translations::text(self.locale, "Requests running in the current Hub process across all projects."));
+                    ui.small(translations::text(self.locale, "Across all projects"));
                     ui.checkbox(&mut self.active_requests_follow, translations::text(self.locale, "Follow live"))
                         .on_hover_text(translations::text(
                             self.locale,
@@ -578,7 +586,13 @@ impl Desktop {
                             snapshot.pointer("/observability/active_request_count").and_then(Value::as_u64),
                             snapshot.pointer("/observability/active_requests").and_then(Value::as_array),
                         ) {
-                            ui.small(format!("{}: {total} · {}: {}", translations::text(self.locale, "Active total"), translations::text(self.locale, "Loaded"), rows.len()));
+                            let running = translations::text(self.locale, "Running now");
+                            if u64::try_from(rows.len()).ok() == Some(total) {
+                                ui.small(format!("{running}: {total}"));
+                            } else {
+                                let on_this_page = translations::text(self.locale, "On this page");
+                                ui.small(format!("{running}: {total} · {on_this_page}: {}", rows.len()));
+                            }
                             let more = snapshot["observability"]["active_requests_has_more"] == true;
                             if let Some(offset) = snapshot["observability"]["active_requests_offset"].as_u64().filter(|offset| *offset > 0 || more) {
                                 let page_offset_next = offset.checked_add(24).filter(|next| *next <= 1_000_000);
@@ -926,22 +940,34 @@ impl Desktop {
                         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                             .ok().map(|duration| duration.as_secs_f64());
                         if self.current() != "Tasks" {
+                        let columns: &[&str] = match self.current() {
+                            "Requests" => &["action", "outcome", "duration_ms"],
+                            "Active requests" => &["action", "age_ms"],
+                            _ => table.columns,
+                        };
+                        let request_table = matches!(self.current(), "Requests" | "Active requests");
+                        let column_spacing = 10.0;
+                        let width_scale = if request_table {
+                            let preferred_width = columns.iter().map(|column| records::column_width(column)).sum::<f32>();
+                            let gaps = column_spacing * columns.len().saturating_sub(1) as f32;
+                            ((ui.available_width() - gaps) / preferred_width).clamp(0.35, 1.0)
+                        } else { 1.0 };
+                        let column_width = |column: &str| records::column_width(column) * width_scale;
                         egui::ScrollArea::horizontal().id_salt("records").show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                for column in table.columns {
+                                if request_table { ui.spacing_mut().item_spacing.x = column_spacing; }
+                                for column in columns {
+                                    let label = records::localized_column_label(self.locale, column);
                                     ui.add_sized(
-                                        [records::column_width(column), 32.0],
+                                        [column_width(column), 32.0],
                                         egui::Label::new(
-                                            egui::RichText::new(records::localized_column_label(
-                                                self.locale,
-                                                column,
-                                            ))
+                                            egui::RichText::new(&label)
                                             .size(11.0)
                                             .strong()
                                             .color(theme::muted(ui)),
-                                        ),
+                                        ).truncate(),
                                     )
-                                    .on_hover_text(*column);
+                                    .on_hover_text(label);
                                 }
                             });
                             ui.separator();
@@ -952,8 +978,8 @@ impl Desktop {
                                     let displayed = inspector::sanitized_record(item);
                                     let background = ui.painter().add(egui::Shape::Noop);
                                     let row_response = ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 10.0;
-                                        for (col, field) in table.columns.iter().enumerate() {
+                                        ui.spacing_mut().item_spacing.x = column_spacing;
+                                        for (col, field) in columns.iter().enumerate() {
                                             let value = if self.current() == "Requests" && *field == "outcome" {
                                                 records::request_outcome(item)
                                             } else if self.current() == "Search workspaces" && *field == "root_availability" {
@@ -968,8 +994,12 @@ impl Desktop {
                                             } else {
                                                 records::display(records::field(&displayed, field))
                                             };
-                                            let width = records::column_width(field);
-                                            let presented = if matches!(*field, "request_id" | "trace_id")
+                                            let width = column_width(field);
+                                            let presented = if request_table && *field == "action" {
+                                                self.request_action_title(item["action"].as_str().unwrap_or(""))
+                                            } else if request_table && *field == "outcome" {
+                                                translations::text(self.locale, records::request_outcome_label(item)).to_owned()
+                                            } else if matches!(*field, "request_id" | "trace_id")
                                                 && value.is_ascii() && value.len() > 19
                                             {
                                                 format!("{}…{}", &value[..8], &value[value.len() - 8..])
@@ -984,6 +1014,9 @@ impl Desktop {
                                                     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &value));
                                                 }
                                                 if response.clicked() { selected = Some(item.clone()); }
+                                            } else if request_table && *field == "outcome" {
+                                                let text = egui::RichText::new(&presented).color(theme::state_color(ui, records::request_outcome_label(item))).strong().size(12.0);
+                                                ui.add_sized([width, height], egui::Label::new(text).truncate()).on_hover_text(&value);
                                             } else if matches!(*field, "state" | "status" | "outcome" | "health" | "root_availability") {
                                                 ui.allocate_ui_with_layout(egui::vec2(width, height), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                                                     theme::badge(ui, &presented, theme::state_color(ui, &value)).on_hover_text(&value);
@@ -2633,28 +2666,49 @@ mod event_follow_tests {
     }
 
     #[test]
-    fn request_table_shows_operation_failure_with_http_success() {
-        let mut app = Desktop::new();
-        app.auto_probe = false;
-        let (page, view) = view_destination("Requests").unwrap();
-        app.navigate(page, view);
-        app.snapshot_view = "Requests".into();
-        app.snapshot = Some(json!({
-            "timeline": [{
-                "request_id": "request-1",
-                "success": false,
-                "status_code": 200
-            }]
-        }));
+    fn request_table_shows_localized_operation_failure_before_http_details() {
+        for (locale, action_title, outcome) in [
+            (settings::Locale::English, "Hub status", "Failed"),
+            (settings::Locale::Czech, "Stav Hubu", "Selhalo"),
+        ] {
+            let mut app = Desktop::new();
+            app.auto_probe = false;
+            app.locale = locale;
+            let (page, view) = view_destination("Requests").unwrap();
+            app.navigate(page, view);
+            app.snapshot_view = "Requests".into();
+            app.snapshot = Some(json!({
+                "timeline": [{
+                    "request_id": "request-1",
+                    "action": "local_ai_status",
+                    "success": false,
+                    "status_code": 200
+                }]
+            }));
 
-        let ctx = egui::Context::default();
-        ctx.enable_accesskit();
-        ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
-        let output = crate::run_ui_frame(&ctx, Default::default(), |ui| app.render_ui(ui));
-        let update = output.platform_output.accesskit_update.unwrap();
-        assert!(update.nodes.iter().any(|(_, node)| {
-            node.label() == Some("Failed · HTTP 200") || node.value() == Some("Failed · HTTP 200")
-        }));
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(390.0, 760.0),
+                )),
+                ..Default::default()
+            };
+            let output = crate::run_ui_frame(&ctx, input, |ui| app.render_ui(ui));
+            let update = output.platform_output.accesskit_update.unwrap();
+            let text: Vec<_> = update
+                .nodes
+                .iter()
+                .flat_map(|(_, node)| [node.label(), node.value()])
+                .flatten()
+                .collect();
+            assert!(text.contains(&action_title));
+            assert!(text.contains(&outcome));
+            assert!(!text.contains(&"request-1"));
+            assert!(!text.contains(&"Failed · HTTP 200"));
+        }
     }
 
     #[test]
@@ -2673,10 +2727,10 @@ mod event_follow_tests {
         app.request_period = "3600".into();
         app.snapshot = Some(json!({
             "timeline": [
-                {"request_id":"failed-read-recent","action":"read","success":false,"status_code":503,"created_at":now - 10},
-                {"request_id":"success-read-recent","action":"read","success":true,"status_code":200,"created_at":now - 10},
-                {"request_id":"failed-write-recent","action":"write","success":false,"status_code":503,"created_at":now - 10},
-                {"request_id":"failed-read-old","action":"read","success":false,"status_code":503,"created_at":now - 3_601}
+                {"request_id":"failed-read-recent","action":"read","success":false,"status_code":503,"created_at":now - 10,"duration_ms":171},
+                {"request_id":"success-read-recent","action":"read","success":true,"status_code":200,"created_at":now - 10,"duration_ms":172},
+                {"request_id":"failed-write-recent","action":"write","success":false,"status_code":503,"created_at":now - 10,"duration_ms":173},
+                {"request_id":"failed-read-old","action":"read","success":false,"status_code":503,"created_at":now - 3_601,"duration_ms":174}
             ]
         }));
 
@@ -2692,10 +2746,10 @@ mod event_follow_tests {
             .flatten()
             .collect();
 
-        assert!(visible.contains(&"failed-read-recent"));
-        assert!(!visible.contains(&"success-read-recent"));
-        assert!(!visible.contains(&"failed-write-recent"));
-        assert!(!visible.contains(&"failed-read-old"));
+        assert!(visible.contains(&"171"));
+        assert!(!visible.contains(&"172"));
+        assert!(!visible.contains(&"173"));
+        assert!(!visible.contains(&"174"));
     }
 
     #[test]
@@ -2915,7 +2969,7 @@ mod event_follow_tests {
         assert!(
             labels
                 .iter()
-                .any(|label| label.contains("Active total: 30 · Loaded: 2")),
+                .any(|label| label.contains("Running now: 30 · On this page: 2")),
             "{labels:?}"
         );
         assert!(labels.contains(&"Page 2"), "{labels:?}");
@@ -2944,7 +2998,7 @@ mod event_follow_tests {
             let tree = output.platform_output.accesskit_update.unwrap();
             assert!(tree.nodes.iter().all(|(_, node)| {
                 !node.label().or_else(|| node.value()).is_some_and(|text| {
-                    text.starts_with("Active total:") || matches!(text, "Previous" | "Next")
+                    text.starts_with("Running now:") || matches!(text, "Previous" | "Next")
                 })
             }));
         }
@@ -2959,7 +3013,11 @@ mod event_follow_tests {
             });
             let output = crate::run_ui_frame(&ctx, input(), |ui| app.render_ui(ui));
             let tree = output.platform_output.accesskit_update.unwrap();
-            let summary = format!("Active total: {total} · Loaded: {loaded}");
+            let summary = if total == loaded {
+                format!("Running now: {total}")
+            } else {
+                format!("Running now: {total} · On this page: {loaded}")
+            };
             assert_eq!(
                 tree.nodes
                     .iter()

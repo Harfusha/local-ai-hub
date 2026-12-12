@@ -174,10 +174,10 @@ const CATALOG: &[(&str, &str)] = &[
     ),
     ("Apply reviewed instructions", "Použít zkontrolované pokyny"),
     ("Restore original instructions", "Obnovit původní pokyny"),
-    ("Appearance", "Vzhled"),
+    ("This device", "Toto zařízení"),
     (
-        "Your theme preference is saved on this device.",
-        "Volba motivu se ukládá v tomto zařízení.",
+        "Set the theme, language and startup for this device.",
+        "Nastavte vzhled, jazyk a spouštění na tomto zařízení.",
     ),
     ("Theme", "Motiv"),
     ("System", "Systém"),
@@ -188,7 +188,7 @@ const CATALOG: &[(&str, &str)] = &[
         "Choose the language used by the desktop interface.",
         "Zvolte jazyk rozhraní desktopové aplikace.",
     ),
-    ("Hub configuration", "Konfigurace Hubu"),
+    ("Hub settings", "Nastavení Hubu"),
     (
         "Review changes before saving.",
         "Před uložením zkontrolujte změny.",

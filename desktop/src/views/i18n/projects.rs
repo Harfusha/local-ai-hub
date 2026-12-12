@@ -1,5 +1,7 @@
 const CATALOG: &[(&str, &str)] = &[
     ("Project knowledge", "Znalosti projektu"),
+    ("Knowledge", "Znalosti"),
+    ("Branch", "Větev"),
     ("One per line", "Jedna položka na řádek"),
     ("Loading your projects…", "Načítání projektů…"),
     ("Project list not loaded", "Seznam projektů se ještě nenačetl"),
@@ -43,7 +45,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Degraded", "Degradováno"),
     ("Other phase", "Jiná fáze"),
     ("Reported phase", "Nahlášená fáze"),
-    ("Sort & group", "Řazení a seskupení"),
+    ("Filters & sort", "Filtry a řazení"),
     ("Sort projects", "Seřadit projekty"),
     ("Operational priority", "Provozní priorita"),
     ("Name", "Název"),

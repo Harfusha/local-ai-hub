@@ -799,7 +799,7 @@ impl Desktop {
             );
             return;
         }
-        ui.add_space(8.0);
+        ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             ui.label(theme::title(if search.is_some() { translations::text(self.locale, "Search results") } else { translations::text(self.locale, "Repository declarations") }, 17.0));
             ui.small(translations::text(self.locale, "{count} loaded").replace("{count}", &rows.len().to_string()))
@@ -847,11 +847,41 @@ impl Desktop {
                 .as_str()
                 .unwrap_or(translations::text(self.locale, "Untitled declaration"));
             ui.push_id(("knowledge_result", index), |ui| {
-                theme::card(ui).inner_margin(12).show(ui, |ui| {
+                theme::card(ui).inner_margin(8).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.spacing_mut().item_spacing.y = 6.0;
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.add(egui::Label::new(theme::title(title, 17.0)).wrap());
+                    let statement = record["payload"]["statement"].as_str().unwrap_or_default();
+                    let expansion_id = ui.scope_id().with((
+                        "statement",
+                        self.scope_id,
+                        record["id"].as_str().unwrap_or_default(),
+                    ));
+                    let mut expanded =
+                        ui.data(|data| data.get_temp::<bool>(expansion_id).unwrap_or(false));
+                    let long = statement.chars().count() > 260;
+                    let display = if long && !expanded {
+                        format!("{}…", statement.chars().take(260).collect::<String>())
+                    } else {
+                        statement.to_owned()
+                    };
+                    ui.add(egui::Label::new(display).wrap());
+                    if long
+                        && ui
+                            .small_button(translations::text(
+                                self.locale,
+                                if expanded {
+                                    "Show less"
+                                } else {
+                                    "Read full statement"
+                                },
+                            ))
+                            .clicked()
+                    {
+                        expanded = !expanded;
+                        ui.data_mut(|data| data.insert_temp(expansion_id, expanded));
+                    }
                     ui.horizontal_wrapped(|ui| {
-                        ui.add(egui::Label::new(theme::title(title, 17.0)).wrap());
                         let color = theme::accent(ui);
                         theme::badge(
                             ui,
@@ -897,36 +927,6 @@ impl Desktop {
                             .on_hover_text(knowledge_enum_tooltip(self.locale, freshness));
                         }
                     });
-                    let statement = record["payload"]["statement"].as_str().unwrap_or_default();
-                    let expansion_id = ui.scope_id().with((
-                        "statement",
-                        self.scope_id,
-                        record["id"].as_str().unwrap_or_default(),
-                    ));
-                    let mut expanded =
-                        ui.data(|data| data.get_temp::<bool>(expansion_id).unwrap_or(false));
-                    let long = statement.chars().count() > 260;
-                    let display = if long && !expanded {
-                        format!("{}…", statement.chars().take(260).collect::<String>())
-                    } else {
-                        statement.to_owned()
-                    };
-                    ui.add(egui::Label::new(display).wrap());
-                    if long
-                        && ui
-                            .small_button(translations::text(
-                                self.locale,
-                                if expanded {
-                                    "Show less"
-                                } else {
-                                    "Read full statement"
-                                },
-                            ))
-                            .clicked()
-                    {
-                        expanded = !expanded;
-                        ui.data_mut(|data| data.insert_temp(expansion_id, expanded));
-                    }
                     knowledge_sources(self.locale, ui, record, item["freshness"].as_str());
                     if self.knowledge_workflow.editor.mode != "read_only"
                         && self.knowledge_workflow.editor.can_select_record(item)
@@ -1333,8 +1333,9 @@ impl Desktop {
         let ready = self.knowledge_browse_pending().is_none() && self.can_navigate();
         let mut enter = false;
         let mut clicked = false;
-        ui.horizontal(|ui| {
-            let label = ui.label(translations::text(self.locale, "Search"));
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+            let label = ui.strong(translations::text(self.locale, "Search"));
             let query = ui
                 .add(
                     egui::TextEdit::singleline(&mut self.knowledge_query)
@@ -1342,7 +1343,7 @@ impl Desktop {
                             self.locale,
                             "A behavior, requirement or source…",
                         ))
-                        .desired_width((ui.available_width() - 150.0).max(100.0)),
+                        .desired_width((ui.available_width() - 190.0).max(80.0)),
                 )
                 .labelled_by(label.id);
             enter = query.enabled()
@@ -1364,17 +1365,23 @@ impl Desktop {
         });
         let query_valid =
             !self.knowledge_query.trim().is_empty() && self.knowledge_query.chars().count() <= 2000;
-        let registered = self
+        let root_ready = !self.repo.trim().is_empty();
+        let search_registered = self
             .operator_catalog
             .iter()
             .any(|entry| entry["name"] == "Knowledge query");
-        let can_search = knowledge_action_disabled_reason(
-            !self.repo.trim().is_empty(),
-            query_valid,
-            registered,
-            true,
-        )
-        .is_none();
+        let search_reason = (query_valid || !root_ready)
+            .then(|| {
+                knowledge_action_disabled_reason(root_ready, query_valid, search_registered, true)
+            })
+            .flatten();
+        let catalog_registered = self
+            .operator_catalog
+            .iter()
+            .any(|entry| entry["name"] == "Knowledge catalog");
+        let browse_reason =
+            knowledge_action_disabled_reason(root_ready, true, catalog_registered, true);
+        let can_search = query_valid && search_reason.is_none();
         if enter && !clicked && can_search && ready {
             self.run_operator_operation(
                 ctx,
@@ -1391,32 +1398,18 @@ impl Desktop {
                 ),
             );
         }
+        if let Some(reason) = search_reason {
+            ui.small(translations::text(self.locale, reason));
+        }
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
             ui.add_enabled_ui(ready, |ui| {
                 self.knowledge_button(ui, ctx, "Browse all", "Knowledge catalog", json!({}), true);
             });
-            let catalog_registered = self
-                .operator_catalog
-                .iter()
-                .any(|entry| entry["name"] == "Knowledge catalog");
-            if let Some(reason) = knowledge_action_disabled_reason(
-                !self.repo.trim().is_empty(),
-                true,
-                catalog_registered,
-                true,
-            ) {
-                ui.small(translations::text(self.locale, reason));
-            } else if !self.knowledge_query.trim().is_empty()
-                && self.knowledge_query.chars().count() <= 2000
-                && !self
-                    .operator_catalog
-                    .iter()
-                    .any(|entry| entry["name"] == "Knowledge query")
-            {
-                ui.small(translations::text(
-                    self.locale,
-                    "This action is not available in the loaded Hub operator catalog.",
-                ));
+            if browse_reason != search_reason {
+                if let Some(reason) = browse_reason {
+                    ui.small(translations::text(self.locale, reason));
+                }
             }
             ui.menu_button(translations::text(self.locale, "Search options"), |ui| {
                 ui.horizontal(|ui| {
@@ -2038,7 +2031,11 @@ mod tests {
 
     #[test]
     fn browse_keeps_search_and_first_statement_visible_in_the_compact_window() {
-        for size in [egui::vec2(800.0, 500.0), egui::vec2(1200.0, 760.0)] {
+        for size in [
+            egui::vec2(390.0, 700.0),
+            egui::vec2(800.0, 500.0),
+            egui::vec2(1200.0, 760.0),
+        ] {
             let mut app = browse_fixture();
             let ctx = egui::Context::default();
             theme::install(&ctx);
@@ -2078,6 +2075,21 @@ mod tests {
                     "{label}: {bounds:?}"
                 );
             }
+            let button_bounds = |label| {
+                tree.nodes
+                    .iter()
+                    .find(|(_, node)| {
+                        node.role() == egui::accesskit::Role::Button && node.label() == Some(label)
+                    })
+                    .and_then(|(_, node)| node.bounds())
+                    .unwrap_or_else(|| panic!("Missing {label}"))
+            };
+            let search_bounds = button_bounds("Search knowledge");
+            let browse_bounds = button_bounds("Browse all");
+            assert!(
+                browse_bounds.y0 >= search_bounds.y1,
+                "Browse all must follow Search: search={search_bounds:?}, browse={browse_bounds:?}"
+            );
             let statement =
                 "Review the declaration and its source before changing the implementation.";
             let statement_layouts: Vec<_> = output
@@ -2205,6 +2217,36 @@ mod tests {
                         count_text(translated_reason),
                         1,
                         "{locale:?}, {action_unavailable}, {action_available:?}: expected one accessible reason: {translated_reason}"
+                    );
+                    let reason_bounds = tree
+                        .nodes
+                        .iter()
+                        .find(|(_, node)| {
+                            node.role() == egui::accesskit::Role::Label
+                                && node.value() == Some(translated_reason)
+                        })
+                        .and_then(|(_, node)| node.bounds())
+                        .expect("Accessible action reason");
+                    let action_label = translations::text(locale, action_unavailable);
+                    let action_bounds = tree
+                        .nodes
+                        .iter()
+                        .find(|(_, node)| {
+                            node.role() == egui::accesskit::Role::Button
+                                && node.label() == Some(action_label)
+                        })
+                        .and_then(|(_, node)| node.bounds())
+                        .expect("Unavailable action button");
+                    let vertical_gap = if reason_bounds.y1 < action_bounds.y0 {
+                        action_bounds.y0 - reason_bounds.y1
+                    } else if action_bounds.y1 < reason_bounds.y0 {
+                        reason_bounds.y0 - action_bounds.y1
+                    } else {
+                        0.0
+                    };
+                    assert!(
+                        vertical_gap <= 48.0,
+                        "{locale:?}, {action_unavailable}: reason must stay beside its action: reason={reason_bounds:?}, action={action_bounds:?}"
                     );
                 } else {
                     assert_eq!(

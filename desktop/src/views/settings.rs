@@ -524,28 +524,12 @@ impl Desktop {
         if self.current() == "Settings" {
             theme::card(ui).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                theme::section(ui, translations::text(self.locale, "Hub configuration"));
-                if self.settings_draft.render(ui, self.locale) {
-                    let patch = self.settings_draft.patch();
-                    if !patch.is_empty() {
-                        self.confirm(
-                            translations::text(self.locale, "Save settings"),
-                            request(
-                                "settings_batch",
-                                json!({"settings": patch, "expected_revision": self.settings_draft.revision(), "confirmed": true}),
-                            ),
-                        );
-                    }
-                }
-            });
-            theme::card(ui).show(ui, |ui| {
-                ui.set_width(ui.available_width());
                 theme::section_heading(
                     ui,
-                    translations::text(self.locale, "Appearance"),
+                    translations::text(self.locale, "This device"),
                     translations::text(
                         self.locale,
-                        "Your theme preference is saved on this device.",
+                        "Set the theme, language and startup for this device.",
                     ),
                 );
                 let previous = self.appearance;
@@ -660,7 +644,6 @@ impl Desktop {
                     }
                 });
             });
-            // The configuration form above the target grows when settings arrive.
             if !self.current_read_is_pending()
                 && self.shell.telemetry_focus_view.take() == Some(self.view_id)
             {
@@ -668,10 +651,27 @@ impl Desktop {
             }
             theme::card(ui).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                theme::section_heading(ui, translations::text(self.locale, "Restore defaults"), translations::text(self.locale, "Remove configuration overrides and return to the Hub's default settings."));
-                if ui.add_enabled(!self.settings_draft.revision().is_empty(), egui::Button::new(translations::text(self.locale, "Reset configuration overrides"))).clicked() {
-                    self.confirm(translations::text(self.locale, "Reset configuration overrides"), request("config_reset", json!({"expected_revision": self.settings_draft.revision(), "confirmed": true})));
+                theme::section(ui, translations::text(self.locale, "Hub settings"));
+                if self.settings_draft.render(ui, self.locale) {
+                    let patch = self.settings_draft.patch();
+                    if !patch.is_empty() {
+                        self.confirm(
+                            translations::text(self.locale, "Save settings"),
+                            request(
+                                "settings_batch",
+                                json!({"settings": patch, "expected_revision": self.settings_draft.revision(), "confirmed": true}),
+                            ),
+                        );
+                    }
                 }
+                egui::CollapsingHeader::new(translations::text(self.locale, "Restore defaults"))
+                    .id_salt("settings_restore_defaults")
+                    .show(ui, |ui| {
+                        ui.small(translations::text(self.locale, "Remove configuration overrides and return to the Hub's default settings."));
+                        if ui.add_enabled(!self.settings_draft.revision().is_empty(), egui::Button::new(translations::text(self.locale, "Reset configuration overrides"))).clicked() {
+                            self.confirm(translations::text(self.locale, "Reset configuration overrides"), request("config_reset", json!({"expected_revision": self.settings_draft.revision(), "confirmed": true})));
+                        }
+                    });
             });
         } else {
             ui.small(translations::text(

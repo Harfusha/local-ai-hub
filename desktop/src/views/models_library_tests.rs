@@ -500,7 +500,14 @@ fn loaded_model_detail_shows_identity_before_metrics_and_opens_exact_benchmark()
 fn model_library_search_and_paging_keep_every_loaded_name_reachable() {
     let ctx = context();
     let rows: Vec<_> = (0..121)
-        .map(|index| json!({"id":format!("model-{index:03}:tag")}))
+        .map(|index| {
+            let mut row = json!({"id":format!("model-{index:03}:tag")});
+            if index == 120 {
+                row["purpose"] = json!("Translate documents");
+                row["device"] = json!("Intel NPU");
+            }
+            row
+        })
         .collect();
     let mut app = app("Model inventory", json!({"object":"list", "data":rows}));
     let output = frame(&mut app, &ctx, 800.0, vec![]);
@@ -515,6 +522,15 @@ fn model_library_search_and_paging_keep_every_loaded_name_reachable() {
     assert!(labels(&output).contains(&"model-120:tag"));
     assert!(!labels(&output).contains(&"model-050:tag"));
     assert!(!labels(&output).contains(&"Next models"));
+    app.filter = "intel npu".into();
+    for width in [390.0, 800.0] {
+        let output = frame(&mut app, &ctx, width, vec![]);
+        let text = labels(&output);
+        assert!(text.contains(&"model-120:tag"));
+        assert!(text.contains(&"Intel NPU"));
+        assert!(text.contains(&"Translate documents"));
+        assert!(!text.contains(&"model-000:tag"));
+    }
     assert!(app.operations.is_empty());
 }
 

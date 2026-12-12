@@ -1051,13 +1051,13 @@ pub fn request_matches(item: &Value, status: &str, action: &str) -> bool {
     }
 }
 
-pub fn request_outcome(item: &Value) -> String {
+pub fn request_outcome_label(item: &Value) -> &'static str {
     let code = item["status_code"].as_u64();
     let success = item["success"].as_bool();
     let outcome_unknown = item["error_type"] == "outcome_unknown";
     let failed =
         !outcome_unknown && (success == Some(false) || code.is_some_and(|status| status >= 400));
-    let label = if outcome_unknown {
+    if outcome_unknown {
         "Outcome unknown"
     } else if failed {
         "Failed"
@@ -1065,10 +1065,14 @@ pub fn request_outcome(item: &Value) -> String {
         "Succeeded"
     } else {
         "Result unreported"
-    };
-    match code {
+    }
+}
+
+pub fn request_outcome(item: &Value) -> String {
+    let label = request_outcome_label(item);
+    match item["status_code"].as_u64() {
         Some(status) => format!("{label} · HTTP {status}"),
-        None if success.is_some() => format!("{label} · HTTP status unknown"),
+        None if item["success"].is_boolean() => format!("{label} · HTTP status unknown"),
         None => label.to_owned(),
     }
 }

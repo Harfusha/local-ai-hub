@@ -804,7 +804,7 @@ fn global_home_distinguishes_disabled_missing_warming_and_stale_data() {
 }
 
 #[test]
-fn aggregate_primary_action_opens_unfiltered_global_request_history() {
+fn global_home_request_link_opens_unfiltered_history() {
     let mut app = app(observed());
     app.request_status = "failed".into();
     app.request_action = "unrelated action".into();
@@ -824,6 +824,53 @@ fn aggregate_primary_action_opens_unfiltered_global_request_history() {
     assert_eq!(app.operations[0].label, "Requests");
     assert!(!app.operations[0].mutating);
     assert!(app.operations[0].conflict_scope.is_empty());
+}
+
+#[test]
+fn global_home_primary_action_opens_project_picker_without_fetching() {
+    let mut app = app(observed());
+    let ctx = context();
+
+    click(&mut app, &ctx, "Choose project", 0);
+
+    assert_eq!(app.current(), "Overview");
+    assert!(app.repo.is_empty());
+    assert!(app.shell.project_open);
+    assert!(app.operations.is_empty());
+}
+
+#[test]
+fn global_home_keeps_project_context_and_primary_action_in_compact_view() {
+    let size = egui::vec2(390.0, 760.0);
+    for (locale, title, action) in [
+        (settings::Locale::English, "All projects", "Choose project"),
+        (
+            settings::Locale::Czech,
+            "Všechny projekty",
+            "Vybrat projekt",
+        ),
+    ] {
+        let mut app = app(observed());
+        app.locale = locale;
+        let ctx = context();
+        let _ = frame(&mut app, &ctx, size, vec![], false);
+        let output = frame(&mut app, &ctx, size, vec![], false);
+        let update = output.platform_output.accesskit_update.unwrap();
+        let bounds = |label| {
+            update
+                .nodes
+                .iter()
+                .find(|(_, node)| node.label().or_else(|| node.value()) == Some(label))
+                .and_then(|(_, node)| node.bounds())
+                .unwrap_or_else(|| panic!("Missing Home control: {label}"))
+        };
+        let title = bounds(title);
+        let action = bounds(action);
+        assert!(title.y1 <= action.y0);
+        assert!(action.x0 >= 0.0 && action.x1 <= f64::from(size.x));
+        assert!(action.y0 >= 0.0 && action.y1 <= f64::from(size.y));
+        assert!(app.operations.is_empty());
+    }
 }
 
 #[test]
@@ -944,6 +991,7 @@ fn aggregate_primary_action_and_counts_fit_both_native_window_sizes_without_fetc
         let _ = frame(&mut app, &ctx, size, vec![], true);
         let output = frame(&mut app, &ctx, size, vec![], true);
         for expected in [
+            "Choose project",
             "View all requests",
             "Browse projects",
             "Active now",
@@ -972,7 +1020,7 @@ fn aggregate_primary_action_and_counts_fit_both_native_window_sizes_without_fetc
         }
         assert!(
             output.shapes.iter().any(|clipped| match &clipped.shape {
-                egui::Shape::Text(text) if text.galley.text() == "View all requests" => clipped
+                egui::Shape::Text(text) if text.galley.text() == "Choose project" => clipped
                     .clip_rect
                     .contains_rect(egui::Rect::from_min_size(text.pos, text.galley.size())),
                 _ => false,
