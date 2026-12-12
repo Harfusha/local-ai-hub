@@ -1,5 +1,15 @@
 # Remaining work
 
+## Missing configuration resolver check
+
+On dirty HEAD `5c98d668833551f99967244eff6eb7cf6f0583b2`,
+`python -m pytest -n 0 -q --tb=short tests/test_project_verification_rules.py::test_project_completion_missing_resolver_returns_configuration_blocker`
+initially exited 1 because the test project identity was not bootstrapped.
+After fixing the fixture, it exited 0: 1 passed in 5.19 s. The dirty test
+SHA-256 was `3c5cc254633470c66b52a922ff9d3908cf197c573172342729b4412ad2bcdc67`;
+the bridge and task sources were dirty. The resolver failure remains
+fail-closed; final-SHA validation remains open.
+
 ## Receipt freshness checks
 
 On dirty HEAD `3c612eda8af9a4b2e2449764d704999e08dcf94c`,
