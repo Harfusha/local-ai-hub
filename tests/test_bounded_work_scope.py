@@ -1260,6 +1260,39 @@ def test_deadline_interruption_is_recorded_as_timeout(tmp_path, monkeypatch):
         wo.close()
 
 
+@pytest.mark.parametrize("stopping", [False, True])
+def test_deadline_timer_rechecks_monotonic_time_after_early_wake(monkeypatch, stopping):
+    from types import SimpleNamespace
+
+    import local_ai_hub.work_executor as executor_module
+
+    now = 10.0
+    cancel_event = threading.Event()
+    stop_event = threading.Event()
+
+    def wait_for_remaining_time(timeout):
+        nonlocal now
+        assert timeout == pytest.approx(0.01)
+        assert not cancel_event.is_set()
+        if stopping:
+            stop_event.set()
+        else:
+            now += timeout
+        return stop_event.is_set()
+
+    monkeypatch.setattr(executor_module, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(executor_module.threading, "Timer", lambda interval, callback: (
+        SimpleNamespace(interval=interval, callback=callback)
+    ))
+    monkeypatch.setattr(stop_event, "wait", wait_for_remaining_time)
+
+    timer = executor_module._deadline_timer(10.5, cancel_event, stop_event)
+    assert timer.interval == pytest.approx(0.5)
+    now = 10.49
+    timer.callback()
+    assert cancel_event.is_set() is not stopping
+
+
 def test_real_deadline_stops_late_planner_before_patch(tmp_path, monkeypatch):
     from test_work_orchestrator import FakeArtifacts, FakeLeases, FakeServices, config, init_repo, wait_terminal
 

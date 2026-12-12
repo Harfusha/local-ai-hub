@@ -25,6 +25,28 @@ class _TimeProxy:
 
 time = _TimeProxy()
 
+
+def _deadline_timer(deadline_at: float, cancel_event: threading.Event, stop_event: threading.Event) -> threading.Timer:
+    """Return a timer that only cancels at the monotonic deadline.
+
+    ``threading.Timer`` may wake slightly early on some hosts. Wait for the
+    remaining monotonic interval instead of conflating an early wake with an
+    explicit user cancellation. The existing stop event makes that wait
+    interruptible during cleanup.
+    """
+    def expire() -> None:
+        while not stop_event.is_set():
+            remaining = deadline_at - time.monotonic()
+            if remaining <= 0:
+                cancel_event.set()
+                return
+            stop_event.wait(remaining)
+
+    timer = threading.Timer(max(0.0, deadline_at - time.monotonic()), expire)
+    timer.daemon = True
+    return timer
+
+
 from .json_utils import dumps as json_dumps
 from .process_utils import hidden_run_kwargs
 from .work_contracts import (
@@ -131,10 +153,11 @@ class WorkExecutorMixin:
                 cancel_event.set()
             context_token = _WORK_CANCEL_EVENT.set(cancel_event)
             deadline_token = _WORK_DEADLINE.set(deadline_at)
-            deadline_timer = threading.Timer(max(0.0, deadline_at - time.monotonic()), cancel_event.set)
-            deadline_timer.daemon = True
-            deadline_timer.start()
             monitor_stop = threading.Event()
+            deadline_timer = _deadline_timer(
+                deadline_at, cancel_event, monitor_stop,
+            )
+            deadline_timer.start()
 
             def watch_durable_cancel() -> None:
                 while not monitor_stop.wait(0.25):
@@ -185,10 +208,10 @@ class WorkExecutorMixin:
                 self._schedule_recovery_retry()
                 return
         finally:
-            if deadline_timer is not None:
-                deadline_timer.cancel()
             if monitor_stop is not None:
                 monitor_stop.set()
+            if deadline_timer is not None:
+                deadline_timer.cancel()
             if cancellation_monitor is not None:
                 cancellation_monitor.join(timeout=1.0)
             if context_token is not None:

@@ -116,14 +116,21 @@ def test_desktop_update_report_replaces_the_obsolete_candidate(tmp_path, monkeyp
     control, _ = desktop_controller(tmp_path, monkeypatch)
     available = {"status": "update_available", "target_version": VERSION, "revision": REVISION}
     checks = iter((available, {"status": "up_to_date"}))
-    monkeypatch.setattr(desktop_updates, "_check_release", lambda _command: next(checks))
+    check_calls = []
+
+    def check_release(_command):
+        check_calls.append(None)
+        return next(checks)
+
+    monkeypatch.setattr(desktop_updates.time, "time", lambda: 1_800_000_000.0)
+    monkeypatch.setattr(desktop_updates, "_check_release", check_release)
     control.status()
     control._thread.join(timeout=2)
     assert control.status(check=False)["check"] == available
 
     report = {
         "status": "failed", "success": False, "outcome_unknown": True,
-        "checked_at": datetime.now(timezone.utc).isoformat(),
+        "checked_at": datetime.fromtimestamp(1_800_000_000.0, timezone.utc).isoformat(),
     }
     (tmp_path / "auto-update-desktop.json").write_text(json.dumps(report), encoding="utf-8")
     assert control.status(check=False)["check"] == {"status": "not_checked"}
@@ -131,7 +138,8 @@ def test_desktop_update_report_replaces_the_obsolete_candidate(tmp_path, monkeyp
         control.install(VERSION, REVISION)
     assert control.status()["report"] == report
     control._thread.join(timeout=2)
-    assert control.status(check=False)["check"] == {"status": "up_to_date"}
+    assert control.status()["check"] == {"status": "up_to_date"}
+    assert len(check_calls) == 2
 
 
 def test_release_update_reads_unconfirmed_result(tmp_path, monkeypatch):

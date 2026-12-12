@@ -1,4 +1,4 @@
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 import threading
 import time
 import pytest
@@ -151,41 +151,69 @@ def test_metadata_cache_separates_scope_and_view_and_does_not_retain_errors(erro
     "runtime_stats.generation_cache",
     "runtime_stats.repo_cache",
 ])
-def test_slow_status_counters_reuse_completed_diagnostic_snapshot(key):
+def test_slow_status_counters_reuse_completed_diagnostic_snapshot(key, monkeypatch):
     assert key in app_module._STATUS_METADATA_KEYS
     lock = threading.Lock()
     inflight = {}
     completed_cache = {}
     slots = threading.BoundedSemaphore(1)
-    started, release = threading.Event(), threading.Event()
+    now = [100.0]
     calls = []
 
     def stats():
         calls.append(1)
-        started.set()
-        assert release.wait(1)
         return {"calls": len(calls)}
 
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        try:
-            first = app_module._status_dependency(
-                stats, {}, key=key, lock=lock, inflight=inflight,
-                slots=slots, executor=executor, deadline=time.monotonic() + 0.01,
-                completed_cache=completed_cache,
-            )
-            assert first == ({}, False)
-            assert started.wait(1)
-            entry = inflight[key]
-            release.set()
-            assert entry["completed"].wait(1)
+    class ManualExecutor:
+        def __init__(self):
+            self.work = []
 
-            value, healthy = app_module._status_dependency(
-                stats, {}, key=key, lock=lock, inflight=inflight,
-                slots=slots, executor=executor, deadline=time.monotonic() + 1,
-                completed_cache=completed_cache,
-            )
-            assert healthy and value == {"calls": 1}
-        finally:
-            release.set()
+        def submit(self, callback):
+            future = Future()
+            self.work.append((callback, future))
+            # Let _status_dependency schedule normally, then expire its deadline
+            # before it resolves the still-pending worker Future.
+            now[0] += 2.0
+            return future
 
+        def run_next(self):
+            callback, future = self.work.pop(0)
+            assert future.set_running_or_notify_cancel()
+            try:
+                callback()
+            except BaseException as exc:
+                future.set_exception(exc)
+            else:
+                future.set_result(None)
+
+    executor = ManualExecutor()
+    clock = type("TestClock", (), {"monotonic": staticmethod(lambda: now[0])})
+    monkeypatch.setattr(app_module, "time", clock)
+    diagnostic = {}
+    first = app_module._status_dependency(
+        stats, {}, key=key, lock=lock, inflight=inflight,
+        slots=slots, executor=executor, deadline=now[0] + 1.0,
+        diagnostic=diagnostic, completed_cache=completed_cache,
+    )
+    assert first == ({}, False)
+    assert diagnostic["reason"] == "probe_timeout"
+    assert not lock.locked()
+    assert calls == []
+    assert len(executor.work) == 1
+
+    entry = inflight[key]
+    executor.run_next()
+    assert entry["completed"].is_set()
+    assert inflight == {}
+    assert completed_cache[key] is entry
+
+    diagnostic = {}
+    value, healthy = app_module._status_dependency(
+        stats, {}, key=key, lock=lock, inflight=inflight,
+        slots=slots, executor=executor, deadline=now[0] + 1.0,
+        diagnostic=diagnostic, completed_cache=completed_cache,
+    )
+    assert healthy and value == {"calls": 1}
+    assert diagnostic["dependency_cached"] is True
     assert calls == [1]
+    assert not executor.work

@@ -282,7 +282,7 @@
         "External platform/model/browser/GPU/host gates pass or name concrete unblock conditions.",
         "Published/release status follows required gates; no false green."
       ],
-      "blocker": "Third master checkpoint b7c63b01 is published by a verified fast-forward. Existing CI 48904967233 still has Windows 3.11 and 3.14 integration jobs running. New CI 48911506232 is pending and Documentation 48911506123 was running at first observation. Knowledge requires one focused Rust regression on the final source; live installation, Windows tray, agent handshakes, model qualification and RAG recovery remain open.",
+      "blocker": "CI 48914218704 on 35825149 started. The same stale Stop GET/POST fixture failed fast-contract and multiple platform-smoke jobs; fixed locally in d6aa3432 with 16 targeted tests. Remaining full-integration jobs are running. Windows wizard artifact 16590915590 SHA-256 78841ee1998c686580651178613ad4ba062b64412ed41f30278b62b170f1824a contains an exact revision receipt for first install, repair and MCP (all passed) and lacks a release signing receipt. Native Windows acceptance and actual production cutover remain open.",
       "clarifications": [],
       "depends_on": [
         {
@@ -308,7 +308,7 @@
       ],
       "description": "Inspect fresh logs/statuses; validate quarantine database metadata only; keep detailed telemetry Off; use audit APIs for lease status and release nothing without exact new consent. Resolve trusted receipt bridge limitations. After all fixes settle, run targeted fresh tests and required release_check, compileall, critical suite, selftest, platform/CI/package/wheel/sdist provenance gates for exact final SHA.",
       "kind": "code",
-      "next_action": "Monitor exact checkpoint CI and Documentation, resolve actionable failures, and finish the frozen Knowledge fix. Verify a source-bound Windows executable and candidate installation before changing the live Hub. Keep local validation targeted and serialize Cargo, model evaluation and installation.",
+      "next_action": "Integrate the remaining Windows CI fixes and publish a new verified master candidate. Disposable review of production settings into C:\\Users\\Adam\\.local-ai-hub-runtime at port 11435 preserved existing hardware, model, backend and client settings. Literal TOML key fix 1047aa9f and 89 focused tests passed. Prepare matched state/config backup and owner-aware service migration after exact-candidate CI and staging acceptance.",
       "results": [
         {
           "evidence_id": "44282561286",

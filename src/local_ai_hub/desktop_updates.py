@@ -112,6 +112,7 @@ class DesktopUpdates:
         self._check: dict = {"status": "not_checked"}
         self._checked = 0.0
         self._check_started_at = 0.0
+        self._check_started_report: dict = {}
         self._queued_at = 0.0
         self._thread: threading.Thread | None = None
 
@@ -141,10 +142,9 @@ class DesktopUpdates:
         return report.get("status") == "installing" and now - stamp < 3600
 
     def _report_supersedes_check(self, report: dict) -> bool:
-        return (
-            report.get("status") in ("installed", "failed")
-            and self._report_time(report) > self._check_started_at
-        )
+        if report.get("status") not in ("installed", "failed") or report == self._check_started_report:
+            return False
+        return self._report_time(report) >= self._check_started_at
 
     def _run_check(self) -> None:
         try:
@@ -168,6 +168,7 @@ class DesktopUpdates:
                 self._check = {"status": "checking"}
                 self._checked = time.monotonic()
                 self._check_started_at = time.time()
+                self._check_started_report = dict(report)
                 superseded = False
                 self._thread = threading.Thread(target=self._run_check, name="desktop-release-check", daemon=True)
                 self._thread.start()
