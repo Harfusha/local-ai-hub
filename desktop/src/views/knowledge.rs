@@ -1395,6 +1395,29 @@ impl Desktop {
             ui.add_enabled_ui(ready, |ui| {
                 self.knowledge_button(ui, ctx, "Browse all", "Knowledge catalog", json!({}), true);
             });
+            let catalog_registered = self
+                .operator_catalog
+                .iter()
+                .any(|entry| entry["name"] == "Knowledge catalog");
+            if let Some(reason) = knowledge_action_disabled_reason(
+                !self.repo.trim().is_empty(),
+                true,
+                catalog_registered,
+                true,
+            ) {
+                ui.small(translations::text(self.locale, reason));
+            } else if !self.knowledge_query.trim().is_empty()
+                && self.knowledge_query.chars().count() <= 2000
+                && !self
+                    .operator_catalog
+                    .iter()
+                    .any(|entry| entry["name"] == "Knowledge query")
+            {
+                ui.small(translations::text(
+                    self.locale,
+                    "This action is not available in the loaded Hub operator catalog.",
+                ));
+            }
             ui.menu_button(translations::text(self.locale, "Search options"), |ui| {
                 ui.horizontal(|ui| {
                     let label = ui.label(translations::text(self.locale, "Result limit"));
@@ -2077,6 +2100,249 @@ mod tests {
             );
             assert!(!rendered_text(&output).contains("Base revision"));
             assert!(app.operations.is_empty() && app.pending.is_none());
+        }
+    }
+
+    #[test]
+    fn knowledge_browse_availability_reason_is_accessible_without_duplicate_noise() {
+        for locale in [
+            crate::settings::Locale::English,
+            crate::settings::Locale::Czech,
+        ] {
+            for (action_unavailable, action_available, query, root_ready, reason) in [
+                (
+                    "Browse all",
+                    vec!["Knowledge query"],
+                    "",
+                    true,
+                    Some("This action is not available in the loaded Hub operator catalog."),
+                ),
+                (
+                    "Search knowledge",
+                    vec!["Knowledge catalog"],
+                    "exact query",
+                    true,
+                    Some("This action is not available in the loaded Hub operator catalog."),
+                ),
+                (
+                    "Browse all",
+                    vec![],
+                    "exact query",
+                    true,
+                    Some("This action is not available in the loaded Hub operator catalog."),
+                ),
+                ("Browse all", vec![], "exact query", false, None),
+                (
+                    "Search knowledge",
+                    vec!["Knowledge catalog"],
+                    "",
+                    true,
+                    None,
+                ),
+            ] {
+                let mut app = browse_fixture();
+                app.locale = locale;
+                app.operator_catalog = action_available
+                    .iter()
+                    .map(|name| json!({"name":name}))
+                    .collect();
+                if app.operator_catalog.is_empty() {
+                    // Empty means the operator catalog has not loaded at all;
+                    // keep this fixture in the loaded-but-partial state.
+                    app.operator_catalog
+                        .push(json!({"name":"Unrelated operator action"}));
+                }
+                app.knowledge_query = query.to_owned();
+                if !root_ready {
+                    app.repo.clear();
+                }
+                let ctx = egui::Context::default();
+                theme::install(&ctx);
+                ctx.enable_accesskit();
+                let frame = |app: &mut Desktop, events| {
+                    crate::run_ui_frame(
+                        &ctx,
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(800.0, 500.0),
+                            )),
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| app.render_ui(ui),
+                    )
+                };
+                let _ = frame(&mut app, vec![]);
+                let output = frame(&mut app, vec![]);
+                let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+                let count_text = |text: &str| {
+                    tree.nodes
+                        .iter()
+                        .filter(|(_, node)| {
+                            node.role() == egui::accesskit::Role::Label
+                                && node.value() == Some(text)
+                        })
+                        .count()
+                };
+                if !root_ready {
+                    let recovery = match locale {
+                        crate::settings::Locale::English => "Select registered project…",
+                        crate::settings::Locale::Czech => "Vybrat registrovaný projekt…",
+                    };
+                    assert!(tree.nodes.iter().any(|(_, node)| {
+                        node.role() == egui::accesskit::Role::Button
+                            && node.label() == Some(recovery)
+                            && !node.is_disabled()
+                    }));
+                    assert!(!tree.nodes.iter().any(|(_, node)| {
+                        node.label() == Some(translations::text(locale, action_unavailable))
+                    }));
+                }
+                if let Some(reason) = reason {
+                    let translated_reason = translations::text(locale, reason);
+                    assert_eq!(
+                        count_text(translated_reason),
+                        1,
+                        "{locale:?}, {action_unavailable}, {action_available:?}: expected one accessible reason: {translated_reason}"
+                    );
+                } else {
+                    assert_eq!(
+                        count_text(translations::text(
+                            locale,
+                            "This action is not available in the loaded Hub operator catalog.",
+                        )),
+                        0
+                    );
+                }
+                if root_ready {
+                    let statement =
+                        "Review the declaration and its source before changing the implementation.";
+                    assert!(
+                        output.shapes.iter().any(|shape| match &shape.shape {
+                            egui::Shape::Text(text) if text.galley.text() == statement => {
+                                shape
+                                    .clip_rect
+                                    .contains_rect(text.galley.rect.translate(text.pos.to_vec2()))
+                            }
+                            _ => false,
+                        }),
+                        "The first statement must remain visible with the available Browse control"
+                    );
+                }
+                if root_ready {
+                    let translated_button = translations::text(locale, action_unavailable);
+                    let bounds = tree
+                        .nodes
+                        .iter()
+                        .find(|(_, node)| {
+                            node.role() == egui::accesskit::Role::Button
+                                && node.label() == Some(translated_button)
+                        })
+                        .and_then(|(_, node)| node.bounds())
+                        .expect("Unavailable action button");
+                    let pos = egui::pos2(
+                        ((bounds.x0 + bounds.x1) / 2.0) as f32,
+                        ((bounds.y0 + bounds.y1) / 2.0) as f32,
+                    );
+                    for pressed in [true, false] {
+                        frame(
+                            &mut app,
+                            vec![
+                                egui::Event::PointerMoved(pos),
+                                egui::Event::PointerButton {
+                                    pos,
+                                    button: egui::PointerButton::Primary,
+                                    pressed,
+                                    modifiers: egui::Modifiers::NONE,
+                                },
+                            ],
+                        );
+                    }
+                }
+                assert!(app.pending.is_none() && app.operations.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn knowledge_sources_expose_paths_and_unavailable_references_accessibly() {
+        for locale in [
+            crate::settings::Locale::English,
+            crate::settings::Locale::Czech,
+        ] {
+            let context = egui::Context::default();
+            context.enable_accesskit();
+            let record = json!({
+                "evidence":[
+                    {"path":"src/main.rs","start_line":7,"end_line":9},
+                    {"start_line":20,"end_line":21}
+                ],
+                "relations":[]
+            });
+            let frame = |events| {
+                crate::run_ui_frame(
+                    &context,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(800.0, 500.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| knowledge_sources(locale, ui, &record, Some("stale")),
+                )
+            };
+            let collapsed = frame(vec![]);
+            let tree = collapsed.platform_output.accesskit_update.as_ref().unwrap();
+            let bounds = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.label() == Some(translations::text(locale, "Sources and relationships"))
+                })
+                .and_then(|(_, node)| node.bounds())
+                .expect("Sources and relationships disclosure");
+            let pos = egui::pos2(
+                ((bounds.x0 + bounds.x1) / 2.0) as f32,
+                ((bounds.y0 + bounds.y1) / 2.0) as f32,
+            );
+            let _ = frame(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+            let opened = frame(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+            let tree = opened.platform_output.accesskit_update.as_ref().unwrap();
+            let line = translations::text(locale, "lines {start}–{end}")
+                .replace("{start}", "7")
+                .replace("{end}", "9");
+            for expected in [
+                "src/main.rs".to_owned(),
+                line,
+                translations::text(locale, "Source path unavailable").to_owned(),
+            ] {
+                assert!(
+                    tree.nodes.iter().any(|(_, node)| {
+                        node.label() == Some(expected.as_str())
+                            || node.value() == Some(expected.as_str())
+                    }),
+                    "Missing accessible source detail: {expected}"
+                );
+            }
         }
     }
 
