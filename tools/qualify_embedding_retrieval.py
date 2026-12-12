@@ -8,6 +8,8 @@ Dataset JSON shape: {"schema":"embedding_retrieval_dataset.v1",
 "held_out":true,"operator_id":"...","documents":[{"document_id":"...",
 "text":"...","language":"en"}],"cases":[{"case_id":"...","text":"...",
 "language":"en","relevant_document_ids":["..."]}]}.
+Use --prepare-holdout-from to export file labels and source chunks from a Git commit.
+The file holdout requires a pinned --snapshot-sha256 for measurement.
 
 Candidate-review policy shape:
 {"schema":"embedding_retrieval_reviewer_policy.v1","decision":"approve_candidate",
@@ -34,7 +36,9 @@ import json
 import math
 import os
 import platform
+import re
 import stat
+import subprocess
 import tempfile
 import time
 import uuid
@@ -48,6 +52,8 @@ MAX_DATASET_BYTES = 50_000_000
 MAX_CASES = 128
 MAX_DOCUMENTS = 500
 MAX_TEXT_BYTES = 16_384
+FILE_CHUNK_BYTES = 2_048
+LABEL_FIXTURE = "tests/fixtures/relevance_quality_corpus.json"
 MAX_SNAPSHOT_FILES = 20_000
 MAX_SNAPSHOT_DIRECTORIES = 4_096
 MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024 * 1024
@@ -79,6 +85,9 @@ def _validate_dataset(dataset: Any) -> None:
         raise ValueError(f"dataset must contain 1..{MAX_DOCUMENTS} documents")
     if not isinstance(cases, list) or not 1 <= len(cases) <= MAX_CASES:
         raise ValueError(f"dataset must contain 1..{MAX_CASES} cases")
+    scope = dataset.get("label_scope", "document")
+    if scope not in ("document", "file"):
+        raise ValueError("dataset label_scope must be document or file")
     document_ids: set[str] = set()
     for row in documents:
         if (not isinstance(row, dict) or not isinstance(row.get("document_id"), str)
@@ -88,19 +97,149 @@ def _validate_dataset(dataset: Any) -> None:
                 or not isinstance(row.get("language"), str) or not row["language"].strip()):
             raise ValueError("each document needs a unique id, bounded text, and language")
         document_ids.add(row["document_id"])
+    labelled_ids = document_ids
+    labels = "relevant_document_ids"
+    if scope == "file":
+        _validate_file_provenance(dataset)
+        labelled_ids = {row["path"] for row in documents}
+        labels = "expected_paths"
     case_ids: set[str] = set()
     for row in cases:
-        relevant = row.get("relevant_document_ids") if isinstance(row, dict) else None
+        relevant = row.get(labels) if isinstance(row, dict) else None
         if (not isinstance(row, dict) or not isinstance(row.get("case_id"), str)
                 or not row["case_id"].strip() or row["case_id"] in case_ids
                 or not isinstance(row.get("text"), str) or not row["text"].strip()
                 or len(row["text"].encode("utf-8")) > MAX_TEXT_BYTES
                 or not isinstance(row.get("language"), str) or not row["language"].strip()
-                or not isinstance(relevant, list) or not relevant
-                or any(not isinstance(item, str) or not item.strip() or item not in document_ids for item in relevant)
+                or not isinstance(relevant, list)
+                or (scope == "document" and not relevant)
+                or any(not isinstance(item, str) or not item.strip() or item not in labelled_ids for item in relevant)
                 or len(set(relevant)) != len(relevant)):
             raise ValueError("each case needs a unique id, bounded text, language, and labelled documents")
+        if scope == "file" and (row.get("negative") is not (not relevant)
+                               or not isinstance(row.get("category"), str) or not row["category"].strip()
+                               or not isinstance(row.get("expected_symbols"), list)
+                               or any(not isinstance(symbol, str) for symbol in row["expected_symbols"])):
+            raise ValueError("file cases require consistent expected paths, no-match flag, category, and symbol labels")
         case_ids.add(row["case_id"])
+    if scope == "file" and {path for row in cases for path in row[labels]} != labelled_ids:
+        raise ValueError("file holdout requires source chunks for exactly the labelled file pool")
+
+
+def _commit_id(value: Any) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", value) is not None
+
+
+def _relative_git_path(path: Any) -> bool:
+    return (isinstance(path, str) and "\\" not in path and "\x00" not in path
+            and all(part not in ("", ".", "..") for part in path.split("/")))
+
+
+def _validate_file_provenance(dataset: dict[str, Any]) -> None:
+    origin = dataset.get("provenance")
+    if (not isinstance(origin, dict) or not _commit_id(origin.get("source_revision"))
+            or origin.get("label_fixture_path") != LABEL_FIXTURE
+            or not _sha256(origin.get("label_fixture_sha256"))
+            or origin.get("chunk_max_bytes") != FILE_CHUNK_BYTES):
+        raise ValueError("file holdout requires pinned source and label fixture provenance")
+    paths = origin.get("source_files_sha256")
+    if not isinstance(paths, dict) or not paths or any(
+        not _relative_git_path(path) or not _sha256(digest) for path, digest in paths.items()
+    ):
+        raise ValueError("file holdout requires source file SHA-256 values")
+    chunk_paths = set()
+    for row in dataset["documents"]:
+        path = row.get("path")
+        offset = row.get("byte_start")
+        if (not _relative_git_path(path) or path not in paths
+                or type(offset) is not int or offset < 0
+                or row["document_id"] != f"{path}#{offset}"
+                or len(row["text"].encode("utf-8")) > FILE_CHUNK_BYTES):
+            raise ValueError("invalid file holdout chunk")
+        chunk_paths.add(path)
+    if chunk_paths != paths.keys():
+        raise ValueError("file holdout chunks must cover the fingerprinted files")
+
+
+def _git_output(root: Path, *args: str) -> bytes:
+    result = subprocess.run(
+        ["git", "--no-replace-objects", "--literal-pathspecs", "-C", str(root), *args],
+        capture_output=True, check=False, timeout=30, env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+    )
+    if result.returncode:
+        raise ValueError(f"Git {args[0]} failed: {result.stderr.decode('utf-8', errors='replace').strip()}")
+    return result.stdout
+
+
+def _committed_blobs(root: Path, revision: str, paths: list[str], byte_limit: int) -> dict[str, bytes]:
+    listing = _git_output(root, "ls-tree", "-r", "-z", "-l", revision, "--", *paths)
+    entries = {}
+    total_bytes = 0
+    for entry in listing.split(b"\0")[:-1]:
+        metadata, raw_path = entry.split(b"\t", 1)
+        mode, kind, object_id, size = metadata.split()
+        path = raw_path.decode("utf-8")
+        if kind != b"blob" or mode not in (b"100644", b"100755"):
+            raise ValueError(f"expected a regular committed file: {path}")
+        entries[path] = object_id.decode("ascii")
+        total_bytes += int(size)
+    missing = set(paths) - entries.keys()
+    if missing:
+        raise ValueError(f"labelled source files missing at {revision}: {', '.join(sorted(missing))}")
+    if total_bytes > byte_limit:
+        raise ValueError(f"committed source exceeds the {byte_limit} byte export limit")
+    return {path: _git_output(root, "cat-file", "blob", entries[path]) for path in paths}
+
+
+def _prepare_holdout(root: Path, revision: str, operator_id: str) -> dict[str, Any]:
+    if not _commit_id(revision) or _git_output(root, "rev-parse", "--verify", f"{revision}^{{commit}}").strip() != revision.encode():
+        raise ValueError("provide a complete Git commit SHA for the holdout source")
+    raw = _committed_blobs(root, revision, [LABEL_FIXTURE], MAX_DATASET_BYTES)[LABEL_FIXTURE]
+    source = json.loads(raw, object_pairs_hook=_reject_duplicate_json_keys)
+    rows = source.get("queries") if isinstance(source, dict) else None
+    if (not isinstance(rows, list) or not 1 <= len(rows) <= MAX_CASES
+            or source.get("schema_version") != "relevance_corpus.v1"
+            or source.get("total_queries") != len(rows)):
+        raise ValueError("invalid relevance_corpus.v1 holdout")
+
+    cases, paths = [], set()
+    for row in rows:
+        expected = row.get("expected_paths") if isinstance(row, dict) else None
+        if not isinstance(expected, list) or any(not _relative_git_path(path) for path in expected):
+            raise ValueError("fixture expected_paths must contain repository-relative file paths")
+        paths.update(expected)
+        cases.append({
+            "case_id": row.get("id"), "text": row.get("query"), "language": row.get("language"),
+            "category": row.get("category"), "expected_paths": expected,
+            "expected_symbols": row.get("expected_symbols"), "negative": row.get("negative"),
+        })
+    if not 1 <= len(paths) <= MAX_DOCUMENTS:
+        raise ValueError(f"file holdout requires 1..{MAX_DOCUMENTS} labelled source files")
+    files = _committed_blobs(root, revision, sorted(paths), MAX_DOCUMENTS * FILE_CHUNK_BYTES)
+    documents = []
+    for path, body in files.items():
+        start = 0
+        while start < len(body):
+            end = min(start + FILE_CHUNK_BYTES, len(body))
+            while end < len(body) and body[end] & 0xC0 == 0x80:
+                end -= 1
+            chunk = body[start:end].decode("utf-8")
+            if chunk.strip():
+                documents.append({"document_id": f"{path}#{start}", "path": path, "byte_start": start,
+                                  "text": chunk, "language": "source_code"})
+            start = end
+    dataset = {
+        "schema": "embedding_retrieval_dataset.v1", "held_out": True, "operator_id": operator_id,
+        "label_scope": "file", "cases": cases, "documents": documents,
+        "provenance": {
+            "source_revision": revision, "label_fixture_path": LABEL_FIXTURE,
+            "label_fixture_sha256": hashlib.sha256(raw).hexdigest(),
+            "source_files_sha256": {path: hashlib.sha256(body).hexdigest() for path, body in files.items()},
+            "chunk_max_bytes": FILE_CHUNK_BYTES,
+        },
+    }
+    _validate_dataset(dataset)
+    return dataset
 
 
 def _snapshot_path_info(path: Path) -> os.stat_result:
@@ -246,6 +385,40 @@ def _metrics_by_language(cases: list[dict[str, Any]], ranked: dict[str, list[str
             for language in languages}
 
 
+def _case_counts(cases: list[dict[str, Any]]) -> dict[str, int]:
+    return {language: sum(case["language"] == language for case in cases)
+            for language in sorted({case["language"] for case in cases})}
+
+
+def _dataset_metrics(dataset: dict[str, Any], ranked: dict[str, list[str]]) -> tuple[
+    dict[str, float], dict[str, dict[str, float]],
+]:
+    cases = dataset["cases"]
+    if dataset.get("label_scope") == "file":
+        paths = {document["document_id"]: document["path"] for document in dataset["documents"]}
+        cases = [{**case, "relevant_document_ids": case["expected_paths"]}
+                 for case in cases if not case["negative"]]
+        # A file's first chunk in descending cosine order defines its rank.
+        ranked = {case["case_id"]: list(dict.fromkeys(paths[item] for item in ranked[case["case_id"]]))
+                  for case in cases}
+    return _retrieval_metrics(cases, ranked), _metrics_by_language(cases, ranked)
+
+
+def _valid_no_match_observations(observations: Any, dataset: dict[str, Any],
+                                 ranked: dict[str, list[str]]) -> bool:
+    expected_ids = {row["case_id"] for row in dataset["cases"] if row["negative"]}
+    if not isinstance(observations, dict) or observations.keys() != expected_ids:
+        return False
+    paths = {document["document_id"]: document["path"] for document in dataset["documents"]}
+    for case_id, row in observations.items():
+        top = ranked[case_id][0]
+        if (not isinstance(row, dict) or row.get("top1_chunk_id") != top
+                or row.get("top1_file_path") != paths[top] or not _finite_number(row.get("top1_cosine"))
+                or not -1.0 <= row["top1_cosine"] <= 1.0):
+            return False
+    return True
+
+
 def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key, value in pairs:
@@ -357,15 +530,20 @@ def review_candidate_report(candidate_report_path: Path, dataset_path: Path,
         incomplete.append("dataset_operator_attestation_missing")
     if reported_dataset.get("held_out_claimed_by_operator") is not True:
         incomplete.append("candidate_dataset_attestation_missing")
-    actual_case_counts = ({language: sum(case.get("language") == language for case in dataset["cases"])
-                           for language in sorted({case.get("language") for case in dataset.get("cases", [])})}
-                          if dataset_valid else {})
+    actual_case_counts = _case_counts(dataset["cases"]) if dataset_valid else {}
     if reported_dataset.get("case_count") != len(dataset.get("cases", [])):
         incomplete.append("candidate_dataset_case_count_mismatch")
     if reported_dataset.get("document_count") != len(dataset.get("documents", [])):
         incomplete.append("candidate_dataset_document_count_mismatch")
     if reported_dataset.get("case_count_by_query_language") != actual_case_counts:
         incomplete.append("candidate_dataset_language_counts_mismatch")
+    scope = dataset.get("label_scope", "document")
+    if report.get("retrieval_scope", "document") != scope:
+        incomplete.append("candidate_retrieval_scope_mismatch")
+    if policy.get("retrieval_scope", "document") != scope:
+        incomplete.append("review_retrieval_scope_mismatch")
+    if scope == "file" and reported_dataset.get("provenance") != dataset.get("provenance"):
+        incomplete.append("candidate_file_provenance_mismatch")
 
     evaluator = report.get("evaluator") if isinstance(report.get("evaluator"), dict) else {}
     source = report.get("source") if isinstance(report.get("source"), dict) else {}
@@ -456,7 +634,9 @@ def review_candidate_report(candidate_report_path: Path, dataset_path: Path,
     except (TypeError, ValueError, OverflowError):
         incomplete.append("review_policy_expiry_invalid")
 
-    case_counts = reported_dataset.get("case_count_by_query_language")
+    case_counts = reported_dataset.get(
+        "positive_case_count_by_query_language" if scope == "file" else "case_count_by_query_language"
+    )
     thresholds = policy.get("quality_thresholds_by_language")
     if not isinstance(case_counts, dict) or not case_counts:
         incomplete.append("candidate_language_case_counts_missing")
@@ -467,6 +647,14 @@ def review_candidate_report(candidate_report_path: Path, dataset_path: Path,
 
     cases = dataset.get("cases", []) if dataset_valid else []
     documents = dataset.get("documents", []) if dataset_valid else []
+    if scope == "file" and dataset_valid:
+        positives = [case for case in cases if not case["negative"]]
+        if case_counts != _case_counts(positives):
+            incomplete.append("candidate_positive_case_counts_mismatch")
+        if reported_dataset.get("no_match_case_count") != len(cases) - len(positives):
+            incomplete.append("candidate_no_match_case_count_mismatch")
+        if reported_dataset.get("file_count") != len(dataset["provenance"]["source_files_sha256"]):
+            incomplete.append("candidate_file_count_mismatch")
     expected_case_ids = {case["case_id"] for case in cases}
     expected_document_ids = {document["document_id"] for document in documents}
     raw_rankings = report.get("ranked_document_ids")
@@ -499,13 +687,14 @@ def review_candidate_report(candidate_report_path: Path, dataset_path: Path,
 
     verified_overall: dict[str, float] | None = None
     by_language: dict[str, dict[str, float]] = {}
-    if rankings_valid and set(rankings) == expected_case_ids:
-        verified_overall = _retrieval_metrics(cases, rankings)
-        by_language = _metrics_by_language(cases, rankings)
+    if dataset_valid and rankings_valid and set(rankings) == expected_case_ids:
+        verified_overall, by_language = _dataset_metrics(dataset, rankings)
         if not _reported_metrics_match(report.get("retrieval_metrics"), verified_overall):
             incomplete.append("candidate_retrieval_metrics_mismatch")
         if not _reported_language_metrics_match(report.get("retrieval_metrics_by_query_language"), by_language):
             incomplete.append("candidate_language_metrics_mismatch")
+        if scope == "file" and not _valid_no_match_observations(report.get("negative_no_match"), dataset, rankings):
+            incomplete.append("candidate_no_match_observations_mismatch")
     else:
         incomplete.append("candidate_metrics_unverifiable_without_rankings")
 
@@ -586,6 +775,7 @@ def review_candidate_report(candidate_report_path: Path, dataset_path: Path,
     }
     review["candidate_identity_claims"] = _review_json_safe(review["candidate_identity_claims"])
     review["observations"] = _review_json_safe({
+        "retrieval_scope": scope,
         "case_count_by_query_language": case_counts,
         "recomputed_retrieval_metrics": verified_overall,
         "retrieval_metrics_by_query_language": by_language,
@@ -640,15 +830,22 @@ def _reported_language_metrics_match(reported: Any, expected: dict[str, dict[str
 
 
 def run_candidate_benchmark(dataset_path: Path, *, snapshot: Path,
-                            latency_budget_ms: float, memory_budget_bytes: int) -> dict[str, Any]:
+                             latency_budget_ms: float, memory_budget_bytes: int,
+                             expected_snapshot_sha256: str | None = None) -> dict[str, Any]:
     dataset, dataset_sha256 = _read_dataset(dataset_path)
+    scope = dataset.get("label_scope", "document")
     if any(os.environ.get(key) != "1" for key in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")):
         raise ValueError("run through the CLI so model loading is forced offline")
-    snapshot_digest = _snapshot_digest(snapshot)
+    if scope == "file" or expected_snapshot_sha256 is not None:
+        if not _sha256(expected_snapshot_sha256):
+            raise ValueError("provide the expected model tree SHA-256 with --snapshot-sha256")
     if not _positive_number(latency_budget_ms):
         raise ValueError("latency budget must be positive and finite")
     if type(memory_budget_bytes) is not int or memory_budget_bytes <= 0:
         raise ValueError("memory budget must be a positive byte count")
+    snapshot_digest = _snapshot_digest(snapshot)
+    if expected_snapshot_sha256 is not None and snapshot_digest != expected_snapshot_sha256:
+        raise ValueError("model snapshot tree does not match the expected SHA-256")
     docs, cases = dataset["documents"], dataset["cases"]
     source_digest = hashlib.sha256(SOURCE_FILE.read_bytes()).hexdigest()
     evaluator_digest = hashlib.sha256(EVALUATOR_FILE.read_bytes()).hexdigest()
@@ -675,11 +872,11 @@ def run_candidate_benchmark(dataset_path: Path, *, snapshot: Path,
             config["server"] = {"state_dir": state_dir}
             model = EmbeddingModel(config)
             started = time.perf_counter()
-            if time.monotonic() >= deadline:
+            if time.perf_counter() >= deadline:
                 raise ValueError("benchmark exceeded its 10 minute limit")
             documents = model.encode_qualified(
                 [row["text"] for row in docs], expected_model_digest=snapshot_digest, query=False,
-                wait_timeout_seconds=min(30.0, deadline - time.monotonic()),
+                wait_timeout_seconds=min(30.0, deadline - time.perf_counter()),
             )
             document_latency_ms = (time.perf_counter() - started) * 1000
             if (not isinstance(documents, dict) or documents.get("success") is not True
@@ -694,14 +891,16 @@ def run_candidate_benchmark(dataset_path: Path, *, snapshot: Path,
             if not isinstance(doc_vectors, list) or len(doc_vectors) != len(docs):
                 raise ValueError("document embedding result is incomplete")
             ranked: dict[str, list[str]] = {}
+            no_match: dict[str, dict[str, Any]] = {}
+            file_paths = {row["document_id"]: row["path"] for row in docs} if scope == "file" else {}
             query_latencies: list[float] = []
             for case in cases:
-                if time.monotonic() >= deadline:
+                if time.perf_counter() >= deadline:
                     raise ValueError("benchmark exceeded its 10 minute limit")
                 started = time.perf_counter()
                 result = model.encode_qualified(
                     [case["text"]], expected_model_digest=snapshot_digest, query=True,
-                    wait_timeout_seconds=min(30.0, deadline - time.monotonic()),
+                    wait_timeout_seconds=min(30.0, deadline - time.perf_counter()),
                 )
                 if (not isinstance(result, dict) or result.get("success") is not True
                         or result.get("model_digest") != snapshot_digest
@@ -722,8 +921,17 @@ def run_candidate_benchmark(dataset_path: Path, *, snapshot: Path,
                     if not math.isfinite(score):
                         raise ValueError("embedding output contains invalid values")
                     scored.append((score, doc["document_id"]))
-                ranked[case["case_id"]] = [doc_id for _, doc_id in sorted(scored, key=lambda item: (-item[0], item[1]))]
+                scored.sort(key=lambda item: (-item[0], item[1]))
+                ranked[case["case_id"]] = [doc_id for _, doc_id in scored]
                 query_latencies.append((time.perf_counter() - started) * 1000)
+                if scope == "file" and case["negative"]:
+                    cosine, chunk_id = scored[0]
+                    no_match[case["case_id"]] = {
+                        "top1_chunk_id": chunk_id, "top1_file_path": file_paths[chunk_id],
+                        "top1_cosine": max(-1.0, min(1.0, cosine)),
+                    }
+            if time.perf_counter() >= deadline:
+                raise ValueError("benchmark exceeded its 10 minute limit")
             measured_peak = _peak_working_set_bytes()
             if measured_peak is None:
                 raise ValueError("operating system peak working-set measurement is unavailable")
@@ -733,19 +941,25 @@ def run_candidate_benchmark(dataset_path: Path, *, snapshot: Path,
                 raise ValueError("embeddings.py changed during the benchmark")
             if hashlib.sha256(EVALUATOR_FILE.read_bytes()).hexdigest() != evaluator_digest:
                 raise ValueError("qualification evaluator changed during the benchmark")
-            case_counts_by_language = {
-                language: sum(case["language"] == language for case in cases)
-                for language in sorted({case["language"] for case in cases})
+            dataset_metadata = {
+                "sha256": dataset_sha256, "operator_id": dataset["operator_id"],
+                "held_out_claimed_by_operator": True, "case_count": len(cases),
+                "case_count_by_query_language": _case_counts(cases),
+                "document_count": len(docs), "languages": languages,
             }
+            if scope == "file":
+                dataset_metadata.update(
+                    provenance=dataset["provenance"], file_count=len(set(file_paths.values())),
+                    positive_case_count_by_query_language=_case_counts([row for row in cases if not row["negative"]]),
+                    no_match_case_count=len(no_match),
+                )
+            metrics, language_metrics = _dataset_metrics(dataset, ranked)
             return {
                 "schema": "embedding_retrieval_candidate_report.v1", "candidate_status": "candidate_only",
                 "qualification_receipt_issued": False, "activation_allowed": False,
                 "run_id": run_id,
                 "evaluator": {"id": "qualify_embedding_retrieval.v1", "sha256": evaluator_digest},
-                "dataset": {"sha256": dataset_sha256,
-                            "operator_id": dataset["operator_id"], "held_out_claimed_by_operator": True,
-                            "case_count": len(cases), "case_count_by_query_language": case_counts_by_language,
-                            "document_count": len(docs), "languages": languages},
+                "dataset": dataset_metadata,
                 "source": {"path": "src/local_ai_hub/embeddings.py", "sha256": source_digest},
                 "model": {"identity_basis": "snapshot_tree_sha256", "tree_sha256": snapshot_digest,
                           "embedding_runtime_digest": documents["model_digest"],
@@ -754,8 +968,10 @@ def run_candidate_benchmark(dataset_path: Path, *, snapshot: Path,
                 "runtime_fingerprint": stable_hash(runtime),
                 "purpose": ["embedding_retrieval.query.v1", "embedding_retrieval.document.v1"],
                 "ranked_document_ids": ranked,
-                "retrieval_metrics": _retrieval_metrics(cases, ranked),
-                "retrieval_metrics_by_query_language": _metrics_by_language(cases, ranked),
+                "retrieval_scope": scope,
+                "retrieval_metrics": metrics,
+                "retrieval_metrics_by_query_language": language_metrics,
+                **({"negative_no_match": no_match} if scope == "file" else {}),
                 "measurements": {"source": "measured_in_this_process",
                                  "document_embedding_load_and_encode_ms": document_latency_ms,
                                  "total_runtime_ms": (time.perf_counter() - benchmark_started) * 1000,
@@ -793,8 +1009,14 @@ def _write_report(path: Path, report: dict[str, Any]) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dataset", type=Path, required=True, help="Operator-supplied held-out labelled corpus JSON")
+    dataset_input = parser.add_mutually_exclusive_group(required=True)
+    dataset_input.add_argument("--dataset", type=Path, help="Operator-supplied held-out labelled corpus JSON")
+    dataset_input.add_argument("--prepare-holdout-from", type=Path, metavar="REPO_ROOT",
+                               help="Export the relevance fixture and source texts from a committed Git tree")
+    parser.add_argument("--source-revision", help="Full Git commit SHA for --prepare-holdout-from")
+    parser.add_argument("--operator-id", help="Held-out attestation owner for --prepare-holdout-from")
     parser.add_argument("--snapshot", type=Path, help="Existing local model snapshot directory; downloads are disabled")
+    parser.add_argument("--snapshot-sha256", help="Expected model tree SHA-256, required for the file holdout")
     parser.add_argument("--latency-budget-ms", type=float)
     parser.add_argument("--memory-budget-bytes", type=int)
     parser.add_argument("--candidate-report", type=Path,
@@ -804,9 +1026,23 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
+        if args.prepare_holdout_from is not None:
+            if not args.source_revision or not args.operator_id or any(value is not None for value in (
+                args.snapshot, args.snapshot_sha256, args.latency_budget_ms, args.memory_budget_bytes,
+                args.candidate_report, args.review_policy,
+            )):
+                parser.error("holdout export requires --source-revision and --operator-id and takes no model or review options")
+            holdout = _prepare_holdout(args.prepare_holdout_from, args.source_revision, args.operator_id)
+            _write_report(args.output, holdout)
+            print(json.dumps({"holdout_dataset": str(args.output), "case_count": len(holdout["cases"])}))
+            return
+        if args.source_revision is not None or args.operator_id is not None:
+            parser.error("--source-revision and --operator-id require --prepare-holdout-from")
         if args.candidate_report is not None or args.review_policy is not None:
-            if args.candidate_report is None or args.review_policy is None or args.snapshot is not None:
-                parser.error("review requires --candidate-report and --review-policy, and forbids --snapshot")
+            if args.candidate_report is None or args.review_policy is None or any(value is not None for value in (
+                args.snapshot, args.snapshot_sha256, args.latency_budget_ms, args.memory_budget_bytes,
+            )):
+                parser.error("review requires --candidate-report and --review-policy and takes no model options")
             report = review_candidate_report(args.candidate_report, args.dataset, args.review_policy)
         else:
             if args.snapshot is None or args.latency_budget_ms is None or args.memory_budget_bytes is None:
@@ -816,7 +1052,8 @@ def main() -> None:
                 os.environ["HF_HUB_OFFLINE"] = os.environ["TRANSFORMERS_OFFLINE"] = "1"
                 report = run_candidate_benchmark(args.dataset, snapshot=args.snapshot,
                                                  latency_budget_ms=args.latency_budget_ms,
-                                                 memory_budget_bytes=args.memory_budget_bytes)
+                                                  memory_budget_bytes=args.memory_budget_bytes,
+                                                  expected_snapshot_sha256=args.snapshot_sha256)
             finally:
                 for key, value in old_offline.items():
                     if value is None:
@@ -824,8 +1061,8 @@ def main() -> None:
                     else:
                         os.environ[key] = value
         _write_report(args.output, report)
-    except (OSError, ValueError, TypeError, RuntimeError, json.JSONDecodeError) as exc:
-        parser.exit(1, f"Candidate report not created: {exc}\n")
+    except (OSError, ValueError, TypeError, RuntimeError, subprocess.TimeoutExpired) as exc:
+        parser.exit(1, f"Output not created: {exc}\n")
     if report.get("schema") == "embedding_retrieval_candidate_review.v1":
         print(json.dumps({"candidate_review_report": str(args.output),
                           "review_result": report["review_result"],

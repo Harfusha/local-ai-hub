@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import os
+import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -450,13 +451,29 @@ def test_dataset_size_limit_reads_only_one_byte_past_bound(tmp_path: Path, monke
 
 
 @pytest.mark.skipif(os.name != "nt", reason="candidate snapshots require a Windows fixed drive")
-@pytest.mark.parametrize("pin_state", ["matched", "mismatched", "unavailable"])
-def test_candidate_benchmark_fixture_records_metrics_without_receipt(monkeypatch, tmp_path: Path, pin_state: str):
+@pytest.mark.parametrize(("pin_state", "scope"),
+                         [("matched", "document"), ("mismatched", "document"),
+                          ("unavailable", "document"), ("matched", "file")])
+def test_candidate_benchmark_fixture_records_metrics_without_receipt(
+    monkeypatch, tmp_path: Path, pin_state: str, scope: str,
+):
     import json
 
     from local_ai_hub import embeddings
 
     dataset = _dataset()
+    if scope == "file":
+        dataset.update(label_scope="file", provenance={
+            "source_revision": "a" * 40, "label_fixture_path": qualification.LABEL_FIXTURE,
+            "label_fixture_sha256": "b" * 64, "chunk_max_bytes": qualification.FILE_CHUNK_BYTES,
+            "source_files_sha256": {"a": "c" * 64},
+        })
+        dataset["documents"] = [{**dataset["documents"][0], "document_id": "a#0", "path": "a", "byte_start": 0}]
+        for case in dataset["cases"]:
+            case.pop("relevant_document_ids")
+        dataset["cases"][0].update(expected_paths=["a"], expected_symbols=[], category="symbol", negative=False)
+        dataset["cases"][1].update(expected_paths=[], expected_symbols=[], category="no_match", negative=True,
+                                   language="cz")
     dataset_path = tmp_path / "dataset.json"
     dataset_path.write_text(json.dumps(dataset), encoding="utf-8")
     snapshot = tmp_path / "snapshot"
@@ -487,7 +504,7 @@ def test_candidate_benchmark_fixture_records_metrics_without_receipt(monkeypatch
             return True
 
     monkeypatch.setattr(embeddings, "EmbeddingModel", FakeEmbeddingModel)
-    monkeypatch.setattr(qualification, "_host_fingerprint", lambda: "h" * 64)
+    monkeypatch.setattr(qualification, "_host_fingerprint", lambda: "d" * 64)
     runtime = {"backend": "sentence-transformers", "device": "cpu", "python": "test",
                "packages": {"sentence-transformers": "1", "transformers": "1", "torch": "1"}}
     monkeypatch.setattr(embeddings, "embedding_runtime_identity", lambda *_args: runtime)
@@ -507,6 +524,7 @@ def test_candidate_benchmark_fixture_records_metrics_without_receipt(monkeypatch
     report = qualification.run_candidate_benchmark(
         dataset_path, snapshot=snapshot,
         latency_budget_ms=1000, memory_budget_bytes=2048,
+        expected_snapshot_sha256=digest if scope == "file" else None,
     )
 
     assert [call[1] for call in calls] == [False, True, True]
@@ -521,7 +539,30 @@ def test_candidate_benchmark_fixture_records_metrics_without_receipt(monkeypatch
     assert report["retrieval_metrics"] == {
         "recall_at_5": 1.0, "recall_at_10": 1.0, "mrr": 1.0, "ndcg_at_10": 1.0,
     }
-    assert report["ranked_document_ids"] == {"q1": ["a", "b"], "q2": ["b", "a"]}
+    if scope == "file":
+        assert report["ranked_document_ids"] == {"q1": ["a#0"], "q2": ["a#0"]}
+        assert report["dataset"]["positive_case_count_by_query_language"] == {"en": 1}
+        assert report["negative_no_match"] == {
+            "q2": {"top1_chunk_id": "a#0", "top1_file_path": "a", "top1_cosine": 0.0},
+        }
+        review_root = tmp_path / "review"
+        review_root.mkdir()
+        candidate_path, _, policy_path, _, policy = _write_review_inputs(review_root)
+        policy["retrieval_scope"] = "file"
+        policy["quality_thresholds_by_language"]["en"]["min_case_count"] = 1
+        policy["candidate_measurement_limits"]["max_query_embedding_plus_bruteforce_p95_ms"] = 1000
+        policy["bindings"].update({
+            "dataset_sha256": report["dataset"]["sha256"], "run_id": report["run_id"],
+            "evaluator_sha256": report["evaluator"]["sha256"], "source_sha256": report["source"]["sha256"],
+            "model_tree_sha256": digest,
+        })
+        _rewrite_candidate_and_policy(candidate_path, policy_path, report, policy)
+        review = qualification.review_candidate_report(candidate_path, dataset_path, policy_path)
+        assert review["review_result"] == "candidate_review_passed", review["reasons"]
+        assert review["qualification_receipt_issued"] is False
+        assert review["activation_allowed"] is False
+    else:
+        assert report["ranked_document_ids"] == {"q1": ["a", "b"], "q2": ["b", "a"]}
     assert report["measurements"]["source"] == "measured_in_this_process"
     assert "load_and_encode" in next(key for key in report["measurements"] if key.startswith("document_"))
     assert "bruteforce" in next(key for key in report["measurements"] if key.startswith("query_"))
@@ -588,3 +629,82 @@ def test_report_link_failure_leaves_no_partial_output_or_temporary_file(tmp_path
 
     assert not output.exists()
     assert list(tmp_path.glob(".*.tmp")) == []
+
+
+def test_prepare_holdout_uses_candidate_commit_and_preserves_file_labels(tmp_path: Path):
+    root = tmp_path / "candidate"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run(["git", "-C", str(root), "config", "user.name", "Test"], check=True)
+    subprocess.run(["git", "-C", str(root), "config", "user.email", "test@example.invalid"], check=True)
+
+    source = root / "docs" / "alpha.md"
+    source.parent.mkdir()
+    source.write_text("committed alpha text", encoding="utf-8")
+    corpus = {
+        "schema_version": "relevance_corpus.v1",
+        "total_queries": 2,
+        "queries": [
+            {"id": "positive", "category": "exact_symbol", "language": "en",
+             "query": "alpha", "expected_paths": ["docs/alpha.md"],
+             "expected_symbols": ["metadata_only"], "negative": False},
+            {"id": "no_match", "category": "no_match", "language": "en",
+             "query": "unknown", "expected_paths": [],
+             "expected_symbols": [], "negative": True},
+        ],
+    }
+    fixture = root / "tests" / "fixtures" / "relevance_quality_corpus.json"
+    fixture.parent.mkdir(parents=True)
+    fixture_bytes = json.dumps(corpus, sort_keys=True).encode("utf-8")
+    fixture.write_bytes(fixture_bytes)
+    subprocess.run(["git", "-C", str(root), "add", "docs/alpha.md",
+                    "tests/fixtures/relevance_quality_corpus.json"], check=True)
+    subprocess.run(["git", "-C", str(root), "commit", "-qm", "candidate snapshot"], check=True)
+    revision = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "HEAD"], check=True,
+        capture_output=True, text=True,
+    ).stdout.strip()
+
+    source.write_text("dirty replacement text", encoding="utf-8")
+    fixture.write_text("{}", encoding="utf-8")
+    holdout = qualification._prepare_holdout(root, revision, "operator-test")
+
+    assert holdout["label_scope"] == "file"
+    assert holdout["provenance"]["source_revision"] == revision
+    assert holdout["provenance"]["label_fixture_sha256"] == hashlib.sha256(fixture_bytes).hexdigest()
+    assert [case["case_id"] for case in holdout["cases"]] == ["positive", "no_match"]
+    assert holdout["cases"][0]["expected_paths"] == ["docs/alpha.md"]
+    assert holdout["cases"][0]["negative"] is False
+    assert holdout["cases"][1]["expected_paths"] == []
+    assert holdout["cases"][1]["negative"] is True
+    assert holdout["provenance"]["source_files_sha256"] == {
+        "docs/alpha.md": hashlib.sha256(b"committed alpha text").hexdigest(),
+    }
+    assert len(holdout["documents"]) == 1
+    document = holdout["documents"][0]
+    assert (document["path"], document["text"], document["document_id"]) == (
+        "docs/alpha.md", "committed alpha text", "docs/alpha.md#0",
+    )
+
+
+def test_file_ranking_collapses_chunks_and_excludes_no_match_from_ranking_metrics():
+    dataset = {
+        "label_scope": "file",
+        "documents": [
+            {"document_id": "a#0", "path": "a"},
+            {"document_id": "a#2048", "path": "a"},
+            {"document_id": "b#0", "path": "b"},
+        ],
+        "cases": [
+            {"case_id": "positive", "language": "en", "expected_paths": ["b"], "negative": False},
+            {"case_id": "no_match", "language": "cz", "expected_paths": [], "negative": True},
+        ],
+    }
+    ranked = {"positive": ["a#0", "a#2048", "b#0"], "no_match": ["b#0", "a#0", "a#2048"]}
+
+    metrics, by_language = qualification._dataset_metrics(dataset, ranked)
+
+    assert metrics["mrr"] == 0.5
+    assert metrics["recall_at_5"] == 1
+    assert metrics["ndcg_at_10"] == pytest.approx(1 / math.log2(3))
+    assert by_language == {"en": metrics}

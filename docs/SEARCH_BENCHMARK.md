@@ -15,7 +15,7 @@ guide.
 | [benchmark_http_search.py](../tools/benchmark_http_search.py) | Synthetic search through its own temporary loopback supervisor. | Starts and stops an isolated process; it does not test the operator's running installation. See the source-status limitation below. |
 | [benchmark_live_search.py](../tools/benchmark_live_search.py) | Actual HTTP searches against an already-running configured Hub. | Valid source-anchored labels, authorized repository root, ready service and requested retrieval backends. It does not start the Hub or measure MCP projection. |
 | [benchmark_rag_reranker.py](../tools/benchmark_rag_reranker.py) | Active Hub RAG with reranking off/on, plus an offline cross-encoder and optional local embedding comparison. | Cached `BAAI/bge-reranker-v2-m3`, configured Hub/root/workspace and explicit CPU/CUDA placement. The offline model is distinct from the Hub's configured trained reranker. |
-| [qualify_embedding_retrieval.py](../tools/qualify_embedding_retrieval.py) | Candidate-only retrieval metrics for a hashed local embedding snapshot tree. | Windows and CPU only; requires an existing local snapshot and an independently labelled dataset supplied by the operator (up to 128 cases and 500 documents). Run with `--help` for the dataset format and limits. It creates no qualification receipt and does not enable retrieval. |
+| [qualify_embedding_retrieval.py](../tools/qualify_embedding_retrieval.py) | Candidate-only embedding ranking for a hashed local snapshot and a bounded labelled dataset. | Measurement requires Windows, CPU, and an existing local snapshot. Limits are 128 cases and 500 indexed texts. |
 
 All tools emit JSON. Keep the complete result with the tested commit, effective
 configuration, environment, fixture identity and command. A runner returning a
@@ -101,6 +101,64 @@ The script does not create exhaustive relevance labels. Its offline reranker
 measures ranking over selected candidate excerpts, not independent retrieval
 recall over the entire repository. The first successful inference and later warm
 samples remain separate from model load time and live HTTP cache behavior.
+
+## Pinned embedding holdout
+
+The operator confirmed that the 117 cases in
+[relevance_quality_corpus.json](../tests/fixtures/relevance_quality_corpus.json)
+were held out of training and tuning. The fixture has 102 queries with one or
+more expected file paths and 15 queries with no expected match. Export the
+fixture and its source text from the same complete Git commit SHA. Use the
+operator's actual attestation ID. The export needs neither a model nor a clean
+working tree. Keep generated datasets and reports outside the checkout.
+
+```powershell
+python tools/qualify_embedding_retrieval.py --prepare-holdout-from $repoRoot --source-revision $sourceCommit --operator-id $operatorId --output $dataset
+```
+
+The export records the source commit, label fixture SHA-256, source blob
+SHA-256 for each included file, and the original case IDs, categories, languages,
+and labels. It evaluates a closed pool containing the union of the labelled files
+(16 at the initial revision). All queries see the same pool. Each committed file
+is split into consecutive UTF-8 chunks of at most 2,048 bytes with blank chunks
+omitted. A chunk ID encodes its original file path and byte start. Missing
+labelled files, invalid labels, and excess dataset size stop the export. This
+pool measures ranking within those files. Repository-wide recall, production
+chunking, and hybrid retrieval require separate measurements.
+
+| Report evidence | Unit and interpretation |
+| --- | --- |
+| `ranked_document_ids` | Raw cosine ranking of indexed texts, which are chunks for this holdout. The fixture supplies no chunk relevance labels. |
+| `retrieval_metrics` and language breakdown | Recall@5, Recall@10, MRR, and nDCG@10 over the 102 positive queries. Rank each file by its highest-scoring chunk and count each path once. The judgments are binary path labels. |
+| `negative_no_match` | The 15 no-match queries have no positive-rank metric. The report retains the strongest candidate and its cosine for each query. A forced ranking supplies candidates for every query. Abstention and false-positive rates require a decision rule fixed from separate data before the holdout run. |
+
+After the operator assigns a CPU slot, confirm at least 4 GiB of free RAM for
+this holdout run. Give the runner the approved local snapshot directory, its
+expected tree SHA-256, and the agreed query latency and process working-set
+budgets. The tree SHA-256 covers all snapshot files and their paths. The
+`model.safetensors` SHA-256 identifies the weights file. The runner reports
+budget overruns from measured values and checks the time limit between calls.
+
+```powershell
+python tools/qualify_embedding_retrieval.py --dataset $dataset --snapshot $snapshot --snapshot-sha256 $snapshotTreeSha256 --latency-budget-ms $latencyBudgetMs --memory-budget-bytes $memoryBudgetBytes --output $candidateReport
+```
+
+The candidate report binds the exact dataset bytes, model tree, evaluator,
+embedding source, and runtime identity. An independent reviewer can regenerate
+the dataset from the pinned commit, compare the export SHA-256, and recompute
+file ranking metrics with an independently supplied reviewer policy. Use only a
+policy with `retrieval_scope` set to `file`. Fix quality thresholds, language
+case floors, and resource limits before seeing holdout scores. Then bind the
+policy to the completed report's SHA-256. An unavailable policy leaves
+acceptance unreviewed.
+
+```powershell
+python tools/qualify_embedding_retrieval.py --dataset $dataset --candidate-report $candidateReport --review-policy $reviewerPolicy --output $reviewReport
+```
+
+The candidate and review outputs leave qualification and activation disabled.
+Runtime acceptance needs separate evidence from the running Hub for the approved
+model digest and route, query and document embedding, and retrieval behavior.
 
 ## Report results without extending their scope
 
