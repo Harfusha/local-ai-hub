@@ -272,6 +272,42 @@ def test_release_provider_asset_check_matches_current_operator_prompts():
     assert violations(ROOT) == []
 
 
+def test_current_api_inventory_matches_provider_contracts():
+    from tools.surface_inventory import main
+
+    assert main(["--root", str(ROOT), "--check"]) == 0
+
+
+@pytest.mark.parametrize(
+    ("prompt", "required_guidance"),
+    [
+        (
+            "INSTALL_PROMPT.md",
+            (
+                "Resolve the requested release/tag to its exact commit and inspect its release/CI evidence.",
+                "Preserve installed configuration on reruns",
+                "follow the matching recovery guide",
+                "Verify one shared per-user service, the installed version, effective config",
+            ),
+        ),
+        (
+            "UPDATE_PROMPT.md",
+            (
+                "Inspect the target release/commit and its matching release/CI evidence.",
+                "run the matching bootstrap with the exact expected source revision.",
+                "Preserve existing component choices, model provider, configuration and unrelated agent settings.",
+                "Before changing runtime/state, follow the rollback guide.",
+                "Verify the single service registration, installed/running version",
+            ),
+        ),
+    ],
+)
+def test_operator_prompts_preserve_safe_install_and_update_guidance(prompt, required_guidance):
+    text = " ".join((ROOT / "docs" / prompt).read_text(encoding="utf-8").split())
+    for guidance in (*required_guidance, "A generated configuration is setup evidence, not proof of host connection"):
+        assert guidance in text, f"{prompt} lost guidance: {guidance}"
+
+
 def test_generated_task_creation_example_has_current_typed_obligations():
     skill = generate_skill_markdown({})
     line = next(line for line in skill.splitlines() if 'local_ai_coord(action="task_create",' in line)
