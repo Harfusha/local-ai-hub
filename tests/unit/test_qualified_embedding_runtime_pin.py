@@ -1,5 +1,7 @@
+import hashlib
 import json
 import os
+import tempfile
 import threading
 from types import SimpleNamespace
 
@@ -125,6 +127,35 @@ def test_qualified_snapshot_rejects_write_and_rename_until_released(tmp_path):
     finally:
         pin.close()
     assert not pin.root.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows file-sharing enforcement")
+def test_qualified_trained_snapshot_checks_weight_separately_and_cleans_up(tmp_path, monkeypatch):
+    from tools.qualify_embedding_retrieval import _snapshot_digest
+
+    source = tmp_path / "source"
+    pins = tmp_path / "pins"
+    source.mkdir()
+    pins.mkdir()
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(pins))
+    (source / "modules.json").write_text("[]", encoding="utf-8")
+    (source / "tokenizer.json").write_text("{}", encoding="utf-8")
+    weight = source / "model.safetensors"
+    weight.write_bytes(b"synthetic weight fixture")
+    weight_digest = hashlib.sha256(weight.read_bytes()).hexdigest()
+    tree_digest = _snapshot_digest(source)
+
+    pin = _pin_windows_snapshot(source, tree_digest, expected_weight_sha256=weight_digest)
+    try:
+        assert pin.digest == tree_digest
+    finally:
+        pin.close()
+    with pytest.raises(RuntimeError, match="weight SHA-256 mismatch"):
+        _pin_windows_snapshot(source, tree_digest, expected_weight_sha256=tree_digest)
+    weight.unlink()
+    with pytest.raises(RuntimeError, match="no model.safetensors"):
+        _pin_windows_snapshot(source, _snapshot_digest(source), expected_weight_sha256=weight_digest)
+    assert not list(pins.iterdir())
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows file-sharing enforcement")

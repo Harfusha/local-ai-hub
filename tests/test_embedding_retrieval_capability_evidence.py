@@ -73,20 +73,42 @@ def _existing_trained_bge_pin():
     }
 
 
-def test_existing_trained_bge_pin_works_without_runtime_qualification(tmp_path):
+def _write_trained_pin_evidence(cfg, state_dir, *, change=None):
+    models = cfg["models"]
+    qualifications, host_results = _route_evidence(cfg)
+    for record in qualifications:
+        record["model"] = models["embedding"]
+        record["artifact_attestation"].update({
+            "source_revision": models["embedding_revision"],
+            "source_weight_sha256": models["embedding_sha256"],
+        })
+        if change is not None:
+            change(record["artifact_attestation"])
+    for record in host_results:
+        record["model"] = models["embedding"]
+    (state_dir / "model-capability-evidence.json").write_text(json.dumps({
+        "schema_version": 2,
+        "embedding_retrieval_qualifications": qualifications,
+        "embedding_retrieval_host_results": host_results,
+    }), encoding="utf-8")
+
+
+def test_existing_trained_bge_pin_still_needs_host_runtime_qualification(tmp_path):
     cfg = config()
     cfg["server"] = {"state_dir": str(tmp_path)}
     cfg["models"] = _existing_trained_bge_pin()
 
     for language in ("cs", "en"):
-        assert current_embedding_retrieval_route(cfg, operation="query", language=language) is not None
-        assert current_embedding_retrieval_route(cfg, operation="document", language=language) is not None
+        assert current_embedding_retrieval_route(cfg, operation="query", language=language) is None
+        assert current_embedding_retrieval_route(cfg, operation="document", language=language) is None
+    assert load_execution_manifest(cfg)["capabilities"]["embedding_retrieval"]["state"] == "grey"
 
 
 def test_existing_trained_bge_pin_routes_unlabeled_documents_as_english(tmp_path):
     cfg = config()
     cfg["server"] = {"state_dir": str(tmp_path)}
     cfg["models"] = _existing_trained_bge_pin()
+    _write_trained_pin_evidence(cfg, tmp_path)
     store = object.__new__(RAGIndexMixin)
     store.config = cfg
 
@@ -104,7 +126,9 @@ def test_changed_embedding_pin_still_requires_qualification(tmp_path):
     ):
         cfg = config()
         cfg["server"] = {"state_dir": str(tmp_path)}
-        cfg["models"] = {**_existing_trained_bge_pin(), **changed_pin}
+        cfg["models"] = _existing_trained_bge_pin()
+        _write_trained_pin_evidence(cfg, tmp_path)
+        cfg["models"].update(changed_pin)
 
         assert current_embedding_retrieval_route(cfg, operation="query", language="en") is None
 
@@ -132,6 +156,36 @@ def test_current_embedding_route_loads_admitted_host_bound_evidence(tmp_path):
     assert route["device"] == "cuda"
     assert route["receipt_id"] == "reviewed-retrieval-1"
     assert load_execution_manifest(cfg)["capabilities"]["embedding_retrieval"]["state"] == "green"
+
+
+def test_qualified_runtime_evidence_selects_pinned_query_and_document_route(tmp_path):
+    cfg = config()
+    cfg["server"] = {"state_dir": str(tmp_path)}
+    cfg["models"] = _existing_trained_bge_pin()
+    _write_trained_pin_evidence(cfg, tmp_path)
+
+    for operation in ("query", "document"):
+        route = current_embedding_retrieval_route(cfg, operation=operation, language="en")
+
+        assert route is not None
+        assert route["model"] == cfg["models"]["embedding"]
+        assert route["model_digest"] == "a" * 64
+        assert route["model_digest"] != cfg["models"]["embedding_sha256"]
+        assert route["backend"] == "sentence-transformers"
+        assert route["device"] == "cuda"
+        assert route["runtime_fingerprint"] == "b" * 64
+        assert route["receipt_id"] == "reviewed-retrieval-1"
+        assert route["purpose"] == f"embedding_retrieval.{operation}.v1"
+
+
+def test_unrelated_qualification_cannot_promote_existing_trained_pin(tmp_path):
+    cfg = config()
+    cfg["server"] = {"state_dir": str(tmp_path)}
+    cfg["models"] = _existing_trained_bge_pin()
+    _write_trained_pin_evidence(cfg, tmp_path, change=lambda artifact: artifact.pop("source_weight_sha256"))
+
+    for operation in ("query", "document"):
+        assert current_embedding_retrieval_route(cfg, operation=operation, language="en") is None
 
 
 def test_embedding_route_requires_matching_live_host_measurement(tmp_path):

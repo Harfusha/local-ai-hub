@@ -159,8 +159,13 @@ python tools/qualify_embedding_retrieval.py --dataset $dataset --candidate-repor
 ```
 
 The candidate and review outputs leave qualification and activation disabled.
-Runtime acceptance needs separate evidence from the running Hub for the approved
-model digest and route, query and document embedding, and retrieval behavior.
+For the trained BGE pin, reviewed retrieval evidence must bind
+`artifact_attestation.source_revision` and `artifact_attestation.source_weight_sha256`
+to the configured revision and weight hash. Both query and document routes
+require an immutable tree digest and a matching host measurement for the
+specific runtime. The loader verifies the tree and the weights together.
+Runtime acceptance also needs evidence from the running Hub for query and
+document embedding and retrieval behavior.
 
 ## Report results without extending their scope
 

@@ -9,6 +9,7 @@ import logging
 import math
 import os
 import platform
+import re
 import shutil
 import tempfile
 import threading
@@ -109,7 +110,8 @@ def _copy_qualified_file(source: Path, target: Path, max_bytes: int, deadline: f
 
 
 def _pin_windows_snapshot(source: Path, expected_digest: str, *, deadline: float | None = None,
-                          cancel_event: Any = None) -> _WindowsModelSnapshotPin:
+                          cancel_event: Any = None,
+                          expected_weight_sha256: str | None = None) -> _WindowsModelSnapshotPin:
     """Copy local model bytes, then hash and deny writes/deletes under held Win32 handles."""
     if os.name != "nt":
         raise RuntimeError("immutable embedding snapshots require Windows file-sharing enforcement")
@@ -117,6 +119,8 @@ def _pin_windows_snapshot(source: Path, expected_digest: str, *, deadline: float
         char not in "0123456789abcdef" for char in expected_digest.lower()
     ):
         raise RuntimeError("qualified embedding route has no valid SHA-256 digest")
+    if expected_weight_sha256 is not None and re.fullmatch(r"[0-9a-f]{64}", expected_weight_sha256) is None:
+        raise RuntimeError("configured trained embedding weight has no valid SHA-256 digest")
     deadline = deadline if deadline is not None else time.monotonic() + _QUALIFIED_SNAPSHOT_MAX_SECONDS
     _check_qualified_work(deadline, cancel_event)
     source = source.resolve(strict=True)
@@ -278,6 +282,7 @@ def _pin_windows_snapshot(source: Path, expected_digest: str, *, deadline: float
                     raise RuntimeError("qualified embedding snapshot exceeds its file or byte limit")
                 pinned_files.append((path.relative_to(staged).as_posix(), path, stream))
         digest = hashlib.sha256()
+        weight_digest = None
         for relative_name, path, stream in sorted(pinned_files):
             _check_qualified_work(deadline, cancel_event)
             relative = relative_name.encode("utf-8")
@@ -285,10 +290,20 @@ def _pin_windows_snapshot(source: Path, expected_digest: str, *, deadline: float
             digest.update(relative)
             size = os.fstat(stream.fileno()).st_size
             digest.update(size.to_bytes(8, "big"))
+            hashing_pinned_weight = expected_weight_sha256 is not None and relative_name == "model.safetensors"
+            if hashing_pinned_weight:
+                weight_digest = hashlib.sha256()
             while chunk := stream.read(1024 * 1024):
                 _check_qualified_work(deadline, cancel_event)
                 digest.update(chunk)
+                if hashing_pinned_weight and weight_digest is not None:
+                    weight_digest.update(chunk)
             stream.seek(0)
+        if expected_weight_sha256 is not None:
+            if weight_digest is None:
+                raise RuntimeError("qualified trained embedding snapshot has no model.safetensors weight")
+            if weight_digest.hexdigest() != expected_weight_sha256:
+                raise RuntimeError("qualified trained embedding weight SHA-256 mismatch")
         observed = digest.hexdigest()
         if observed != expected_digest.lower():
             raise RuntimeError("qualified embedding snapshot digest differs from its evaluated route")
@@ -967,9 +982,20 @@ class EmbeddingModel:
                         local_files_only=True,
                     ))
                     _check_qualified_work(qualified_deadline, qualified_cancel_event)
+                from .trained_models import _pinned_revision
+                configured_weight_sha256 = models.get("embedding_sha256")
+                expected_weight_sha256 = (
+                    configured_weight_sha256
+                    if self.model_name == "Harfusha/local-ai-hub-bge-small-en-v1-5-code"
+                    and _pinned_revision(configured_revision)
+                    and isinstance(configured_weight_sha256, str)
+                    and bool(configured_weight_sha256)
+                    else None
+                )
                 snapshot_pin = _pin_windows_snapshot(
                     source_path, expected_snapshot_digest, deadline=qualified_deadline,
                     cancel_event=qualified_cancel_event,
+                    expected_weight_sha256=expected_weight_sha256,
                 )
                 resolved_model_name = str(snapshot_pin.path)
             if snapshot_pin is None and self.model_name == "Harfusha/local-ai-hub-bge-small-en-v1-5-code":

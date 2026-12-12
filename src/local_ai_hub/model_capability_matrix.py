@@ -753,7 +753,7 @@ def _embedding_retrieval_cell(
     config: Mapping[str, Any], qualifications: Sequence[Mapping[str, Any]] = (),
     host_results: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
-    """Use known trained pins normally; require qualification for new model identities."""
+    """Resolve reviewed retrieval evidence for the configured model and host."""
     features = config.get("features", {})
     features = features if isinstance(features, Mapping) else {}
     if features.get("rag", True) is not True:
@@ -767,38 +767,9 @@ def _embedding_retrieval_cell(
     if not _text(expected_model) or not current_host:
         return {"state": "grey", "reason": "host_or_model_identity_unavailable", "routes": []}
 
-    # This model was trained, evaluated and pinned before runtime. Its exact
-    # repository/revision/weight hash is already the model-selection decision;
-    # requiring a fresh qualification receipt on every ordinary run prevented
-    # preprocessing from using embeddings at all. Any changed identity still
-    # falls through to the one-time qualification records below.
     model_revision = models.get("embedding_revision")
-    model_sha256 = models.get("embedding_sha256")
-    known_languages = _existing_trained_embedding_languages(models)
-    backend = models.get("embedding_backend", "auto")
-    device = models.get("embedding_device", "auto")
-    if (known_languages and _text(backend) and _text(device)
-            and backend.casefold() != "ollama"):
-        model_digest = str(model_sha256)
-        pin_attestation = {
-            "artifact_digest": model_digest,
-            "pin_mode": "configured_sha256",
-            "pin_source": "models.embedding_revision+models.embedding_sha256",
-        }
-        routes = [
-            {
-                "model": expected_model, "model_digest": model_digest,
-                "pinned_revision": model_revision,
-                "purpose": purpose, "language": language,
-                "backend": backend, "device": device,
-                "admission_kind": "existing_trained_pin",
-                "artifact_attestation": pin_attestation,
-                "host_fingerprint": current_host,
-            }
-            for purpose in EMBEDDING_RETRIEVAL_PURPOSES.values()
-            for language in known_languages
-        ]
-        return {"state": "green", "reason": "existing_trained_model_pin", "routes": routes}
+    weight_sha256 = models.get("embedding_sha256")
+    trained_model = any(expected_model == pin[0] for pin in _EXISTING_TRAINED_EMBEDDING_PINS)
 
     routes: list[dict[str, Any]] = []
     incomplete = False
@@ -823,6 +794,15 @@ def _embedding_retrieval_cell(
                 or artifact.get("artifact_digest") != record.get("model_digest")
                 or artifact.get("pin_mode") != "immutable_digest"
                 or not _text(artifact.get("attestation_id"))):
+            incomplete = True
+            continue
+        # The immutable snapshot tree digest and the configured weight digest
+        # identify different bytes. Bind the reviewed tree to the configured pin.
+        if trained_model and (
+            not _text(model_revision) or not _sha256_digest(weight_sha256)
+            or artifact.get("source_revision") != model_revision
+            or artifact.get("source_weight_sha256") != weight_sha256
+        ):
             incomplete = True
             continue
         if record.get("passed") is not True:
@@ -1409,7 +1389,6 @@ def select_embedding_retrieval_route(
         return None
     if backend.strip().casefold() == "ollama":
         return None
-    automatic = backend.casefold() == "auto" or device.casefold() == "auto"
     matches = []
     for route in cell.get("routes", ()):
         if not isinstance(route, Mapping):
@@ -1422,26 +1401,17 @@ def select_embedding_retrieval_route(
         artifact = route.get("artifact_attestation")
         if not isinstance(artifact, Mapping):
             continue
-        existing_trained_pin = route.get("admission_kind") == "existing_trained_pin"
         if (artifact.get("artifact_digest") != route.get("model_digest")
-                or (existing_trained_pin and artifact.get("pin_mode") != "configured_sha256")
-                or (not existing_trained_pin and (
-                    artifact.get("pin_mode") != "immutable_digest"
-                    or not isinstance(artifact.get("attestation_id"), str)
-                    or not artifact.get("attestation_id")
-                ))):
+                or artifact.get("pin_mode") != "immutable_digest"
+                or not _text(artifact.get("attestation_id"))):
             continue
         if (not _sha256_digest(route.get("model_digest"))
-                or not isinstance(route.get("host_fingerprint"), str) or not route["host_fingerprint"]
-                or (not existing_trained_pin and (
-                    not isinstance(route.get("receipt_id"), str) or not route["receipt_id"]
-                    or not isinstance(route.get("runtime_fingerprint"), str) or not route["runtime_fingerprint"]
-                ))):
+                or not _text(route.get("host_fingerprint"))
+                or not _text(route.get("receipt_id"))
+                or not _sha256_digest(route.get("runtime_fingerprint"))):
             continue
         matches.append(route)
-    if automatic and len(matches) != 1:
-        return None
-    return dict(matches[0]) if matches else None
+    return dict(matches[0]) if len(matches) == 1 else None
 
 
 def current_embedding_retrieval_route(
