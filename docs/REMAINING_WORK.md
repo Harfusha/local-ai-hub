@@ -8,9 +8,20 @@ exited 1: 2 failed in 19.18 s. Both cases stopped at the initial evaluation
 because the fixture lacked a valid passing receipt; neither reached the intended
 concurrent insertion. The dirty test SHA-256 was
 `38d926b031f337ed7f1f3f24527429569d76db88606b3158871a242d074df624`.
-The fixture is being corrected. The proposed receipt snapshot and transactional
-comparison remain unverified against the race; do not treat this failure or the
-separate waiver checks as proof that the race is fixed.
+That failure did not test the proposed receipt snapshot and transactional
+comparison; it is not proof that the race is fixed.
+
+After correcting the fixture and adding its missing `monkeypatch` argument, the
+same command on dirty HEAD `83101244ec36ced13691884fac6161bcaec12c91` exited 0:
+2 passed in 21.25 s. Before that correction it exited 1: 2 failed in 16.63 s
+with `NameError: monkeypatch`. At the successful run, dirty SHA-256 values were
+`agent_task_plan.py` `e9e7324d55c4082d0554eeae3883a1f62d42c8d0b9a3277163536195b9e061b8`,
+`agent_task_lifecycle.py` `fb0991eab3383413a0b322e0d1df4e2237923abb9309fe4ac36b43b02c7212db`,
+`agent_verification.py` `e7eb2de8108b7455da08b83b689237925a991ec53fc8ead7291d2c2341e2f34f`,
+`verification_rules.py` `d19955b007109bc76acb79b9616858ec77e32c98c988e6da7226aabebdf153e5`,
+and `tests/test_agent_tasks.py` `f7e51d1cb11efcfafa0a52c80ff610cc9270f3a33747d0e36ac1be9814760b50`.
+This verifies the two failed-receipt insertion paths only; broader VEE review,
+other independent safety data, exact-candidate CI and live acceptance remain open.
 
 ## Launcher identity fixture checks
 
