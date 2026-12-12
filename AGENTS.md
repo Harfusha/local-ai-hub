@@ -7,23 +7,15 @@ running Hub govern use of that installation. A clone does not imply that
 `local_ai_*` tools, Superpowers, or `local-ai-orchestrator` are loaded in the
 current agent host.
 
-1. Read the user's task, inspect the current branch and worktree, and preserve
-   unrelated edits. Work only on the existing default branch (`master`).
-   Do not create branches, worktrees, stashes or pull requests. Safely integrate
-   existing unique work after ownership, ancestry, diff and test checks.
-   Never bypass branch protections. A source checkpoint is not a release or
-   deployment.
-2. Follow [the integration workflow](docs/WORKTREE_INTEGRATION.md) and
-   [contributor setup](CONTRIBUTING.md). The primary agent owns the scope,
-   review, validation and final integration. Parallel implementation should
-   have bounded, disjoint write scopes.
-3. Read [the documentation index](docs/README.md) for current guides. Dated
-   plans, audits and completion reports describe their recorded revisions;
-   they do not establish the current checkout's acceptance status.
-   Update the existing canonical plan and affected technical documentation/links
-   in the same source change. Remove verified completed actions from the live
-   view; preserve authentic receipts and plan history. Avoid duplicate plans,
-   audits and handoffs.
+1. Read the user's task, inspect the worktree and preserve unrelated edits.
+   Work only on the existing default branch (`master`); no new branches,
+   worktrees, stashes or pull requests. A commit is not a deployment.
+2. Keep the workflow proportional. Review the diff and run only a focused
+   check that answers a real question. Routine personal development does not
+   require a plan, receipt, manual hash pin, backup, approval, or full test run.
+   This rule takes precedence over optional planner and Git workflows below.
+3. For substantial work, reuse an existing plan if it helps. Update user-facing
+   documentation when behavior changes; do not make duplicate reports.
 
 ## Repository hygiene
 
@@ -33,15 +25,11 @@ current agent host.
   reports, backups and dataset dumps outside Git. Preserve intentionally
   versioned source assets and generated frontend files required by the build
   contract. Add output locations to `.gitignore`.
-- Put release artifacts in immutable official release/artifact storage. Fetch
-  them lazily, pin the version and SHA-256, and verify integrity before use;
-  preserve rollback paths and licenses.
-- Before every commit, inspect staged paths and sizes. Reject generated outputs;
-  investigate any new file over 5 MiB or cumulative binary/generated data over
-  10 MiB. Keep large source assets or fixtures only with documented necessity;
-  unusually large additions need explicit operator approval. Preserve existing
-  work; never rewrite history, force-push, or delete an unverified branch,
-  worktree or sole copy of an artifact.
+- Keep public release assets outside Git in official release storage. Routine
+  local builds need no manually pinned hash or rollback artifact.
+- Check staged paths so unrelated work and generated files stay out. Preserve
+  the existing size limits (5 MiB/file and 10 MiB generated aggregate).
+  Do not force-push or rewrite shared history.
 
 ## When a Hub is connected
 
@@ -80,13 +68,8 @@ reservation merely because a workload appears idle.
 
 ## Validation and documentation changes
 
-Use [TESTING.md](docs/TESTING.md) for the current commands and test selection.
-Prefer the smallest relevant test files or markers. Use the project default
-of four `pytest-xdist` workers grouped by test file (`--dist=loadfile`).
-Keep pytest's normal cache and invalidation enabled. Leave
-`--test-result-cache` off so each selected test runs again. Cached results
-cannot serve as fresh release, coverage, regression or packaging evidence.
-For explicitly authorized full-suite runs, use `python -m pytest --run-all -q`.
+[TESTING.md](docs/TESTING.md) lists commands if a targeted check is useful.
+Do not start a full suite or multiple heavy builds by default.
 
 For changes to this guide, provider instructions, generated skills or API
 examples, follow [documentation maintenance](docs/DOCUMENTATION.md). Edit
