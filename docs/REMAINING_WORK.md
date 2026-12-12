@@ -1,5 +1,20 @@
 # Remaining work
 
+## Launcher identity fixture checks
+
+On overall dirty HEAD `835502a2658c9f293b34dbff7b454946fcceb126`,
+`python -m pytest -n 0 -q --tb=short tests/test_service_startup.py::test_denied_scheduler_keeps_user_logon_startup tests/test_service_startup.py::test_windows_registration_quotes_entrypoint_in_install_path_with_spaces tests/test_service_startup.py::test_wmi_spawn_detached_passes_active_config 'tests/test_service_startup.py::test_posix_service_registration_passes_selected_root_and_config[darwin]' 'tests/test_service_startup.py::test_posix_service_registration_passes_selected_root_and_config[linux]'`
+exited 0: 5 passed in 4.61 s. The dirty `tools/service.py` SHA-256 was
+`caafa407ec4984b4f41640521217e45ad2397f98f45f4a0795c2ee225058f83f`;
+the dirty `tests/test_service_startup.py` SHA-256 was
+`4ba8df4bce2aff5d32971c206b3b8a836d0192afd440f7a55d056b25ba4c9c10`.
+An earlier run of the same command exited 1: 4 passed, 1 failed in 4.65 s;
+the Linux fixture expected unescaped Windows path separators. The test was
+corrected to decode and compare the systemd environment values. These mocked
+fixtures do not prove actual service registration, upgrade, ownership transfer
+or rollback; those remain blocked on complete installer integration and a
+verified candidate.
+
 ## Supervisor identity publication check
 
 On overall dirty HEAD `4b98246d2df219aa1d9231fd04951cac3533481b`,
