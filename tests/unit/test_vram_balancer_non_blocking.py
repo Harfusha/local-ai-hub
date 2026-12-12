@@ -181,3 +181,26 @@ def test_sampler_start_failure_does_not_wedge_singleflight(monkeypatch, force):
     assert result['telemetry_error'] == 'sample_start_failed'
     assert result['telemetry_wait_timed_out'] is False
     assert balancer._sampling is False
+
+def test_foreground_wait_cap_does_not_replace_an_inflight_sample(monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+
+    def probe():
+        entered.set()
+        release.wait(3)
+        return {"available": True, "vram_total_mb": 8192, "vram_used_mb": 1024}
+
+    monkeypatch.setattr(vram_balancer, "get_gpu_telemetry", probe)
+    balancer = vram_balancer.VRAMBalancer()
+    try:
+        assert balancer.status()["telemetry_error"] == "sample_pending"
+        assert entered.wait(1)
+        result = balancer.status(force=True, max_wait_seconds=0.01)
+        assert result["available"] is False
+        assert result["telemetry_wait_timed_out"] is True
+        assert balancer.status()["telemetry_active_probes"] == 1
+    finally:
+        release.set()
+        with balancer._condition:
+            assert balancer._condition.wait_for(lambda: not balancer._sampling, timeout=2)
+    assert balancer.status()["available"] is True

@@ -174,7 +174,18 @@ class ServiceGenerationMixin:
         role = source.rsplit(":", 1)[-1].lower()
         if source == "second-opinion":
             role = "second-opinion"
-        resource_status = self.vram_balancer.status() if getattr(self, "vram_balancer", None) else {}
+        balancer = getattr(self, "vram_balancer", None)
+        resource_status = balancer.status() if balancer is not None else {}
+        if (
+            balancer is not None
+            and resource_status.get("telemetry_error") == "sample_pending"
+            and advisory_text_generation(source, effective_route)
+        ):
+            # Coalesce with the running probe before scheduler admission can
+            # reject the first foreground request. Never use stale capacity.
+            wait = min(1.5, max(0.0, request_deadline - time.monotonic()))
+            if wait > 0 and not cancel_event.is_set():
+                resource_status = balancer.status(force=True, max_wait_seconds=wait)
         vram_free = (
             resource_status.get("vram_available_mb")
             if resource_status.get("available", "vram_available_mb" in resource_status)

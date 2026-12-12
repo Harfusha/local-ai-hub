@@ -94,7 +94,7 @@ class VRAMBalancer:
         self._pinned_model: str | None = None
         self._pin_expires: float = 0.0
 
-    def status(self, force: bool = False) -> dict[str, Any]:
+    def status(self, force: bool = False, *, max_wait_seconds: float | None = None) -> dict[str, Any]:
         """Read cached pressure without waiting; force explicitly requests a bounded refresh."""
         with self._condition:
             request_generation = self._status_generation
@@ -130,7 +130,10 @@ class VRAMBalancer:
                     result["telemetry_sampling"] = self._sampling
                 return result
 
-            wait_deadline = time.monotonic() + self._sample_wait_timeout_seconds
+            wait_budget = self._sample_wait_timeout_seconds
+            if max_wait_seconds is not None:
+                wait_budget = min(wait_budget, max(0.0, max_wait_seconds))
+            wait_deadline = time.monotonic() + wait_budget
             while self._sampling:
                 remaining = wait_deadline - time.monotonic()
                 if remaining <= 0:
