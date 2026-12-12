@@ -16,9 +16,15 @@ the branch and push status in the dated records below.
   the knowledge dependency fix for Git LF/CRLF conversions. Documentation
   [48919463991](https://github.com/Harfusha/local-ai-hub/actions/runs/48919463991)
   passed and exact-SHA [CI 48919463951](https://github.com/Harfusha/local-ai-hub/actions/runs/48919463951)
-  was queued. The repository Actions configuration lists neither required
+  was superseded by the next candidate. The repository Actions configuration lists neither required
   Windows signing secret. Public signed installer publication needs signing
   material from the release owner and an exact-tag Authenticode receipt.
+- Published candidate `963debb67f05b9591b246f12e4e7b62286c464ed` combines
+  scoped Stop authorization and continuation into one request with a fresh
+  task check. The 24 focused tests and API inventory passed. Documentation
+  [48920372367](https://github.com/Harfusha/local-ai-hub/actions/runs/48920372367)
+  passed. Exact-SHA [CI 48920372398](https://github.com/Harfusha/local-ai-hub/actions/runs/48920372398)
+  was queued behind earlier Windows integration jobs.
 - Local source checkpoint `04e328fd292e7a9131ad61c770d46660a2348703` includes
   Projects, Knowledge and Work accessibility and recovery. The focused desktop
   cohort passed 124/124 on the same desktop tree. The staged Windows executable
@@ -34,14 +40,17 @@ the branch and push status in the dated records below.
   rejection and idempotent completion flow. The isolated HTTP support ZIP was
   decrypted in memory and its temporary directory was cleaned up after a complete
   download and before-body and mid-body disconnects. A fresh Codex client
-  called `local_ai_status` through the candidate HTTP MCP listener, and OpenCode
-  connected through native stdio. OpenCode tool invocation and production
-  installation remain open.
-- A trusted Codex Stop ran in the actual desktop host against the staging Hub
-  using deterministic model responses. No continuation occurred. Separate
-  requests for the same task exceeded the Stop hook's scoped GET and
-  completion POST deadlines. The local Ollama Responses stream failed before
-  Stop was invoked in the model-backed turn.
+  called `local_ai_status` through the candidate HTTP MCP listener. In a separate
+  test on `963debb6`, OpenCode 2.2.5 made the native stdio status call and
+  received `success=true`, `hub_online=true` and Hub version 8.2.1. The model
+  response came from a deterministic loopback fixture. Production installation
+  and model-backed client acceptance remain open.
+- The trusted native Codex Desktop Stop passed on the isolated `963debb6`
+  backend. In turn `01a26823-d3ef-78c1-b315-fc8c9016a0a1`, the first Stop
+  reported Hub feedback and caused one continuation. The second Stop ended
+  the turn. The model responses came from a deterministic loopback fixture.
+  The earlier local Ollama Responses stream failed before Stop was invoked
+  in the model-backed turn.
 - The offline BGE holdout completed 117 queries. P95 was 136.62 ms and peak
   working set was 1,180,569,600 bytes. Independent review reproduced the retrieval
   scores from ranked outputs. Qualification still needs a pre-established
