@@ -338,23 +338,17 @@ mod tests {
                 })
                 .map(|(_, node)| node);
             let combo = combo.expect("Selected Event severity ComboBox should be accessible");
-            let bounds = combo.bounds().expect("ComboBox should have visible bounds");
-            let pos = egui::pos2(
-                ((bounds.x0 + bounds.x1) / 2.0) as f32,
-                ((bounds.y0 + bounds.y1) / 2.0) as f32,
-            );
-            for pressed in [true, false] {
+            assert!(combo.bounds().is_some(), "ComboBox should have visible bounds");
+            for key in [egui::Key::Tab, egui::Key::Tab, egui::Key::Enter] {
                 let _ = frame(
                     &mut app,
-                    vec![
-                        egui::Event::PointerMoved(pos),
-                        egui::Event::PointerButton {
-                            pos,
-                            button: egui::PointerButton::Primary,
-                            pressed,
-                            modifiers: egui::Modifiers::NONE,
-                        },
-                    ],
+                    vec![egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
                 );
             }
             let opened = frame(&mut app, vec![]);

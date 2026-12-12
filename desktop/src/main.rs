@@ -1095,6 +1095,7 @@ impl Desktop {
         };
     }
     fn cache_current_view(&mut self) -> bool {
+        self.dismiss_revealed_archive_password();
         let key = (self.scope_id, self.current().to_owned());
         self.view_cache
             .retain(|(scope_id, view, _)| (*scope_id, view.as_str()) != (key.0, key.1.as_str()));

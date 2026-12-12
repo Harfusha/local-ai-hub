@@ -251,6 +251,35 @@ fn request_filters_have_no_duplicate_apply_action_beside_request_identity() {
 }
 
 #[test]
+fn request_time_filter_distinguishes_supported_and_unknown_periods_in_both_locales() {
+    use crate::settings::Locale;
+
+    for (locale, period, expected) in [
+        (Locale::English, "3600", "Last hour"),
+        (Locale::English, "60", "Unknown period"),
+        (Locale::Czech, "3600", "Poslední hodina"),
+        (Locale::Czech, "60", "Neznámé období"),
+    ] {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = Desktop::new();
+        app.locale = locale;
+        let (page, view) = view_destination("Requests").unwrap();
+        assert!(app.navigate(page, view));
+        app.request_period = period.into();
+
+        let output = crate::run_ui_frame(&ctx, Default::default(), |ui| {
+            app.requests(ui, &ctx);
+        });
+        let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+        assert!(nodes.iter().any(|(_, node)| {
+            node.role() == egui::Role::ComboBox && node.value() == Some(expected)
+        }));
+        assert_eq!(app.request_period, period);
+    }
+}
+
+#[test]
 fn active_and_historical_request_details_open_exact_traces_despite_previous_filters() {
     for source in ["Active requests", "Requests"] {
         let ctx = egui::Context::default();

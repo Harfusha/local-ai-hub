@@ -250,7 +250,7 @@ fn copying_an_archive_path_uses_the_receipt_not_edited_inputs() {
 }
 
 #[test]
-fn diagnostics_password_requires_reveal_before_display_or_copy_including_raw_mode() {
+fn diagnostics_password_is_revealed_once_per_saved_receipt_including_raw_mode() {
     for raw in [false, true] {
         let mut app = app(
             "Export encrypted diagnostics",
@@ -267,10 +267,54 @@ fn diagnostics_password_requires_reveal_before_display_or_copy_including_raw_mod
         assert!(labels(&output).contains(&"fixture-secret-password"));
         let output = click(&mut app, &ctx, "Copy archive password");
         assert!(output.platform_output.commands.iter().any(|command| matches!(command, egui::OutputCommand::CopyText(text) if text == "fixture-secret-password")));
-        let output = click(&mut app, &ctx, "Reveal archive password");
+        let output = click(&mut app, &ctx, "Hide and discard archive password");
         assert!(!labels(&output).contains(&"fixture-secret-password"));
         assert!(!labels(&output).contains(&"Copy archive password"));
+        assert!(app.snapshot.as_ref().unwrap().get("archive_password").is_none());
+
+        app.raw_view = !raw;
+        let output = frame(&mut app, &ctx, 620.0, vec![]);
+        let text = labels(&output);
+        assert!(!text.contains(&"Reveal archive password"));
+        assert!(!text.contains(&"Copy archive password"));
+        assert!(!text.contains(&"fixture-secret-password"));
+        assert!(!output.platform_output.commands.iter().any(|command| matches!(command, egui::OutputCommand::CopyText(_))));
+
+        app.snapshot = Some(json!({"success":true,"file":"/new-support.zip","bytes":256,"archive_password":"new-fixture-secret"}));
+        let output = frame(&mut app, &ctx, 620.0, vec![]);
+        assert!(labels(&output).contains(&"Reveal archive password"));
+        assert!(!labels(&output).contains(&"new-fixture-secret"));
+        let output = click(&mut app, &ctx, "Reveal archive password");
+        assert!(labels(&output).contains(&"new-fixture-secret"));
+        assert!(!labels(&output).contains(&"fixture-secret-password"));
         assert!(app.operations.is_empty());
+    }
+}
+
+#[test]
+fn leaving_the_archive_receipt_discards_a_revealed_password() {
+    for navigate in [false, true] {
+        let mut app = app(
+            "Export encrypted diagnostics",
+            json!({"success":true,"file":"/support.zip","bytes":128,"archive_password":"fixture-secret-password"}),
+        );
+        let ctx = context();
+        let output = click(&mut app, &ctx, "Reveal archive password");
+        assert!(labels(&output).contains(&"fixture-secret-password"));
+
+        if navigate {
+            let archive = (app.page, app.view);
+            let overview = view_destination("Overview").unwrap();
+            assert!(app.navigate(overview.0, overview.1));
+            assert!(app.navigate(archive.0, archive.1));
+        } else {
+            click(&mut app, &ctx, "Back to archive actions");
+        }
+        assert!(app.snapshot.as_ref().unwrap().get("archive_password").is_none());
+        let output = frame(&mut app, &ctx, 620.0, vec![]);
+        assert!(!labels(&output).contains(&"Reveal archive password"));
+        assert!(!labels(&output).contains(&"Copy archive password"));
+        assert!(!labels(&output).contains(&"fixture-secret-password"));
     }
 }
 
@@ -278,6 +322,8 @@ fn diagnostics_password_requires_reveal_before_display_or_copy_including_raw_mod
 fn malformed_diagnostic_results_are_handled_without_falling_through_to_raw_data() {
     for receipt in [
         json!({"success":true,"archive_password":"malformed-receipt-secret"}),
+        json!({"success":true,"file":"/support.zip","bytes":0,"archive_password":"malformed-receipt-secret"}),
+        json!({"success":true,"file":"/support.zip","bytes":128,"outcome_unknown":true,"archive_password":"malformed-receipt-secret"}),
         json!({"success":false,"archive_password":{"nested":"malformed-receipt-secret"}}),
         json!([{"archive_password":"malformed-receipt-secret"}]),
     ] {
@@ -289,6 +335,7 @@ fn malformed_diagnostic_results_are_handled_without_falling_through_to_raw_data(
             .iter()
             .all(|value| !value.contains("malformed-receipt-secret")));
         assert!(!text.contains(&"Archive saved"));
+        assert!(!text.contains(&"Reveal archive password"));
         assert!(!text.contains(&"Copy archive password"));
     }
 }

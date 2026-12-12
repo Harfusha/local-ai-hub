@@ -37,12 +37,12 @@ fn trace_content_label(field: &str, locale: crate::settings::Locale) -> &'static
     }
 }
 
-fn endpoint_latency_ms(value: &Value) -> String {
+fn endpoint_latency_ms(locale: crate::settings::Locale, value: &Value) -> String {
     value
         .as_f64()
         .filter(|value| value.is_finite() && *value >= 0.0)
-        .map(|value| format!("{value:.1}"))
-        .unwrap_or_else(|| "unknown".into())
+        .map(|value| format!("{value:.1} ms"))
+        .unwrap_or_else(|| translations::text(locale, "unknown").into())
 }
 
 fn work_order_status_label(locale: crate::settings::Locale, status: &str) -> &'static str {
@@ -241,10 +241,10 @@ impl Desktop {
                             .unwrap_or(translations::text(self.locale, "Unnamed endpoint"))
                     ));
                     let values = format!(
-                        "p50 {} ms · p95 {} ms · p99 {} ms",
-                        endpoint_latency_ms(&item["p50_ms"]),
-                        endpoint_latency_ms(&item["p95_ms"]),
-                        endpoint_latency_ms(&item["p99_ms"]),
+                        "p50 {} · p95 {} · p99 {}",
+                        endpoint_latency_ms(self.locale, &item["p50_ms"]),
+                        endpoint_latency_ms(self.locale, &item["p95_ms"]),
+                        endpoint_latency_ms(self.locale, &item["p99_ms"]),
                     );
                     columns[0].add(
                         egui::ProgressBar::new(
@@ -280,24 +280,26 @@ impl Desktop {
                     let success = item["success_rate"]
                         .as_f64()
                         .filter(|value| value.is_finite() && (0.0..=100.0).contains(value));
-                    let (color, success_text) = match success {
-                        Some(value) if value >= 98.0 => (
-                            egui::Color32::from_rgb(16, 185, 129),
-                            format!("{value:.1}%"),
+                    let color = match success {
+                        Some(value) if value >= 98.0 => egui::Color32::from_rgb(16, 185, 129),
+                        Some(value) if value >= 90.0 => egui::Color32::from_rgb(245, 158, 11),
+                        Some(_) => egui::Color32::from_rgb(239, 68, 68),
+                        None => egui::Color32::GRAY,
+                    };
+                    let success_text = match success {
+                        Some(value) => format!(
+                            "{} {value:.1}%",
+                            translations::text(self.locale, "success"),
                         ),
-                        Some(value) if value >= 90.0 => (
-                            egui::Color32::from_rgb(245, 158, 11),
-                            format!("{value:.1}%"),
-                        ),
-                        Some(value) => {
-                            (egui::Color32::from_rgb(239, 68, 68), format!("{value:.1}%"))
-                        }
-                        None => (egui::Color32::GRAY, "unknown".into()),
+                        None => translations::text(self.locale, "success unknown").into(),
                     };
                     columns[1].add(
                         egui::ProgressBar::new(calls as f32 / maximum as f32)
                             .fill(color)
-                            .text(format!("{calls} calls · success {success_text}")),
+                            .text(format!(
+                                "{calls} {} · {success_text}",
+                                translations::text(self.locale, "calls"),
+                            )),
                     );
                 }
             }
@@ -1732,9 +1734,49 @@ mod task_link_tests {
 #[cfg(test)]
 mod endpoint_filter_label_tests {
     use super::{
-        endpoint_scope_label, endpoint_sort_label, request_action_label, work_order_status_label,
+        egui, endpoint_scope_label, endpoint_sort_label, json, request_action_label,
+        work_order_status_label, Desktop,
     };
     use crate::settings::Locale;
+
+    #[test]
+    fn endpoint_benchmarks_localize_missing_measurements() {
+        for (locale, latency, traffic) in [
+            (
+                Locale::English,
+                "p50 unknown · p95 5.0 ms · p99 unknown",
+                "2 calls · success unknown",
+            ),
+            (
+                Locale::Czech,
+                "p50 neznámé · p95 5.0 ms · p99 neznámé",
+                "2 volání · úspěšnost neznámá",
+            ),
+        ] {
+            let mut app = Desktop::new();
+            app.locale = locale;
+            app.snapshot_view = "Endpoint analytics".into();
+            app.snapshot = Some(json!({"items": [
+                {"name": "mcp.example", "type": "mcp", "calls": 2, "p95_ms": 5.0}
+            ]}));
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let output = crate::run_ui_frame(&ctx, Default::default(), |ui| {
+                app.render_endpoint_benchmarks(ui);
+            });
+            let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+            for expected in [latency, traffic] {
+                assert!(
+                    nodes.iter().any(|(_, node)| {
+                        node.label()
+                            .or_else(|| node.value())
+                            .is_some_and(|text| text.contains(expected))
+                    }),
+                    "Missing benchmark text {expected:?} for {locale:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn endpoint_filter_labels_localize_without_changing_internal_keys() {

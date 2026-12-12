@@ -63,7 +63,9 @@ fn receipt_outcome(kind: ArchiveKind, receipt: &Value) -> ArchiveOutcome {
                 .is_some_and(|status| status != 200))
         || (receipt["success"] == true
             && ((kind == ArchiveKind::Import && destination_mismatch(receipt))
-                || (kind != ArchiveKind::Import && receipt_path(kind, receipt).is_none())))
+                || (kind != ArchiveKind::Import && receipt_path(kind, receipt).is_none())
+                || (kind == ArchiveKind::Diagnostics
+                    && !receipt_bytes(kind, receipt).is_some_and(|bytes| bytes > 0))))
     {
         ArchiveOutcome::Unknown
     } else if receipt["recovery_pending"] == true || receipt["status"] == "incomplete" {
@@ -281,6 +283,17 @@ fn receipt_warnings(
 }
 
 impl Desktop {
+    pub(crate) fn dismiss_revealed_archive_password(&mut self) {
+        if self.reveal_trace
+            && ArchiveKind::from_label(&self.snapshot_view) == Some(ArchiveKind::Diagnostics)
+        {
+            self.reveal_trace = false;
+            if let Some(fields) = self.snapshot.as_mut().and_then(Value::as_object_mut) {
+                fields.remove("archive_password");
+            }
+        }
+    }
+
     pub(crate) fn render_archive_result(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> bool {
         if self.current() != "Project and diagnostics archives" {
             return false;
@@ -327,6 +340,7 @@ impl Desktop {
             translations::text(self.locale, "Back to archive actions"),
         )
         .clicked();
+        let mut close_password = back_to_actions && self.reveal_trace;
         theme::card(ui).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
@@ -356,19 +370,23 @@ impl Desktop {
             } else if kind == ArchiveKind::Export {
                 path_fact(ui, self.locale, translations::text(self.locale, "Exported project"), receipt_text(&receipt["desktop_transfer"]["root"]), translations::text(self.locale, "Copy project path"));
             }
-            if kind == ArchiveKind::Diagnostics {
+            if kind == ArchiveKind::Diagnostics && outcome == ArchiveOutcome::Complete && !close_password {
                 ui.separator();
-                ui.small(translations::text(self.locale, "Keep the password separately from the archive. It is available only while this receipt is retained."));
                 if let Some(password) = receipt_text(&receipt["archive_password"]) {
-                    ui.checkbox(&mut self.reveal_trace, translations::text(self.locale, "Reveal archive password"));
+                    ui.small(translations::text(self.locale, "Save the password separately. Closing its display discards it."));
                     if self.reveal_trace {
+                        close_password = ui.button(translations::text(self.locale, "Hide and discard archive password")).clicked();
+                    } else if ui.button(translations::text(self.locale, "Reveal archive password")).clicked() {
+                        self.reveal_trace = true;
+                    }
+                    if self.reveal_trace && !close_password {
                         ui.add(egui::Label::new(egui::RichText::new(password).monospace()).wrap());
                         if ui.button(translations::text(self.locale, "Copy archive password")).clicked() {
                             ctx.copy_text(password.to_owned());
                         }
                     }
-                } else if outcome == ArchiveOutcome::Complete {
-                    ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale, "Archive password not supplied; do not assume the archive is recoverable."));
+                } else {
+                    ui.small(translations::text(self.locale, "Archive password unavailable. A saved copy is required to recover the archive."));
                 }
             }
             ui.collapsing(translations::text(self.locale, "Receipt details"), |ui| {
@@ -388,6 +406,9 @@ impl Desktop {
                 }
             });
         });
+        if close_password {
+            self.dismiss_revealed_archive_password();
+        }
         if back_to_actions {
             self.raw_view = false;
             self.shell.expanded_actions = false;
