@@ -6,18 +6,23 @@ The [canonical completion plan](../.local-ai-hub/plans/plan_e2840d6c5f47.plan.js
 and its linked workstreams hold the active task state. This checkpoint supersedes
 the branch and push status in the dated records below.
 
-- Published checkpoint `b7c63b01fefc2e8ac7a3d19a5488c9decec85534` reached
-  `origin/master` by verified fast-forward. Documentation run
-  [48911506123](https://github.com/Harfusha/local-ai-hub/actions/runs/48911506123)
-  passed. Exact-SHA [CI run 48911506232](https://github.com/Harfusha/local-ai-hub/actions/runs/48911506232)
-  remained queued behind the older Windows integration run.
+- Published source checkpoint `ecbd18331cccbc532346c3ebd6eda8f61f826c1f`
+  reached `origin/master` by verified fast-forward. It includes the Windows
+  update, Stop fixture and deadline fixes. Documentation run
+  [48916694600](https://github.com/Harfusha/local-ai-hub/actions/runs/48916694600)
+  passed. Exact-SHA [CI run 48916694572](https://github.com/Harfusha/local-ai-hub/actions/runs/48916694572)
+  was queued behind an earlier integration run at this checkpoint.
 - Local source checkpoint `04e328fd292e7a9131ad61c770d46660a2348703` includes
   Projects, Knowledge and Work accessibility and recovery. The focused desktop
   cohort passed 124/124 on the same desktop tree. The staged Windows executable
   was built from this checkpoint with SHA-256
   `4C80D6372C7799279CC0355B5E310816491D452D1665728D4DC43B0CE9038F4E`.
-  Live Windows tray, keyboard staging, and one-time archive password acceptance
-  remain open.
+  The versioned Windows staging installation verified title-bar close, the
+  localized tray tooltip, and keyboard diagnostics export. The one-time
+  password opened the archive and was unavailable after dismissal and
+  navigation. Tray restore, minimization, draft preservation, explicit Exit,
+  and keyboard Changes staging remain open. A Windows Security dialog
+  intercepted pointer input during the tray check.
 - The isolated source candidate passed the broker receipt, changed-snapshot
   rejection and idempotent completion flow. The isolated HTTP support ZIP was
   decrypted in memory and its temporary directory was cleaned up after a complete
@@ -25,6 +30,11 @@ the branch and push status in the dated records below.
   called `local_ai_status` through the candidate HTTP MCP listener, and OpenCode
   connected through native stdio. OpenCode tool invocation and production
   installation remain open.
+- A trusted Codex Stop ran in the actual desktop host against the staging Hub
+  using deterministic model responses. No continuation occurred. Separate
+  requests for the same task exceeded the Stop hook's scoped GET and
+  completion POST deadlines. The local Ollama Responses stream failed before
+  Stop was invoked in the model-backed turn.
 - The offline BGE holdout completed 117 queries. P95 was 136.62 ms and peak
   working set was 1,180,569,600 bytes. Independent review reproduced the retrieval
   scores from ranked outputs. Qualification still needs a pre-established
