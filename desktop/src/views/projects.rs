@@ -486,6 +486,29 @@ impl Desktop {
             .id_salt("missing-project-roots")
             .default_open(self.project_status_filter == "missing" || missing_count <= 3)
             .show(ui, |ui| {
+                let refresh_in_flight = self.inventory_prefetch_pending()
+                    || self.operations.iter().any(|operation| {
+                        operation.scope_id == self.scope_id && operation.label == "Projects"
+                    });
+                ui.label(translations::text(
+                    locale,
+                    if refresh_in_flight {
+                        "Loading your projects…"
+                    } else if status_stale {
+                        "Reload projects to check the last reported missing folders."
+                    } else {
+                        "Restore the folders at their registered paths, then reload projects. If a folder moved, open its current location."
+                    },
+                ));
+                if ui
+                    .add_enabled_ui(!refresh_in_flight, |ui| {
+                        theme::quiet_button(ui, translations::text(locale, "Reload projects"))
+                    })
+                    .inner
+                    .clicked()
+                {
+                    self.refresh(ctx);
+                }
                 for group in &missing_groups {
                     render_project_group(self, ui, ctx, group, locale);
                 }
@@ -1680,6 +1703,104 @@ mod project_context_tests {
                 .filter_map(|(_, node)| node.label().or_else(|| node.value()))
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn missing_project_reload_is_accessible_deduplicated_and_restores_open_action() {
+        let mut app = fixture();
+        app.snapshot.as_mut().unwrap()["projects"][0]["root_available"] = json!(false);
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let size = egui::vec2(800.0, 720.0);
+        let _ = frame(&mut app, &ctx, size, true, vec![]);
+        let output = frame(&mut app, &ctx, size, true, vec![]);
+        let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+        let reload = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == egui::accesskit::Role::Button
+                    && node.label() == Some("Reload projects")
+            })
+            .and_then(|(_, node)| node.bounds())
+            .expect("Missing projects expose an accessible reload action");
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.label().or_else(|| node.value()) == Some("Restore the folders at their registered paths, then reload projects. If a folder moved, open its current location.")
+        }));
+        let pos = egui::pos2(
+            ((reload.x0 + reload.x1) / 2.0) as f32,
+            ((reload.y0 + reload.y1) / 2.0) as f32,
+        );
+        for pressed in [true, false] {
+            let _ = frame(
+                &mut app,
+                &ctx,
+                size,
+                true,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert_eq!(
+            app.operations
+                .iter()
+                .filter(|operation| operation.label == "Projects")
+                .count(),
+            1,
+            "Reload submits one Projects inventory request"
+        );
+
+        // The real worker can finish before the next frame. Control the reply
+        // so the loading and recovery states each render at least once.
+        let operation = app
+            .operations
+            .iter_mut()
+            .find(|operation| operation.label == "Projects")
+            .unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        operation.receiver = receiver;
+        let request_id = operation.request_id;
+        let scope_id = operation.scope_id;
+
+        let output = frame(&mut app, &ctx, size, true, vec![]);
+        let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.role() == egui::accesskit::Role::Button
+                && node.label() == Some("Reload projects")
+                && node.is_disabled()
+        }));
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.label().or_else(|| node.value()) == Some("Loading your projects…")
+        }));
+
+        let mut recovered = app.snapshot.clone().unwrap();
+        recovered["projects"][0]["root_available"] = json!(true);
+        sender
+            .send(crate::Completed {
+                request_id,
+                scope_id,
+                view_id: app.view_id,
+                label: "Projects".into(),
+                result: Ok(recovered),
+                probe: false,
+                live: false,
+            })
+            .unwrap();
+        let output = frame(&mut app, &ctx, size, true, vec![]);
+        let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.role() == egui::accesskit::Role::Button
+                && node.label() == Some("Open project: Shared — /repo/alpha/shared")
+                && !node.is_disabled()
+        }));
     }
 
     #[test]

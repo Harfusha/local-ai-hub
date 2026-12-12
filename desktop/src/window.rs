@@ -90,6 +90,16 @@ impl Desktop {
                 );
             }
         }
+        if self.active_requests_follow
+            && self.current() == "Active requests"
+            && focused
+            && self.busy.is_none()
+            && self.pending.is_none()
+            && !self.installation_open
+            && self.can_edit_context()
+        {
+            self.refresh_active_requests_if_due(ctx);
+        }
         if self.auto_probe
             && !follow_activity
             && focused
@@ -113,16 +123,6 @@ impl Desktop {
                     Duration::from_secs(30).saturating_sub(self.last_probe.elapsed()),
                 );
             }
-        }
-        if self.active_requests_follow
-            && self.current() == "Active requests"
-            && focused
-            && self.busy.is_none()
-            && self.pending.is_none()
-            && !self.installation_open
-            && self.can_edit_context()
-        {
-            self.refresh_active_requests_if_due(ctx);
         }
         if self.auto_log
             && self.current() == "Service health"
@@ -584,7 +584,7 @@ impl Desktop {
                                 let page_offset_next = offset.checked_add(24).filter(|next| *next <= 1_000_000);
                                 let can_page = self.can_edit_context()
                                     && !self.operations.iter().any(|operation| operation.label == "Active requests");
-                                if total > 0 && rows.is_empty() && offset > 0 {
+                                if rows.is_empty() && offset > 0 {
                                     ui.horizontal_wrapped(|ui| {
                                         ui.label(format!("{} {}", translations::text(self.locale, "Page"), offset / 24 + 1));
                                         ui.label(translations::text(self.locale, "Activity changed; this page is empty."));
@@ -1441,6 +1441,18 @@ mod event_follow_tests {
         let mut app = Desktop::new();
         app.auto_probe = false;
         app.drafts.tray_unavailable_close_warning = true;
+        let (tx, receiver) = mpsc::channel();
+        app.operations.push(RunningOperation {
+            request_id: 1,
+            scope_id: app.scope_id,
+            key: "read:active-requests".into(),
+            conflict_scope: app.repo.clone(),
+            label: "Active requests".into(),
+            mutating: false,
+            lifecycle_restart: false,
+            receiver,
+        });
+        app.sync_busy();
 
         let ctx = egui::Context::default();
         theme::install(&ctx);
@@ -1506,6 +1518,13 @@ mod event_follow_tests {
                 .commands
                 .contains(&egui::ViewportCommand::Close)
         );
+        assert_eq!(app.busy.as_deref(), Some("Active requests"));
+        assert_eq!(
+            app.operations.len(),
+            1,
+            "explicit exit does not cancel work"
+        );
+        drop(tx);
     }
 
     #[test]
@@ -2269,7 +2288,7 @@ mod event_follow_tests {
     }
 
     #[test]
-    fn ui_async_close_is_not_vetoed_while_operation_is_busy() {
+    fn ui_async_close_without_tray_is_vetoed_while_operation_is_busy() {
         let mut app = Desktop::new();
         app.auto_probe = false;
         let (tx, receiver) = mpsc::channel();
@@ -2294,11 +2313,12 @@ mod event_follow_tests {
             .push(egui::ViewportEvent::Close);
 
         let output = crate::run_ui_frame(&ctx, input, |ui| app.render_ui(ui));
-        assert!(!output.viewport_output[&egui::ViewportId::ROOT]
+        assert!(output.viewport_output[&egui::ViewportId::ROOT]
             .commands
             .contains(&egui::ViewportCommand::CancelClose));
         assert_eq!(app.busy.as_deref(), Some("Restart Hub"));
         assert_eq!(app.operations.len(), 1, "close must not claim cancellation");
+        assert!(app.drafts.tray_unavailable_close_warning);
         drop(tx);
     }
 
@@ -2940,11 +2960,16 @@ mod event_follow_tests {
             let output = crate::run_ui_frame(&ctx, input(), |ui| app.render_ui(ui));
             let tree = output.platform_output.accesskit_update.unwrap();
             let summary = format!("Active total: {total} · Loaded: {loaded}");
-            assert!(
+            assert_eq!(
                 tree.nodes
                     .iter()
-                    .any(|(_, node)| node.label().or_else(|| node.value()) == Some(&summary)),
-                "request summary for {total} active requests"
+                    .filter(|(_, node)| {
+                        node.role() == egui::Role::Label
+                            && node.label().or_else(|| node.value()) == Some(&summary)
+                    })
+                    .count(),
+                1,
+                "one authoritative request summary for {total} active requests"
             );
             assert_eq!(
                 tree.nodes
@@ -2960,6 +2985,15 @@ mod event_follow_tests {
                 has_more,
                 "next page availability for {total} active requests"
             );
+            if total == 0 {
+                assert!(
+                    !tree.nodes.iter().any(|(_, node)| {
+                        node.label().or_else(|| node.value())
+                            == Some("Activity changed; this page is empty.")
+                    }),
+                    "page one must keep its authoritative zero-count state"
+                );
+            }
         }
         app.snapshot.as_mut().unwrap()["observability"] = json!({
             "enabled": true,
@@ -2989,6 +3023,30 @@ mod event_follow_tests {
             app.operations.is_empty(),
             "Rendering a page must not dispatch requests"
         );
+
+        app.snapshot.as_mut().unwrap()["observability"] = json!({
+            "enabled": true,
+            "active_request_count": 0,
+            "active_requests": [],
+            "active_requests_offset": 48,
+            "active_requests_has_more": false
+        });
+        let output = crate::run_ui_frame(&ctx, input(), |ui| app.render_ui(ui));
+        let tree = output.platform_output.accesskit_update.unwrap();
+        assert!(tree
+            .nodes
+            .iter()
+            .any(|(_, node)| { node.label().or_else(|| node.value()) == Some("Page 3") }));
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.label().or_else(|| node.value()) == Some("Activity changed; this page is empty.")
+        }));
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.label().or_else(|| node.value()) == Some("Return to page 1") && !node.is_disabled()
+        }));
+        assert!(!tree.nodes.iter().any(|(_, node)| {
+            node.label().or_else(|| node.value()) == Some("No active requests")
+        }));
+        assert!(app.operations.is_empty(), "recovery stays manual");
 
         let return_bounds = tree
             .nodes
@@ -3207,5 +3265,39 @@ mod event_follow_tests {
             disabled.operations.is_empty(),
             "disabled Follow live must pause refresh"
         );
+    }
+
+    #[test]
+    fn due_active_requests_follow_precedes_due_generic_probe() {
+        let mut app = Desktop::new();
+        app.install.root = PathBuf::from("/nonexistent-active-requests-priority-test-installation");
+        app.service = Some(true);
+        app.last_probe = Instant::now() - Duration::from_secs(31);
+        let (page, view) = view_destination("Active requests").unwrap();
+        assert!(app.navigate(page, view));
+
+        let ctx = egui::Context::default();
+        let timer = egui::Id::unique("active_requests_auto_refresh");
+        ctx.data_mut(|data| {
+            data.insert_temp(timer, Instant::now() - Duration::from_secs(3));
+        });
+        crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                focused: true,
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        );
+
+        assert_eq!(app.operations.len(), 1, "only one read should be submitted");
+        assert_eq!(app.operations[0].label, "Active requests");
+        assert!(!app.operations[0].mutating);
+        let request = app.current_read_request();
+        assert_eq!(request["op"], "read");
+        assert_eq!(request["args"]["view"], "Active requests");
+        assert_eq!(request["args"]["period"], "process");
+        assert_eq!(request["args"]["offset"], app.active_requests_offset);
+        assert_eq!(request["args"]["limit"], 24);
     }
 }

@@ -12,6 +12,8 @@ const CATALOG: &[(&str, &str)] = &[
     ("Indexing status stale", "Stav indexování je zastaralý"),
     ("The response did not include a project list. Try loading it again.", "Odpověď neobsahovala seznam projektů. Načtěte jej znovu."),
     ("Reload projects", "Znovu načíst projekty"),
+    ("Reload projects to check the last reported missing folders.", "Znovu načtěte projekty a ověřte, zda jsou složky už dostupné."),
+    ("Restore the folders at their registered paths, then reload projects. If a folder moved, open its current location.", "Obnovte složky na registrovaných cestách a znovu načtěte projekty. Pokud se složka přesunula, otevřete ji v novém umístění."),
     ("{projects} projects loaded · {running} indexing · {errors} need attention", "Načteno projektů: {projects} · Indexuje se: {running} · Vyžaduje pozornost: {errors}"),
     ("{projects} project loaded · {running} indexing · {errors} need attention", "Načten projekt: {projects} · Indexuje se: {running} · Vyžaduje pozornost: {errors}"),
     ("Show", "Zobrazit"),

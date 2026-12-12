@@ -815,14 +815,25 @@ impl Desktop {
         true
     }
 
-    fn plan_binding_is_ready(&self, draft: &PlanDraft) -> bool {
-        !self.repo.trim().is_empty()
+    fn plan_binding_blocker(&self, draft: &PlanDraft) -> Option<&'static str> {
+        if !self.can_edit_context() {
+            return Some("Resolve the open prompt before binding an execution task.");
+        }
+        if draft.revision.is_empty() || self.revision != draft.revision {
+            return Some("Return to the plan task to reload its current revision before binding.");
+        }
+        if !draft.patch().is_empty() {
+            return Some("Save or discard the plan task draft before binding.");
+        }
+        if self.task_form_dirty() {
+            return Some(
+                "Save or discard the execution task draft before binding its persisted contract.",
+            );
+        }
+
+        let matches_saved_contract = !self.repo.trim().is_empty()
             && !self.entity.trim().is_empty()
             && !draft.task_id.is_empty()
-            && !draft.revision.is_empty()
-            && self.revision == draft.revision
-            && draft.patch().is_empty()
-            && !self.task_form_dirty()
             && draft.execution_graph().is_some_and(|graph| {
                 self.task_contract_lists.as_ref().is_some_and(|lists| {
                     let task = &lists.observed_task;
@@ -834,7 +845,10 @@ impl Desktop {
                             == json!(draft.acceptance_criteria())
                         && task["contract"]["slo_profile"]["verified_execution"] == graph
                 })
-            })
+            });
+        (!matches_saved_contract).then_some(
+            "Load a saved task with a session, matching criteria and the same execution graph.",
+        )
     }
 
     fn draft_execution_from_plan(&mut self, draft: &PlanDraft) -> bool {
@@ -1035,6 +1049,7 @@ impl Desktop {
                 ui.small(translations::text(self.locale, "Open Contract to load this task's goal and current status."));
             }
             ui.add_space(if compact { 2.0 } else { 4.0 });
+            let mut binding_blocker = None;
             ui.horizontal_wrapped(|ui| {
                 for target in [TaskResultKind::Contract, TaskResultKind::Events, TaskResultKind::Verification] {
                     if ui.add_enabled_ui(self.can_edit_context() && !self.entity.is_empty(),
@@ -1050,10 +1065,10 @@ impl Desktop {
                 if let Some(draft) = self.plan_draft.as_ref().filter(|draft| self.current() == "Tasks" && !draft.task_id.is_empty()).cloned() {
                     let title = task_text(&draft.original["title"], 240).unwrap_or_else(|| translations::text(self.locale, "Selected plan task").into());
                     let plan_title = task_text(&json!(draft.display_title(self.locale)), 160).unwrap_or_else(|| translations::text(self.locale, "Selected plan").into());
-                    if ui.add_enabled_ui(self.can_edit_context() && self.plan_binding_is_ready(&draft),
+                    binding_blocker = self.plan_binding_blocker(&draft);
+                    if ui.add_enabled_ui(binding_blocker.is_none(),
                         |ui| theme::quiet_button(ui, translations::text(self.locale, "Link to plan task"))).inner
                         .on_hover_text(format!("{plan_title} / {title}"))
-                        .on_disabled_hover_text(translations::text(self.locale, "Load a saved task with a session, matching criteria and the same execution graph. Save or discard edits before binding."))
                         .clicked() {
                         self.confirm(translations::text(self.locale, "Bind execution task"), plan_binding_request(&self.repo,
                             &draft.plan_id, &draft.task_id, &self.entity, &draft.revision));
@@ -1063,6 +1078,9 @@ impl Desktop {
                     self.shell.expanded_actions = true;
                 }
             });
+            if let Some(reason) = binding_blocker {
+                ui.small(translations::text(self.locale, reason));
+            }
         });
         if let Some(target) = inspection {
             self.open_task_observability(ctx, target);
@@ -3269,7 +3287,7 @@ impl Desktop {
                         draft.plan_id.clone(),
                         draft.task_id.clone(),
                         draft.revision.clone(),
-                        self.plan_binding_is_ready(draft),
+                        self.plan_binding_blocker(draft),
                         draft
                             .original
                             .get("title")
@@ -3278,14 +3296,14 @@ impl Desktop {
                             .to_owned(),
                     )
                 });
-            if let Some((plan_id, plan_task_id, revision, ready, title)) = plan_binding {
+            if let Some((plan_id, plan_task_id, revision, blocker, title)) = plan_binding {
                 ui.group(|ui| {
                     ui.strong(translations::text(self.locale, "Selected plan task"));
                     ui.label(title);
                     ui.small(translations::text(self.locale, "Choose an execution task below, or prepare a new one from this plan. Binding requires a saved session and an identical execution contract."));
                     if let Some(draft) = self.plan_draft.as_ref().cloned() {
                         if ui.add_enabled(
-                            draft.execution_graph().is_some() && draft.patch().is_empty()
+                            self.can_edit_context() && draft.execution_graph().is_some() && draft.patch().is_empty()
                                 && !self.task_form_dirty() && self.revision == draft.revision,
                             egui::Button::new(translations::text(self.locale, "Create execution task from this plan")),
                         ).on_disabled_hover_text(translations::text(self.locale, "Save the plan with typed acceptance criteria and finish any open task draft first.")).clicked() {
@@ -3294,7 +3312,7 @@ impl Desktop {
                     }
                     if ui
                         .add_enabled(
-                            ready,
+                            blocker.is_none(),
                             egui::Button::new(translations::text(self.locale, "Bind selected execution task")),
                         )
                         .clicked()
@@ -3310,10 +3328,8 @@ impl Desktop {
                             ),
                         );
                     }
-                    if self.revision != revision {
-                        ui.small(translations::text(self.locale, "Return to the plan task to reload its current revision before binding."));
-                    } else if self.task_form_dirty() {
-                        ui.small(translations::text(self.locale, "Save or discard the execution task draft before binding its persisted contract."));
+                    if let Some(reason) = blocker {
+                        ui.small(translations::text(self.locale, reason));
                     }
                     if ui.add_enabled(self.can_navigate(), egui::Button::new(translations::text(self.locale, "Back to plan task"))).clicked() {
                         if let Some((page, view)) = view_destination("Plan board") {
@@ -3793,10 +3809,14 @@ mod tests {
         assert_eq!(app.operations[0].label, "Tasks");
         assert!(app.select_task_target("task_exact"));
         assert!(app.load_task_contract(&observed_task()));
-        assert!(app.plan_binding_is_ready(app.plan_draft.as_ref().unwrap()));
+        assert_eq!(
+            app.plan_binding_blocker(app.plan_draft.as_ref().unwrap()),
+            None
+        );
         app.revision.clear();
         assert!(
-            !app.plan_binding_is_ready(app.plan_draft.as_ref().unwrap()),
+            app.plan_binding_blocker(app.plan_draft.as_ref().unwrap())
+                .is_some(),
             "A failed revision-bound operation requires a fresh plan review"
         );
     }
@@ -3831,14 +3851,109 @@ mod tests {
         let draft = binding_draft();
         app.revision = draft.revision.clone();
         assert!(app.load_task_contract(&observed_task()));
-        assert!(app.plan_binding_is_ready(&draft));
+        assert_eq!(app.plan_binding_blocker(&draft), None);
         app.task_contract_lists.as_mut().unwrap().observed_task["contract"]["slo_profile"]
             ["verified_execution"]["require_independent_critic"] = json!(false);
-        assert!(!app.plan_binding_is_ready(&draft));
+        assert!(app.plan_binding_blocker(&draft).is_some());
         app.task_contract_lists.as_mut().unwrap().observed_task = observed_task();
         app.task_contract_lists.as_mut().unwrap().observed_task["context"]["session_id"] =
             json!("");
-        assert!(!app.plan_binding_is_ready(&draft));
+        assert!(app.plan_binding_blocker(&draft).is_some());
+
+        assert!(app.load_task_contract(&observed_task()));
+        let saved_goal = app.goal.clone();
+        app.goal = "Keep this unsaved execution goal".into();
+        assert_eq!(
+            app.plan_binding_blocker(&draft),
+            Some("Save or discard the execution task draft before binding its persisted contract.")
+        );
+        assert_eq!(app.goal, "Keep this unsaved execution goal");
+
+        app.goal = saved_goal;
+        let mut edited = draft.clone();
+        edited
+            .edited
+            .insert("title".into(), json!("Unsaved plan title"));
+        assert_eq!(
+            app.plan_binding_blocker(&edited),
+            Some("Save or discard the plan task draft before binding.")
+        );
+        assert_eq!(edited.edited["title"], "Unsaved plan title");
+    }
+
+    #[test]
+    fn plan_binding_controls_explain_stale_revision_and_respect_open_prompt() {
+        use crate::settings::Locale;
+        use eframe::egui;
+
+        for locale in [Locale::English, Locale::Czech] {
+            let mut app = workspace_app();
+            app.locale = locale;
+            let draft = binding_draft();
+            app.revision = draft.revision.clone();
+            app.plan_draft = Some(draft);
+            assert!(app.load_task_contract(&observed_task()));
+
+            for result_view in [true, false] {
+                let action = if result_view {
+                    "Link to plan task"
+                } else {
+                    "Bind selected execution task"
+                };
+                for (stale, prompt, expected_reason) in [
+                    (false, false, None),
+                    (
+                        true,
+                        false,
+                        Some("Return to the plan task to reload its current revision before binding."),
+                    ),
+                    (
+                        false,
+                        true,
+                        Some("Resolve the open prompt before binding an execution task."),
+                    ),
+                ] {
+                    app.revision = if stale { "stale" } else { "plan_rev_exact" }.into();
+                    app.installation_open = prompt;
+                    let ctx = egui::Context::default();
+                    ctx.enable_accesskit();
+                    let output = crate::run_ui_frame(
+                        &ctx,
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(1100.0, 900.0),
+                            )),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            if result_view {
+                                assert!(app.render_task_result(ui, &ctx));
+                            } else {
+                                app.tasks(ui, &ctx);
+                            }
+                        },
+                    );
+                    let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+                    let label = super::translations::text(locale, action);
+                    let (_, button) = nodes
+                        .iter()
+                        .find(|(_, node)| node.label() == Some(label))
+                        .expect("binding control is visible");
+                    assert_eq!(button.is_disabled(), expected_reason.is_some());
+                    if let Some(reason) = expected_reason {
+                        let localized = super::translations::text(locale, reason);
+                        if locale == Locale::Czech {
+                            assert_ne!(localized, reason);
+                        }
+                        assert!(nodes.iter().any(|(_, node)| {
+                            node.label().or_else(|| node.value()) == Some(localized)
+                        }), "missing accessible reason: {localized}");
+                    }
+                    assert!(app.pending.is_none());
+                }
+            }
+        }
     }
 
     #[test]
