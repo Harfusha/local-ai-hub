@@ -45,19 +45,6 @@ maintenance lock, and compact JSON passed 7/7. On candidate tree
 workflow run for commit `9e44624a`; the branch remains unpushed, and no live or
 release gate is closed.
 
-## Hosted CI evidence (2026-12-11)
-
-For candidate `f1c19922bb16b43b40461e9d769c2a627933463e`, GitHub PR #29 still
-points to remote head `dbe2620dde3eb7f43b79715f27e0464b47ceff89`, which is older
-than this local candidate. Documentation run [48655173423](https://github.com/Harfusha/local-ai-hub/actions/runs/48655173423)
-failed `surface_inventory.py --check` because coverage artifact and docs
-differed (681 rows). CI run [48655173420](https://github.com/Harfusha/local-ai-hub/actions/runs/48655173420)
-reported 23 Ubuntu and 24 Windows Python 3.14 full-suite failures; macOS
-integration jobs were cancelled. On local `f1c19922`, selected regressions for
-batch FTS cleanup, three RAG cases, unavailable roots, the maintenance lock,
-and compact JSON passed 7/7. These results do not establish hosted CI for
-`f1c19922`; the branch remains unpushed, and no live or release gate is closed.
-
 ## Project switcher and recovery feedback
 
 The toolbar project switcher announces the active project, its full root and

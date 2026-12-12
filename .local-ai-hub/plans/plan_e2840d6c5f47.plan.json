@@ -147,7 +147,7 @@
         "Each client has separate dynamic handshake evidence.",
         "Shadow evaluation has representative labels and adjudication; identity/quality limits remain explicit."
       ],
-      "blocker": "Free RAM measured 2.02 GiB, below the 4 GiB native Rust build gate. Source/tests exist but are not candidate-bound by a Rust run; installed native tray behavior remains NOT_VERIFIED.",
+      "blocker": "A host sample reached 4.23 GiB free with one Rust process still running. Recheck memory and wait for an available serial slot before starting another build. Windows tray and real client acceptance for the installed candidate remain unverified.",
       "clarifications": [],
       "depends_on": [
         {
@@ -157,7 +157,7 @@
       ],
       "description": "Verify login persistence and scheduled-task registration without duplicate Hub; restart Codex/Antigravity separately and prove live MCP handshake. Compare preserved instructions and inspect plugins through supported management. Close endpoint-routing shadow gaps with representative proposed/not_proposed data, double independent review and adjudication. Concrete IDE/client adapters remain deferred.",
       "kind": "code",
-      "next_action": "Source and AccessKit regressions already render the persistent tray-unavailable warning, localize EN/CZ and route Exit through the draft guard. Run the exact focused Rust tests after RAM reaches 4 GiB; then verify the installed Windows close-to-tray, same-process restore, minimize and explicit-exit flow.",
+      "next_action": "Collect desktop GOAL 03–06 diffs, then run one serial Cargo build/test slot on the integrated tree with the workspace Cargo cache. Include GOAL 04 focused Projects, Knowledge and Work filters and review the shared Window follow regression. Once installed from the verified published SHA, exercise Windows close, same-PID restore, minimize and explicit exit; check installed service and real MCP handshakes separately.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
@@ -185,12 +185,12 @@
         "No existing work is repeated without evidence of a new defect.",
         "Every still-open task in an active scoped plan is mapped to this canonical plan or has a verified owner and explicit evidence-backed blocker before any source plan is archived."
       ],
-      "blocker": "Archived commit ae16ad0b introduces 8,987,871-byte generated docs/API_COVERAGE.json and downloaded WinApp binaries. Preserve its ref; exclude generated report and binaries from master/publication. The native desktop commits still need source review and targeted Rust validation after free RAM reaches 4 GiB.",
+      "blocker": "Archived ae16ad0b adds downloaded WinApp binaries and inherits, rather than adds, the 8,920,712-byte generated API coverage blob from c824afc0. Preserve the archive without importing the history. Snapshot 3ff84d36 changes v1 digest semantics; a real LF/CRLF portability requirement needs an explicit versioned evidence contract and migration before that change can be applied.",
       "clarifications": [],
       "depends_on": [],
       "description": "Crosswalk all current design specs (16 files at this checkout, including the 2026-11-19 managed-autoupdates spec), docs/superpowers/plans, audit rounds 1-6 and HUB-001-140, status/missing-work documents, all persisted plan records, and handoffs. Compare every claim with current HEAD and live task evidence. Mark DONE/OPEN/BLOCKED/SUPERSEDED with source and exact evidence. Preserve original task criteria and deduplicate overlap, especially HUB-001-030 across plan_8a8d211b8ccc and plan_a543955bee5d.",
       "kind": "code",
-      "next_action": "Initial ref inventory: 22 worktrees, only master dirty; all worktree refs and six additional branches reviewed for patch-equivalence. Integrate valid source-only patches individually with focused tests. Do not merge ae16ad0b wholesale; first extract useful source while excluding generated/downloaded artifacts.",
+      "next_action": "GOAL 01 reviewed 22 historical worktrees, 24 local branches and 78 snapshot refs on 163789899. Git currently registers only master. Verified patch and source overlap; no unique source hunk recommended for direct import. Remove the duplicate historical CI paragraph, preserve archive refs and reconcile the remaining portable source evidence contract with Git-first/VEE and the existing plan criteria.",
       "results": [
         {
           "evidence_id": "2efbd29a9751e011906d430f5d7b4257e779f0b7ee571f9b998cc62c2236c6bb",
@@ -282,7 +282,7 @@
         "External platform/model/browser/GPU/host gates pass or name concrete unblock conditions.",
         "Published/release status follows required gates; no false green."
       ],
-      "blocker": "Local master is now six commits ahead of origin/master. Current candidate CI and publication are pending. Last observed free RAM 2.89 GiB; Rust native acceptance and held-out embedding evaluation await the 4 GiB resource gate.",
+      "blocker": "Local master 163789899 is seven commits ahead of verified origin/master 67a5346c. Last outgoing inventory found 46 blobs and zero over 5 MiB. Publication, target CI, installation and live acceptance are pending. Desktop GOAL 04 requested one targeted Rust run after its patch is ready; integrate with the shared resource queue.",
       "clarifications": [],
       "depends_on": [
         {
@@ -308,7 +308,7 @@
       ],
       "description": "Inspect fresh logs/statuses; validate quarantine database metadata only; keep detailed telemetry Off; use audit APIs for lease status and release nothing without exact new consent. Resolve trusted receipt bridge limitations. After all fixes settle, run targeted fresh tests and required release_check, compileall, critical suite, selftest, platform/CI/package/wheel/sdist provenance gates for exact final SHA.",
       "kind": "code",
-      "next_action": "Token-economy guidance committed as 45b53105 after cached focused tests 17/17, provider bundle synchronization and check passing, and git diff --check. Continue patch-equivalence review of existing clean branch refs before integrating valid unique source changes. Keep publication/install paused until inventory, targeted gates and safe history preflight finish.",
+      "next_action": "GOAL 00 coordinates 16 active Codex goals in the single master checkout. Review each reported diff and targeted result by owner, queue heavy checks serially, record candidate-bound evidence, and publish by normal fast-forward only after integration and release checks.",
       "results": [
         {
           "evidence_id": "44282561286",
@@ -345,7 +345,7 @@
         "RAG and enrichment acceptance pass with a fresh query and pending work cleared.",
         "Service cap and project state return to intended values after evidence."
       ],
-      "blocker": "Last observed free RAM was 2.89 GiB, below the 4 GiB evaluation gate. Do not start embedding evaluation until a fresh host check confirms at least 4 GiB available; the confirmed 117-case holdout remains reserved for evaluation.",
+      "blocker": "Last sample during Rust work was 1.85 GiB free with two Cargo/Rust processes. Candidate source review and targeted checks can proceed, but CPU model load and live preprocessing acceptance remain pending.",
       "clarifications": [],
       "depends_on": [
         {
@@ -355,7 +355,7 @@
       ],
       "description": "Resolve the release-copy/source mismatch using the supported service update path. Preserve state/config/provider and Active mode. Verify actual Hub process identity, background progress, file-card enrichment, RAG embedding space and a fresh query; restore cap 7 only after progress. Recheck Klinika SQLite write-budget/selector findings and endpoint reliability on current runtime.",
       "kind": "code",
-      "next_action": "User confirmed 117 manually verified cases remained outside embedding training and tuning. Once free RAM is at least 4 GiB, evaluate that held-out corpus against the cached pinned embedding snapshot with bounded CPU latency and memory budgets; review report and thresholds before resuming preprocessing.",
+      "next_action": "Review GOAL 09's candidate exporter and its exact snapshot identity. The confirmed 117-case fixture passes all five existing file-level label and structure checks. Schedule the CPU-only benchmark separately from Cargo once the host has at least 4 GiB free and no competing build. Prior exploratory BGE observations guide the candidate run budget (query p95 up to 200 ms, peak working set up to 1.5 GiB); these are measurement bounds, not model quality promotion thresholds. Review separate retrieval and no-match evidence before any activation.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
