@@ -691,7 +691,6 @@ class PreprocessSchedulerMixin:
     def _step(self, row: dict[str, Any]) -> bool:
         # An in-flight step finishes as its existing durable checkpoint boundary.
         # The next step observes mode again; active resumes from saved phase/cursor.
-        from . import preprocess as services_module
         phase = row.get("phase")
         if type(phase) is not str or not phase or phase not in self.PHASES:
             raise ValueError(f"unsupported preprocessing phase: {phase}")

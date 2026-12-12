@@ -200,7 +200,7 @@ jobs:
           tests/test_plan_reconcile_steering.py::test_recovery_retries_after_projection_record_write_failure
           tests/test_plan_reconcile_steering.py::test_retry_finishes_pending_record_after_binding_was_already_saved
           tests/test_embedding_gpu_lease_heartbeat.py::test_embedding_renews_gpu_fence_until_long_inference_finishes
-          tests/test_token_economy_tools.py::test_response_budget_and_fallback_contracts_match_all_agent_instructions
+          tests/test_token_economy_tools.py::test_agent_instructions_keep_safe_fallback_without_token_telemetry
           tests/test_token_economy_tools.py::test_token_economizer_skill_md
           tests/test_token_efficiency.py::test_trace_context_exposes_optional_metadata_without_changing_base_fields
           tests/unit/test_mcp_gpu_reservation_release_contract.py
