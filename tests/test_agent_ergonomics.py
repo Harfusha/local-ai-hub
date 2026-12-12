@@ -1717,12 +1717,12 @@ def test_coord_task_list_uses_status():
 
 
 # ---------------------------------------------------------------------------
-# 8. removed local_ai_task batch action stays unavailable
+# 8. unknown local_ai_task actions stay unavailable
 # ---------------------------------------------------------------------------
 
-def test_task_batch_action_is_rejected_without_dispatch():
+def test_task_unknown_action_is_rejected_without_dispatch():
     with patch("local_ai_hub.mcp_server.CLIENT") as mc:
-        res = local_ai_task(action="batch", tasks=[{"task": "subtask 1"}])
+        res = local_ai_task(action="not_a_real_action")
         assert res.get("success") is False
         assert "unknown" in res.get("error", "").lower()
         assert all(call.args[0] == "/api/telemetry/tool-accounting" for call in mc.post.call_args_list)
