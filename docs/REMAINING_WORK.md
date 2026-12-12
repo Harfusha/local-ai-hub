@@ -1,5 +1,15 @@
 # Remaining work
 
+## OpenCode Windows reader diagnostic check
+
+On dirty HEAD `778e8de8340e9f5c6ea4564955618d7a5b13d546`,
+`python -m pytest -n 0 -q --tb=short 'tests/test_opencode_pipe_windows_e2e.py::test_managed_session_bridge_and_opencode_profile_boundary[receipt]'`
+exited 0: 1 passed in 31.54 s. The dirty test SHA-256 was
+`bef67b7165d6c3f56285c87bc42f00927139e588b1231e44c511bbfb83f64e60`;
+command execution sources and other paths were dirty. No unraisable reader
+exception was observed, so the Windows CI warning cause and diagnostic capture
+remain unverified. This is not final-SHA CI evidence.
+
 ## Missing configuration resolver check
 
 On dirty HEAD `5c98d668833551f99967244eff6eb7cf6f0583b2`,
