@@ -1,5 +1,19 @@
 # Remaining work
 
+## Ordinary project completion and VEE checks
+
+On dirty HEAD `d1643ebaa60c662564fc6622f5382685e1c2756c`,
+`python -m pytest -n 0 -q tests/test_agent_tasks.py::test_vee_requires_trusted_revision_and_fresh_receipts tests/test_agent_tasks.py::test_project_wrapper_completes_ordinary_task_without_receipts tests/test_agent_tasks.py::test_vee_receipt_is_stale_after_revision_and_project_command_change`
+initially exited 1 (2 passed, 1 failed) with a fixture that implicitly added
+VEE. After correcting that fixture and the dirty wrapper, it again exited 1
+(2 passed, 1 failed): projection required receipts for an ordinary task.
+After the dirty projection fix the same command exited 0: 3 passed in 20.79 s.
+SHA-256: test `3af3ae83aff1c42abee649005502393fd20dc3acb580343aab4fad6e32d47250`,
+wrapper `97e79d04fbad474f6db384edba38462c1749cfb4a0885bc543c09b6049e9b16c`,
+projection `29c7d0873d83d13b7502f63d7536b5f1738280f152a1f61e0d3b9ddb926abcbc`.
+All three and the lifecycle and evaluator were dirty; final-SHA verification
+and broader projection validation remain open.
+
 ## Completion gates and memory-resume checks
 
 On dirty HEAD `e69e2893a0197839e2670cd3e23ab14c05424095`,
