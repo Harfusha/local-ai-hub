@@ -1,5 +1,16 @@
 # Remaining work
 
+## Current VEE snapshot matrix
+
+On dirty HEAD `71f20c64de79b4c2c5d119afbbb6967249266581`,
+`python -m pytest -n 0 -q --tb=short tests/test_agent_tasks.py::test_vee_requires_trusted_revision_and_fresh_receipts tests/test_agent_tasks.py::test_waiver_capability_snapshot_rejects_live_owner_change tests/test_agent_tasks.py::test_revisionless_waiver_cannot_bypass_checkpoint_blockers tests/test_agent_tasks.py::test_revisionless_waiver_preserves_receipt_without_satisfying_criterion tests/test_agent_tasks.py::test_revisionless_waiver_rejects_mutated_generation`
+exited 0: 5 passed in 28.17 s. Dirty SHA-256: test
+`679947b0f023ecc78a29f0a79b98d75599246809b1611dc5b097283e684279d5`,
+lifecycle `b51e8018eb6f090afd566593a096ea01f20785206b5225f2349d1b8cfb21b55b`,
+evaluator `e7eb2de8108b7455da08b83b689237925a991ec53fc8ead7291d2c2341e2f34f`,
+bridge `d19955b007109bc76acb79b9616858ec77e32c98c988e6da7226aabebdf153e5`.
+This is not final-SHA acceptance or the complete blocker matrix.
+
 ## Supervisor shared lease regression checks
 
 On overall dirty HEAD `958371ba4aefaa4b55198c7a88742cee26b27ced`,
