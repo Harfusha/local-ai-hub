@@ -1,5 +1,16 @@
 # Remaining work
 
+## Ordinary and verified task completion checks
+
+On dirty HEAD `74fc97c575a5e3faef19a997cf5a34b8216e51fc`,
+`python -m pytest -n 0 -q --tb=short tests/test_agent_tasks.py::test_new_tasks_accept_ordinary_contract_without_verified_execution tests/test_agent_tasks.py::test_completed_succeeds_when_verified tests/test_agent_tasks.py::test_completed_requires_repository_revision_for_active_project_rule`
+initially exited 1 (2 passed, 1 failed) because the verifier test adapter lacked
+current keyword arguments. After forwarding them, the same command exited 0:
+3 passed in 17.18 s. The dirty test SHA-256 was
+`3abaa6616046bc41f3dd25d1812fc5dd48385863e0c1514e8bb3a8b0945373f9`;
+the bridge, lifecycle, core and evaluator were also dirty. Final-SHA
+verification remains open.
+
 ## Completion verification failures and correction provenance
 
 On dirty HEAD `d6a294f07d5fc2d31f712ea5332f402b408b88bb`,
