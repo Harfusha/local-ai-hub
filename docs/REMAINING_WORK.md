@@ -1,5 +1,16 @@
 # Remaining work
 
+## Historical verification projection checks
+
+On dirty HEAD `874a3311f59ff53e47b0e02b41b449e7ada23866`,
+`python -m pytest -n 0 -q tests/test_repo_project_tasks.py::test_completed_task_verification_summary_is_scoped_and_redacted tests/test_repo_project_tasks.py::test_completed_task_without_verified_execution_has_no_verification_summaries tests/test_repo_project_tasks.py::test_completed_task_with_malformed_explicit_verified_execution_is_rejected`
+exited 0: 3 passed in 0.81 s. The dirty projection SHA-256 was
+`29c7d0873d83d13b7502f63d7536b5f1738280f152a1f61e0d3b9ddb926abcbc`;
+the dirty test SHA-256 was
+`ba7b9b6adca258d61aaa9088dd14d4592d2685bc8ad135e78d9146d9edd18e77`.
+Projection and tests were committed as `d523c428`; this check does not prove
+the final candidate or live project synchronization.
+
 ## Ordinary project completion and VEE checks
 
 On dirty HEAD `d1643ebaa60c662564fc6622f5382685e1c2756c`,
