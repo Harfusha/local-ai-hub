@@ -273,9 +273,11 @@ class ModelExecutionPolicy:
         think = default_think or role_l in think_roles
         if force_think is not None:
             think = bool(force_think)
-        # A bounded second-opinion budget must leave room for a visible answer;
-        # thinking-capable models can otherwise spend all tokens internally.
-        if role_l == "second-opinion" and 0 < safe_out < 768:
+        # A short advisory response must leave room for visible output.
+        # Longer reasoning and explicit thinking retain their usual behavior.
+        if 0 < safe_out < 768 and (
+            role_l == "second-opinion" or (role_l == "reasoning" and force_think is None)
+        ):
             think = False
         think = bool(think and self._supports_thinking(model))
 

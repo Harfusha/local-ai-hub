@@ -59,6 +59,19 @@ class ModelPolicySamplingFloorTests(unittest.TestCase):
         self.assertFalse(profile.think)
         self.assertFalse(payload["think"])
 
+    def test_short_reasoning_reserves_visible_output_without_disabling_long_reasoning(self):
+        for cap in (160, 650):
+            payload, profile = self.policy.apply_payload(
+                "qwen3.5:9b", {"options": {"num_predict": cap}},
+                role="reasoning", output_tokens=cap,
+            )
+            self.assertFalse(profile.think)
+            self.assertFalse(payload["think"])
+        self.assertTrue(self.policy.profile("qwen3.5:9b", role="reasoning", output_tokens=1600).think)
+        self.assertTrue(self.policy.profile(
+            "qwen3.5:9b", role="reasoning", output_tokens=160, force_think=True,
+        ).think)
+
     def test_fast_execution_role_reserves_output_budget_for_visible_answer(self):
         payload, profile = self.policy.apply_payload(
             "qwen3.5:4b-nvfp4",
