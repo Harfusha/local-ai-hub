@@ -122,6 +122,7 @@ Stop escalating when evidence is sufficient; reuse cached results and bounded ev
 - `response_budget.returned_tokens` measures the serialized response envelope; obey active and explicit limits independently of the context-content budget.
 - Preserve status, errors, evidence identity, and uncertainty; keep exact detail artifact-backed.
 - Reject `max_response_tokens` below 128; never raise the request silently.
+- For large task responses, omit `max_response_tokens` unless an explicit cap is needed.
 - If a result is truncated or too large, request the missing page or a narrower source slice; do not replay an unchanged request.
 - For a response-budget rejection, reduce the requested envelope or fetch a smaller artifact page/slice; do not repeat the same oversized request.
 - If the live MCP schema has no action for an operation, skip Hub and use the authorized native tool directly; no Hub failure or `native_fallback_allowed` signal is needed.
