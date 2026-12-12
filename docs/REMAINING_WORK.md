@@ -1,5 +1,17 @@
 # Remaining work
 
+## Verification receipt concurrency investigation
+
+On dirty HEAD `e8091cefd78251cf5b8ce7b79b745f3073641354`,
+`python -m pytest -n 0 -q --tb=short tests/test_agent_tasks.py::test_completion_rejects_receipt_inserted_after_evaluation_before_cas`
+exited 1: 2 failed in 19.18 s. Both cases stopped at the initial evaluation
+because the fixture lacked a valid passing receipt; neither reached the intended
+concurrent insertion. The dirty test SHA-256 was
+`38d926b031f337ed7f1f3f24527429569d76db88606b3158871a242d074df624`.
+The fixture is being corrected. The proposed receipt snapshot and transactional
+comparison remain unverified against the race; do not treat this failure or the
+separate waiver checks as proof that the race is fixed.
+
 ## Launcher identity fixture checks
 
 On overall dirty HEAD `835502a2658c9f293b34dbff7b454946fcceb126`,
