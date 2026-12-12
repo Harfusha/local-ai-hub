@@ -174,6 +174,55 @@ fn runtime_metrics(
     action
 }
 
+fn endpoint_metrics(
+    ui: &mut egui::Ui,
+    locale: settings::Locale,
+    snapshot: Option<&Value>,
+) -> Option<Action> {
+    let t = |label| translations::text(locale, label);
+    let summary = snapshot.and_then(|sample| sample.get("overview_endpoint_stats"));
+    let total = summary.and_then(|value| value["total_items"].as_u64());
+    let unused = summary.and_then(|value| value["unused_count"].as_u64());
+    let used = total
+        .zip(unused)
+        .and_then(|(total, unused)| total.checked_sub(unused));
+    let slow = summary.and_then(|value| value["slow_count"].as_u64());
+    let failing = summary.and_then(|value| value["failing_count"].as_u64());
+    let mut action = None;
+    ui.add_space(8.0);
+    theme::card(ui).inner_margin(10).show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(theme::title(t("API and MCP usage"), 15.0));
+            if theme::quiet_button(ui, t("Open endpoint analytics")).clicked() {
+                action = Some(Action::View("Endpoint analytics"));
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            for (label, count) in [
+                ("Used", used),
+                ("Unused", unused),
+                ("Slow", slow),
+                ("Failing", failing),
+            ] {
+                ui.group(|ui| {
+                    ui.label(t(label));
+                    ui.label(
+                        count
+                            .map(|count| count.to_string())
+                            .unwrap_or_else(|| t("Not reported").into()),
+                    );
+                });
+            }
+        });
+        if summary.is_some_and(|sample| sample["window"] == "stored_since_reset") {
+            ui.small(t(
+                "Since statistics were reset. Slow and failing can overlap.",
+            ));
+        }
+    });
+    action
+}
+
 struct ProjectInventory<'a> {
     total: Option<usize>,
     project_groups: Option<usize>,
@@ -832,6 +881,7 @@ impl Desktop {
             ui.small(translations::text(self.locale, "Active requests counts all requests currently running in this process. Open it to page through the list. Running and queued jobs are scheduler totals. — means not reported."));
         });
         action = runtime_metrics(ui, self.locale, snapshot, observability).or(action);
+        action = endpoint_metrics(ui, self.locale, snapshot).or(action);
         ui.horizontal_wrapped(|ui| {
             if theme::quiet_button(ui, translations::text(self.locale, "Performance & health"))
                 .clicked()

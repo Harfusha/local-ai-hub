@@ -257,6 +257,16 @@ class HubControl:
                         data["overview_resident_models"] = resident
                 except (OSError, RuntimeError, ValueError):
                     pass  # The Overview remains available when inventory cannot be read.
+            if view == "Overview":
+                try:
+                    endpoints = client.get("/api/telemetry/endpoint-stats", timeout=1.5, requires_heavy_work=False)
+                    if isinstance(endpoints, dict) and endpoints.get("success") is True:
+                        data["overview_endpoint_stats"] = {
+                            key: endpoints[key] for key in ("window", "total_items", "unused_count", "slow_count", "failing_count")
+                            if key in endpoints
+                        }
+                except (OSError, RuntimeError, ValueError):
+                    pass
             if view == "Activity":
                 status_path = "/api/live/status?" + urlencode({"light": 1, "scope": period})
                 try:

@@ -535,8 +535,11 @@ def degraded_health():
 def test_overview_reads_resident_model_without_replacing_light_snapshot(hub):
     status = {"success": True, "observability": {"net_cloud_token_delta_est": -12}}
     models = {"success": True, "loaded_models_available": True, "loaded_model_details": [{"name": "local:9b"}]}
-    hub.client.get.side_effect = [status, models]
-    assert hub.control.read("Overview") == {**status, "overview_resident_models": models}
+    endpoints = {"window": "stored_since_reset", "total_items": 40}
+    hub.client.get.side_effect = [status, models, {**endpoints, "success": True, "items": [{}]}]
+    assert hub.control.read("Overview") == {
+        **status, "overview_resident_models": models, "overview_endpoint_stats": endpoints,
+    }
 
 
 @pytest.mark.parametrize("view", ["Overview", "Runtime health"])
@@ -555,6 +558,7 @@ def test_valid_degraded_health_preserves_failure_and_partial_evidence(hub, view,
                               timeout=15.0, requires_heavy_work=False)]
     if view == "Overview":
         expected_requests.append(call("/api/models/resident", timeout=1.5, requires_heavy_work=False))
+        expected_requests.append(call("/api/telemetry/endpoint-stats", timeout=1.5, requires_heavy_work=False))
     assert hub.client.get.call_args_list == expected_requests
     hub.client.post.assert_not_called()
     hub.client.close.assert_called_once()

@@ -1,4 +1,12 @@
 const CATALOG: &[(&str, &str)] = &[
+    ("API and MCP usage", "Využití API a MCP"),
+    ("Open endpoint analytics", "Otevřít statistiky endpointů"),
+    ("Used", "Použité"),
+    ("Unused", "Nepoužité"),
+    ("Slow", "Pomalé"),
+    ("Failing", "Chybující"),
+    ("Since statistics were reset. Slow and failing can overlap.", "Od vynulování statistik. Pomalé a chybující položky se mohou překrývat."),
+
     ("Loaded model", "Načtený model"),
     ("None loaded", "Žádný načtený"),
     ("Not reported", "Bez údajů"),
