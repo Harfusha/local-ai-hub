@@ -77,14 +77,16 @@ fn tray_unavailable_close_warning_is_localized() {
 
 #[test]
 fn tray_status_worker_spawn_failure_keeps_localized_warning_and_unavailable_metrics() {
-    for (locale, expected_warning) in [
+    for (locale, expected_warning, expected_mode) in [
         (
             crate::settings::Locale::English,
             "Tray status updates are unavailable",
+            "unknown",
         ),
         (
             crate::settings::Locale::Czech,
             "Aktualizace stavu na liště nejsou dostupné",
+            "neznámý",
         ),
     ] {
         let warning = crate::tray::status_worker_startup_warning::<()>(
@@ -96,6 +98,7 @@ fn tray_status_worker_spawn_failure_keeps_localized_warning_and_unavailable_metr
 
         let fallback = crate::tray::unavailable_snapshot(locale);
         assert!(!fallback.hub_online);
+        assert_eq!(fallback.mode, expected_mode);
         assert_eq!(fallback.cpu, Metric::Unavailable);
         assert_eq!(fallback.ram, Metric::Unavailable);
         assert_eq!(fallback.gpu, Metric::Unavailable);
@@ -495,6 +498,87 @@ fn stale_tray_snapshot_marks_retained_values_as_last_known_in_both_languages() {
             );
         }
     }
+}
+
+#[test]
+fn late_stale_tray_snapshot_relocalizes_without_losing_offline_or_resource_state() {
+    let value = serde_json::json!({
+        "status": {
+            "success": true,
+            "degraded": false,
+            "mode": "gaming",
+            "active_tasks_count": 3,
+            "preprocessing": {"paused": false, "projects": [{"status": "running"}]}
+        },
+        "resources": {"cpu_percent": 12.5, "shared_backend_state": "included"},
+        "gpu": {
+            "available": true,
+            "gpu_utilization_pct": 31.5,
+            "vram_used_mb": 512,
+            "vram_total_mb": 4096,
+            "gpu_reservation": {
+                "success": true,
+                "state": "unknown",
+                "manual_intervention_required": true
+            }
+        }
+    });
+    let english = snapshot_from_value(&value, crate::settings::Locale::English);
+    let age = Duration::from_secs(31);
+    let stale = stale_snapshot(&english, age);
+
+    let localized = crate::tray::relocalize_snapshot(&stale, crate::settings::Locale::Czech);
+
+    assert_eq!(localized.status, "Offline · zastaralé");
+    assert_eq!(localized.mode, "Hraní");
+    assert_eq!(localized.locale, crate::settings::Locale::Czech);
+    assert!(!localized.hub_online);
+    assert!(!localized.hub_available);
+    assert_eq!(
+        localized.cpu,
+        Metric::Stale {
+            value: "12.5%".into(),
+            age,
+        }
+    );
+    assert_eq!(
+        localized.gpu,
+        Metric::Stale {
+            value: "31.5% v celém systému".into(),
+            age,
+        }
+    );
+    assert_eq!(
+        localized.vram,
+        Metric::Stale {
+            value: "512/4096 MiB v celém systému".into(),
+            age,
+        }
+    );
+    assert_eq!(
+        localized.shared_backend,
+        Metric::Stale {
+            value: "zahrnuto v součtu Hubu".into(),
+            age,
+        }
+    );
+    assert_eq!(
+        localized.gpu_reservation,
+        Metric::Stale {
+            value: "unknown · vyžaduje ruční zásah".into(),
+            age,
+        }
+    );
+    assert!(localized
+        .preprocessing
+        .as_deref()
+        .is_some_and(|summary| summary.starts_with("Projekty:")));
+
+    let restored = crate::tray::relocalize_snapshot(&localized, crate::settings::Locale::English);
+    assert_eq!(restored.gpu, stale.gpu);
+    assert_eq!(restored.vram, stale.vram);
+    assert_eq!(restored.shared_backend, stale.shared_backend);
+    assert_eq!(restored.gpu_reservation, stale.gpu_reservation);
 }
 
 #[test]

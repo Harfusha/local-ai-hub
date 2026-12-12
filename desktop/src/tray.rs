@@ -25,6 +25,11 @@ pub(super) enum Metric<T> {
     Unavailable,
 }
 
+const SYSTEM_WIDE: (&str, &str) = (" system-wide", " v celém systému");
+const INCLUDED_IN_HUB_TOTALS: (&str, &str) = ("included in Hub totals", "zahrnuto v součtu Hubu");
+const MANUAL_INTERVENTION: (&str, &str) =
+    (" · manual intervention required", " · vyžaduje ruční zásah");
+
 pub(super) fn format_metric(metric: Metric<String>, locale: crate::settings::Locale) -> String {
     match metric {
         Metric::Current(value) => value,
@@ -423,6 +428,25 @@ pub(super) fn relocalize_snapshot(
         if localized_snapshot.mode == localized(previous_locale, english, czech) {
             localized_snapshot.mode = localized(locale, english, czech).into();
             break;
+        }
+    }
+    if previous_locale != locale {
+        for (metric, (english, czech)) in [
+            (&mut localized_snapshot.gpu, SYSTEM_WIDE),
+            (&mut localized_snapshot.vram, SYSTEM_WIDE),
+            (&mut localized_snapshot.gpu_reservation, MANUAL_INTERVENTION),
+            (
+                &mut localized_snapshot.shared_backend,
+                INCLUDED_IN_HUB_TOTALS,
+            ),
+        ] {
+            let value = match metric {
+                Metric::Current(value) | Metric::Stale { value, .. } => value,
+                Metric::Unavailable => continue,
+            };
+            if let Some(prefix) = value.strip_suffix(localized(previous_locale, english, czech)) {
+                *value = format!("{prefix}{}", localized(locale, english, czech));
+            }
         }
     }
     if let Some(source) = &localized_snapshot.preprocessing_source {
@@ -1056,6 +1080,7 @@ pub(super) fn snapshot_from_value(
     };
     let gpu_available =
         gpu_telemetry["available"] == true && gpu_telemetry["telemetry_stale"] != true;
+    let system_wide = localized(locale, SYSTEM_WIDE.0, SYSTEM_WIDE.1);
     let gpu = (if gpu_available {
         gpu_telemetry["gpu_utilization_pct"]
             .as_f64()
@@ -1064,7 +1089,7 @@ pub(super) fn snapshot_from_value(
         None
     })
     .filter(|value| (0.0..=100.0).contains(value))
-    .map(|value| Metric::Current(format!("{value:.1}% system-wide")))
+    .map(|value| Metric::Current(format!("{value:.1}%{system_wide}")))
     .unwrap_or(Metric::Unavailable);
     let vram = if gpu_available && gpu_telemetry["integrated"] != true {
         match (
@@ -1072,7 +1097,7 @@ pub(super) fn snapshot_from_value(
             gpu_telemetry["vram_total_mb"].as_f64(),
         ) {
             (Some(used), Some(total)) if total > 0.0 && 0.0 <= used && used <= total => {
-                Metric::Current(format!("{used:.0}/{total:.0} MiB system-wide"))
+                Metric::Current(format!("{used:.0}/{total:.0} MiB{system_wide}"))
             }
             _ => Metric::Unavailable,
         }
@@ -1084,12 +1109,8 @@ pub(super) fn snapshot_from_value(
         let state = reservation["state"].as_str().unwrap_or("unknown");
         let state = if reservation["manual_intervention_required"] == true {
             format!(
-                "{state} · {}",
-                localized(
-                    locale,
-                    "manual intervention required",
-                    "vyžaduje ruční zásah"
-                )
+                "{state}{}",
+                localized(locale, MANUAL_INTERVENTION.0, MANUAL_INTERVENTION.1)
             )
         } else {
             state.to_owned()
@@ -1100,7 +1121,7 @@ pub(super) fn snapshot_from_value(
     };
     let shared_backend = match resources["shared_backend_state"].as_str() {
         Some("included") => Metric::Current(
-            localized(locale, "included in Hub totals", "zahrnuto v součtu Hubu").into(),
+            localized(locale, INCLUDED_IN_HUB_TOTALS.0, INCLUDED_IN_HUB_TOTALS.1).into(),
         ),
         Some("separate") => {
             let cpu = resources["shared_backend_cpu_percent"]
@@ -1185,7 +1206,7 @@ pub(super) fn unavailable_snapshot(locale: crate::settings::Locale) -> TraySnaps
     TraySnapshot {
         locale,
         status: localized(locale, "Offline", "Offline").into(),
-        mode: "unknown".into(),
+        mode: display_mode("unknown", locale),
         cpu: Metric::Unavailable,
         ram: Metric::Unavailable,
         gpu: Metric::Unavailable,

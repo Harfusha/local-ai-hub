@@ -1753,25 +1753,47 @@ mod tests {
     }
 
     #[test]
-    fn czech_compact_quick_navigation_exposes_localized_labels() {
-        for (page, expected) in [
-            (0, &["Aktivita", "Události agentů"][..]),
-            (2, &["Úkoly", "Historie běhů", "Přehled plánů"][..]),
-            (4, &["Přehled", "Nainstalované modely", "Hardware"][..]),
-            (1, &["Přehled indexů", "Nastavení projektu"][..]),
-            (3, &["Paměť"][..]),
+    fn compact_quick_navigation_exposes_english_and_czech_labels() {
+        use crate::settings::Locale::{Czech, English};
+
+        for (locale, page, expected) in [
+            (English, 0, &["Activity", "Agent events"][..]),
+            (English, 1, &["Index inventory", "Project settings"][..]),
+            (English, 2, &["Tasks", "Run history", "Plan board"][..]),
+            (English, 3, &["Memory"][..]),
             (
+                English,
+                4,
+                &["Overview", "Installed models", "Hardware"][..],
+            ),
+            (
+                English,
+                5,
+                &["Observability", "Service logs", "Recent errors"][..],
+            ),
+            (English, 6, &["Integrations", "Updates"][..]),
+            (Czech, 0, &["Aktivita", "Události agentů"][..]),
+            (Czech, 1, &["Přehled indexů", "Nastavení projektu"][..]),
+            (Czech, 2, &["Úkoly", "Historie běhů", "Přehled plánů"][..]),
+            (Czech, 3, &["Paměť"][..]),
+            (
+                Czech,
+                4,
+                &["Přehled", "Nainstalované modely", "Hardware"][..],
+            ),
+            (
+                Czech,
                 5,
                 &["Dohled nad systémem", "Protokoly služby", "Nedávné chyby"][..],
             ),
-            (6, &["Integrace", "Aktualizace"][..]),
+            (Czech, 6, &["Integrace", "Aktualizace"][..]),
         ] {
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
             theme::install(&ctx);
             let mut app = Desktop::new();
             app.auto_probe = false;
-            app.locale = crate::settings::Locale::Czech;
+            app.locale = locale;
             app.page = page;
             app.view = 0;
             let frame = |app: &mut Desktop| {
@@ -1794,7 +1816,7 @@ mod tests {
                     tree.nodes.iter().any(|(_, node)| {
                         node.role() == egui::accesskit::Role::Button && node.label() == Some(*label)
                     }),
-                    "Missing Czech quick navigation label: {label}"
+                    "Missing quick navigation button label: {label}"
                 );
             }
         }
