@@ -56,6 +56,22 @@ class HttpPostHelpersMixin:
     def _handle_post_agent_state_tasks(self, payload: dict[str, Any]) -> None:
         from .http_post_tasks import handle_agent_state_tasks
 
+        self._authorized_opencode_goal_binding = None
+        action = payload.get("action") if isinstance(payload, dict) else None
+        root = payload.get("root") if isinstance(payload, dict) else None
+        task_id = payload.get("task_id") if isinstance(payload, dict) else None
+        session_id = payload.get("session_id") if isinstance(payload, dict) else None
+        actor = self._agent()
+        if (
+            isinstance(action, str) and action in {"get", "checkpoint"}
+            and getattr(self, "command", "") == "POST"
+            and getattr(self, "_authorization_actor", "unrecognized") == "local"
+            and isinstance(root, str) and root == getattr(self, "_authorization_root", None)
+            and isinstance(task_id, str) and task_id and task_id == task_id.strip() and "\x00" not in task_id
+            and isinstance(session_id, str) and session_id and session_id == session_id.strip() and "\x00" not in session_id
+            and isinstance(actor, str) and actor and actor == actor.strip() and "\x00" not in actor
+        ):
+            self._authorized_opencode_goal_binding = (action, root, task_id, session_id, actor)
         handle_agent_state_tasks(self, payload)
 
     def _handle_post_agent_state_memory(self, payload: dict[str, Any]) -> None:
@@ -546,6 +562,7 @@ class HttpPostHelpersMixin:
             else services_module.project_agent_response(
                 data, enabled=detail_enabled, extra_fields=projection_fields,
                 include_response_budget=budget_enabled,
+                authorized_opencode_goal_binding=getattr(self, "_authorized_opencode_goal_binding", None),
             )
         )
         if isinstance(wire_data, dict) and "returned_tokens" in (wire_data.get("response_budget") or {}):
@@ -569,6 +586,7 @@ class HttpPostHelpersMixin:
                 wire_data = services_module.project_agent_response(
                     wire_data, enabled=detail_enabled, extra_fields=projection_fields,
                     include_response_budget=budget_enabled,
+                    authorized_opencode_goal_binding=getattr(self, "_authorized_opencode_goal_binding", None),
                 )
         if isinstance(wire_data, dict) and isinstance(data, dict) and isinstance(data.get("request_id"), str):
             # Request identity remains protocol metadata; phase timings stay toggle-gated.

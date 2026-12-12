@@ -204,6 +204,8 @@ def agent_response_budget_enabled(arguments: dict[str, Any] | None, diagnostics_
 def project_agent_response(
     value: Any, *, enabled: bool, _aggregate: bool = False,
     extra_fields: Any = None, _top_level: bool = True, include_response_budget: bool | None = None,
+    authorized_opencode_goal_binding: tuple[str, str, str, str, str] | None = None,
+    _authorized_opencode_goal_task: dict[str, Any] | None = None,
 ) -> Any:
     """Remove internal observations without changing outcomes or caller documents."""
     if isinstance(value, list):
@@ -212,6 +214,27 @@ def project_agent_response(
                                        include_response_budget=include_response_budget) for item in value]
     if not isinstance(value, dict):
         return value
+    if (
+        _top_level and not enabled and not _aggregate
+        and type(authorized_opencode_goal_binding) is tuple
+        and len(authorized_opencode_goal_binding) == 5
+    ):
+        action, root, task_id, session_id, actor = authorized_opencode_goal_binding
+        task = value.get("task")
+        context = task.get("context") if isinstance(task, dict) else None
+        if (
+            isinstance(action, str) and action in {"get", "checkpoint"}
+            and all(isinstance(part, str) and part and part == part.strip() and "\x00" not in part
+                    for part in (root, task_id, session_id, actor))
+            and value.get("success") is True
+            and isinstance(task, dict)
+            and task.get("task_id") == task_id
+            and task.get("repo_root") == root
+            and task.get("owner") == actor
+            and isinstance(context, dict)
+            and context.get("session_id") == session_id
+        ):
+            _authorized_opencode_goal_task = task
     budget = value.get("response_budget")
     if isinstance(budget, dict) and budget.get("truncated") is True and value.get("truncated") is not True:
         value = {**value, "truncated": True}
@@ -398,8 +421,31 @@ def project_agent_response(
         if not enabled and key == "state_data" and isinstance(item, dict):
             # Scope and portable ancestry are server-managed task identities,
             # required by scoped reads and handoff re-export without diagnostics.
+            record = item.get("_opencode_goal")
             item = {k: v for k, v in item.items()
                     if not str(k).startswith("_") or k in {"_agent_task_scope", "_portable_attempt"}}
+            if (
+                _authorized_opencode_goal_task is not None
+                and value is _authorized_opencode_goal_task.get("checkpoint")
+            ):
+                state = record.get("state") if isinstance(record, dict) else None
+                contract = _authorized_opencode_goal_task.get("contract")
+                criteria = contract.get("acceptance_criteria") if isinstance(contract, dict) else None
+                if (
+                    isinstance(record, dict)
+                    and type(record.get("version")) is int
+                    and record["version"] == 1
+                    and type(record.get("revision")) is int
+                    and record["revision"] >= 0
+                    and isinstance(state, dict)
+                    and isinstance(contract, dict)
+                    and state.get("taskId") == _authorized_opencode_goal_task.get("task_id")
+                    and state.get("root") == _authorized_opencode_goal_task.get("repo_root")
+                    and state.get("goal") == contract.get("goal")
+                    and isinstance(criteria, list)
+                    and state.get("criteria") == criteria
+                ):
+                    item["_opencode_goal"] = copy.deepcopy(record)
             # Memory snapshots are canonical task inputs. Their instruction,
             # provenance and empty fields are part of the contract and must
             # survive response projection unchanged.
@@ -407,6 +453,11 @@ def project_agent_response(
             item if key in _DOCUMENT_FIELDS else project_agent_response(
                 item, enabled=enabled, _aggregate=_aggregate, _top_level=False,
                 extra_fields=extra_fields if key == "requests" else None,
+                _authorized_opencode_goal_task=(
+                    _authorized_opencode_goal_task
+                    if not _top_level or key == "task" and item is _authorized_opencode_goal_task
+                    else None
+                ),
             )
         )
     return projected
