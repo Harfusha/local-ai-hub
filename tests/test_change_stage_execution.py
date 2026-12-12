@@ -112,6 +112,27 @@ def test_preview_and_apply_exact_stage(tmp_path):
     assert not (tmp_path / ".git" / "index.lock").exists()
 
 
+def test_stage_rejects_preview_for_different_selection(tmp_path):
+    engine, leases = _fixture(tmp_path)
+    index = tmp_path / ".git" / "index"
+    before = index.read_bytes()
+    root = str(tmp_path.resolve())
+    preview = stage_selection({}, engine, leases, root=root, paths=["a"],
+                              expected_revision="a" * 64)
+    assert preview["success"], preview
+    assert index.read_bytes() == before
+
+    denied = stage_selection(
+        {}, engine, leases, root=root, paths=["b"], expected_revision="a" * 64,
+        expected_tree=preview["prospective_tree_oid"], apply=True,
+    )
+
+    assert denied["success"] is False
+    assert denied["error"] == "Prepared tree differs from explicitly approved preview"
+    assert denied["applied"] is False
+    assert index.read_bytes() == before
+
+
 def test_unreferenced_global_filter_does_not_block_staging(tmp_path):
     engine, leases = _fixture(tmp_path)
     _git(tmp_path, "config", "--global", "filter.lfs.clean", "git-lfs clean -- %f")

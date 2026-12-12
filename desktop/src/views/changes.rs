@@ -20,13 +20,38 @@ struct CommitStepUi {
     message: String,
 }
 
+#[derive(Clone, Default)]
+enum ChangePage {
+    #[default]
+    First,
+    Observation(String),
+    Projection { offset: i64, revision: String },
+}
+
+impl ChangePage {
+    fn next(snapshot: &Value) -> Option<Self> {
+        if let Some(token) = snapshot["continuation_token"]
+            .as_str()
+            .filter(|token| !token.is_empty())
+        {
+            return Some(Self::Observation(token.to_owned()));
+        }
+        Some(Self::Projection {
+            offset: snapshot["next_offset"].as_i64()?,
+            revision: snapshot["observed_change_set_id"]
+                .as_str()
+                .filter(|revision| !revision.is_empty())?
+                .to_owned(),
+        })
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct State {
-    change_offset: i64,
+    change_page: ChangePage,
     change_mode: String,
     change_base: String,
     change_head: String,
-    change_expected: String,
     selected_change_paths: BTreeSet<String>,
     change_path_catalog: BTreeMap<String, String>,
     change_catalog_revision: String,
@@ -51,11 +76,10 @@ pub(crate) struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
-            change_offset: 0,
+            change_page: ChangePage::First,
             change_mode: "summary".into(),
             change_base: String::new(),
             change_head: "HEAD".into(),
-            change_expected: String::new(),
             selected_change_paths: BTreeSet::new(),
             change_path_catalog: BTreeMap::new(),
             change_catalog_revision: String::new(),
@@ -98,9 +122,14 @@ impl State {
     }
 
     pub(crate) fn estimated_bytes(&self) -> usize {
+        let page_bytes = match &self.change_page {
+            ChangePage::First => 0,
+            ChangePage::Observation(token) => token.len(),
+            ChangePage::Projection { revision, .. } => revision.len(),
+        };
         self.change_base.len()
             + self.change_head.len()
-            + self.change_expected.len()
+            + page_bytes
             + self.change_mode.len()
             + self.change_operation.len()
             + self.change_revision.len()
@@ -217,14 +246,19 @@ impl State {
     }
 
     pub(crate) fn request(&self, root: &str, path: &str) -> Value {
-        request(
-            "change_plan",
-            json!({
-                "root": root, "mode": self.change_mode, "base": self.change_base,
-                "head": self.change_head, "path": path, "offset": self.change_offset,
-                "expected_revision": self.change_expected,
-            }),
-        )
+        let (offset, revision) = match &self.change_page {
+            ChangePage::Projection { offset, revision } => (*offset, revision.as_str()),
+            _ => (0, ""),
+        };
+        let mut args = json!({
+            "root": root, "mode": self.change_mode, "base": self.change_base,
+            "head": self.change_head, "path": path, "offset": offset,
+            "expected_revision": revision,
+        });
+        if let ChangePage::Observation(token) = &self.change_page {
+            args["continuation_token"] = json!(token);
+        }
+        request("change_plan", args)
     }
 
     pub(crate) fn confirmed(&mut self, label: &str) {
@@ -531,8 +565,7 @@ impl Desktop {
                 .inner
                 .unwrap_or(false)
             {
-                self.changes.change_offset = 0;
-                self.changes.change_expected.clear();
+                self.changes.change_page = ChangePage::First;
                 self.invalidate_change_preview();
                 self.clear_response();
             }
@@ -543,8 +576,7 @@ impl Desktop {
             )
             .changed()
             {
-                self.changes.change_offset = 0;
-                self.changes.change_expected.clear();
+                self.changes.change_page = ChangePage::First;
                 self.invalidate_change_preview();
                 self.clear_response();
             }
@@ -555,8 +587,7 @@ impl Desktop {
             )
             .changed()
             {
-                self.changes.change_offset = 0;
-                self.changes.change_expected.clear();
+                self.changes.change_page = ChangePage::First;
                 self.invalidate_change_preview();
                 self.clear_response();
             }
@@ -568,16 +599,14 @@ impl Desktop {
         )
         .changed()
         {
-            self.changes.change_offset = 0;
-            self.changes.change_expected.clear();
+            self.changes.change_page = ChangePage::First;
             self.invalidate_change_preview();
             self.clear_response();
         }
         ui.horizontal_wrapped(|ui| {
             if theme::primary_button(ui, translations::text(self.locale, "Load changes")).clicked()
             {
-                self.changes.change_offset = 0;
-                self.changes.change_expected.clear();
+                self.changes.change_page = ChangePage::First;
                 self.refresh(ctx);
             }
             if ui
@@ -593,26 +622,16 @@ impl Desktop {
                     request("worktrees", json!({"root": self.repo})),
                 );
             }
-            let revision = self
-                .snapshot
-                .as_ref()
-                .and_then(|v| v["observed_change_set_id"].as_str())
-                .unwrap_or("")
-                .to_owned();
-            let next = self
-                .snapshot
-                .as_ref()
-                .and_then(|v| v["next_offset"].as_i64());
+            let next = self.snapshot.as_ref().and_then(ChangePage::next);
             if ui
                 .add_enabled(
-                    next.is_some() && !revision.is_empty(),
+                    next.is_some(),
                     egui::Button::new(translations::text(self.locale, "Next change groups")),
                 )
                 .clicked()
             {
-                if let Some(offset) = next {
-                    self.changes.change_offset = offset;
-                    self.changes.change_expected = revision;
+                if let Some(page) = next {
+                    self.changes.change_page = page;
                     self.refresh(ctx);
                 }
             }
@@ -1042,6 +1061,31 @@ mod integration_tests {
     use crate::read_order_tests::{begin_read, finish_read};
 
     #[test]
+    fn change_pagination_continues_observation_before_projecting_pages() {
+        let token = "server-cursor-".repeat(3);
+        let mut state = State {
+            change_page: ChangePage::next(&json!({"continuation_token": token}))
+                .expect("an unfinished observation can continue without a revision"),
+            ..Default::default()
+        };
+        let continuation = state.request("/repo", "");
+        assert_eq!(continuation["args"]["continuation_token"], token);
+        assert_eq!(continuation["args"]["offset"], 0);
+        assert_eq!(continuation["args"]["expected_revision"], "");
+
+        let revision = "a".repeat(64);
+        state.change_page = ChangePage::next(&json!({
+            "next_offset": 4, "observed_change_set_id": revision,
+        }))
+        .expect("a finalized observation can project the next groups");
+        let projection = state.request("/repo", "");
+        assert!(projection["args"].get("continuation_token").is_none());
+        assert_eq!(projection["args"]["offset"], 4);
+        assert_eq!(projection["args"]["expected_revision"], revision);
+        assert!(ChangePage::next(&json!({"next_offset": 4})).is_none());
+    }
+
+    #[test]
     fn czech_ref_comparison_keeps_git_head_identifier() {
         assert_eq!(
             translations::text(crate::settings::Locale::Czech, "Head"),
@@ -1228,6 +1272,45 @@ mod integration_tests {
             app.operations.is_empty(),
             "preview and input edit dispatch no mutation"
         );
+
+        app.changes.observe(
+            "Stage preview",
+            &json!({"success":true,"prospective_tree_oid":"e".repeat(40)}),
+        );
+        let mut controls = frame(&mut app, vec![]);
+        let apply_id = controls
+            .nodes
+            .iter()
+            .find_map(|(id, node)| (node.label() == Some("Apply reviewed staging")).then_some(*id))
+            .expect("fresh staging preview exposes the apply control");
+        let key_events = |key| {
+            [true, false]
+                .into_iter()
+                .map(|pressed| egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .collect()
+        };
+        for _ in 0..64 {
+            if controls.focus == apply_id {
+                break;
+            }
+            controls = frame(&mut app, key_events(egui::Key::Tab));
+        }
+        assert_eq!(controls.focus, apply_id, "Tab must reach the apply control");
+        frame(&mut app, key_events(egui::Key::Enter));
+
+        let pending = app.pending.as_ref().expect("Enter opens confirmation");
+        assert_eq!(pending.label, "Apply reviewed staging");
+        assert_eq!(pending.payload["args"]["action"], "stage-apply");
+        assert_eq!(pending.payload["args"]["paths"], json!(["src/lib.rs"]));
+        assert_eq!(pending.payload["args"]["expected_revision"], "a".repeat(64));
+        assert_eq!(pending.payload["args"]["expected_tree"], "e".repeat(40));
+        assert!(app.operations.is_empty(), "confirmation precedes dispatch");
     }
 
     #[test]
