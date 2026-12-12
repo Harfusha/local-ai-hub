@@ -1,5 +1,17 @@
 # Remaining work
 
+## Cross-process supervisor lock check
+
+On overall dirty HEAD `99abe841461814a59de88ed02964d38cecd83f00`,
+`python -m pytest -n 0 -q --tb=short tests/unit/test_install_identity.py::test_supervisor_guard_and_state_lease_exclude_across_process_termination`
+exited 0: 1 passed in 2.93 s on Windows. The untracked test SHA-256 was
+`6945730e5921e6575366abb41bed9c047ba064f0c224c2671a9c1118e0cbcadd`;
+the untracked identity source SHA-256 was
+`1392bd598203ebd689af1335bc3828194aa34b7f1356b0c0c76ec70a6a3cedb8`.
+The focused test covers both lock directions and takeover after terminating
+the holder. It does not prove service-manager stop, migration, rollback, or
+an installed upgrade.
+
 ## Install identity unit checks
 
 On overall dirty HEAD `7066543a5a5035cb86413677dec4644dff49dfb9`,
