@@ -1,5 +1,15 @@
 # Remaining work
 
+## VEE capability regression check
+
+On dirty HEAD `7929048a2ef65ee2479f46a6465446536c9cd4e2`,
+`python -m pytest -n 0 -q tests/test_agent_tasks.py::test_invalid_waiver_capability_and_missing_revision_stay_blocked tests/test_agent_tasks.py::test_waiver_capability_snapshot_rejects_live_owner_change tests/test_agent_tasks.py::test_revisionless_waiver_cannot_bypass_checkpoint_blockers`
+exited 0: 3 passed in 10.74 s. Test SHA-256
+`16b552782b74172e40f523da14485ae6563c441abe760b3a3e0952c900dbcc9b`;
+the test, evaluator, lifecycle and bridge were dirty. This covers forged
+capability, owner snapshot change and checkpoint blocker; the full hard-blocker
+matrix and receipt immutability remain unverified.
+
 ## VEE waiver follow-up
 
 On dirty HEAD `7f1da5a1a011e23548c4e58c1dbc275e6bb1e0ce`,
