@@ -8,7 +8,10 @@ exited 0: 1 passed in 31.54 s. The dirty test SHA-256 was
 `bef67b7165d6c3f56285c87bc42f00927139e588b1231e44c511bbfb83f64e60`;
 command execution sources and other paths were dirty. No unraisable reader
 exception was observed, so the Windows CI warning cause and diagnostic capture
-remain unverified. This is not final-SHA CI evidence.
+remain unverified. The diagnostic hunk was subsequently reverted: its hook
+ended with the fixture and its event filter was not verified. Capturing a late
+worker event needs a process-lifetime hook that forwards the original event
+once to pytest. This is not final-SHA CI evidence.
 
 ## Missing configuration resolver check
 
