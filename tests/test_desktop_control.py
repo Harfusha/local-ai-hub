@@ -1089,7 +1089,11 @@ def test_live_period_is_allowlisted_and_not_injected():
         client._online.return_value = True
         client.get.return_value = {"success": True}
         control.read("Overview", period="window")
-        assert client.get.call_args.args[0] == "/api/live/status?light=1&scope=window"
+        assert [call.args[0] for call in client.get.call_args_list] == [
+            "/api/live/status?light=1&scope=window",
+            "/api/models/resident",
+            "/api/telemetry/endpoint-stats",
+        ]
 
 
 def test_stats_reset_unavailable_is_not_success(tmp_path):
