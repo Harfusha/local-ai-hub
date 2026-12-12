@@ -1,5 +1,14 @@
 # Remaining work
 
+## Project verification bridge checks
+
+On dirty HEAD `dd9f9c8a6af23a0ec1bee8b165363deb55d5f2c6`,
+`python -m pytest -n 0 -q --tb=short tests/test_project_verification_rules.py::test_project_completion_forwards_config_and_task_generation_to_t09_store tests/test_project_verification_rules.py::test_project_completion_rejects_invalid_mutation_generation_before_t09_call`
+exited 0: 5 passed in 2.91 s. The test file was clean, SHA-256
+`341ca4afe39fddaa689750cf56065c72211a30a5cebf86ea7c653db31cfbb8f8`;
+the bridge, lifecycle and evaluator remained dirty. This verifies focused
+forwarding and invalid-generation rejection, not the final candidate.
+
 ## HTTP persisted-receipt CI regression check
 
 On dirty HEAD `b9544af6eaa6052848e1512139145643207ff33e`,
