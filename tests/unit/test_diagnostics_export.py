@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from pathlib import Path
+from types import SimpleNamespace
 
 import pyzipper
 import pytest
@@ -78,7 +80,10 @@ def test_support_archive_streams_global_state_source_and_redacted_config(tmp_pat
             "server": {
                 "bind": "127.0.0.1",
                 "api_key": "secret-value",
-                "provider_url": "https://hub.invalid/status?refresh_token=secret-value&safe=retained",
+                "provider_url": (
+                    "https://synthetic-user:synthetic%40password@hub.invalid/status"
+                    "?refresh_token=secret-value&safe=retained"
+                ),
             },
             "models": {"default": "qwen"},
         },
@@ -89,7 +94,13 @@ def test_support_archive_streams_global_state_source_and_redacted_config(tmp_pat
         assert export.size == export.path.stat().st_size
         assert export.size > 0
         with pyzipper.AESZipFile(export.path) as archive:
+            with pytest.raises(RuntimeError, match="requires a password"):
+                archive.read("manifest.json")
+            archive.setpassword(b"synthetic-wrong-password")
+            with pytest.raises(RuntimeError, match="Bad password"):
+                archive.read("manifest.json")
             archive.setpassword(export.password.encode("ascii"))
+            assert all(member.wz_aes_strength == 3 for member in archive.infolist())
             names = set(archive.namelist())
             assert {
                 "state/telemetry.sqlite3",
@@ -110,14 +121,12 @@ def test_support_archive_streams_global_state_source_and_redacted_config(tmp_pat
             assert "hub/.env" not in names
             assert archive.getinfo("state/telemetry.sqlite3").wz_aes_strength == 3
             assert archive.getinfo("state/telemetry.sqlite3").compress_type == pyzipper.ZIP_BZIP2
-            config = json.loads(archive.read("config/effective_config.redacted.json"))
-            assert config["server"]["api_key"] == "[REDACTED]"
             assert archive.getinfo("state/telemetry.sqlite3").extract_version >= 45
             config = json.loads(archive.read("config/effective_config.redacted.json"))
             assert config["server"]["bind"] == "127.0.0.1"
             assert config["server"]["api_key"] == "[REDACTED]"
             assert config["server"]["provider_url"] == (
-                "https://hub.invalid/status?refresh_token=[REDACTED]&safe=retained"
+                "https://[REDACTED]@hub.invalid/status?refresh_token=[REDACTED]&safe=retained"
             )
             assert config["models"]["default"] == "qwen"
             exported_manifest = json.loads(archive.read("manifest.json"))
@@ -192,6 +201,14 @@ def test_support_archive_streams_global_state_source_and_redacted_config(tmp_pat
         (
             "https://hub.invalid/status?token=outer?token=inner&safe=retained",
             "https://hub.invalid/status?token=[REDACTED]&safe=retained",
+        ),
+        (
+            "postgresql://synthetic-userinfo%40example@db.invalid/diagnostics",
+            "postgresql://[REDACTED]@db.invalid/diagnostics",
+        ),
+        (
+            "https://hub.invalid/diagnostics/synthetic-user@example.invalid",
+            "https://hub.invalid/diagnostics/synthetic-user@example.invalid",
         ),
     ],
 )
@@ -292,6 +309,7 @@ def test_support_archive_uses_fresh_password_and_enforces_configured_limits(tmp_
 
     with pytest.raises(ValueError, match="archive exceeds configured limit"):
         create_diagnostics_archive(state_dir, source_root=no_source, max_archive_bytes=1024, temp_dir=tmp_path)
+    assert list(tmp_path.glob("local-ai-hub-export-*")) == []
 
 
 def test_support_archive_cancellation_removes_temporary_files(tmp_path):
@@ -308,6 +326,96 @@ def test_support_archive_cancellation_removes_temporary_files(tmp_path):
         )
 
     assert list(tmp_path.glob("local-ai-hub-export-*")) == []
+
+
+def test_support_archive_insufficient_disk_space_removes_temporary_directory(tmp_path, monkeypatch):
+    state_dir = tmp_path / "state"
+    source_db = state_dir / "telemetry.sqlite3"
+    _database(source_db, [("synthetic-project", "synthetic payload")])
+    monkeypatch.setattr(diagnostics_export.shutil, "disk_usage", lambda _path: SimpleNamespace(free=0))
+
+    with pytest.raises(OSError, match="insufficient temporary disk space"):
+        create_diagnostics_archive(
+            state_dir,
+            source_root=tmp_path / "no-source",
+            temp_dir=tmp_path,
+        )
+
+    assert list(tmp_path.glob("local-ai-hub-export-*")) == []
+    assert source_db.is_file()
+
+
+def test_archive_close_retries_cleanup_after_permission_error(tmp_path, monkeypatch):
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    with create_diagnostics_archive(state_dir, source_root=tmp_path / "no-source", temp_dir=tmp_path) as export:
+        # A Windows file lock can reject deletion until the reader closes.
+        with monkeypatch.context() as transient_failure:
+            def cleanup_locked_archive():
+                raise PermissionError("synthetic temporary file lock")
+
+            transient_failure.setattr(export._temp, "cleanup", cleanup_locked_archive)
+            with pytest.raises(PermissionError, match="synthetic temporary file lock"):
+                export.close()
+
+        try:
+            assert export.path.is_file()
+            export.close()
+            assert not export.path.parent.exists()
+        finally:
+            export._temp.cleanup()
+
+
+def test_support_archive_enforces_source_limit_when_a_log_grows(tmp_path, monkeypatch):
+    state_dir = tmp_path / "state"
+    log = state_dir / "hub.log"
+    state_dir.mkdir()
+    log.write_bytes(b"diagnostic\n")
+    original_open = Path.open
+
+    def open_growing_log(path, mode="r", *args, **kwargs):
+        if path == log and mode == "rb":
+            with original_open(log, "ab") as stream:
+                stream.write(b"diagnostic\n" * 1024)
+        return original_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_growing_log)
+    with pytest.raises(ValueError, match="source data exceeds configured source limit"):
+        with create_diagnostics_archive(
+            state_dir,
+            source_root=tmp_path / "no-source",
+            max_source_bytes=8192,
+            temp_dir=tmp_path,
+        ):
+            pass
+
+    assert log.stat().st_size > 8192
+    assert list(tmp_path.glob("local-ai-hub-export-*")) == []
+
+
+def test_support_archive_interruption_removes_its_sqlite_snapshot(tmp_path):
+    state_dir = tmp_path / "state"
+    source_db = state_dir / "telemetry.sqlite3"
+    _database(source_db, [("synthetic-project", "synthetic payload")])
+    unrelated = tmp_path / "local-ai-hub-export-unrelated"
+    unrelated.mkdir()
+
+    def interrupt_snapshot():
+        if list(tmp_path.glob("local-ai-hub-export-*/snapshot-*.sqlite3")):
+            raise KeyboardInterrupt("synthetic interruption")
+        return False
+
+    with pytest.raises(KeyboardInterrupt, match="synthetic interruption") as interruption:
+        create_diagnostics_archive(
+            state_dir,
+            source_root=tmp_path / "no-source",
+            temp_dir=tmp_path,
+            cancelled=interrupt_snapshot,
+        )
+
+    assert interruption.value.__traceback__ is not None
+    assert sorted(tmp_path.glob("local-ai-hub-export-*")) == [unrelated]
+    assert source_db.is_file()
 
 
 def test_support_archive_redacts_laya_candidates_from_database_and_debug_traces(tmp_path):

@@ -36,7 +36,7 @@ _SECRET_KEY_PARTS = (
     "api_key", "apikey", "access_key", "accesstoken", "secret", "password", "passphrase",
     "credential", "token", "authorization", "bearer", "private_key", "session_key",
 )
-_URL_CREDENTIALS = re.compile(r"(?i)(https?://)[^/@\s]+:[^/@\s]+@")
+_URL_CREDENTIALS = re.compile(r"(?i)(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*://)[^/?#\s]*@")
 _QUERY_PARAMETER_HEAD = re.compile(r"[?&]([^=?&#\s]+)=")
 _QUERY_PARAMETER_BOUNDARY = re.compile(r"[&\s]")
 
@@ -55,8 +55,8 @@ class DiagnosticArchive:
     def close(self) -> None:
         if self._closed:
             return
-        self._closed = True
         self._temp.cleanup()
+        self._closed = True
 
     def __enter__(self) -> DiagnosticArchive:
         return self
@@ -412,8 +412,18 @@ def _laya_candidate_metadata(database: Path) -> dict[str, Any]:
         connection.close()
 
 
-def _write_member(archive: Any, archive_path: Path, name: str, source_path: Path | None, data: bytes | None,
-                  *, max_archive_bytes: int, cancelled: Callable[[], bool] | None) -> int:
+def _write_member(
+    archive: Any,
+    archive_path: Path,
+    name: str,
+    source_path: Path | None,
+    data: bytes | None,
+    *,
+    max_archive_bytes: int,
+    cancelled: Callable[[], bool] | None,
+    source_bytes_written: int = 0,
+    max_source_bytes: int = DEFAULT_MAX_SOURCE_BYTES,
+) -> int:
     written = 0
     with archive.open(name, "w", force_zip64=True) as output:
         if data is not None:
@@ -426,8 +436,9 @@ def _write_member(archive: Any, archive_path: Path, name: str, source_path: Path
                     chunk = source.read(_COPY_CHUNK_SIZE)
                     if not chunk:
                         break
-                    output.write(chunk)
                     written += len(chunk)
+                    _check_limits(source_bytes_written + written, max_source_bytes=max_source_bytes, category="source data")
+                    output.write(chunk)
                     if archive_path.stat().st_size > max_archive_bytes:
                         raise ValueError(f"diagnostics archive exceeds configured limit ({max_archive_bytes} bytes)")
     if archive_path.stat().st_size > max_archive_bytes:
@@ -556,14 +567,13 @@ def create_diagnostics_archive(
                         "status": "redacted",
                         "counts": sanitization,
                     })
-                size = snapshot.stat().st_size
-                source_total += size
-                _check_limits(source_total, max_source_bytes=max_source_bytes, category="source data")
                 archive_name = "state/" + relative
                 member_bytes = _write_member(
                     archive, archive_path, archive_name, snapshot, None,
                     max_archive_bytes=max_archive_bytes, cancelled=cancelled,
+                    source_bytes_written=source_total, max_source_bytes=max_source_bytes,
                 )
+                source_total += member_bytes
                 entries.append({"name": archive_name, "category": "state_database", "status": "included", "bytes": member_bytes})
                 snapshot.unlink(missing_ok=True)
                 if path.name in _CORE_DATABASES:
@@ -612,14 +622,13 @@ def create_diagnostics_archive(
                 resolved = path.resolve(strict=True)
                 if not _inside(root, resolved):
                     continue
-                size = resolved.stat().st_size
-                source_total += size
-                _check_limits(source_total, max_source_bytes=max_source_bytes, category="source data")
                 archive_name = "state/" + resolved.relative_to(root).as_posix()
                 member_bytes = _write_member(
                     archive, archive_path, archive_name, resolved, None,
                     max_archive_bytes=max_archive_bytes, cancelled=cancelled,
+                    source_bytes_written=source_total, max_source_bytes=max_source_bytes,
                 )
+                source_total += member_bytes
                 entries.append({"name": archive_name, "category": "state_log_or_manifest", "status": "included", "bytes": member_bytes})
 
             config_bytes = json.dumps(_redact_config(config or {}), ensure_ascii=False, indent=2, sort_keys=True).encode("utf-8")
@@ -635,13 +644,12 @@ def create_diagnostics_archive(
                 resolved = path.resolve(strict=True)
                 if not _inside(source_base, resolved):
                     continue
-                size = resolved.stat().st_size
-                source_total += size
-                _check_limits(source_total, max_source_bytes=max_source_bytes, category="source data")
                 member_bytes = _write_member(
                     archive, archive_path, archive_name, resolved, None,
                     max_archive_bytes=max_archive_bytes, cancelled=cancelled,
+                    source_bytes_written=source_total, max_source_bytes=max_source_bytes,
                 )
+                source_total += member_bytes
                 entries.append({"name": archive_name, "category": "hub_source", "status": "included", "bytes": member_bytes})
 
             manifest = {
@@ -684,6 +692,6 @@ def create_diagnostics_archive(
         if archive_path.stat().st_size > max_archive_bytes:
             raise ValueError(f"diagnostics archive exceeds configured limit ({max_archive_bytes} bytes)")
         return DiagnosticArchive(temp, archive_path, password, manifest)
-    except Exception:
+    except BaseException:
         temp.cleanup()
         raise
