@@ -23,6 +23,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
 # The installed registration invokes this shipped file with an explicit Python,
 # so it also works before an editable install and outside the Hub's cwd.
@@ -592,13 +593,16 @@ def _verified_execution_stop(root: Path, payload: dict[str, Any]) -> dict[str, A
         client = HubClient(config_path=os.environ.get("LOCAL_AI_CONFIG") or None, auto_start=False)
         if not client._online(timeout=0.25):
             return {}
-        listed = client.post("/api/coord/task_list", {
-            "root": str(root), "status": "active", "limit": 20,
-        }, timeout=0.75)
-        if listed.get("success") is not True or listed.get("query_truncated"):
+        query = urlencode({"root": str(root), "status": "active", "limit": 20, "include_counts": "false"})
+        listed = client.get(f"/api/agent-state/tasks?{query}", timeout=0.75)
+        if (
+            listed.get("success") is not True
+            or listed.get("has_more") is not False
+            or listed.get("query_truncated") is not False
+        ):
             return {}
         rows = listed.get("tasks")
-        if not isinstance(rows, list) or len(rows) >= 20:
+        if not isinstance(rows, list):
             return {}
         matches = [
             task for task in rows if isinstance(task, dict)

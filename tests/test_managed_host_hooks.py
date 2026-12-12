@@ -14,6 +14,63 @@ def installation(root, host="codex"):
     return ManagedHostInstallation(root, host)
 
 
+@pytest.mark.parametrize("has_more,query_truncated", [(False, False), (True, False), (False, True)])
+def test_codex_stop_uses_complete_project_task_page(tmp_path, monkeypatch, has_more, query_truncated):
+    from urllib.parse import parse_qs, urlsplit
+
+    from local_ai_hub import client
+    from local_ai_hub.repo_plan.host_hooks import handle_host_event
+
+    root = str(tmp_path.resolve())
+    calls = []
+
+    class Hub:
+        def __init__(self, *, config_path, auto_start):
+            assert auto_start is False
+
+        def _online(self, *, timeout):
+            return True
+
+        def get(self, path, *, timeout):
+            parsed = urlsplit(path)
+            calls.append((parsed.path, parse_qs(parsed.query)))
+            return {
+                "success": True, "has_more": has_more, "query_truncated": query_truncated,
+                "tasks": [{
+                    "task_id": "active-task", "repo_root": root, "status": "active", "stale": False,
+                    "context": {"session_id": "current-session"},
+                    "contract": {"slo_profile": {"verified_execution": {"host_continuation": True}}},
+                }],
+            }
+
+        def post(self, path, payload, *, timeout):
+            calls.append((path, payload))
+            if path == "/api/agent-state/verification":
+                return {"success": True, "completion": {"complete": False, "execution": {
+                    "checkpoint_blocker_count": 0, "next_obligation": {"criterion": "run test"},
+                }}}
+            return {"success": False, "status_code": 404}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(client, "HubClient", Hub)
+    event = {"hook_event_name": "Stop", "cwd": root, "session_id": "current-session", "stop_hook_active": False}
+
+    complete_page = not (has_more or query_truncated)
+    assert handle_host_event(root, "codex", event).get("decision") == ("block" if complete_page else None), calls
+    assert handle_host_event(root, "codex", {**event, "stop_hook_active": True}) == {}
+    assert calls[0] == ("/api/agent-state/tasks", {
+        "root": [root], "status": ["active"], "limit": ["20"], "include_counts": ["false"],
+    })
+    if complete_page:
+        assert calls[1:] == [
+            ("/api/agent-state/verification", {"action": "completion", "root": root, "task_id": "active-task"}),
+        ]
+    else:
+        assert len(calls) == 1
+
+
 def advertise_laya_guidance(monkeypatch):
     """Model a configured Hub that advertises the Laya coordination action."""
     from local_ai_hub.features import FeatureSet

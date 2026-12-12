@@ -106,6 +106,28 @@ def test_stale_revision_conflict(temp_workspace):
         storage.save_plan_file(rel_path, plan_dict, expected_revision=rev1)
 
 
+def test_stale_revision_conflict_after_storage_reopen(temp_workspace):
+    tmp_path, storage = temp_workspace
+    rel_path = ".local-ai-hub/plans/reopened-conflict.plan.json"
+    plan_dict = create_sample_plan_dict(plan_id="plan_reopened", title="Initial")
+    initial = storage.save_plan_file(rel_path, plan_dict)
+
+    plan_dict["title"] = "Winning update"
+    winning = storage.save_plan_file(rel_path, plan_dict, expected_revision=initial["file_revision"])
+    storage = RepoPlanStorage(tmp_path, intents_dir=tmp_path / ".local-ai-hub" / "local" / "intents")
+    stale_plan = create_sample_plan_dict(plan_id="plan_reopened", title="Stale update")
+    plan_file = tmp_path / rel_path
+    bytes_before = plan_file.read_bytes()
+
+    with pytest.raises(RepoPlanConflictError, match="Content revision conflict"):
+        storage.save_plan_file(rel_path, stale_plan, expected_revision=initial["file_revision"])
+
+    assert plan_file.read_bytes() == bytes_before
+    loaded_plan, revision = storage.read_plan_file(rel_path)
+    assert revision == winning["file_revision"]
+    assert loaded_plan["title"] == "Winning update"
+
+
 def test_no_op_save_does_not_mutate(temp_workspace):
     """Test that saving identical content returns no_op=True without churning file."""
     tmp_path, storage = temp_workspace
