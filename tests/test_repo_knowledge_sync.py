@@ -52,7 +52,50 @@ def test_non_checkout_does_not_claim_sync(tmp_path):
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="Git unavailable")
 @pytest.mark.parametrize("divergent", [False, True])
-def test_two_clone_semantic_conflict_is_read_only(tmp_path, divergent):
+def test_two_clone_semantic_conflict_is_read_only(tmp_path, divergent, monkeypatch):
+    from local_ai_hub import repo_knowledge, repo_knowledge_sync
+
+    observations = []
+    cat_file_stage = 0
+    original_git = repo_knowledge_sync._git
+    original_validate = repo_knowledge.validate_knowledge_file
+
+    def observe_git(root, *args):
+        nonlocal cat_file_stage
+        if len(args) >= 2 and args[0] == "cat-file" and args[1] in {"-s", "blob"}:
+            if args[1] == "-s":
+                cat_file_stage += 1
+            stage = cat_file_stage
+            try:
+                result = original_git(root, *args)
+            except Exception as exc:
+                observations.append((stage, args[1], f"exception={type(exc).__name__}"))
+                raise
+            if result is None:
+                category = "None"
+            elif args[1] == "-s" and result.strip().isdigit():
+                category = f"size={int(result.strip())}"
+            elif args[1] == "blob":
+                category = f"blob_bytes={len(result)}"
+            else:
+                category = "size=non-numeric"
+            observations.append((stage, args[1], category))
+            return result
+        return original_git(root, *args)
+
+    def observe_validation(path, data):
+        try:
+            return original_validate(path, data)
+        except Exception as exc:
+            observations.append((cat_file_stage, "validation", f"exception={type(exc).__name__}"))
+            raise
+
+    monkeypatch.setattr(repo_knowledge_sync, "_git", observe_git)
+    monkeypatch.setattr(repo_knowledge, "validate_knowledge_file", observe_validation)
+
+    def diagnostic():
+        return "cat-file observations (stage, subtype, result): " + repr(observations)
+
     root = tmp_path / "first"
     root.mkdir()
     _git(root, "init", "-b", "main")
@@ -96,7 +139,7 @@ def test_two_clone_semantic_conflict_is_read_only(tmp_path, divergent):
     assert summary["path"] == relative
     assert summary["classification"] == (
         "divergent_semantic_edit" if divergent else "nondivergent_edit_candidate"
-    )
+    ), diagnostic()
     assert summary["conflicting_groups"] == (["declaration"] if divergent else [])
     assert summary["requires_review"] is True
     assert "developer intent" not in str(result)
