@@ -389,10 +389,11 @@ class FeatureSet:
                 qualified = qualified and self.local_transcription_qualified
             if semantic_capability:
                 qualified = bool(qualified and semantic_action in self.semantic_qualified_actions)
-            # Semantic actions may be attempted with an explicitly selected
-            # model, but status describes the automatic qualified route. Keep
-            # that route unavailable until its operation is qualified.
-            usable = bool(enabled and tier_ok and qualified)
+            # Advisory reason/solve can be attempted without quality evidence.
+            # Availability is not a measured model route: keep qualified and
+            # provider_readiness independent.
+            evidence_optional = capability_id in {"semantic_analysis", "cross_file_design"}
+            usable = bool(enabled and tier_ok and (qualified or evidence_optional))
             reason = None if usable else (
                 f"requires_{minimum}_profile" if not tier_ok else
                 "qualification_or_feature_gate_disabled" if (

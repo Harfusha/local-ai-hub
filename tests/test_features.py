@@ -149,12 +149,11 @@ def test_capability_status_reports_profile_ceiling_and_non_quality_gates():
     assert balanced["search_summaries"]["available"] is False
     assert balanced["search_summaries"]["reason"] == "no_qualified_repository_search_summary_route"
     assert qualified["search_summaries"]["available"] is True
-    # Action selectors remain available for explicit model choice; automatic
-    # semantic capability remains unavailable until its exact action qualifies.
+    # Advisory reason is callable; its model still hasn't been measured.
     assert "reason" in balanced_features.supported_task_actions()
-    assert balanced["semantic_analysis"]["available"] is False
+    assert balanced["semantic_analysis"]["available"] is True
     assert balanced["semantic_analysis"]["state"] == "grey"
-    assert balanced["semantic_analysis"]["operational_state"] == "unqualified"
+    assert balanced["semantic_analysis"]["operational_state"] == "available"
     assert balanced["semantic_analysis"]["qualified"] is False
     assert balanced["semantic_analysis"]["provider_readiness"] == "not_checked"
     assert balanced["semantic_analysis"]["feature_gate"] == "local_semantic_analysis"
