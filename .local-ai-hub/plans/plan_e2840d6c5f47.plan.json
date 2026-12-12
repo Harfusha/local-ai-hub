@@ -147,7 +147,7 @@
         "Each client has separate dynamic handshake evidence.",
         "Shadow evaluation has representative labels and adjudication; identity/quality limits remain explicit."
       ],
-      "blocker": "Targeted Rust on f0460df33e7238360252405e40011ec727b8f8ee built and ran with unchanged inputs, exit 101: 123 passed and one Knowledge AccessKit assertion failed. The Projects, Work and Window inputs are published in b7c63b01; GOAL 06 separately verified 24/24 scoped cases on the same compiled test binary. The final Knowledge fixture corrects the AccessKit Label value field and awaits the exact regression. Current Windows install 8.2.1 predates the changes.",
+      "blocker": "124 targeted desktop tests passed. Windows staging build succeeded from 04e328fd292e7a9131ad61c770d46660a2348703, desktop tree 1cd910d64b634adb4a50b040b27d8ff2fd87f6af, executable SHA-256 4C80D6372C7799279CC0355B5E310816491D452D1665728D4DC43B0CE9038F4E. Isolated supervisor `/ready` is HTTP 200 on port 53160, PID 42836. This is a debug staging candidate. Installed production desktop, native tray, keyboard staging, password display and the remaining client checks still await acceptance.",
       "clarifications": [],
       "depends_on": [
         {
@@ -157,7 +157,7 @@
       ],
       "description": "Verify login persistence and scheduled-task registration without duplicate Hub; restart Codex/Antigravity separately and prove live MCP handshake. Compare preserved instructions and inspect plugins through supported management. Close endpoint-routing shadow gaps with representative proposed/not_proposed data, double independent review and adjudication. Concrete IDE/client adapters remain deferred.",
       "kind": "code",
-      "next_action": "After the 117-case CPU slot, run the focused Knowledge regression against its frozen source. Use the same binary for the affected-view filters if it passes. Then build and verify an exact Windows candidate to exercise tray lifecycle, active request behavior, installed clients and live acceptance.",
+      "next_action": "Verify Windows tray close and same-PID restore first with GOAL 03, then perform keyboard Changes staging and one-time diagnostics password journeys on the same staged executable. Verify the signed package and production installation separately.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
@@ -345,7 +345,7 @@
         "RAG and enrichment acceptance pass with a fresh query and pending work cleared.",
         "Service cap and project state return to intended values after evidence."
       ],
-      "blocker": "First CPU attempt exited 1 after the 382-document qualified call exceeded its deadline. Offline rerun with 16-document batches has not executed. e1eb397c now resolves reviewed evidence for the trained pin, binds its distinct tree and weight hashes and verifies the copied locked weight. Twenty-five targeted tests passed. No reviewed host qualification, active embedding route or live RAG recovery is proven.",
+      "blocker": "GOAL 09 completed offline CPU holdout on b7c63b01 (117 queries, 102 positive, 15 no-match) with p95 136.62 ms and 1,180,569,600 B peak working set. Verified report SHA-256 7b63f896ff44e3c40baf972ecdafccbbb19545d2ec8f1df7af7e1800caf90674 and independently recalculated metrics. No pre-established independent quality policy has been located. Current installed Hub packages differ from measured torch 2.15.0+cu134 and transformers 5.5.4, so the report does not qualify its runtime or enable RAG.",
       "clarifications": [],
       "depends_on": [
         {
@@ -355,7 +355,7 @@
       ],
       "description": "Resolve the release-copy/source mismatch using the supported service update path. Preserve state/config/provider and Active mode. Verify actual Hub process identity, background progress, file-card enrichment, RAG embedding space and a fresh query; restore cap 7 only after progress. Recheck Klinika SQLite write-budget/selector findings and endpoint reliability on current runtime.",
       "kind": "code",
-      "next_action": "Run the exact 117-case offline candidate after the serial desktop slot: at least 4 GiB free, two CPU threads and one interop thread, 200 ms p95 and 1610612736-byte working set. Retain 102 positive file-level cases and 15 no-match observations. Review against an independent policy, obtain host-qualified query and document evidence with the pinned revision and weight hash, then demonstrate live RAG backlog progress.",
+      "next_action": "Identify the approved pre-existing independent quality policy or use a newly held-out corpus with its policy fixed before scoring. Qualify the exact candidate runtime packages, route, host and pinned artifact lineage for query and document embedding. Prove actual index progress and fresh retrieval on that installed route.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",

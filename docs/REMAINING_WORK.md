@@ -1,6 +1,40 @@
-# Remaining work — current checkpoint 2026-12-11
+# Remaining work
 
-## Master integration (2026-12-11)
+## Master checkpoint (2026-12-12)
+
+The [canonical completion plan](../.local-ai-hub/plans/plan_e2840d6c5f47.plan.json)
+and its linked workstreams hold the active task state. This checkpoint supersedes
+the branch and push status in the dated records below.
+
+- Published checkpoint `b7c63b01fefc2e8ac7a3d19a5488c9decec85534` reached
+  `origin/master` by verified fast-forward. Documentation run
+  [48911506123](https://github.com/Harfusha/local-ai-hub/actions/runs/48911506123)
+  passed. Exact-SHA [CI run 48911506232](https://github.com/Harfusha/local-ai-hub/actions/runs/48911506232)
+  remained queued behind the older Windows integration run.
+- Local source checkpoint `04e328fd292e7a9131ad61c770d46660a2348703` includes
+  Projects, Knowledge and Work accessibility and recovery. The focused desktop
+  cohort passed 124/124 on the same desktop tree. The staged Windows executable
+  was built from this checkpoint with SHA-256
+  `4C80D6372C7799279CC0355B5E310816491D452D1665728D4DC43B0CE9038F4E`.
+  Live Windows tray, keyboard staging, and one-time archive password acceptance
+  remain open.
+- The isolated source candidate passed the broker receipt, changed-snapshot
+  rejection and idempotent completion flow. The isolated HTTP support ZIP was
+  decrypted in memory and its temporary directory was cleaned up after a complete
+  download and before-body and mid-body disconnects. A fresh Codex client
+  called `local_ai_status` through the candidate HTTP MCP listener, and OpenCode
+  connected through native stdio. OpenCode tool invocation and production
+  installation remain open.
+- The offline BGE holdout completed 117 queries. P95 was 136.62 ms and peak
+  working set was 1,180,569,600 bytes. Independent review reproduced the retrieval
+  scores from ranked outputs. Qualification still needs a pre-established
+  independent quality policy and evidence for the exact deployed runtime
+  packages. Live RAG recovery, GPU recovery and Laya activation remain open.
+
+Work continues in the existing `master` checkout. Run targeted local tests
+with normal caches and check the required hosted jobs on the exact candidate.
+
+## Historical master integration (2026-12-11)
 
 Completion work was merged locally into `master` at `e0922ffe7d2edd2636093bfa21de2db6c5bfcd6f`. Previously uncommitted changes to the integration plan and surface audit are present in the merge; private Agent OS records remain untracked. Targeted pytest with `--test-result-cache -n 2 --dist=loadfile` passed 119 tests with three symlink skips across `test_preprocess_draft_cascade.py`, `test_rag_incremental_index_io.py`, and `test_project_config.py`. An earlier full run was interrupted after one failure appeared; the failing test and cause are unknown. Future validation is restricted to targeted tests with cache. Hosted CI and live release gates remain open.
 
@@ -8,7 +42,7 @@ Completion work was merged locally into `master` at `e0922ffe7d2edd2636093bfa21d
 
 The Hub security scan stopped at its time or byte budget and is incomplete. It returned seven untriaged high-severity matches in test files. Four private-key matches in the Laya redaction tests are fixture strings: two have PEM bodies of 14 and 24 characters containing non-base64 characters, and two have no complete PEM block. The other three password/secret-shaped matches remain untriaged; do not treat the repository as security-cleared. Targeted `test_laya_context_consent.py` and `test_laya_decisions.py` passed 93 tests with `--test-result-cache -n 2` on `02fc9acf`. The active Hub schema rejected a file-scoped `security_audit`; use an authorized bounded source review for remaining findings rather than interpreting the incomplete scan as a pass.
 
-## Candidate verification (2026-12-11)
+## Historical candidate verification (2026-12-11)
 
 [Draft PR #29](https://github.com/Harfusha/local-ai-hub/pull/29) is not current
 candidate evidence: its remote head predates this local completion branch.

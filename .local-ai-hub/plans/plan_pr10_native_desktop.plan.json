@@ -224,9 +224,9 @@
     "task_pr10_ux_acceptance": {
       "acceptance_criteria": [
         "Actual UI screenshots and scenario table cover first run, representative journeys, errors/offline/stale/long operations and scope switching.",
-        "Platform measurements cover startup, usable time, idle/active/minimized CPU and RSS, large lists and long runs; full suites only after implementation."
+        "Platform measurements cover startup, usable time, idle/active/minimized CPU and RSS, large lists and long runs. Run targeted local tests and verify required hosted checks for the exact revision."
       ],
-      "blocker": "Persisted-state migration, full integration on all CI platforms, screen-reader/accessibility, installed-service/GPU performance, and signed release acceptance remain unverified.",
+      "blocker": "GOAL 04 source and targeted tests are integrated in 04e328fd. Projects 20/20, Knowledge 19/19, Work 47/47 and 38 shared desktop tests passed, with matching test binary SHA-256 AF87BFE4F44F7900FDCDF702D5AB09B2D2FCFC2B1DF7C07AD4445B0215DC021B before and after. Installed Windows journeys, persisted-state migration, screen-reader use, platform/GPU performance and signed release evidence remain open.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -263,7 +263,7 @@
       ],
       "description": "Verify UX, accessibility and performance. See UX addendum in the bound PR #10 specification and implementation plan.",
       "kind": "code",
-      "next_action": "Verify project switching and draft preservation, Settings feedback and accessibility, and matching Czech and English recovery text on the integrated candidate. Keep exact installed-desktop, supported-platform, and signed release verification open.",
+      "next_action": "Use the same source-bound Windows executable for native project switching, draft preservation, Settings feedback, keyboard staging, and recovery text in Czech and English. Record the actual journeys and platform measurements before accepting the installed candidate.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
