@@ -1,5 +1,15 @@
 # Remaining work
 
+## Failed waiver receipt check
+
+On dirty HEAD `b5106cdf93057fb5ced811dace9ed124b6c464d0`,
+`python -m pytest -n 0 -q --tb=short tests/test_agent_tasks.py::test_revisionless_waiver_keeps_failed_receipt_blocked`
+exited 0: 1 passed in 2.18 s. The dirty test SHA-256 was
+`679947b0f023ecc78a29f0a79b98d75599246809b1611dc5b097283e684279d5`;
+the lifecycle, bridge and evaluator were also dirty. A failed receipt owned
+by the correct owner remained a hard blocker, not an unverified criterion.
+Final-SHA validation and the remaining blocker matrix remain open.
+
 ## Wrong-owner waiver receipt check
 
 On dirty HEAD `3e08412e720ca3575509d5764069a64eb902a056`,
