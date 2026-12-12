@@ -819,6 +819,88 @@ def test_dependency_graph_finalization_persists_bounded_progress(tmp_path):
     assert len(read_graph_records(database, session_id=session["session_id"], record_type="path_index")) == 2
 
 
+def test_dependency_graph_index_splits_high_fanout_pages_without_losing_cursor(tmp_path):
+    import hashlib
+    import json
+    import local_ai_hub.change_dependencies as dependencies
+    from local_ai_hub.change_snapshot_sessions import (
+        MAX_GRAPH_BATCH_RECORDS, MAX_GRAPH_INDEX_PAGE_PATHS, MAX_PAGE_BYTES,
+        read_finalization_state,
+    )
+
+    database = _store(tmp_path)
+    paths = []
+    for index in range(15):
+        path = "/".join(
+            [f"pkg{index:02d}", *(f"layer{part:02d}" for part in range(15)), f"module{index:02d}.py"]
+        )
+        cluster = _dependency_cluster(path, index)
+        paths.append({"path": path, "cluster": cluster})
+
+    session, cursor = create_session(
+        database, canonical_root="C:/repo", worktree_id="gitdir", snapshot_fingerprint="b" * 64,
+        state="revalidating", payload={"result": {"success": True}},
+    )
+    store_path_records(database, session_id=session["session_id"], records=paths)
+    phase = {
+        "phase": "graph_index", "cursor": "",
+        "state": {"paths": 0, "input_scope": "git_visible_changes"},
+    }
+    seen_keys = set()
+    graph_index_progress = []
+    while phase["phase"] == "graph_index":
+        step = dependencies.advance_snapshot_dependency_graph(
+            database, session["session_id"], finalization_state=phase,
+            max_records=MAX_GRAPH_INDEX_PAGE_PATHS,
+        )
+        graph_records = step["graph_records"]
+        _, cursor = advance_session(
+            database, cursor=cursor, canonical_root="C:/repo", worktree_id="gitdir",
+            snapshot_fingerprint="b" * 64, payload=session["payload"], state="revalidating",
+            finalization_state=step["finalization_state"], graph_records=graph_records,
+        )
+        assert len(graph_records) <= MAX_GRAPH_BATCH_RECORDS
+        batch_bytes = sum(
+            len(json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+            for _, _, value in graph_records
+        )
+        assert batch_bytes <= MAX_PAGE_BYTES
+        batch_keys = [(kind, key) for kind, key, _ in graph_records]
+        assert len(batch_keys) == len(set(batch_keys))
+        assert not seen_keys.intersection(batch_keys)
+        seen_keys.update(batch_keys)
+        phase = read_finalization_state(database, session_id=session["session_id"])
+        assert phase == step["finalization_state"]
+        if phase["phase"] == "graph_index":
+            graph_index_progress.append((phase["cursor"], phase["state"]["paths"]))
+            assert phase["cursor"] == paths[phase["state"]["paths"] - 1]["path"]
+
+    expected_keys = set()
+    for record in paths:
+        path = record["path"]
+        group_key = record["cluster"]["group_key"]
+        expected_keys.add(("path_index", path))
+        expected_keys.add(("dependency_node", group_key))
+        suffixes = {path, *(path[offset + 1:] for offset, char in enumerate(path) if char == "/")}
+        for suffix in suffixes:
+            digest = hashlib.sha256(suffix.encode("utf-8")).hexdigest()
+            expected_keys.add((f"path_suffix_{digest}", path))
+            expected_keys.add((f"path_suffix_group_{digest}", group_key))
+    with closing(sqlite3.connect(database)) as connection:
+        stored_keys = connection.execute(
+            "SELECT record_type,record_key FROM change_snapshot_graph_records WHERE session_id=?",
+            (session["session_id"],),
+        ).fetchall()
+
+    assert phase["phase"] == "graph_edges"
+    assert phase["state"]["paths"] == len(paths)
+    assert len(graph_index_progress) == 2
+    assert graph_index_progress[-1][1] == len(paths)
+    assert len(stored_keys) == 540
+    assert len(stored_keys) == len(set(stored_keys))
+    assert set(stored_keys) == expected_keys == seen_keys
+
+
 def test_snapshot_dependency_import_lookup_reports_ambiguous_indexed_declarations(tmp_path):
     import local_ai_hub.change_dependencies as dependencies
 

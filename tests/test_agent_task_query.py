@@ -231,7 +231,8 @@ def test_http_host_stop_filters_exact_session_before_limit_and_requires_unique_m
     query = urlencode({"root": str(unauthorized_root), "stop_session_id": "current-session"})
     with pytest.raises(HTTPError) as forbidden:
         urlopen(f"{client.base_url}/api/agent-state/tasks?{query}", timeout=5)
-    assert forbidden.value.code == 403
+    with forbidden.value as response:
+        assert response.code == 403
     _activate_stop_task(app, client, root, "second-bound-task", "current-session")
     assert request("current-session")["continuation"] is None
 

@@ -252,7 +252,11 @@ class HttpAuthorizationMixin:
             raise services_module.RequestBodyError(f"request body exceeds configured limit ({limit} bytes)", 413)
         return length
 
-    def _close_rejected_mode_post(self) -> None:
+    def _close_rejected_post(self) -> None:
+        # Send EOF after the error response, then discard in-flight body bytes
+        # briefly so the final Windows socket close does not reset the response.
+        if getattr(self, "headers", None) is None:
+            return
         try:
             remaining = self._content_length(limit=self._request_body_limit())
             if not remaining:

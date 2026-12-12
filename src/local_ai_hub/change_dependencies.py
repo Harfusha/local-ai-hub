@@ -525,6 +525,7 @@ def advance_snapshot_dependency_graph(
     if input_scope not in {"git_visible_changes", "selected_paths", "committed_comparison"}:
         raise ValueError("Unsupported dependency input scope")
     from .change_snapshot_sessions import (
+        MAX_GRAPH_BATCH_RECORDS, MAX_PAGE_BYTES, MAX_PATH_RECORD_BYTES,
         MAX_REVALIDATION_PAGE_PATHS, count_graph_records, count_path_records,
         read_path_page, verify_runtime_schema,
     )
@@ -628,9 +629,26 @@ def advance_snapshot_dependency_graph(
             }
             graph_records[(f"declaration_group_{stage}_{digest}", cluster["group_key"])] = {"name": name}
 
+    graph_batch = [(kind, key, value) for (kind, key), value in sorted(graph_records.items())]
+    graph_batch_bytes = 0
+    graph_batch_within_record_budget = True
+    for _, _, value in graph_batch:
+        record_bytes = len(json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+        graph_batch_bytes += record_bytes
+        graph_batch_within_record_budget = graph_batch_within_record_budget and record_bytes <= MAX_PATH_RECORD_BYTES
+    if (len(graph_batch) > MAX_GRAPH_BATCH_RECORDS or graph_batch_bytes > MAX_PAGE_BYTES
+            or not graph_batch_within_record_budget):
+        # Path fanout varies substantially with directory depth and declarations.
+        # Retry the same cursor with fewer whole paths; never persist a partial path index.
+        if len(page) > 1:
+            return advance_snapshot_dependency_graph(
+                database, session_id, finalization_state=phase_state, input_scope=input_scope,
+                max_records=max(1, len(page) // 2),
+            )
+
     return {
         "complete": False, "phase": "graph_index",
-        "graph_records": [(kind, key, value) for (kind, key), value in sorted(graph_records.items())],
+        "graph_records": graph_batch,
         "finalization_state": {
             "phase": "graph_index", "cursor": page[-1]["path"],
             "state": {"paths": state["paths"] + len(page), "input_scope": input_scope},

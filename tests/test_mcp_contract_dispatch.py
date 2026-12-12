@@ -267,6 +267,10 @@ def test_live_mcp_schemas_match_registry_for_every_public_tool() -> None:
         operation_tool_output_schema,
     )
 
+    # Other tests may refresh feature evidence in this process. Reconcile the
+    # registered schemas to the current snapshot before comparing the complete
+    # public registry; the refresh behavior has its own focused regression.
+    mcp_server._refresh_assist_capability_projection()
     registered = mcp_server.mcp._tool_manager._tools
     wire_tools = {tool.name: tool for tool in asyncio.run(mcp_server.mcp.list_tools())}
     enabled_tools = set(mcp_server.FEATURES.enabled_tools)

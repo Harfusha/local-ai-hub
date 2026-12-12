@@ -154,6 +154,8 @@ class HTTPPostRoutesMixin:
             self._send(503, {"success": False, "error": "hub starting up; please retry", "status_code": 503, "retryable": True})
             return
         if not self._require_authorized():
+            if services_module.os.name == "nt":
+                self._close_rejected_post()
             return
         if path == "/api/updates":
             self._handle_desktop_updates(mutate=True)
@@ -168,7 +170,7 @@ class HTTPPostRoutesMixin:
             status = 423 if early_mode_rejection.get("error_code") == "operational_mode_blocked" else 503
             self._send(status, early_mode_rejection)
             if services_module.os.name == "nt":
-                self._close_rejected_mode_post()
+                self._close_rejected_post()
             return
         self._begin_trace(path)
         if getattr(services_module.APP, "recovery", None) is not None:

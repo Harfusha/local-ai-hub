@@ -80,3 +80,25 @@ def test_windows_rejected_mode_post_drains_only_after_the_response(monkeypatch, 
     assert handler.rfile.tell() == (length if should_drain else 0)
     assert bool(timeouts) == should_drain
     assert all(0 < timeout <= 0.100001 for timeout in timeouts)
+
+
+def test_windows_rejected_identity_post_preserves_response_without_parsing_body(monkeypatch):
+    monkeypatch.setattr(http_server, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(config={}))
+    handler = _post_handler("/api/browser/capability", {})
+    del handler._require_authorized
+    handler._validate_host_and_origin = lambda: True
+    handler._read_json = lambda: pytest.fail("a rejected identity must never reach JSON parsing")
+    handler._begin_trace = lambda _path: pytest.fail("a rejected identity must never start a trace")
+    handler.headers.update({"X-LocalAI-Tenant": "retired", "Content-Length": "2"})
+
+    events = []
+    handler._send = lambda status, data: events.append((status, data["error_code"]))
+    handler.wfile = SimpleNamespace(flush=lambda: events.append("flush"))
+    handler.connection = SimpleNamespace(shutdown=events.append, settimeout=lambda _timeout: None)
+    handler.rfile = BytesIO(b"{}")
+
+    handler.do_POST()
+
+    assert events == [(400, "retired_tenant_header"), "flush", http_server.socket.SHUT_WR]
+    assert handler.rfile.tell() == 2

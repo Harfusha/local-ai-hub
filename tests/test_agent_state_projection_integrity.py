@@ -229,7 +229,8 @@ def test_concurrent_projection_cache_checks_keep_preflight_call_local(canonical_
         results = [future.result(timeout=15) for future in futures]
 
     assert all(result["success"] is True and result["rebuilt"] is False for result in results)
-    assert sorted(calls_by_thread.values()) == [2, 2]
+    # Read-only stores skip their own Git pin; each cache check still needs its own generation snapshot.
+    assert sorted(calls_by_thread.values()) == [1, 1]
 
 
 @pytest.mark.parametrize("kind", ["tasks", "memory", "incidents"])
