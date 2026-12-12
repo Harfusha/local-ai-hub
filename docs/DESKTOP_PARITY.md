@@ -268,6 +268,26 @@ source-only versus observed behavior separately.
 | Transfers | Export & restore and Maintenance | Native dialogs and exact-root receipts cover archive selection, partial results and recovery. Windows archive behavior has targeted export and restore tests. |
 | Activity | Activity, Agent events and full-page records | Native history and event views keep exact request links and distinguish retained evidence, failed operations and unknown outcomes. |
 
+### What to take from each implementation
+
+The desktop stays the app. A page is not better just because its controls exist
+somewhere else. These are source-based decisions; the changed paths still need
+their own visual checks in an actual window.
+
+| Workflow | Keep from the HTTP dashboard | Keep from the desktop / resulting design |
+| --- | --- | --- |
+| Overview | Put throughput, latency, current work with model/wait time, and hotspots on one screen. Keep the two savings scenarios and price picker. | Keep current model residency and direct exact drilldowns. Use a short top row of metrics, two thin trend charts, and one workload table; scrolled detail does not replace the first-screen answer. |
+| Requests | A compact table with useful columns, visible filters and one reset. Keep running, queued and history recognizably distinct. | Keep exact trace navigation, live state, and bounded fetching. Show work and history as named sections, not unrelated menu destinations. |
+| Tasks | Use the global Agent OS list for scanning tasks when no project is selected. Keep the actions relevant to the row visible. | Keep exact project scope for edits, resumable drafts, and exact run linkage. Restore a read-only global overview; don't infer a write target from a display name. |
+| Coordination | Put the plan, progress, blockers and next action together. | Keep the native plan board and explicit project/lease scope. Put leases and semaphores in a named secondary section instead of splitting the normal planning path. |
+| Projects | Make per-project progress and phase scannable together, with registration and resume visible. | Keep exact roots, duplicate-name distinction, project chooser and missing-root recovery. Prioritize active/main projects and keep paths available without occupying every row. |
+| Commands | Show running command, working directory, age and timeout together, with direct recent outcomes. | Keep the typed command catalog and honest unknown states. Don't resurrect an unrestricted console that was already removed before cutover. |
+| Models & Search | Put resident/installed models, route use and benchmark summary together; compare like metrics in tables. | Keep separate backend/device evidence and exact model identity. Lead with the loaded models and last actual use; detailed runtimes and benchmarks drill down from there. |
+| Service health | Put current health, trend, recent error groups and log filters in one flow. | Keep exact log source, paging, redacted support export, and distinction between current health and retained history. Don't make the user navigate away just to tell these apart. |
+| Settings | Keep grouped settings and make restart-required state visible beside the changed setting. | Keep local drafts, known vs unavailable capabilities, and direct client integration help. Don't use a generic options menu for everyday controls. |
+| Transfers | Offer a short import/export journey with live progress and a result that names the file. | Keep the native file chooser and recovery for partial results. Don't mix downloads, restore and dangerous maintenance actions in one unlabeled menu. |
+| Activity | Keep source/time/outcome filters and shared columns visible; use a table on a wide window. | Keep cursor paging, exact request links and honest live/retained state. Stack rows on compact widths and reserve separate scrolling for truly long logs. |
+
 ### Current source crosswalk: Projects and Knowledge
 
 The native Knowledge Browse check covers pending search and catalog reads, a transport error, an empty successful result and catalog recovery. The focused Windows Rust run passed 44 Knowledge tests, including compact-window controls and opening the exact revision of a search hit before loading the catalog. In a temporary repository, the desktop operator CLI also exercised search, catalog reload, read-only preview, confirmed save and rejection of an outdated revision. The isolated Windows renderer displayed the exact search hit and its editable form. See [Windows native rendering](#windows-native-rendering).
