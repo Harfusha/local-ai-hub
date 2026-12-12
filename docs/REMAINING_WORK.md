@@ -1,5 +1,15 @@
 # Remaining work
 
+## GOAL 12 diagnostic follow-up
+
+At dirty parent `733d36331fc1ef9f8254001ef5453af574505b9b`,
+`python -m pytest -n 0 -q tests/test_repo_knowledge_sync.py::test_two_clone_semantic_conflict_is_read_only`
+exited 0: 2 passed in 5.47 s. The test file was dirty, SHA-256
+`ff4a6cea6bad6b8c52fee329099a67b667edd3015e5b41198b5e7b0bc2984275c`;
+the relevant source was clean, and other checkout files were dirty. The test
+diagnostic is committed as `1a9c508a`; it captures observed cat-file stages
+without blob contents. The earlier Windows CI failure remains unexplained.
+
 ## GOAL 00 follow-up (2026-12-12)
 
 CI 48975537767 on published `88659629f9b3cea4973f9356fc93e4fc68475c48`
