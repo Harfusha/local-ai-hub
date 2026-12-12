@@ -17,7 +17,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 import pytest
 
 from local_ai_hub import http_server
-from local_ai_hub.agent_task_models import TaskScopeSnapshot
+from local_ai_hub.agent_task_models import TaskScopeSnapshot, _task_matches_scope
 from local_ai_hub.debug_traces import DebugTraceStore
 from local_ai_hub.telemetry import TelemetryStore
 
@@ -66,16 +66,19 @@ def _install_event_route_app(monkeypatch, agent_state, extra_config=None):
     }
     config = {}
     config.update(extra_config or {})
+
+    def get_task(task_id, *, repo_root=None):
+        task = agent_tasks.get(task_id)
+        if task is None or repo_root is None:
+            return task
+        return task if _task_matches_scope(task, repo_root, task_id) else None
+
     monkeypatch.setattr(
         http_server,
         "APP",
         SimpleNamespace(
             agent_state=agent_state,
-            agent_tasks=SimpleNamespace(
-                get=lambda task_id, *, repo_root=None: (
-                    agent_tasks.get(task_id) if repo_root in (None, _EVENT_TEST_ROOT) else None
-                )
-            ),
+            agent_tasks=SimpleNamespace(get=get_task),
             config=config,
             logger=SimpleNamespace(
                 warning=lambda *args, **kwargs: None,
@@ -95,14 +98,17 @@ def _prepare_event_route(handler, path):
         handler.headers = {}
 
 
-@pytest.mark.parametrize("scope_field", ["project_id", "worktree_id", "snapshot_id"])
+@pytest.mark.parametrize("scope_field", ["project_id", "worktree_id", "snapshot_id", "project_and_snapshot"])
 def test_agent_event_list_rejects_task_from_other_scope_before_read(monkeypatch, scope_field):
     state = SimpleNamespace(
         enabled=True,
         event_page=lambda *_args, **_kwargs: pytest.fail("foreign task events were read"),
     )
     tasks = _install_event_route_app(monkeypatch, state)
-    tasks["task-1"].checkpoint.state_data["_agent_task_scope"][scope_field] = "other-scope"
+    scope = tasks["task-1"].checkpoint.state_data["_agent_task_scope"]
+    fields = ("project_id", "snapshot_id") if scope_field == "project_and_snapshot" else (scope_field,)
+    for field in fields:
+        scope[field] = "other-scope"
     handler = http_server.Handler.__new__(http_server.Handler)
     _prepare_event_route(handler, "/api/agent-state/events?stream_id=task:task-1")
     handler.command = "GET"

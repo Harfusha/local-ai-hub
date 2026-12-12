@@ -132,7 +132,9 @@ def test_http_events_route_returns_event_page_envelope(monkeypatch, tmp_path) ->
     }
     assert payload["events"][0]["seq"] == 2
     assert set(payload["events"][0]) == EVENT_FIELDS
-    assert app.agent_tasks.lookups == [("task-1", None), ("task-1", str(tmp_path.resolve()))]
+    # The scoped store read is authoritative when it finds the task. The
+    # handler only falls back to an unscoped diagnostic read on a miss.
+    assert app.agent_tasks.lookups == [("task-1", str(tmp_path.resolve()))]
 
     handler.path = "/api/agent-state/events?" + _event_query(tmp_path, "stream_id=task%3Atask-1&after_seq=invalid&limit=0")
     handler.responses.clear()
@@ -169,7 +171,13 @@ def test_http_events_route_rejects_task_outside_requested_root(monkeypatch, tmp_
     assert handler.responses == [(404, {
         "success": False, "error": "task not found", "terminal": True, "retryable": False,
     })]
-    assert app.agent_tasks.lookups == [("task-1", None), ("task-1", str(other_root.resolve()))]
+    # A task outside the requested root is never returned by the scoped read;
+    # the subsequent unscoped lookup is diagnostic only and the route remains
+    # a terminal not-found response.
+    assert app.agent_tasks.lookups == [
+        ("task-1", str(other_root.resolve())),
+        ("task-1", None),
+    ]
 
 
 def test_http_events_route_rejects_disabled_store_without_page_metadata(monkeypatch, tmp_path) -> None:

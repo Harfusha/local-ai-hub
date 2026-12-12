@@ -62,7 +62,9 @@ def test_native_settings_form_matches_the_server_override_allowlist():
     source = (Path(__file__).parents[1] / "desktop/src/settings.rs").read_text(encoding="utf-8")
     profiles_block = source.split("const PROFILES", 1)[1].split("];", 1)[0]
     flags_block = source.split("const FLAGS", 1)[1].split("];", 1)[0]
-    profiles = set(re.findall(r'^\s*"([a-z_]+)",\s*$', profiles_block, re.MULTILINE))
+    # PROFILES tuples keep the canonical server-facing key first; labels and
+    # help text are localized display metadata and must not enter this set.
+    profiles = set(re.findall(r'\(\s*"([a-z_]+)"\s*,', profiles_block))
     settings = set(re.findall(r'\("([^\"]+)",\s*"[^\"]+"\)', flags_block))
 
     assert profiles == _PROFILES

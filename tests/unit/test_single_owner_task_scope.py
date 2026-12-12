@@ -71,7 +71,35 @@ def test_http_scoped_lookup_does_not_repeat_the_stores_snapshot_check(tmp_path, 
     monkeypatch.setattr(agent_task_models, "repository_snapshot_id", observe_snapshot)
 
     assert handler._request_task(task.task_id, str(tmp_path)) == task
-    assert snapshot_calls == [str(tmp_path.resolve()), str(tmp_path.resolve())]
+    assert snapshot_calls == [str(tmp_path.resolve())]
+
+
+def test_http_scoped_lookup_reports_unavailable_snapshot(tmp_path, monkeypatch):
+    from local_ai_hub import agent_task_models
+    from local_ai_hub.repo_plan.schema_validation import RepoPlanValidationError
+
+    project_id = _init_project(tmp_path)
+    store = TaskStore(AgentStateStore(tmp_path / "state.sqlite3"))
+    task = store.create(
+        _contract("Preserve root scope"), ScopeContext(repository_id=project_id),
+        task_id="task-one", repo_root=str(tmp_path),
+    )
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(agent_tasks=store))
+    handler = http_server.Handler.__new__(http_server.Handler)
+    responses = []
+    handler._send = lambda status, payload: responses.append((status, payload))
+
+    def unavailable_snapshot(_root):
+        raise RepoPlanValidationError("Cannot verify repository checkout generation")
+
+    monkeypatch.setattr(agent_task_models, "repository_snapshot_id", unavailable_snapshot)
+
+    assert handler._request_task(task.task_id, str(tmp_path)) is None
+    [(status, payload)] = responses
+    assert status == 503
+    assert payload["error_code"] == "task_snapshot_unavailable"
+    assert payload["operation_not_started"] is True
+    assert payload["mutation_applied"] is False
 
 
 @pytest.mark.parametrize("value", [None, False, "former-owner"])

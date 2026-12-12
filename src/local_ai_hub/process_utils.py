@@ -1125,34 +1125,40 @@ def _terminate_tree_unlocked(
         return False
 
     # The caller holds Popen's wait lock. Reap the still-owned leader only
-    # after proving its identity, then check for an empty group without sending
-    # another signal. A surviving or reused group remains unconfirmed.
+    # after proving its identity, then allow bounded time for SIGKILL delivery
+    # and observe the group until it is actually absent. This is confirmation
+    # only: never signal again, and never treat an unverifiable group as gone.
     finish = getattr(process_handle, "_handle_exitstatus", None)
-    if process_handle is not None and getattr(process_handle, "pid", None) == pid and callable(finish):
+    can_reap_leader = (
+        process_handle is not None
+        and getattr(process_handle, "pid", None) == pid
+        and callable(finish)
+    )
+    leader_reaped = False
+    confirmation_deadline = time.monotonic() + 0.25
+    while True:
         try:
-            waited_pid, wait_status = os.waitpid(pid, os.WNOHANG)
-            if waited_pid == pid:
-                finish(wait_status)
-                try:
-                    os.killpg(group_id, 0)
-                except ProcessLookupError:
-                    return True
-                except OSError:
-                    return False
-                return False
-            if waited_pid != 0:
-                return False
-        except (ChildProcessError, OSError):
+            os.killpg(group_id, 0)
+        except ProcessLookupError:
+            return True
+        except OSError:
             return False
 
-    try:
-        os.killpg(group_id, 0)
-    except ProcessLookupError:
-        return True
-    except OSError:
-        return False
+        if can_reap_leader and not leader_reaped:
+            try:
+                waited_pid, wait_status = os.waitpid(pid, os.WNOHANG)
+                if waited_pid == pid:
+                    finish(wait_status)
+                    leader_reaped = True
+                elif waited_pid != 0:
+                    return False
+            except (ChildProcessError, OSError):
+                return False
 
-    return False
+        remaining = confirmation_deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(0.01, remaining))
 
 
 def terminate_tree(

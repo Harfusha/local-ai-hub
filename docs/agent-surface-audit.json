@@ -307,8 +307,8 @@
     "GET /api/agent-state/tasks": {
       "decision": "retain",
       "role": "agent",
-      "reason": "Task listing applies repository scope before pagination whenever a root is selected. Counts default on; the desktop can opt out of count scans while retaining paged task results.",
-      "response_policy": "Preserve task results, errors, identities, evidence, and pagination. Root-scoped requests filter before pagination and report incomplete scans. Counts are returned by default; include_counts=false omits count fields and skips aggregate queries. Single-task readback includes separate opaque binding_revision and checkpoint_revision; private contract content stays projected.",
+      "reason": "Task listing applies repository scope before pagination. Counts default on; the desktop can opt out of count scans while retaining paged results. The optional Stop decision checks one opted-in active task for the requested session and repository.",
+      "response_policy": "Preserve task results, errors, identities, evidence, and pagination. Report incomplete scans, omit count fields when include_counts=false, and return separate opaque binding_revision and checkpoint_revision on single-task readback. The read-only Stop query requires one root and one stop_session_id. It filters by active status and exact session before the limit of two and returns only success and a fixed continuation enum. Return null for an ambiguous, stale, out-of-scope, or non-opt-in task, or when the checkpoint has blockers. The resolve_blocking_problem enum represents an open verification problem. Task contract and model prompt content stay private.",
       "source_contract": {
         "source": "src/local_ai_hub/http_server.py",
         "handler": "do_GET",
@@ -316,6 +316,7 @@
           "active_count",
           "binding_revision",
           "checkpoint_revision",
+          "continuation",
           "count_scope",
           "error",
           "error_code",
@@ -336,11 +337,24 @@
         ],
         "response_producers": [
           "APP.agent_tasks.list_tasks",
+          "bound_tasks",
+          "evaluate_project_completion",
+          "local:allow",
           "local:response",
           "local:scope_error",
-          "page_scoped_tasks"
+          "page_scoped_tasks",
+          "self._handle_host_stop_decision",
+          "tasks.list_tasks"
         ],
         "action_literals": []
+      },
+      "review_evidence": {
+        "source": "src/local_ai_hub/http_api_get.py::_handle_host_stop_decision",
+        "tests": [
+          "tests/unit/test_verified_execution_host_stop.py",
+          "tests/unit/test_single_owner_http_binding.py",
+          "tests/test_surface_audit_policy.py::test_current_surface_has_no_missing_or_stale_audit_disposition"
+        ]
       }
     },
     "GET /api/audit/tail": {

@@ -63,6 +63,10 @@ class ConcurrentTaskUpdateError(RuntimeError):
     """Raised when a task projection changed after a transition read it."""
 
 
+class TaskRepositorySnapshotUnavailableError(RuntimeError):
+    """Raised before task mutation when its repository snapshot cannot be verified."""
+
+
 class TaskPlanCheckpointSyncError(RuntimeError):
     """Task mutation persisted, but its bound project-plan projection did not sync."""
 

@@ -4,7 +4,7 @@ import math
 import re
 from typing import Any
 
-from .agent_task_models import ConcurrentTaskUpdateError
+from .agent_task_models import ConcurrentTaskUpdateError, TaskRepositorySnapshotUnavailableError
 
 
 def _bind_expected_revision(self: Any, payload: dict[str, Any], task: Any) -> bool:
@@ -1073,6 +1073,8 @@ def _handle_agent_state_tasks_impl(self: Any, payload: dict[str, Any]) -> None:
                 conflict["error_code"] = "task_checkpoint_revision_mismatch"
             conflict["mutation_applied"] = False
             self._send(409, conflict); return
+        except TaskRepositorySnapshotUnavailableError:
+            self._task_snapshot_unavailable(); return
         except RepoPlanConflictError as exc:
             self._send(409, {
                 "success": False,

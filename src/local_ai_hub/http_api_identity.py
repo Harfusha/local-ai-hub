@@ -420,13 +420,69 @@ class HttpIdentityMixin:
             "mutation_applied": False,
         })
 
+    def _task_snapshot_unavailable(self) -> None:
+        self._send(503, {
+            "success": False,
+            "error": "repository snapshot unavailable; task update was not started",
+            "error_code": "task_snapshot_unavailable",
+            "terminal": True,
+            "retryable": True,
+            "mutation_applied": False,
+            "operation_not_started": True,
+        })
+
+    def _report_task_snapshot_conflict(self, task: Any, root: str) -> bool:
+        if task is None or not self._task_matches_request(task, root, require_current_snapshot=False):
+            return False
+        from .project_identity import repository_snapshot_id
+        from .repo_plan.schema_validation import RepoPlanValidationError
+
+        scope = task.checkpoint.state_data.get("_agent_task_scope", {})
+        try:
+            canonical_root = str(services_module._strict_root_path(root))
+            if (
+                scope.get("repo_root") == canonical_root
+                and scope.get("snapshot_id")
+                and scope["snapshot_id"] != repository_snapshot_id(canonical_root)
+            ):
+                self._send(409, {
+                    "success": False,
+                    "error": "repository snapshot changed; reload or create a new task attempt",
+                    "error_code": "task_snapshot_conflict",
+                    "terminal": True,
+                    "retryable": False,
+                })
+                return True
+        except (RepoPlanValidationError, OSError, TypeError, ValueError):
+            self._task_snapshot_unavailable()
+            return True
+        return False
+
     def _request_task(self, task_id: str, root: str, *, history: bool = False) -> Any | None:
+        from .agent_task_models import TaskRepositorySnapshotUnavailableError
+        from .repo_plan.schema_validation import RepoPlanValidationError
+
         store = services_module.APP.agent_tasks if services_module.APP is not None and getattr(services_module.APP, "agent_tasks", None) else None
         if store is None:
+            return None
+        # A mutation must honor the attempt's stored snapshot before a scoped
+        # lookup refreshes the projection for a changed checkout.
+        check_stored_snapshot = not history and getattr(self, "command", None) == "POST"
+        local_task = None
+        if history or check_stored_snapshot:
+            try:
+                local_task = store.get(task_id)
+            except RuntimeError:
+                self._task_projection_unavailable()
+                return None
+        if check_stored_snapshot and self._report_task_snapshot_conflict(local_task, root):
             return None
         if not history:
             try:
                 task = store.get(task_id, repo_root=root)
+            except (TaskRepositorySnapshotUnavailableError, RepoPlanValidationError, OSError):
+                self._task_snapshot_unavailable()
+                return None
             except RuntimeError:
                 self._task_projection_unavailable()
                 return None
@@ -434,12 +490,6 @@ class HttpIdentityMixin:
             if task is not None and self._task_matches_request(task, root, require_current_snapshot=False):
                 return task
 
-        # A local read supports historical access and distinguishes a stale snapshot from a missing task.
-        try:
-            local_task = store.get(task_id)
-        except RuntimeError:
-            self._task_projection_unavailable()
-            return None
         if history:
             from .agent_task_models import _task_matches_scope
 
@@ -449,37 +499,14 @@ class HttpIdentityMixin:
                 return local_task
             self._send(404, {"success": False, "error": "task not found", "terminal": True, "retryable": False})
             return None
-        if local_task is not None:
-            from .project_identity import repository_snapshot_id
-            from .repo_plan.schema_validation import RepoPlanValidationError
-
-            scope = local_task.checkpoint.state_data.get("_agent_task_scope", {})
+        if not check_stored_snapshot:
             try:
-                canonical_root = str(services_module._strict_root_path(root))
-                if (
-                    scope.get("repo_root") == canonical_root
-                    and scope.get("snapshot_id")
-                    and scope["snapshot_id"] != repository_snapshot_id(canonical_root)
-                ):
-                    self._send(409, {
-                        "success": False,
-                        "error": "repository snapshot changed; reload or create a new task attempt",
-                        "error_code": "task_snapshot_conflict",
-                        "terminal": True,
-                        "retryable": False,
-                    })
-                    return None
-            except (RepoPlanValidationError, OSError, TypeError, ValueError):
-                self._send(503, {
-                    "success": False,
-                    "error": "repository snapshot unavailable; task update was not started",
-                    "error_code": "task_snapshot_unavailable",
-                    "terminal": True,
-                    "retryable": True,
-                    "mutation_applied": False,
-                    "operation_not_started": True,
-                })
+                local_task = store.get(task_id)
+            except RuntimeError:
+                self._task_projection_unavailable()
                 return None
+        if self._report_task_snapshot_conflict(local_task, root):
+            return None
         self._send(404, {"success": False, "error": "task not found", "terminal": True, "retryable": False})
         return None
 

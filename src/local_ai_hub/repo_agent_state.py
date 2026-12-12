@@ -240,7 +240,14 @@ def _rebuild_agent_state_projection(
         if manifest["project_id"] != project_id:
             raise RepoPlanValidationError("Project identity changed during projection rebuild")
         records, task_identities = _read_projection_records(store, project_id)
-        task_source_snapshot = repository_snapshot_id(root) if records["tasks"] else ""
+        try:
+            task_source_snapshot = repository_snapshot_id(root) if records["tasks"] else ""
+        except (OSError, RepoPlanValidationError) as exc:
+            return {
+                "success": False,
+                "error": f"Git source snapshot is unavailable: {exc}",
+                "error_code": "task_snapshot_unavailable",
+            }
         store.require_read_epoch(publication_epoch)
     except (OSError, ValueError, RuntimeError, RepoPlanError) as exc:
         return {"success": False, "error": f"Canonical project state is unavailable: {exc}"}

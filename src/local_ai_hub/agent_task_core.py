@@ -378,6 +378,10 @@ class TaskCoreMixin:
                     canonical_root, Path(self.state_store.db_path).parent,
                 )
                 if projection.get("success") is not True:
+                    if projection.get("error_code") == "task_snapshot_unavailable":
+                        from .agent_task_models import TaskRepositorySnapshotUnavailableError
+
+                        raise TaskRepositorySnapshotUnavailableError(projection["error"])
                     raise RuntimeError(projection.get("error", "Agent OS projection refresh failed"))
         def _fetch_task() -> Any:
             with closing(connect_sqlite(self.state_store.db_path)) as con:

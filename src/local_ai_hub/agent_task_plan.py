@@ -23,6 +23,7 @@ from .agent_task_models import (
     TaskState,
     TaskStatus,
     TaskScopeSnapshot,
+    TaskRepositorySnapshotUnavailableError,
     _canonical_repository_root,
     _preserve_checkpoint_memory_state,
     _task_scope_root,
@@ -859,7 +860,7 @@ class TaskPlanSyncMixin:
         *, work_snapshot: TaskScopeSnapshot | None = None,
     ) -> None:
         """CAS-publish shared task progress before updating its SQLite projection."""
-        from .repo_plan.schema_validation import RepoPlanConflictError
+        from .repo_plan.schema_validation import RepoPlanConflictError, RepoPlanValidationError
         from .repo_project_tasks import (
             build_historical_verification, build_project_task_record, validate_project_task_payload,
         )
@@ -872,7 +873,12 @@ class TaskPlanSyncMixin:
             raise ValueError("Task project identity no longer matches its repository manifest")
         from .project_identity import repository_snapshot_id
 
-        source_snapshot_id = repository_snapshot_id(root)
+        try:
+            source_snapshot_id = repository_snapshot_id(root)
+        except (OSError, RepoPlanValidationError) as exc:
+            raise TaskRepositorySnapshotUnavailableError(
+                "repository snapshot unavailable; task update was not started"
+            ) from exc
         if work_snapshot is not None:
             if not work_snapshot.is_current():
                 raise ConcurrentTaskUpdateError("fenced work source changed during task update")

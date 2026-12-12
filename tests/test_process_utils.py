@@ -481,6 +481,50 @@ def test_terminate_tree_escalates_explicit_group_when_leader_owned(monkeypatch):
     ]
 
 
+def test_terminate_tree_confirms_group_exit_after_delayed_sigkill(monkeypatch):
+    process_handle = _ProcessHandle(4321)
+    expected = {"pid": 4321, "creation_identity": 1234}
+    now = 0.0
+    signals = []
+    wait_results = iter([(0, 0), (4321, 0)])
+    process_handle._handle_exitstatus = lambda status: setattr(process_handle, "returncode", status)
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    def killpg(group_id, sig):
+        assert group_id == 4321
+        assert process_handle._waitpid_lock.locked()
+        if sig == 0:
+            if process_handle.returncode is not None:
+                raise ProcessLookupError
+        else:
+            signals.append(sig)
+
+    def waitpid(pid, options):
+        assert pid == process_handle.pid and options == process_utils.os.WNOHANG
+        assert process_handle._waitpid_lock.locked()
+        return next(wait_results)
+
+    monkeypatch.setattr(process_utils.os, "name", "posix")
+    monkeypatch.setattr(process_utils.os, "getpgid", lambda pid: pid, raising=False)
+    monkeypatch.setattr(process_utils.os, "killpg", killpg, raising=False)
+    monkeypatch.setattr(process_utils.os, "waitpid", waitpid, raising=False)
+    monkeypatch.setattr(process_utils.os, "WNOHANG", 1, raising=False)
+    monkeypatch.setattr(process_utils.signal, "SIGKILL", 9, raising=False)
+    monkeypatch.setattr(process_utils, "process_identity", lambda _pid: expected)
+    monkeypatch.setattr(process_utils.time, "monotonic", lambda: now)
+    monkeypatch.setattr(process_utils.time, "sleep", sleep)
+
+    assert process_utils.terminate_tree(
+        4321, process_group=4321, expected_identity=expected,
+        grace_seconds=0.1, process_handle=process_handle,
+    )
+    assert process_handle.returncode == 0
+    assert signals == [process_utils.signal.SIGTERM, process_utils.signal.SIGKILL]
+
+
 def test_terminate_tree_does_not_signal_reused_pid_after_group_disappears(monkeypatch):
     pid_signals = []
     expected = {"pid": 4321, "creation_identity": 1234}
