@@ -165,6 +165,29 @@ def test_idempotency_key_replay_and_mismatch(temp_workspace):
         storage.save_plan_file(rel_path, plan_dict_different, idempotency_key=key)
 
 
+def test_idempotency_key_replay_is_bound_to_owner(temp_workspace):
+    tmp_path, storage = temp_workspace
+    rel_path = ".local-ai-hub/plans/owner-bound.plan.json"
+    plan_dict = create_sample_plan_dict(plan_id="plan_owner_bound", title="Owner-bound write")
+    key = "owner_bound_key"
+
+    first = storage.save_plan_file(
+        rel_path, plan_dict, expected_revision="", owner="agent-a", idempotency_key=key,
+    )
+    plan_path = tmp_path / rel_path
+    original_bytes = plan_path.read_bytes()
+
+    with pytest.raises(RepoPlanConflictError, match="reused with different payload"):
+        storage.save_plan_file(
+            rel_path, plan_dict, expected_revision="", owner="agent-b", idempotency_key=key,
+        )
+
+    unchanged_plan, unchanged_revision = storage.read_plan_file(rel_path)
+    assert plan_path.read_bytes() == original_bytes
+    assert unchanged_plan == plan_dict
+    assert unchanged_revision == first["file_revision"]
+
+
 def test_lease_fencing_preflight(temp_workspace):
     """Test that expired lease stops write in preflight."""
     tmp_path, storage = temp_workspace
