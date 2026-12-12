@@ -138,6 +138,19 @@ def test_checkpoint_root_tampering_cannot_replace_trusted_task_root(
             actor="agent",
             repo_root=str(trusted_root),
         )
+        app.agent_tasks.checkpoint(
+            task_id,
+            TaskCheckpoint(
+                phase="verification",
+                state_data={
+                    "memory_audit": {
+                        "used_ids": [],
+                        "not_used_reason": "This test checks project-root binding; task memory was not used.",
+                    },
+                },
+            ),
+            actor="agent",
+        )
         with pytest.raises(ValueError, match="repo_root is server-managed"):
             app.agent_tasks.checkpoint(
                 task_id,

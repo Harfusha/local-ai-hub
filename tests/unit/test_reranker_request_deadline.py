@@ -33,19 +33,50 @@ def test_reranker_discards_late_result_and_holds_gpu_lease_until_work_finishes(t
 
     reranker._qualification_required = lambda: False
     reranker._model = Model()
-    deadline = time.perf_counter() + 0.4
+    deadline_expired = threading.Event()
+    deadline = time.perf_counter() + 60.0
+
+    class ControlledTime:
+        def perf_counter(self):
+            return deadline if deadline_expired.is_set() else time.perf_counter()
+
+        def __getattr__(self, name):
+            return getattr(time, name)
+
+    clock = ControlledTime()
+    monkeypatch.setattr(reranker_module, "time", clock)
     store = ExternalGpuReservationStore(tmp_path / "external-gpu-reservation")
+    result = []
+    request_finished = threading.Event()
+
+    def run_rerank():
+        try:
+            result.append(reranker.rerank("query", ["document"], deadline=deadline))
+        finally:
+            request_finished.set()
+
+    request_thread = threading.Thread(target=run_rerank)
     try:
-        result = reranker.rerank("query", ["document"], deadline=deadline)
-        assert started.is_set()
-        assert time.perf_counter() >= deadline
-        assert result["error_code"] == "deadline_exceeded"
+        request_thread.start()
+        assert started.wait(3)
+        assert not finish.is_set()
+        record = store.read()
+        assert record is not None and record["state"] == "active"
+        deadline_expired.set()
+        assert request_finished.wait(3)
+        assert clock.perf_counter() >= deadline
+        assert result[0]["error_code"] == "deadline_exceeded"
+        assert not finish.is_set()
         record = store.read()
         assert record is not None and record["state"] == "active"
     finally:
+        deadline_expired.set()
         finish.set()
+        if request_thread.ident is not None:
+            request_thread.join(3)
 
-    assert work_finished.wait(1)
+    assert not request_thread.is_alive()
+    assert work_finished.wait(3)
     wait_until = time.perf_counter() + 3
     while store.read() is not None and time.perf_counter() < wait_until:
         time.sleep(0.01)
