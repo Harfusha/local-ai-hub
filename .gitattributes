@@ -10,3 +10,6 @@
 /plugins/gemini/local-ai-hub/GEMINI.md text eol=lf
 # Digest-pinned review evidence must retain the exact bytes stored in Git.
 /benchmarks/fixtures/git_change_evaluation/** text eol=lf
+# Canonical project identity and knowledge retain their byte revisions across checkouts.
+/.local-ai-hub/project.json text eol=lf
+/.local-ai-hub/knowledge/** text eol=lf

@@ -13,13 +13,18 @@ _DEPENDENCY_TYPES = frozenset({"depends_on", "derived_from", "verified_by"})
 _STATE_RANK = {"matching_sources": 0, "unknown": 1, "stale": 2}
 
 
-def project_dependency_freshness(records: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+def project_dependency_freshness(
+    records: list[dict[str, Any]], *,
+    checkout_revisions: Mapping[tuple[str, str], str] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
     """Project dependency freshness by monotone propagation on a bounded graph.
 
     A relation with no pinned target revision is not proof of freshness.
     Missing or unverified targets produce unknown; changed target revisions
     or stale source dependencies propagate stale. Other links are navigation.
+    Optional checkout revisions differ only in LF/CRLF line endings.
     """
+    checkout_revisions = checkout_revisions or {}
     items = {(row["record"]["kind"], row["record"]["id"]): dict(row) for row in records}
     states = {key: row["freshness"] for key, row in items.items()}
     edges: dict[tuple[str, str], list[tuple[str, str]]] = {}
@@ -46,7 +51,10 @@ def project_dependency_freshness(records: list[dict[str, Any]]) -> tuple[list[di
                 if status != "stale":
                     status = "unknown"
                 issues.append({**subject, "code": "dependency_missing_or_unpinned"})
-            elif target_row["revision"] != ref["target_revision"]:
+            elif (
+                ref["target_revision"] != target_row["revision"]
+                and ref["target_revision"] != checkout_revisions.get(target)
+            ):
                 status = "stale"
                 issues.append({**subject, "code": "dependency_revision_changed"})
             if target_row is not None:

@@ -419,10 +419,15 @@ class RepoKnowledgeStore:
         if self.read_epoch() != epoch:
             raise RepoPlanConflictError("Knowledge publication changed during read")
 
-    def get(self, kind: str, record_id: str, *, verify_sources: bool = True) -> dict[str, Any]:
+    def get(
+        self, kind: str, record_id: str, *, verify_sources: bool = True,
+        _checkout_revisions: dict[tuple[str, str], str] | None = None,
+    ) -> dict[str, Any]:
         epoch = self.read_epoch()
         manifest, revision = self.manifest()
-        record, record_revision = self._read(_path_for(kind, record_id))
+        rel = _path_for(kind, record_id)
+        raw, record_revision = self._read_raw(rel)
+        record = validate_knowledge_file(rel, raw)
         if record["project_id"] != manifest["project_id"]:
             raise _invalid()
         # Reject a change of manifest while reading, including a checkout.
@@ -449,6 +454,10 @@ class RepoKnowledgeStore:
                 inspect_verification_target(self.root, target) for target in targets
             ]
         self.require_read_epoch(epoch)
+        if _checkout_revisions is not None:
+            alternate = _alternate_checkout_revision(raw)
+            if alternate is not None:
+                _checkout_revisions[(kind, record_id)] = alternate
         return result
 
     def save(
@@ -485,6 +494,7 @@ class RepoKnowledgeStore:
         manifest, manifest_revision = self.manifest()
         records: list[dict[str, Any]] = []
         issues: list[dict[str, str]] = []
+        checkout_revisions: dict[tuple[str, str], str] = {}
         complete = True
         remaining = max(1, min(_MAX_RECORDS, max_records))
         for kind, directory in _KINDS.items():
@@ -514,7 +524,10 @@ class RepoKnowledgeStore:
                     complete = False
                     continue
                 try:
-                    records.append(self.get(kind, entry.stem, verify_sources=verify_sources))
+                    records.append(self.get(
+                        kind, entry.stem, verify_sources=verify_sources,
+                        _checkout_revisions=checkout_revisions,
+                    ))
                 except (OSError, RepoPlanValidationError):
                     issues.append({"kind": kind, "code": "invalid_or_unavailable_record"})
                     complete = False
@@ -522,7 +535,9 @@ class RepoKnowledgeStore:
             raise _invalid()
         from .repo_knowledge_graph import project_dependency_freshness
 
-        records, graph_issues = project_dependency_freshness(records)
+        records, graph_issues = project_dependency_freshness(
+            records, checkout_revisions=checkout_revisions,
+        )
         if len(graph_issues) > 128:
             complete = False
             issues.append({"kind": "graph", "code": "issue_limit"})
@@ -534,6 +549,19 @@ class RepoKnowledgeStore:
 
 def _digest_value(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def _alternate_checkout_revision(raw: bytes) -> str | None:
+    """Hash the other uniform LF/CRLF representation of these exact bytes."""
+    line_feeds = raw.count(b"\n")
+    carriage_returns = raw.count(b"\r")
+    if not line_feeds:
+        return None
+    if not carriage_returns:
+        return hashlib.sha256(raw.replace(b"\n", b"\r\n")).hexdigest()
+    if line_feeds == carriage_returns == raw.count(b"\r\n"):
+        return hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest()
+    return None
 
 
 def detect_declared_claim_conflicts(catalog: Mapping[str, Any]) -> list[dict[str, Any]]:

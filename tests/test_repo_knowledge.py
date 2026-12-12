@@ -422,6 +422,57 @@ def test_real_git_clone_and_checkout_keep_shared_knowledge_without_local_journal
     assert copied.get("business_rule", "order-paid")["freshness"] == "matching_sources"
 
 
+@pytest.mark.parametrize("author_autocrlf, clone_autocrlf", [("false", "true"), ("true", "false")])
+def test_dependency_revision_survives_git_checkout_line_endings(tmp_path, author_autocrlf, clone_autocrlf):
+    root = tmp_path / "origin"
+    _setup(root)
+    (root / ".gitattributes").write_bytes(b"/order.py text eol=lf\n")
+    (root / ".local-ai-hub/.gitignore").write_bytes(b"local/\n")
+    _git(root, "init", "-b", "main")
+    _git(root, "config", "core.autocrlf", author_autocrlf)
+    _git(root, "config", "user.name", "Knowledge fixture")
+    _git(root, "config", "user.email", "fixture@example.invalid")
+    author = RepoKnowledgeStore(root)
+    target = _rule(root)
+    _save(author, target)
+    relative_target = ".local-ai-hub/knowledge/rules/order-paid.json"
+    original_path = root / relative_target
+    if author_autocrlf == "true":
+        original_path.write_bytes(original_path.read_bytes().replace(b"\n", b"\r\n"))
+    target_revision = author.get("business_rule", "order-paid")["revision"]
+    dependent = {**_rule(root), "id": "reschedule", "relations": [{
+        "type": "depends_on", "target_kind": "business_rule", "target_id": "order-paid",
+        "target_revision": target_revision,
+    }]}
+    _save(author, dependent, key="dependent")
+    _git(root, "add", ".")
+    _git(root, "commit", "-m", "Record linked knowledge")
+
+    clone = tmp_path / "clone"
+    _git(tmp_path, "clone", "-c", f"core.autocrlf={clone_autocrlf}", str(root), str(clone))
+    copied = RepoKnowledgeStore(clone)
+    copied_target = copied.get("business_rule", "order-paid")
+    assert copied_target["revision"] != target_revision
+
+    def dependency_status():
+        catalog = copied.catalog()
+        return next(row["dependency_status"] for row in catalog["records"]
+                    if row["record"]["id"] == "reschedule")
+
+    assert dependency_status() == "matching_sources"
+    target_path = clone / relative_target
+    copied_bytes = target_path.read_bytes()
+    target_path.write_bytes(copied_bytes + b"\r\n")
+    assert dependency_status() == "stale"
+    target_path.write_bytes(copied_bytes)
+
+    target["payload"]["statement"] = "The process changed"
+    with pytest.raises(RepoPlanConflictError):
+        _save(copied, target, target_revision, "wrong-checkout")
+    _save(copied, target, copied_target["revision"], "edit")
+    assert dependency_status() == "stale"
+
+
 def test_git_project_without_ignored_local_journal_rejects_publication(tmp_path):
     if shutil.which("git") is None:
         pytest.skip("git unavailable")

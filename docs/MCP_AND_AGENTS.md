@@ -224,6 +224,10 @@ Publish repository knowledge through the reviewed Git workflow at
 knowledge publishing shortcut. Use `negative_knowledge_preview` for a reviewed
 incident candidate. Preserve provenance and unresolved blockers.
 
+Dependency links retain their pinned revision when a Git checkout converts a
+knowledge record between consistent LF and CRLF line endings. Publishing an
+edit still requires the exact revision read from the current checkout.
+
 ## Responses, asynchronous work and recovery
 
 The output envelope and context-content budgets are separate. The active
