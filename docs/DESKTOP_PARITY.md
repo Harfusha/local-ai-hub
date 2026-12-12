@@ -225,6 +225,14 @@ unrelated provider installations and independently managed Ollama logs are
 outside this catalog. Unrecorded/expired events cannot be reconstructed from
 current counters.
 
+## Overview comparison: behavior to preserve
+
+| Workflow | HTTP dashboard | Native decision |
+| --- | --- | --- |
+| Cloud savings | Strict and modeled dollar amounts under a selected profile; input and output are priced separately. | Keep one range and selector on Overview. Show signed input/output subtotals and mark incomplete pricing unknown instead of guessing. Preserve the native drilldown. |
+| Where the hub is busy | Overall workload, health, trends and slow/failing endpoint hotspots together. | Keep model, cloud balance and endpoint counts at the top. Do not equate residency, polling and actual model calls. Bring useful charts back into the same flow; the current shortcuts are not equivalent to charts. |
+| Recent requests | Status and timing in a compact operational list. | Keep native exact trace links and accessible details, but use a compact table wherever rows share the same fields. Small-window and stale-data behavior remain separate checks. |
+
 ## Historical web operator workflows
 
 The final retained web dashboard sources at `027ea609` include 91 static
@@ -236,6 +244,15 @@ The current master crosswalk names all **141 unique static control IDs** and all
 60th generated control, the event pager, is created dynamically and is mapped
 separately. This proves ID-to-surface mapping only, not complete behavior or
 installed interaction parity.
+
+For the user-facing comparison, use [the last pre-cutover revision](https://github.com/Harfusha/local-ai-hub/blob/02e052d6aca917e2a85ffcb6a1074d3f43aea1d4/src/local_ai_hub/ui_static/dashboard.html)
+as the baseline. Its HTML contains 82 buttons, 21 selects and 34 inputs; 124
+of these controls have unique IDs. The inventory below also retains useful
+older Knowledge mappings; their presence here does not mean they remained in
+the last web version. Compare each workflow by the information it surfaces,
+the actions required, and its behavior with real, missing and stale data.
+Keep effective native solutions, restore useful web affordances, and record
+source-only versus observed behavior separately.
 
 | Web section | Native workflow | Current evidence |
 | --- | --- | --- |
@@ -299,7 +316,7 @@ static HTML control.
 | `regProjRoot`, `regProjForce`, `delOpt1`, `delOpt2`, `confirmDeleteProjectBtn`, `confirmCleanMissingBtn` | Project registration, force and unregister/purge choices are explicit and root-scoped; missing-project cleanup uses its canonical action. | [Project registration and actions](../desktop/src/views/projects.rs#L223), [exact-root confirmation](../desktop/src/views/projects.rs#L691). **Present** in source and bridge regressions; live path and confirmation outcomes remain **unverified**. |
 | `newTaskRoot`, `newTaskGoal`, `newTaskCriteria`, `newTaskScope`, `newTaskRisk`, `taskTransStatus`, `failTaskReason`, `taskCriteriaRefresh` | Tasks creates canonical scoped contracts, validates criteria, reviews status transitions and failure reasons, and reloads the exact completion gate. | [Task forms and transitions](../desktop/src/views/tasks.rs#L2863), [task contract tests](../desktop/src/views/tasks.rs#L4161). **Present** in source and payload tests; live completion evidence remains **unverified**. |
 | `newMemKey`, `newMemVal`, `newMemScope`, `newMemKind`, `newMemTaskId` | Memory records preserve exact scope and task binding; repository knowledge writes use the revision-bound Knowledge preview/save path. | [Memory form](../desktop/src/views/tasks.rs#L2499), [Knowledge write workflow](../desktop/src/views/knowledge.rs#L1513). **Present** in source and contract tests; installed record results remain **unverified**. |
-| `newIncClass`, `newIncMsg`, `newIncCause`, `newIncFix` | Incidents capture classification, description, cause and verified fix through Knowledge preview/save; direct legacy incident writes are rejected. | [Knowledge incident editor](../desktop/src/views/knowledge.rs#L1417). **Present** in source and bridge tests; installed review/save remains **unverified**. |
+| `agentOsRecordIncBtn`, `newIncClass`, `newIncMsg`, `newIncCause`, `newIncFix` | Incidents capture classification, description, cause and verified fix through Knowledge preview/save; direct legacy incident writes are rejected. | [Knowledge incident editor](../desktop/src/views/knowledge.rs#L1417). **Present** in source and bridge tests; installed review/save remains **unverified**. |
 | `traceTableReset`, `workReset`, `trajEventPager` | Trace and Work orders resets clear their own filters/cursors; Run history retries the current event page or advances only to the server's `next_seq`. | [Requests controls](../desktop/src/views/requests.rs#L1357), [trace/event paging](../desktop/src/trace_workspace.rs#L2164). **Present** in source and cursor regressions; live retained-event gaps remain **unverified**. |
 | `confirmConfigReset`, `confirmControlAction` | Configuration reset and other mutations show the exact reviewed request; cancel or close does not dispatch. | [Confirmation window](../desktop/src/window.rs#L211). **Present** in source and confirmation tests; installed result journeys remain **unverified**. |
 

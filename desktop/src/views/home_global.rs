@@ -40,6 +40,7 @@ fn runtime_metrics(
     locale: settings::Locale,
     snapshot: Option<&Value>,
     observability: Option<&Value>,
+    selected_pricing_profile: &mut String,
 ) -> Option<Action> {
     let t = |label| translations::text(locale, label);
     let unknown = t("Not reported");
@@ -83,42 +84,72 @@ fn runtime_metrics(
             && source["summary_cache_stale"] != true
             && source["stale"] != true
     });
-    let token_balance = measured
-        .and_then(|value| value["net_cloud_token_delta_est"].as_i64())
-        .map(|value| {
-            if value == 0 {
-                "0".into()
-            } else {
-                format!("{value:+}")
-            }
-        });
-    let estimate = measured
-        .filter(|value| {
-            value["estimated_savings_pricing_mode"]
-                .as_str()
-                .is_some_and(|mode| mode != "incomplete")
-        })
-        .and_then(|value| {
-            let profile = value["active_pricing_profile"]
-                .as_str()
-                .filter(|name| !name.is_empty())?;
-            let amount = value["estimated_savings_usd"]
-                .as_f64()
-                .filter(|amount| amount.is_finite())?;
-            let name = value["pricing_profiles"][profile]["name"]
-                .as_str()
-                .unwrap_or(profile);
-            let amount = if amount == 0.0 {
-                "$0".into()
-            } else {
-                format!(
-                    "{}${:.4}",
-                    if amount < 0.0 { "-" } else { "+" },
-                    amount.abs()
-                )
-            };
-            Some((amount, name))
-        });
+    let signed = |value: i64| {
+        if value == 0 {
+            "0".into()
+        } else {
+            format!("{value:+}")
+        }
+    };
+    let money = |value: f64| {
+        if value == 0.0 {
+            "$0".into()
+        } else {
+            format!("{}${:.4}", if value < 0.0 { "-" } else { "+" }, value.abs())
+        }
+    };
+    let token_balance = measured.and_then(|value| {
+        let low = value["net_cloud_token_delta_est"].as_i64()?;
+        Some(
+            match value["realistic_net_cloud_token_delta_est"].as_i64() {
+                Some(high) => format!("{} / {}", signed(low), signed(high)),
+                None => signed(low),
+            },
+        )
+    });
+    let profiles = measured.and_then(|value| value["pricing_profiles"].as_object());
+    let active = measured
+        .and_then(|value| value["active_pricing_profile"].as_str())
+        .unwrap_or_default();
+    let mut profile = if profiles
+        .is_some_and(|profiles| profiles.contains_key(selected_pricing_profile.as_str()))
+    {
+        selected_pricing_profile.clone()
+    } else {
+        active.to_owned()
+    };
+    let display_profile = |id: &str| {
+        profiles
+            .and_then(|p| p.get(id))
+            .and_then(|row| row["name"].as_str())
+            .unwrap_or(unknown)
+    };
+    let channels = measured.map(|value| {
+        let net = |gross: &str, overhead: &str| {
+            value[gross]
+                .as_i64()
+                .zip(value[overhead].as_i64())
+                .and_then(|(gross, overhead)| gross.checked_sub(overhead))
+                .map(signed)
+                .unwrap_or_else(|| unknown.to_owned())
+        };
+        [
+            (
+                "Input tokens",
+                net(
+                    "gross_input_cloud_tokens_avoided_est",
+                    "agent_tool_response_tokens_est",
+                ),
+            ),
+            (
+                "Output tokens",
+                net(
+                    "gross_output_cloud_tokens_avoided_est",
+                    "agent_tool_request_tokens_est",
+                ),
+            ),
+        ]
+    });
     let period = measured.and_then(|value| match value["scope"].as_str() {
         Some("process") => Some(t("Since Hub restart").to_owned()),
         _ => value["window_days"]
@@ -128,6 +159,32 @@ fn runtime_metrics(
     let mut action = None;
     ui.add_space(8.0);
     theme::card(ui).inner_margin(10).show(ui, |ui| {
+        let before = profile.clone();
+        if let Some(profiles) = profiles.filter(|profiles| !profiles.is_empty()) {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(t("Pricing profile"));
+                egui::ComboBox::from_id_salt("overview_pricing_profile")
+                    .selected_text(display_profile(&profile))
+                    .show_ui(ui, |ui| {
+                        for id in profiles.keys() {
+                            ui.selectable_value(&mut profile, id.clone(), display_profile(id));
+                        }
+                    });
+            });
+        }
+        if profile != before {
+            *selected_pricing_profile = profile.clone();
+        }
+        // Both scenarios use the same profile. The topline estimated_savings_usd
+        // uses separate configured rates and must not be mixed with this range.
+        let estimate = measured
+            .filter(|value| value["estimated_savings_pricing_mode"] != "incomplete")
+            .and_then(|value| value["estimated_savings_by_pricing_profile"].get(&profile))
+            .and_then(|range| {
+                let low = range["strict_min_usd"].as_f64().filter(|v| v.is_finite())?;
+                let high = range["realistic_usd"].as_f64().filter(|v| v.is_finite())?;
+                Some(format!("{} / {}", money(low), money(high)))
+            });
         ui.horizontal_wrapped(|ui| {
             for (label, metric, destination) in [
                 (
@@ -142,10 +199,7 @@ fn runtime_metrics(
                 ),
                 (
                     "Cloud cost balance (est.)",
-                    estimate
-                        .as_ref()
-                        .map(|(amount, _)| amount.as_str())
-                        .unwrap_or(unknown),
+                    estimate.as_deref().unwrap_or(unknown),
                     "Telemetry report",
                 ),
             ] {
@@ -161,11 +215,17 @@ fn runtime_metrics(
                 });
             }
         });
-        if let Some(period) = &period {
-            ui.small(match &estimate {
-                Some((_, profile)) => format!("{period} · {profile}"),
-                None => period.clone(),
+        ui.small(t("Conservative / optimistic estimate"));
+        if let Some(channels) = channels.as_ref() {
+            ui.horizontal_wrapped(|ui| {
+                ui.small(t("Conservative net tokens:"));
+                for (label, value) in channels {
+                    ui.small(format!("{}: {value}", t(label)));
+                }
             });
+        }
+        if let Some(period) = &period {
+            ui.small(period);
         }
         ui.small(t(
             "A loaded model is not proof of use. Negative estimates mean overhead, not savings.",
@@ -880,7 +940,14 @@ impl Desktop {
             });
             ui.small(translations::text(self.locale, "Active requests counts all requests currently running in this process. Open it to page through the list. Running and queued jobs are scheduler totals. — means not reported."));
         });
-        action = runtime_metrics(ui, self.locale, snapshot, observability).or(action);
+        action = runtime_metrics(
+            ui,
+            self.locale,
+            snapshot,
+            observability,
+            &mut self.selected_pricing_profile,
+        )
+        .or(action);
         action = endpoint_metrics(ui, self.locale, snapshot).or(action);
         ui.horizontal_wrapped(|ui| {
             if theme::quiet_button(ui, translations::text(self.locale, "Performance & health"))

@@ -59,11 +59,14 @@ fn recent_request_roots_use_basename_and_remain_available_in_expanded_details() 
         .unwrap()
         .nodes
         .into_iter()
-        .find(|(_, node)| {
+        .filter(|(_, node)| {
             node.label() == Some("Technical details") || node.value() == Some("Technical details")
         })
-        .and_then(|(_, node)| node.bounds())
-        .unwrap();
+        .filter_map(|(_, node)| node.bounds())
+        .collect::<Vec<_>>();
+    let mut bounds = bounds;
+    bounds.sort_by(|a, b| a.y0.total_cmp(&b.y0));
+    let bounds = bounds[1];
     let pos = egui::pos2(
         bounds.x0 as f32 + 8.0,
         ((bounds.y0 + bounds.y1) / 2.0) as f32,
@@ -713,8 +716,11 @@ fn recent_request_action_names_are_hidden_until_technical_details_expand() {
         .filter(|(_, node)| {
             node.label() == Some("Technical details") || node.value() == Some("Technical details")
         })
-        .find_map(|(_, node)| node.bounds())
-        .expect("Technical details should be keyboard and pointer accessible");
+        .filter_map(|(_, node)| node.bounds())
+        .collect::<Vec<_>>();
+    let mut bounds = bounds;
+    bounds.sort_by(|a, b| a.y0.total_cmp(&b.y0));
+    let bounds = bounds[1];
     let pos = egui::pos2(
         bounds.x0 as f32 + 8.0,
         ((bounds.y0 + bounds.y1) / 2.0) as f32,
@@ -742,6 +748,46 @@ fn recent_request_action_names_are_hidden_until_technical_details_expand() {
         "{:?}",
         labels(&expanded)
     );
+}
+
+#[test]
+fn overview_uses_both_prices_of_selected_profile_and_keeps_channel_signs() {
+    let mut data = observed();
+    let obs = &mut data["observability"];
+    obs["active_pricing_profile"] = json!("active");
+    obs["pricing_profiles"] =
+        json!({"active": {"name": "Active profile"}, "selected": {"name": "Selected profile"}});
+    obs["estimated_savings_usd"] = json!(999.0);
+    obs["estimated_savings_pricing_mode"] = json!("input_output");
+    obs["estimated_savings_by_pricing_profile"] = json!({
+        "active": {"strict_min_usd": 13.0, "realistic_usd": 19.0},
+        "selected": {"strict_min_usd": -0.5, "realistic_usd": 1.25}
+    });
+    obs["net_cloud_token_delta_est"] = json!(-60);
+    obs["realistic_net_cloud_token_delta_est"] = json!(90);
+    obs["gross_input_cloud_tokens_avoided_est"] = json!(20);
+    obs["agent_tool_response_tokens_est"] = json!(50);
+    obs["gross_output_cloud_tokens_avoided_est"] = json!(80);
+    obs["agent_tool_request_tokens_est"] = json!(15);
+    let mut app = app(data);
+    app.selected_pricing_profile = "selected".into();
+    let output = frame(
+        &mut app,
+        &context(),
+        egui::vec2(1200.0, 900.0),
+        vec![],
+        false,
+    );
+    let labels = labels(&output);
+    for expected in [
+        "-$0.5000 / +$1.2500",
+        "-60 / +90",
+        "Input tokens: -30",
+        "Output tokens: +65",
+    ] {
+        assert!(labels.contains(&expected), "{expected}: {labels:?}");
+    }
+    assert!(!labels.iter().any(|label| label.contains("999")));
 }
 
 #[test]

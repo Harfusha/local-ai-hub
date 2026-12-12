@@ -1,4 +1,10 @@
 const CATALOG: &[(&str, &str)] = &[
+    ("Pricing profile", "Cenový profil"),
+    ("Conservative / optimistic estimate", "Pesimistický / optimistický odhad"),
+    ("Conservative net tokens:", "Pesimistická čistá bilance tokenů:"),
+    ("Input tokens", "Vstupní tokeny"),
+    ("Output tokens", "Výstupní tokeny"),
+
     ("API and MCP usage", "Využití API a MCP"),
     ("Open endpoint analytics", "Otevřít statistiky endpointů"),
     ("Used", "Použité"),
