@@ -13,8 +13,14 @@ their test files and `agent_task_core.py`, `agent_task_lifecycle.py`, and
 - `python -m pytest -n 0 -q tests/test_project_completion_root.py::test_checkpoint_root_tampering_cannot_replace_trusted_task_root`: exit 0, 1 passed. Test SHA-256 `fc7d6c704e8df73e307a63fd6cdce826d158b1debd058b8682fb0d2296b697dd`.
 - `python -m pytest -n 0 -q tests/unit/test_reranker_request_deadline.py::test_reranker_discards_late_result_and_holds_gpu_lease_until_work_finishes`: exit 0, 1 passed. Test SHA-256 `de90be9bd31a3d6e8c87d1e20958c332e9bddbcfb8c0705cef1b9d8407fa965f`.
 
-GOAL 08 is implementing shared serialization for idle and direct project
-cleanup; its source and regression remain unverified. Explicit VEE waiver,
+GOAL 08 shared serialization for idle and direct project cleanup is in local
+commit `e73ae197`. On dirty parent `166144a51a86486d68ffffc8d733c993f45d288f`,
+`python -m pytest -n 0 -q tests/unit/test_cascading_dead_project_cleanup.py::test_deleted_project_cleanup_prunes_only_its_rag_paths tests/unit/test_cascading_dead_project_cleanup.py::test_direct_deleted_project_cleanup_waits_for_idle_cleanup_lock`
+exited 0, 4 passed in 4.14 s. The two preprocessing source files and test were
+dirty; SHA-256 respectively `5bcf6be9b5d10e9262c97efd52911d4652e0ee7297e339e4cbf09c4870a54f69`,
+`8d239753d80b16adac1b89a592e4d24a7347a6f0c00d362e32ec8bdc816af894`, and
+`a09eedf237de4704e6bf5ca8fb84ae53d3ee8af9e5a3326cddb3ce0008cb7de4`.
+Live RAG remains unverified. Explicit VEE waiver,
 safe live state ownership and rollback, remaining CI failures, and live
 acceptance remain open. No installation or live activation was performed.
 
