@@ -8,8 +8,8 @@
     {
       "path": "docs/superpowers/specs/2026-11-09-encrypted-diagnostic-export-design.md",
       "revision": {
-        "kind": "working",
-        "content_sha256": "a7789f842602907a13bae4db7445df71f2e42bbd3cd8474c36e085aec05c39e3"
+        "content_sha256": "a7789f842602907a13bae4db7445df71f2e42bbd3cd8474c36e085aec05c39e3",
+        "kind": "working"
       }
     }
   ],
@@ -24,23 +24,23 @@
         "Model weights and unrelated project source are excluded.",
         "Focused export tests pass and diff has no whitespace errors."
       ],
-      "blocker": "Live download/restore remain blocked per user direction. Independent privacy review and qualified semantic review remain unverified; prior semantic request ended outcome_unknown and cannot be retried. No authentic session_id is bound.",
+      "blocker": "Live privacy/security and cancellation acceptance still require the installed candidate SHA, a permitted loopback session and isolated archive temp path, plus confirmation of one-time UI password behavior. The 30 fixture cases do not establish live acceptance.",
       "clarifications": [],
       "depends_on": [],
       "description": "Implement installation-wide support ZIP: Local AI Hub source, redacted effective configuration, all retained Hub operational databases/logs/traces across projects; large ZIP64 stream with configurable caps and download password.",
       "kind": "code",
-      "next_action": "Fresh Windows focused run on dirty HEAD cc741b54dc04830900df81b5034e7f993140b3c5: `.venv\\Scripts\\python.exe -m pytest tests/unit/test_diagnostics_export.py -q` → 10 passed in 1.58s. This is local fixture/unit coverage only. Continue exact-source/acceptance crosswalk; do not attempt live download/restore, client restart, or semantic-request retry without fresh authorization/evidence. Improved the wheel-only source fallback so the installed package owns its verification root and state uses a separate approved root. The regression failed before the fix. Fresh Windows 26 tests passed across diagnostics, Laya sanitization, SQLite snapshots and Trace Inspector. An offline wheel installed in a clean venv archived 278 AES-256 package members matching the wheel byte-for-byte using synthetic data. See docs/FINAL_COMPLETION_PLAN.md. User restrictions and session/privacy blockers still apply.",
-      "title": "Expand encrypted diagnostics export into full support ZIP",
-      "work_status": "in_progress",
+      "next_action": "Integrated frozen diagnostic export and regression changes in master commit 3fbe00d2. GOAL 16 recorded 30 focused pytest passes and independently read 4/4 synthetic encrypted ZIP members with Windows bsdtar 3.8.9; incorrect password was rejected. Verify successful download and cancellation before and during response with GOAL 06/07/16 on an installed exact candidate and isolated synthetic state.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-09-encrypted-diagnostic-export-design.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "a7789f842602907a13bae4db7445df71f2e42bbd3cd8474c36e085aec05c39e3"
+            "content_sha256": "a7789f842602907a13bae4db7445df71f2e42bbd3cd8474c36e085aec05c39e3",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "Expand encrypted diagnostics export into full support ZIP",
+      "work_status": "in_progress"
     }
   },
   "title": "Encrypted Local AI Hub diagnostic export"

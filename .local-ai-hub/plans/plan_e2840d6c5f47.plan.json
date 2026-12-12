@@ -147,7 +147,7 @@
         "Each client has separate dynamic handshake evidence.",
         "Shadow evaluation has representative labels and adjudication; identity/quality limits remain explicit."
       ],
-      "blocker": "A host sample reached 4.23 GiB free with one Rust process still running. Recheck memory and wait for an available serial slot before starting another build. Windows tray and real client acceptance for the installed candidate remain unverified.",
+      "blocker": "Cargo exit 101: missing accessible Knowledge catalog reason, incorrect empty-page pager assertion, and stale async close fixture-versus-tray semantics; remediation in flight by single owning writers. Windows live acceptance awaits an installed executable built and bound to the verified final candidate. The existing installed 8.2.1 is older than these changes.",
       "clarifications": [],
       "depends_on": [
         {
@@ -157,7 +157,7 @@
       ],
       "description": "Verify login persistence and scheduled-task registration without duplicate Hub; restart Codex/Antigravity separately and prove live MCP handshake. Compare preserved instructions and inspect plugins through supported management. Close endpoint-routing shadow gaps with representative proposed/not_proposed data, double independent review and adjudication. Concrete IDE/client adapters remain deferred.",
       "kind": "code",
-      "next_action": "Collect desktop GOAL 03–06 diffs, then run one serial Cargo build/test slot on the integrated tree with the workspace Cargo cache. Include GOAL 04 focused Projects, Knowledge and Work filters and review the shared Window follow regression. Once installed from the verified published SHA, exercise Windows close, same-PID restore, minimize and explicit exit; check installed service and real MCP handshakes separately.",
+      "next_action": "Integrated source-bound Cargo batch on 63e3a646 built successfully; desktop blobs were unchanged and 225/228 cases passed. GOAL 03 verified 44/44 and GOAL 05 verified 51/51 in their exact tested scopes, now integrated as 6ec4061b and 5438499e. Fix the three reported Knowledge/Window tests and rerun them and the relevant affected-view cohort. Then build and verify an exact Windows candidate for actual tray and client acceptance.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
@@ -282,7 +282,7 @@
         "External platform/model/browser/GPU/host gates pass or name concrete unblock conditions.",
         "Published/release status follows required gates; no false green."
       ],
-      "blocker": "Local master 163789899 is seven commits ahead of verified origin/master 67a5346c. Last outgoing inventory found 46 blobs and zero over 5 MiB. Publication, target CI, installation and live acceptance are pending. Desktop GOAL 04 requested one targeted Rust run after its patch is ready; integrate with the shared resource queue.",
+      "blocker": "The checkpoint is a release candidate. Git-archive source passed CI-mode release_check and check_docs (125 files, zero errors); strict production release check rejected RELEASE.json status as expected. Untracked ignored historical build/state artifacts in the working directory were preserved. Final desktop/runtime acceptance, model evaluation and installation remain pending.",
       "clarifications": [],
       "depends_on": [
         {
@@ -308,7 +308,7 @@
       ],
       "description": "Inspect fresh logs/statuses; validate quarantine database metadata only; keep detailed telemetry Off; use audit APIs for lease status and release nothing without exact new consent. Resolve trusted receipt bridge limitations. After all fixes settle, run targeted fresh tests and required release_check, compileall, critical suite, selftest, platform/CI/package/wheel/sdist provenance gates for exact final SHA.",
       "kind": "code",
-      "next_action": "GOAL 00 coordinates 16 active Codex goals in the single master checkout. Review each reported diff and targeted result by owner, queue heavy checks serially, record candidate-bound evidence, and publish by normal fast-forward only after integration and release checks.",
+      "next_action": "Published the integrated CI checkpoint 63e3a64671f8110991a0ca61256d3e773aa46644 by ordinary fast-forward to Harfusha/local-ai-hub refs/heads/master; independently observed the exact remote SHA. CI run 48904967233 queued and Documentation run 48904967205 running. Continue collecting and integrating outstanding source groups, execute serial targeted Cargo tests, validate final hosted CI, then install and verify the actual candidate.",
       "results": [
         {
           "evidence_id": "44282561286",
@@ -345,7 +345,7 @@
         "RAG and enrichment acceptance pass with a fresh query and pending work cleared.",
         "Service cap and project state return to intended values after evidence."
       ],
-      "blocker": "Last sample during Rust work was 1.85 GiB free with two Cargo/Rust processes. Candidate source review and targeted checks can proceed, but CPU model load and live preprocessing acceptance remain pending.",
+      "blocker": "First CPU attempt on 5438499e verified the pinned snapshot and completed weight load, then exited 1 without a report after trying all 382 document chunks in one qualified call. GOAL 09 found the 30-second per-call deadline and verified 42 targeted cases for the 16-document batch fix. Last local sample showed 3.29 GiB free and two active Rust processes. The artifact tree digest and the configured weight SHA-256 are distinct, and the runtime selector still needs verified lineage evidence before activating the qualified route.",
       "clarifications": [],
       "depends_on": [
         {
@@ -355,7 +355,7 @@
       ],
       "description": "Resolve the release-copy/source mismatch using the supported service update path. Preserve state/config/provider and Active mode. Verify actual Hub process identity, background progress, file-card enrichment, RAG embedding space and a fresh query; restore cap 7 only after progress. Recheck Klinika SQLite write-budget/selector findings and endpoint reliability on current runtime.",
       "kind": "code",
-      "next_action": "Review GOAL 09's candidate exporter and its exact snapshot identity. The confirmed 117-case fixture passes all five existing file-level label and structure checks. Schedule the CPU-only benchmark separately from Cargo once the host has at least 4 GiB free and no competing build. Prior exploratory BGE observations guide the candidate run budget (query p95 up to 200 ms, peak working set up to 1.5 GiB); these are measurement bounds, not model quality promotion thresholds. Review separate retrieval and no-match evidence before any activation.",
+      "next_action": "Retry the exact offline 117-case BGE candidate measurement after the bounded batching fix b5e9e568. Serialize with Cargo, confirm >=4 GiB free, use two CPU computation threads and one interop thread, 200 ms query p95 measurement budget and 1610612736-byte working set measurement budget. Check 102 positive file-level cases and 15 no-match observations separately. A verified reviewer policy and exact runtime lineage remain separate gates.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
