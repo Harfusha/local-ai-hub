@@ -1,5 +1,18 @@
 # Remaining work
 
+## VEE waiver follow-up
+
+On dirty HEAD `7f1da5a1a011e23548c4e58c1dbc275e6bb1e0ce`,
+`python -m pytest -n 0 -q tests/test_agent_completion_waiver.py::test_completion_requires_explicit_operator_waiver tests/test_agent_completion_waiver.py::test_project_completion_preserves_unverified_result`
+exited 0: 2 passed in 4.80 s. Lifecycle, evaluator, bridge and test were dirty;
+their SHA-256 values were respectively
+`b5f8c28fc102f2c8e1a9b46b0c6710ecf02390037030a1d738a0ca8a7276094b`,
+`e7eb2de8108b7455da08b83b689237925a991ec53fc8ead7291d2c2341e2f34f`,
+`9e639c3342e86c49feafdb5611dde6d3b6d31fec812cb0fa7e0578659c091b9d`,
+and `64bf6efda2b1247ab26594f3d23c8782582f573e9dc2566d7d828dbec1b38037`.
+Hard-blocker, spoofed capability, snapshot race and receipt immutability
+coverage remains outstanding; no source integration is claimed.
+
 ## VEE waiver working-tree check
 
 At HEAD `a7f3882027712fe738a560c9b281f909b9740189`, command
