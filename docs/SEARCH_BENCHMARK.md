@@ -138,6 +138,8 @@ expected tree SHA-256, and the agreed query latency and process working-set
 budgets. The tree SHA-256 covers all snapshot files and their paths. The
 `model.safetensors` SHA-256 identifies the weights file. The runner reports
 budget overruns from measured values and checks the time limit between calls.
+Document encoding uses batches of up to 16 texts within the qualified runtime's
+per-call deadline. Each batch must return the same snapshot and embedding space.
 
 ```powershell
 python tools/qualify_embedding_retrieval.py --dataset $dataset --snapshot $snapshot --snapshot-sha256 $snapshotTreeSha256 --latency-budget-ms $latencyBudgetMs --memory-budget-bytes $memoryBudgetBytes --output $candidateReport

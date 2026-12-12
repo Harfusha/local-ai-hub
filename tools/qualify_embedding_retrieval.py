@@ -51,6 +51,7 @@ from local_ai_hub.cache import stable_hash
 MAX_DATASET_BYTES = 50_000_000
 MAX_CASES = 128
 MAX_DOCUMENTS = 500
+DOCUMENT_BATCH_SIZE = 16
 MAX_TEXT_BYTES = 16_384
 FILE_CHUNK_BYTES = 2_048
 LABEL_FIXTURE = "tests/fixtures/relevance_quality_corpus.json"
@@ -872,24 +873,35 @@ def run_candidate_benchmark(dataset_path: Path, *, snapshot: Path,
             config["server"] = {"state_dir": state_dir}
             model = EmbeddingModel(config)
             started = time.perf_counter()
-            if time.perf_counter() >= deadline:
-                raise ValueError("benchmark exceeded its 10 minute limit")
-            documents = model.encode_qualified(
-                [row["text"] for row in docs], expected_model_digest=snapshot_digest, query=False,
-                wait_timeout_seconds=min(30.0, deadline - time.perf_counter()),
-            )
+            doc_vectors = []
+            space_id = None
+            for offset in range(0, len(docs), DOCUMENT_BATCH_SIZE):
+                remaining = deadline - time.perf_counter()
+                if remaining <= 0:
+                    raise ValueError("benchmark exceeded its 10 minute limit")
+                batch = docs[offset:offset + DOCUMENT_BATCH_SIZE]
+                documents = model.encode_qualified(
+                    [row["text"] for row in batch], expected_model_digest=snapshot_digest, query=False,
+                    wait_timeout_seconds=min(30.0, remaining),
+                )
+                if isinstance(documents, dict) and documents.get("timed_out") is True:
+                    raise ValueError(f"qualified document embedding timed out at document offset {offset}")
+                if (not isinstance(documents, dict) or documents.get("success") is not True
+                        or documents.get("model_digest") != snapshot_digest
+                        or documents.get("backend") != "sentence-transformers" or documents.get("device") != "cpu"
+                        or documents.get("degraded") is True):
+                    raise ValueError("document embedding lacks exact runtime snapshot digest or CPU route")
+                batch_space_id = documents.get("embedding_space_id")
+                if not isinstance(batch_space_id, str) or not batch_space_id:
+                    raise ValueError("document embedding space identity is unavailable")
+                if space_id is not None and batch_space_id != space_id:
+                    raise ValueError("document embedding space identity changed between batches")
+                space_id = batch_space_id
+                vectors = documents.get("embeddings")
+                if not isinstance(vectors, list) or len(vectors) != len(batch):
+                    raise ValueError("document embedding result is incomplete")
+                doc_vectors.extend(vectors)
             document_latency_ms = (time.perf_counter() - started) * 1000
-            if (not isinstance(documents, dict) or documents.get("success") is not True
-                    or documents.get("model_digest") != snapshot_digest
-                    or documents.get("backend") != "sentence-transformers" or documents.get("device") != "cpu"
-                    or documents.get("degraded") is True):
-                raise ValueError("document embedding lacks exact runtime snapshot digest or CPU route")
-            space_id = documents.get("embedding_space_id")
-            if not isinstance(space_id, str) or not space_id:
-                raise ValueError("document embedding space identity is unavailable")
-            doc_vectors = documents.get("embeddings")
-            if not isinstance(doc_vectors, list) or len(doc_vectors) != len(docs):
-                raise ValueError("document embedding result is incomplete")
             ranked: dict[str, list[str]] = {}
             no_match: dict[str, dict[str, Any]] = {}
             file_paths = {row["document_id"]: row["path"] for row in docs} if scope == "file" else {}
@@ -974,6 +986,7 @@ def run_candidate_benchmark(dataset_path: Path, *, snapshot: Path,
                 **({"negative_no_match": no_match} if scope == "file" else {}),
                 "measurements": {"source": "measured_in_this_process",
                                  "document_embedding_load_and_encode_ms": document_latency_ms,
+                                 "document_embedding_max_batch_size": DOCUMENT_BATCH_SIZE,
                                  "total_runtime_ms": (time.perf_counter() - benchmark_started) * 1000,
                                  "query_embedding_plus_bruteforce_p95_ms": _p95(query_latencies),
                                  "query_samples": len(query_latencies), "peak_working_set_bytes": measured_peak,

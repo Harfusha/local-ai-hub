@@ -480,6 +480,8 @@ def test_candidate_benchmark_fixture_records_metrics_without_receipt(
     snapshot.mkdir()
     (snapshot / "weights.bin").write_bytes(b"weights")
     digest = qualification._snapshot_digest(snapshot)
+    if pin_state == "matched":
+        monkeypatch.setattr(qualification, "DOCUMENT_BATCH_SIZE", 1, raising=False)
     calls = []
 
     class FakeEmbeddingModel:
@@ -490,6 +492,8 @@ def test_candidate_benchmark_fixture_records_metrics_without_receipt(
 
         def encode_qualified(self, texts, *, query, expected_model_digest, **_kwargs):
             calls.append((texts, query, expected_model_digest))
+            if not query and pin_state == "matched":
+                assert len(texts) <= 1, "document batch exceeds the qualified call bound"
             if pin_state == "unavailable":
                 return {"success": False, "error_code": "qualified_embedding_model_unavailable"}
             vectors = {"alpha document": [1.0, 0.0], "beta document": [0.0, 1.0],
@@ -527,7 +531,9 @@ def test_candidate_benchmark_fixture_records_metrics_without_receipt(
         expected_snapshot_sha256=digest if scope == "file" else None,
     )
 
-    assert [call[1] for call in calls] == [False, True, True]
+    expected_document_calls = [[document["text"]] for document in dataset["documents"]]
+    assert [texts for texts, query, _ in calls if not query] == expected_document_calls
+    assert [query for _, query, _ in calls] == [False] * len(expected_document_calls) + [True, True]
     assert all(call[2] == digest for call in calls)
     assert report["candidate_status"] == "candidate_only"
     assert report["qualification_receipt_issued"] is False
