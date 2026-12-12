@@ -17,6 +17,120 @@ fn event_severity_label(locale: crate::settings::Locale, severity: &str) -> &str
     }
 }
 
+fn recent_event_title(locale: crate::settings::Locale, event: &Value) -> &'static str {
+    let kind = event["kind"].as_str().unwrap_or_default();
+    let event_type = event["event_type"].as_str().unwrap_or_default();
+    let key = match kind {
+        "session.initialized" => "Session started",
+        "tool.completed" => "Tool completed",
+        "tool.failed" => "Tool failed",
+        "thread.started" => "Conversation started",
+        "thread.status.changed" => "Conversation updated",
+        "thread.token_usage.updated" => "Usage updated",
+        kind if kind.starts_with("step_update.") => "Work updated",
+        _ => match event_type {
+            "http" => "Request completed",
+            "request_start" => "Request started",
+            "inference" => "Model response",
+            "tool_accounting" => "Tool usage",
+            "system" => "Hub activity",
+            "error" => "Something went wrong",
+            "stage" => "Processing step",
+            "coordination" => "Coordination activity",
+            _ => "Other activity",
+        },
+    };
+    translations::text(locale, key)
+}
+
+fn recent_event_result(locale: crate::settings::Locale, event: &Value) -> &'static str {
+    let status_failed = event["status_code"]
+        .as_i64()
+        .is_some_and(|status| status >= 400);
+    let success = event["success"]
+        .as_bool()
+        .or_else(|| event["success"].as_i64().map(|value| value != 0));
+    if status_failed || success == Some(false) {
+        translations::text(locale, "Failed")
+    } else if success == Some(true) {
+        translations::text(locale, "Successful")
+    } else {
+        translations::text(locale, "Result not reported")
+    }
+}
+
+fn recent_event_order(event: &Value) -> f64 {
+    event["created_at"]
+        .as_f64()
+        .or_else(|| event["seq"].as_f64())
+        .or_else(|| event["id"].as_f64())
+        .unwrap_or(f64::NEG_INFINITY)
+}
+
+fn render_recent_activity(ui: &mut egui::Ui, app: &Desktop, snapshot: &Value) {
+    theme::section_heading(
+        ui,
+        translations::text(app.locale, "Recent activity"),
+        translations::text(app.locale, "Latest Hub events, newest first."),
+    );
+
+    if app
+        .pending
+        .as_ref()
+        .is_some_and(|pending| pending.label == "Activity")
+    {
+        ui.small(translations::text(app.locale, "Updating recent activity…"));
+    }
+
+    if snapshot["success"] == false {
+        ui.colored_label(
+            ui.visuals().error_fg_color,
+            translations::text(app.locale, "Recent activity could not be loaded."),
+        );
+        return;
+    }
+    let Some(events) = snapshot["events"].as_array() else {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            translations::text(app.locale, "Recent activity data is incomplete."),
+        );
+        return;
+    };
+    if events.is_empty() {
+        ui.label(translations::text(app.locale, "No recent activity yet."));
+        return;
+    }
+
+    let mut ordered: Vec<_> = events.iter().collect();
+    ordered.sort_by(|left, right| recent_event_order(right).total_cmp(&recent_event_order(left)));
+
+    egui::Grid::new("activity_recent_events")
+        .striped(true)
+        .num_columns(3)
+        .show(ui, |ui| {
+            ui.strong(translations::text(app.locale, "Activity"));
+            ui.strong(translations::text(app.locale, "Result"));
+            ui.strong(translations::text(app.locale, "Duration"));
+            ui.end_row();
+            for (index, event) in ordered.into_iter().take(50).enumerate() {
+                egui::CollapsingHeader::new(recent_event_title(app.locale, event))
+                    .id_salt(("activity_recent_event", index))
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        ui.label(translations::text(app.locale, "Technical details"));
+                        ui.code(event.to_string());
+                    });
+                ui.label(recent_event_result(app.locale, event));
+                if let Some(duration) = event["duration_ms"].as_f64() {
+                    ui.label(format!("{duration:.0} ms"));
+                } else {
+                    ui.label(translations::text(app.locale, "Not available"));
+                }
+                ui.end_row();
+            }
+        });
+}
+
 impl Desktop {
     pub(super) fn activity(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.current() == "Activity" {
@@ -77,17 +191,31 @@ impl Desktop {
                     );
                 }
             } else {
-                theme::empty_state(
-                    ui,
-                    translations::text(
-                        self.locale,
-                        "Status has not been loaded for this view yet.",
-                    ),
-                    translations::text(
+                let loading = self
+                    .pending
+                    .as_ref()
+                    .is_some_and(|pending| pending.label == "Activity");
+                ui.label(translations::text(
+                    self.locale,
+                    if loading {
+                        "Loading recent activity…"
+                    } else {
+                        "Recent activity has not been loaded."
+                    },
+                ));
+                if !loading {
+                    ui.small(translations::text(
                         self.locale,
                         "Refresh to load Hub status and recent events.",
-                    ),
-                );
+                    ));
+                }
+            }
+            if let Some(snapshot) = self
+                .snapshot
+                .as_ref()
+                .filter(|_| self.snapshot_view == "Activity")
+            {
+                render_recent_activity(ui, self, snapshot);
             }
             if self.activity_reset_from.is_some() {
                 ui.colored_label(
@@ -280,6 +408,94 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_activity_titles_localize_known_kinds_and_hide_unknown_values() {
+        for locale in [
+            crate::settings::Locale::English,
+            crate::settings::Locale::Czech,
+        ] {
+            assert_eq!(
+                recent_event_title(locale, &json!({"kind":"tool.completed"})),
+                translations::text(locale, "Tool completed")
+            );
+            assert_eq!(
+                recent_event_title(locale, &json!({"event_type":"http"})),
+                translations::text(locale, "Request completed")
+            );
+            assert_eq!(
+                recent_event_title(locale, &json!({"kind":"future-internal-event"})),
+                translations::text(locale, "Other activity")
+            );
+            assert_ne!(
+                recent_event_title(locale, &json!({"kind":"future-internal-event"})),
+                "future-internal-event"
+            );
+        }
+    }
+
+    #[test]
+    fn recent_activity_uses_numeric_live_timestamps_and_prefers_http_failure_status() {
+        let newer = json!({"created_at":1_731_000_002.5,"seq":4});
+        let older = json!({"created_at":1_731_000_001.5,"seq":5});
+        assert!(recent_event_order(&newer) > recent_event_order(&older));
+        assert_eq!(
+            recent_event_order(&json!({"created_at":"2031-02-03T04:05:06Z","seq":6})),
+            6.0
+        );
+        let locale = crate::settings::Locale::English;
+        assert_eq!(
+            recent_event_result(locale, &json!({"success":1,"status_code":200})),
+            translations::text(locale, "Successful")
+        );
+        assert_eq!(
+            recent_event_result(locale, &json!({"success":1,"status_code":503})),
+            translations::text(locale, "Failed")
+        );
+        assert_eq!(
+            recent_event_result(locale, &json!({"success":0,"status_code":503})),
+            translations::text(locale, "Failed")
+        );
+    }
+
+    #[test]
+    fn recent_activity_feed_distinguishes_empty_incomplete_and_failed_states() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.locale = crate::settings::Locale::English;
+
+        let labels_for = |app: &Desktop, snapshot: Value| {
+            let output = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900.0, 600.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| render_recent_activity(ui, app, &snapshot),
+            );
+            output
+                .platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes
+                .into_iter()
+                .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+                .collect::<Vec<_>>()
+        };
+
+        assert!(labels_for(&app, json!({"success":true,"events":[]}))
+            .contains(&"No recent activity yet.".into()));
+        assert!(labels_for(&app, json!({"success":true}))
+            .contains(&"Recent activity data is incomplete.".into()));
+        assert!(labels_for(&app, json!({"success":false,"events":[]}))
+            .contains(&"Recent activity could not be loaded.".into()));
+    }
 
     #[test]
     fn event_severity_filter_labels_are_localized_without_changing_keys() {

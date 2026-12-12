@@ -768,6 +768,236 @@ fn recording_labels(
     (telemetry_label, traces)
 }
 
+fn highlight_value(
+    locale: crate::settings::Locale,
+    value: &Value,
+    available: bool,
+    stale: bool,
+    usd: bool,
+) -> String {
+    let number = value.as_f64().filter(|value| value.is_finite());
+    let Some(number) = number.filter(|_| available || stale) else {
+        return translations::text(locale, "Unknown").into();
+    };
+    let value = if usd {
+        format!("${number:.4}")
+    } else {
+        format!("{number:.0}")
+    };
+    if stale {
+        format!("{} {value}", translations::text(locale, "Last reported:"))
+    } else {
+        value
+    }
+}
+
+fn resident_model_label(
+    snapshot: &Value,
+    locale: crate::settings::Locale,
+    last_reported: bool,
+) -> String {
+    let state = crate::summary::resident_inventory(snapshot);
+    let state_label = translations::text(locale, state);
+    if state != "Loaded" && state != "Partial" {
+        return state_label.into();
+    }
+    let names = snapshot["loaded_model_details"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|model| model["name"].as_str())
+        .chain(
+            snapshot["loaded_models"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str),
+        )
+        .map(|name| safe_text(name, 70))
+        .collect::<std::collections::BTreeSet<_>>();
+    let value = if names.is_empty() {
+        state_label.into()
+    } else {
+        names.into_iter().collect::<Vec<_>>().join(", ")
+    };
+    if last_reported && state != "Unknown" && state != "Stale" {
+        format!("{} {value}", translations::text(locale, "Last reported:"))
+    } else {
+        value
+    }
+}
+
+fn diagnostic_scope_label(locale: crate::settings::Locale, scope: &str) -> &'static str {
+    let key = match scope {
+        "window" => "Rolling time window",
+        "process" => "Current Hub run",
+        _ => "Unknown",
+    };
+    translations::text(locale, key)
+}
+
+fn diagnostic_window_label(
+    locale: crate::settings::Locale,
+    scope: Option<&str>,
+    window_days: Option<u64>,
+) -> String {
+    match scope {
+        Some("process") => translations::text(locale, "Since this Hub started").into(),
+        Some("window") => window_days
+            .map(|days| format!("{days} {}", translations::text(locale, "days")))
+            .unwrap_or_else(|| translations::text(locale, "Unknown").into()),
+        _ => translations::text(locale, "Unknown").into(),
+    }
+}
+
+fn diagnostic_scope_detail(locale: crate::settings::Locale, scope: &str) -> String {
+    format!(
+        "{}: {}",
+        translations::text(locale, "Scope"),
+        safe_text(scope, 100)
+    )
+}
+
+fn diagnostic_highlights(
+    ui: &mut egui::Ui,
+    snapshot: Option<&Value>,
+    enabled: bool,
+    locale: crate::settings::Locale,
+) -> Option<&'static str> {
+    let mut selected = None;
+    ui.add_space(4.0);
+    ui.label(theme::title(
+        translations::text(locale, "At a glance"),
+        15.0,
+    ));
+    let Some(snapshot) = snapshot else {
+        ui.small(translations::text(
+            locale,
+            "Metrics are unknown until a status snapshot is available.",
+        ));
+        return None;
+    };
+    let obs = &snapshot["observability"];
+    let obs_stale = stale(snapshot)
+        || snapshot["snapshot_cached"] == true
+        || snapshot["hub_online"] == false
+        || snapshot["summary_cache_stale"] == true
+        || obs["stale"] == true
+        || obs["summary_cache_stale"] == true
+        || snapshot["dependency_status"]["telemetry.summary"]["stale"] == true;
+    let available = obs["data_available"] == true && !obs_stale;
+    let freshness = if obs_stale {
+        translations::text(locale, "Last reported")
+    } else if available {
+        translations::text(locale, "Current snapshot")
+    } else {
+        translations::text(locale, "Unknown")
+    };
+    let raw_scope = obs["scope"].as_str();
+    let scope = raw_scope
+        .map(|value| diagnostic_scope_label(locale, value))
+        .unwrap_or_else(|| translations::text(locale, "Unknown"));
+    let window = diagnostic_window_label(locale, raw_scope, obs["window_days"].as_u64());
+    ui.horizontal_wrapped(|ui| {
+        theme::badge(ui, freshness, theme::muted(ui));
+        ui.small(format!(
+            "{}: {scope} · {}: {window}",
+            translations::text(locale, "Scope"),
+            translations::text(locale, "Window")
+        ));
+    });
+    if let Some(raw_scope) = raw_scope {
+        ui.collapsing(translations::text(locale, "Technical details"), |ui| {
+            ui.monospace(diagnostic_scope_detail(locale, raw_scope));
+        });
+    }
+    let profile = obs["active_pricing_profile"]
+        .as_str()
+        .and_then(|id| obs["pricing_profiles"].get(id))
+        .and_then(|profile| profile["name"].as_str())
+        .map(|name| safe_text(name, 70))
+        .unwrap_or_else(|| translations::text(locale, "Unknown").into());
+    ui.small(format!(
+        "{}: {profile} · {}",
+        translations::text(locale, "Pricing profile"),
+        translations::text(locale, "USD estimates are not billing data")
+    ));
+    let metrics = [
+        (
+            "Realistic net cloud-token delta",
+            highlight_value(
+                locale,
+                &obs["realistic_net_cloud_token_delta_est"],
+                available,
+                obs_stale,
+                false,
+            ),
+        ),
+        (
+            "Realistic estimated savings",
+            highlight_value(
+                locale,
+                &obs["realistic_savings_usd"],
+                available,
+                obs_stale,
+                true,
+            ),
+        ),
+        (
+            "Estimated savings",
+            highlight_value(
+                locale,
+                &obs["estimated_savings_usd"],
+                available,
+                obs_stale,
+                true,
+            ),
+        ),
+    ];
+    let columns = if ui.available_width() >= 345.0 { 3 } else { 1 };
+    ui.columns(columns, |columns| {
+        for (ui, (title, value)) in columns.iter_mut().zip(metrics.iter()) {
+            ui.group(|ui| {
+                ui.add(egui::Label::new(translations::text(locale, title)).wrap());
+                ui.label(egui::RichText::new(value).strong());
+            });
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label(format!(
+            "{}: {}",
+            translations::text(locale, "Resident model"),
+            resident_model_label(
+                snapshot,
+                locale,
+                obs_stale || snapshot["loaded_model_inventory_stale"] == true,
+            )
+        ));
+        ui.small(translations::text(
+            locale,
+            "Resident inventory does not prove which model handled a request.",
+        ));
+    });
+    ui.horizontal_wrapped(|ui| {
+        for (title, view) in [
+            ("Telemetry report", "Telemetry report"),
+            ("Resident inventory", "Resident inventory"),
+            ("Endpoint analytics", "Endpoint analytics"),
+        ] {
+            if ui
+                .add_enabled(
+                    enabled && view_destination(view).is_some(),
+                    egui::Button::new(translations::text(locale, title)).small(),
+                )
+                .clicked()
+            {
+                selected = Some(view);
+            }
+        }
+    });
+    selected
+}
+
 fn interactive_card(
     ui: &mut egui::Ui,
     id: impl std::hash::Hash + std::fmt::Debug,
@@ -775,12 +1005,15 @@ fn interactive_card(
     enabled: bool,
     content: impl FnOnce(&mut egui::Ui),
 ) -> egui::Response {
+    let compact = ui.clip_rect().height() < 500.0;
     ui.add_enabled_ui(enabled, |ui| {
-        let frame = theme::card(ui).inner_margin(12).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 4.0;
-            content(ui);
-        });
+        let frame = theme::card(ui)
+            .inner_margin(if compact { 8 } else { 12 })
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 4.0;
+                content(ui);
+            });
         let response = ui
             .interact(
                 frame.response.rect,
@@ -847,38 +1080,42 @@ fn health_ribbon(
     snapshot: Option<&Value>,
     locale: crate::settings::Locale,
 ) {
-    theme::card(ui).inner_margin(12).show(ui, |ui| {
-        ui.set_min_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 3.0;
-        ui.horizontal_wrapped(|ui| {
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
-            ui.painter()
-                .circle_filled(rect.center(), 4.0, health.color(ui));
-            ui.label(theme::title(health.title(locale), 15.0));
-            {
-                let label = match health {
-                    Health::Stale => translations::text(locale, "Stale"),
-                    Health::Warming => translations::text(locale, "Warming"),
-                    Health::Unavailable => translations::text(locale, "Unavailable"),
-                    Health::Unverified => translations::text(locale, "Unverified"),
-                    _ if snapshot.is_some_and(|s| s["snapshot_cached"] == true) => {
-                        translations::text(locale, "Cached snapshot")
-                    }
-                    _ => translations::text(locale, "Latest snapshot"),
-                };
-                theme::badge(ui, label, health.color(ui));
-            }
-        });
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(health.detail(locale))
-                    .size(12.0)
-                    .color(theme::muted(ui)),
+    let compact = ui.clip_rect().height() < 500.0;
+    theme::card(ui)
+        .inner_margin(if compact { 8 } else { 12 })
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 3.0;
+            ui.horizontal_wrapped(|ui| {
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+                ui.painter()
+                    .circle_filled(rect.center(), 4.0, health.color(ui));
+                ui.label(theme::title(health.title(locale), 15.0));
+                {
+                    let label = match health {
+                        Health::Stale => translations::text(locale, "Stale"),
+                        Health::Warming => translations::text(locale, "Warming"),
+                        Health::Unavailable => translations::text(locale, "Unavailable"),
+                        Health::Unverified => translations::text(locale, "Unverified"),
+                        _ if snapshot.is_some_and(|s| s["snapshot_cached"] == true) => {
+                            translations::text(locale, "Cached snapshot")
+                        }
+                        _ => translations::text(locale, "Latest snapshot"),
+                    };
+                    theme::badge(ui, label, health.color(ui));
+                }
+            });
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(health.detail(locale))
+                        .size(12.0)
+                        .color(theme::muted(ui)),
+                )
+                .wrap(),
             )
-            .wrap(),
-        )
-        .on_hover_text(health.detail(locale));
-    });
+            .on_hover_text(health.detail(locale));
+        });
 }
 
 fn attention(
@@ -1233,7 +1470,7 @@ impl Desktop {
         let mut selected = None;
         ui.scope(|ui| {
             let short = ui.clip_rect().height() < 500.0;
-            ui.spacing_mut().item_spacing = egui::vec2(10.0, if short { 5.0 } else { 8.0 });
+            ui.spacing_mut().item_spacing = egui::vec2(10.0, if short { 2.0 } else { 8.0 });
             health_ribbon(ui, &health, snapshot, self.locale);
             if matches!(
                 health,
@@ -1311,6 +1548,7 @@ impl Desktop {
                     }
                 });
             }
+            selected = diagnostic_highlights(ui, snapshot, enabled, self.locale).or(selected);
             let (telemetry, traces) = recording_labels(snapshot, self.locale);
             ui.horizontal_wrapped(|ui| {
                 let recording_stale = snapshot.is_some_and(|snapshot| {
@@ -1627,6 +1865,235 @@ mod tests {
                 .iter()
                 .any(|destination| destination.view == target
                     && matches(destination, query, crate::settings::Locale::English)));
+        }
+    }
+
+    #[test]
+    fn diagnostic_highlights_keep_live_estimates_and_resident_inventory_distinct() {
+        for (locale, expected) in [
+            (
+                crate::settings::Locale::English,
+                [
+                    "At a glance",
+                    "Current snapshot",
+                    "Scope: Rolling time window",
+                    "Window: 7 days",
+                    "Pricing profile: Local staging profile",
+                    "USD estimates are not billing data",
+                    "Realistic net cloud-token delta",
+                    "1234",
+                    "Realistic estimated savings",
+                    "$0.1200",
+                    "Estimated savings",
+                    "$0.3400",
+                    "Resident model",
+                    "qwen3.5:9b-q4_K_M",
+                    "Resident inventory does not prove which model handled a request.",
+                ],
+            ),
+            (
+                crate::settings::Locale::Czech,
+                [
+                    "Stručný přehled",
+                    "Aktuální snímek",
+                    "Rozsah: Posuvné časové okno",
+                    "Období: 7 dní",
+                    "Cenový profil: Local staging profile",
+                    "Odhady v USD nejsou fakturační údaje.",
+                    "Realistický čistý rozdíl cloudových tokenů",
+                    "1234",
+                    "Realistický odhad úspory",
+                    "$0.1200",
+                    "Odhadovaná úspora",
+                    "$0.3400",
+                    "Model v paměti",
+                    "qwen3.5:9b-q4_K_M",
+                    "Inventář načtených modelů nepotvrzuje, který model zpracoval požadavek.",
+                ],
+            ),
+        ] {
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            ctx.enable_accesskit();
+            let snapshot = json!({
+                "hub_online": true,
+                "loaded_models_available": true,
+                "model_inventory_available": true,
+                "loaded_model_details": [{"name": "qwen3.5:9b-q4_K_M"}],
+                "observability": {
+                    "data_available": true,
+                    "scope": "window",
+                    "window_days": 7,
+                    "active_pricing_profile": "staging",
+                    "pricing_profiles": {
+                        "staging": {"name": "Local staging profile"}
+                    },
+                    "realistic_net_cloud_token_delta_est": 1234,
+                    "realistic_savings_usd": 0.12,
+                    "estimated_savings_usd": 0.34
+                }
+            });
+            let output = crate::run_ui_frame(&ctx, input(egui::vec2(390.0, 620.0), vec![]), |ui| {
+                assert!(diagnostic_highlights(ui, Some(&snapshot), true, locale).is_none());
+            });
+            let labels = output
+                .platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes
+                .into_iter()
+                .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+                .collect::<Vec<_>>();
+            for value in expected {
+                assert!(
+                    labels.iter().any(|label| label.contains(value)),
+                    "Missing diagnostic highlight {value:?} for {locale:?}: {labels:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn diagnostic_highlight_values_localize_unknown_and_last_reported_in_both_locales() {
+        fn rendered_text(snapshot: &Value, locale: crate::settings::Locale) -> Vec<String> {
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let output = crate::run_ui_frame(&ctx, input(egui::vec2(390.0, 620.0), vec![]), |ui| {
+                diagnostic_highlights(ui, Some(snapshot), true, locale);
+            });
+            output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        for (locale, unknown, last_reported) in [
+            (
+                crate::settings::Locale::English,
+                "Unknown",
+                "Last reported:",
+            ),
+            (
+                crate::settings::Locale::Czech,
+                "Neznámé",
+                "Poslední hlášení:",
+            ),
+        ] {
+            let unknown_snapshot = json!({
+                "observability": {
+                    "data_available": false,
+                    "scope": "window",
+                    "window_days": 7
+                }
+            });
+            let unknown_text = rendered_text(&unknown_snapshot, locale);
+            assert!(
+                unknown_text
+                    .iter()
+                    .filter(|text| text.as_str() == unknown)
+                    .count()
+                    >= 3,
+                "Expected three localized unknown metric values for {locale:?}: {unknown_text:?}"
+            );
+
+            let stale_snapshot = json!({
+                "hub_online": true,
+                "snapshot_cached": true,
+                "observability": {
+                    "data_available": true,
+                    "stale": true,
+                    "scope": "window",
+                    "window_days": 7,
+                    "realistic_net_cloud_token_delta_est": 1234,
+                    "realistic_savings_usd": 0.12,
+                    "estimated_savings_usd": 0.34
+                }
+            });
+            let stale_text = rendered_text(&stale_snapshot, locale);
+            for value in [
+                format!("{last_reported} 1234"),
+                format!("{last_reported} $0.1200"),
+                format!("{last_reported} $0.3400"),
+            ] {
+                assert!(
+                    stale_text.iter().any(|text| text == &value),
+                    "Missing stale metric value {value:?} for {locale:?}: {stale_text:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn diagnostic_scope_is_localized_and_unknown_values_stay_in_technical_details() {
+        for (locale, expected_scope, expected_process_window, expected_detail) in [
+            (
+                crate::settings::Locale::English,
+                "Rolling time window",
+                "Since this Hub started",
+                "Scope: future_scope_v2",
+            ),
+            (
+                crate::settings::Locale::Czech,
+                "Posuvné časové okno",
+                "Od spuštění Hubu",
+                "Rozsah: future_scope_v2",
+            ),
+        ] {
+            assert_eq!(diagnostic_scope_label(locale, "window"), expected_scope);
+            assert_eq!(
+                diagnostic_window_label(locale, Some("process"), Some(7)),
+                expected_process_window
+            );
+            assert_eq!(
+                diagnostic_scope_label(locale, "future_scope_v2"),
+                translations::text(locale, "Unknown")
+            );
+            assert_eq!(
+                diagnostic_scope_detail(locale, "future_scope_v2"),
+                expected_detail
+            );
+
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            ctx.enable_accesskit();
+            let snapshot = json!({
+                "observability": {
+                    "data_available": true,
+                    "scope": "future_scope_v2",
+                    "window_days": 7,
+                    "active_pricing_profile": "staging",
+                    "pricing_profiles": {"staging": {"name": "Staging"}},
+                    "realistic_net_cloud_token_delta_est": 0,
+                    "realistic_savings_usd": 0.0,
+                    "estimated_savings_usd": 0.0
+                }
+            });
+            let output = crate::run_ui_frame(&ctx, input(egui::vec2(390.0, 620.0), vec![]), |ui| {
+                diagnostic_highlights(ui, Some(&snapshot), true, locale);
+            });
+            let labels = output
+                .platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes
+                .into_iter()
+                .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+                .collect::<Vec<_>>();
+            assert!(labels.iter().any(|label| {
+                label.contains(&format!(
+                    "{}: {}",
+                    translations::text(locale, "Scope"),
+                    translations::text(locale, "Unknown")
+                ))
+            }));
+            assert!(labels
+                .iter()
+                .any(|label| { label.contains(translations::text(locale, "Technical details")) }));
+            assert!(!labels.iter().any(|label| label.contains("future_scope_v2")));
         }
     }
 

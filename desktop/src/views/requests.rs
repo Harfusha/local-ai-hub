@@ -85,6 +85,131 @@ fn endpoint_sort_label(locale: crate::settings::Locale, key: &str) -> String {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EndpointSummaryAction {
+    All,
+    Unused,
+    Slow,
+    Failing,
+}
+
+fn endpoint_count(snapshot: &Value, key: &str) -> Option<u64> {
+    if snapshot["success"] == false || snapshot["available"] == false {
+        return None;
+    }
+    snapshot[key].as_u64()
+}
+
+fn render_endpoint_summary(
+    ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
+    snapshot: Option<&Value>,
+    all_projects: bool,
+    enabled: bool,
+) -> Option<EndpointSummaryAction> {
+    theme::section_heading(
+        ui,
+        translations::text(locale, "Endpoint totals"),
+        translations::text(
+            locale,
+            "Counts since reset; slow and failing groups can overlap.",
+        ),
+    );
+    let Some(snapshot) = snapshot else {
+        ui.weak(translations::text(locale, "Endpoint totals are loading."));
+        return None;
+    };
+    if snapshot["success"] == false {
+        ui.weak(translations::text(
+            locale,
+            "Endpoint totals could not be loaded.",
+        ));
+        return None;
+    }
+    if snapshot["available"] == false {
+        ui.weak(translations::text(
+            locale,
+            "Endpoint totals are unavailable.",
+        ));
+        return None;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.strong(translations::text(
+            locale,
+            if all_projects {
+                "All projects"
+            } else {
+                "Current repository"
+            },
+        ));
+        ui.label(translations::text(
+            locale,
+            if snapshot["window"] == "stored_since_reset" {
+                "Stored since reset"
+            } else {
+                "Count window unavailable"
+            },
+        ));
+    });
+
+    let card_width = ((ui.available_width() - 12.0) / 2.0).clamp(150.0, 260.0);
+    let mut selected = None;
+    ui.horizontal_wrapped(|ui| {
+        for (action, key, label) in [
+            (EndpointSummaryAction::All, "total_items", "Tracked items"),
+            (EndpointSummaryAction::Unused, "unused_count", "Unused"),
+            (EndpointSummaryAction::Slow, "slow_count", "Slow"),
+            (EndpointSummaryAction::Failing, "failing_count", "Failing"),
+        ] {
+            let count = endpoint_count(snapshot, key).map_or_else(
+                || translations::text(locale, "Unavailable").to_owned(),
+                |count| count.to_string(),
+            );
+            if ui
+                .add_enabled(
+                    enabled && endpoint_count(snapshot, key).is_some(),
+                    egui::Button::new(format!("{} · {count}", translations::text(locale, label)))
+                        .min_size(egui::vec2(card_width, 44.0)),
+                )
+                .clicked()
+            {
+                selected = Some(action);
+            }
+        }
+    });
+    selected
+}
+
+fn apply_endpoint_summary_action(
+    action: EndpointSummaryAction,
+    scope: &mut String,
+    sort: &mut String,
+    descending: &mut bool,
+) {
+    match action {
+        EndpointSummaryAction::All => {
+            *scope = "all".into();
+            *sort = "calls".into();
+            *descending = true;
+        }
+        EndpointSummaryAction::Unused => {
+            *scope = "unused".into();
+            *sort = "calls".into();
+            *descending = true;
+        }
+        EndpointSummaryAction::Slow => {
+            *scope = "active".into();
+            *sort = "p95_ms".into();
+            *descending = true;
+        }
+        EndpointSummaryAction::Failing => {
+            *scope = "active".into();
+            *sort = "success_rate".into();
+            *descending = false;
+        }
+    }
+}
+
 fn request_state_color(ui: &egui::Ui, state: &str) -> egui::Color32 {
     match state {
         "done" | "complete" | "completed" | "Succeeded" => theme::status_color(ui, Some(true)),
@@ -1258,6 +1383,23 @@ impl Desktop {
             });
         }
         if self.current() == "Endpoint analytics" {
+            let summary_action = render_endpoint_summary(
+                ui,
+                self.locale,
+                self.snapshot
+                    .as_ref()
+                    .filter(|_| self.snapshot_view == "Endpoint analytics"),
+                self.repo.trim().is_empty(),
+                true,
+            );
+            if let Some(action) = summary_action {
+                apply_endpoint_summary_action(
+                    action,
+                    &mut self.endpoint_scope,
+                    &mut self.endpoint_sort,
+                    &mut self.endpoint_desc,
+                );
+            }
             ui.horizontal_wrapped(|ui| {
                 egui::ComboBox::from_label(translations::text(self.locale, "Endpoint type"))
                     .selected_text(match self.endpoint_type.as_str() {
@@ -1748,8 +1890,9 @@ mod task_link_tests {
 #[cfg(test)]
 mod endpoint_filter_label_tests {
     use super::{
-        egui, endpoint_scope_label, endpoint_sort_label, json, request_action_label,
-        work_order_status_label, Desktop,
+        apply_endpoint_summary_action, egui, endpoint_scope_label, endpoint_sort_label, json,
+        render_endpoint_summary, request_action_label, work_order_status_label, Desktop,
+        EndpointSummaryAction,
     };
     use crate::settings::Locale;
 
@@ -1796,6 +1939,125 @@ mod endpoint_filter_label_tests {
                     "Missing benchmark text {expected:?} for {locale:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn endpoint_summary_shows_measured_counts_and_fail_closed_states_in_en_and_cz() {
+        for (locale, expected) in [
+            (
+                Locale::English,
+                [
+                    "Endpoint totals",
+                    "All projects",
+                    "Stored since reset",
+                    "Tracked items · 12",
+                    "Unused · 4",
+                    "Slow · 3",
+                    "Failing · 2",
+                ],
+            ),
+            (
+                Locale::Czech,
+                [
+                    "Souhrn endpointů",
+                    "Všechny projekty",
+                    "Uloženo od resetu",
+                    "Sledované položky · 12",
+                    "Nepoužívané · 4",
+                    "Pomalé · 3",
+                    "Chybující · 2",
+                ],
+            ),
+        ] {
+            let context = egui::Context::default();
+            context.enable_accesskit();
+            let snapshot = json!({
+                "success": true,
+                "available": true,
+                "window": "stored_since_reset",
+                "total_items": 12,
+                "unused_count": 4,
+                "slow_count": 3,
+                "failing_count": 2
+            });
+            let output = crate::run_ui_frame(
+                &context,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(390.0, 650.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    render_endpoint_summary(ui, locale, Some(&snapshot), true, true);
+                },
+            );
+            let labels = output
+                .platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes
+                .into_iter()
+                .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+                .collect::<Vec<_>>();
+            for value in expected {
+                assert!(
+                    labels.iter().any(|label| label.contains(value)),
+                    "Missing endpoint summary label {value:?} for {locale:?}: {labels:?}"
+                );
+            }
+        }
+
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        let unavailable = json!({"success": false, "total_items": 0});
+        let output = crate::run_ui_frame(
+            &context,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(390.0, 650.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                render_endpoint_summary(ui, Locale::English, Some(&unavailable), true, true);
+            },
+        );
+        let labels = output
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .into_iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+            .collect::<Vec<_>>();
+        assert!(labels
+            .iter()
+            .any(|label| label.contains("could not be loaded")));
+        assert!(!labels.iter().any(|label| label.contains("· 0")));
+    }
+
+    #[test]
+    fn endpoint_summary_actions_set_scope_and_useful_table_sort() {
+        for (action, expected_scope, expected_sort, expected_descending) in [
+            (EndpointSummaryAction::All, "all", "calls", true),
+            (EndpointSummaryAction::Unused, "unused", "calls", true),
+            (EndpointSummaryAction::Slow, "active", "p95_ms", true),
+            (
+                EndpointSummaryAction::Failing,
+                "active",
+                "success_rate",
+                false,
+            ),
+        ] {
+            let (mut scope, mut sort, mut descending) = ("old".to_owned(), "name".to_owned(), true);
+            apply_endpoint_summary_action(action, &mut scope, &mut sort, &mut descending);
+            assert_eq!(scope, expected_scope);
+            assert_eq!(sort, expected_sort);
+            assert_eq!(descending, expected_descending);
         }
     }
 
