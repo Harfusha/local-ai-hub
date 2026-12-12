@@ -1,5 +1,23 @@
 # Remaining work
 
+## GOAL 00 follow-up (2026-12-12)
+
+CI 48975537767 on published `88659629f9b3cea4973f9356fc93e4fc68475c48`
+finished with 32 successful, 3 failed and 3 skipped jobs. Package and release
+jobs were skipped. Local commit `73c3c34b77b07ee9d9683cba015af8898868e2ca`
+contains two focused test-fixture changes; it is not published or CI-verified.
+On parent HEAD `b495c02bb854ab72ba0d1fb3872dce93846efa0b`, both tests ran with
+their test files and `agent_task_core.py`, `agent_task_lifecycle.py`, and
+`reranker.py` dirty:
+
+- `python -m pytest -n 0 -q tests/test_project_completion_root.py::test_checkpoint_root_tampering_cannot_replace_trusted_task_root`: exit 0, 1 passed. Test SHA-256 `fc7d6c704e8df73e307a63fd6cdce826d158b1debd058b8682fb0d2296b697dd`.
+- `python -m pytest -n 0 -q tests/unit/test_reranker_request_deadline.py::test_reranker_discards_late_result_and_holds_gpu_lease_until_work_finishes`: exit 0, 1 passed. Test SHA-256 `de90be9bd31a3d6e8c87d1e20958c332e9bddbcfb8c0705cef1b9d8407fa965f`.
+
+GOAL 08 is implementing shared serialization for idle and direct project
+cleanup; its source and regression remain unverified. Explicit VEE waiver,
+safe live state ownership and rollback, remaining CI failures, and live
+acceptance remain open. No installation or live activation was performed.
+
 ## GOAL 00 integration checkpoint (2026-12-12)
 
 Published `origin/master` is `88659629f9b3cea4973f9356fc93e4fc68475c48`.
