@@ -116,7 +116,7 @@ impl Desktop {
         }
 
         ui.horizontal(|ui| {
-            ui.label(translations::text(self.locale, "Agent client"));
+            let label = ui.label(translations::text(self.locale, "Agent client"));
             egui::ComboBox::from_id_salt("client_integration_target")
                 .selected_text(if self.client_name.is_empty() {
                     translations::text(self.locale, "Auto-detect")
@@ -132,7 +132,9 @@ impl Desktop {
                     for client in &clients {
                         ui.selectable_value(&mut self.client_name, (*client).to_owned(), *client);
                     }
-                });
+                })
+                .response
+                .labelled_by(label.id);
         });
         let root_ready = !self.repo.trim().is_empty();
         if !root_ready {
@@ -145,7 +147,7 @@ impl Desktop {
         for (title, description, operations) in [
             (
                 "Status and discovery",
-                "Find an installed client and inspect its current connection.",
+                "Detect clients and review their reported capabilities.",
                 &CLIENT_OPERATIONS[..2],
             ),
             (
@@ -625,6 +627,16 @@ impl Desktop {
                     .settings_draft
                     .effective_telemetry_mode()
                     .map(str::to_owned);
+                let can_edit_telemetry = !self.settings_draft.revision().is_empty();
+                if !can_edit_telemetry {
+                    let reason = translations::text(
+                        self.locale,
+                        "Refresh settings to load a current revision before changing telemetry.",
+                    );
+                    ui.small(reason).widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), reason)
+                    });
+                }
                 ui.horizontal_wrapped(|ui| {
                     for (title, mode) in [
                         ("Telemetry off", "off"),
@@ -634,7 +646,7 @@ impl Desktop {
                         let button = egui::Button::new(translations::text(self.locale, title))
                             .selected(current_mode.as_deref() == Some(mode));
                         if ui
-                            .add_enabled(!self.settings_draft.revision().is_empty(), button)
+                            .add_enabled(can_edit_telemetry, button)
                             .clicked()
                         {
                             let title = translations::text(self.locale, title);
@@ -1025,21 +1037,31 @@ mod activity_mode_tests {
 
     #[test]
     fn unavailable_client_operation_reason_is_accessible_in_both_locales() {
-        for (locale, button_label, reason_label) in [
+        for (locale, status_label, button_label, reason_label, status_description) in [
             (
                 settings::Locale::English,
+                "Client status",
                 "Detect clients",
                 "Not in the loaded Hub catalog",
+                "Detect clients and review their reported capabilities.",
             ),
             (
                 settings::Locale::Czech,
+                "Stav klienta",
                 "Vyhledat klienty",
                 "Není v načteném katalogu Hubu",
+                "Vyhledejte klienty a prohlédněte jejich hlášené schopnosti.",
             ),
         ] {
             let mut app = Desktop::new();
             app.auto_probe = false;
             app.locale = locale;
+            app.repo = "selected-project".into();
+            app.client_name = "codex".into();
+            app.operator_catalog = vec![json!({
+                "name": "Client status",
+                "fields": [{"choices": ["codex"]}]
+            })];
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
             let output = crate::run_ui_frame(
@@ -1047,25 +1069,20 @@ mod activity_mode_tests {
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
-                        egui::vec2(800.0, 500.0),
+                        egui::vec2(800.0, 900.0),
                     )),
                     ..Default::default()
                 },
-                |ui| {
-                    let (label, name) = CLIENT_OPERATIONS[1];
-                    app.client_operation_button(
-                        ui,
-                        &ctx,
-                        true,
-                        translations::text(locale, label),
-                        name,
-                    );
-                },
+                |ui| app.client_integrations(ui, &ctx),
             );
             let nodes = output.platform_output.accesskit_update.unwrap().nodes;
-            assert!(nodes.iter().any(|(_, node)| {
-                node.role() == egui::accesskit::Role::Button && node.label() == Some(button_label)
-            }));
+            for (label, disabled) in [(status_label, false), (button_label, true)] {
+                assert!(nodes.iter().any(|(_, node)| {
+                    node.role() == egui::accesskit::Role::Button
+                        && node.label() == Some(label)
+                        && node.is_disabled() == disabled
+                }));
+            }
             let labels: Vec<_> = nodes
                 .iter()
                 .filter_map(|(_, node)| node.label().or_else(|| node.value()))
@@ -1074,6 +1091,9 @@ mod activity_mode_tests {
                 labels.contains(&reason_label),
                 "missing accessible reason {reason_label:?}; labels: {labels:?}"
             );
+            assert!(labels.contains(&status_description));
+            assert_eq!(app.client_name, "codex");
+            assert!(app.operations.is_empty());
         }
     }
 
@@ -1137,55 +1157,76 @@ mod telemetry_tests {
         app.auto_probe = false;
         let (page, view) = view_destination("Settings").unwrap();
         app.navigate(page, view);
-        app.settings_draft = settings::Draft::from_response(&json!({
+        let draft = settings::Draft::from_response(&json!({
             "success":true,
             "config":{"hardware":{"profile":"balanced"}},
             "settings_provenance":{"revision":"a".repeat(64),"entries":[
                 {"key":"telemetry.mode","default":"minimal","effective":"minimal","source":"user config"}
             ]}
         }));
-        assert_eq!(
-            app.settings_draft.effective_telemetry_mode(),
-            Some("minimal")
-        );
+        assert_eq!(draft.effective_telemetry_mode(), Some("minimal"));
 
-        let ctx = egui::Context::default();
-        theme::install(&ctx);
-        ctx.enable_accesskit();
-        let output = crate::run_ui_frame(
-            &ctx,
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(800.0, 2000.0),
-                )),
-                ..Default::default()
-            },
-            |ui| app.settings(ui, &ctx),
-        );
-        let nodes = output.platform_output.accesskit_update.unwrap().nodes;
-
-        for (label, selected) in [
-            ("Telemetry off", false),
-            ("Minimal telemetry", true),
-            ("Detailed telemetry", false),
+        for (locale, labels, reason) in [
+            (
+                settings::Locale::English,
+                ["Telemetry off", "Minimal telemetry", "Detailed telemetry"],
+                "Refresh settings to load a current revision before changing telemetry.",
+            ),
+            (
+                settings::Locale::Czech,
+                [
+                    "Telemetrie vypnutá",
+                    "Minimální telemetrie",
+                    "Podrobná telemetrie",
+                ],
+                "Před změnou telemetrie obnovte nastavení a načtěte jeho aktuální revizi.",
+            ),
         ] {
-            let node = nodes
-                .iter()
-                .find_map(|(_, node)| {
-                    (node.role() == egui::accesskit::Role::Button && node.label() == Some(label))
-                        .then_some(node)
-                })
-                .unwrap_or_else(|| panic!("Missing telemetry action: {label}"));
-            assert_eq!(
-                node.toggled(),
-                Some(if selected {
-                    Toggled::True
-                } else {
-                    Toggled::False
-                }),
-                "{label}"
-            );
+            app.locale = locale;
+            app.settings_draft = draft.clone();
+            for enabled in [true, false] {
+                if !enabled {
+                    app.settings_draft.invalidate();
+                }
+                let ctx = egui::Context::default();
+                theme::install(&ctx);
+                ctx.enable_accesskit();
+                let output = crate::run_ui_frame(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(800.0, 2000.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| app.settings(ui, &ctx),
+                );
+                let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+                assert_eq!(
+                    nodes
+                        .iter()
+                        .any(|(_, node)| node.label() == Some(reason)
+                            || node.value() == Some(reason)),
+                    !enabled,
+                );
+                for (label, selected) in
+                    labels
+                        .into_iter()
+                        .zip([Toggled::False, Toggled::True, Toggled::False])
+                {
+                    let node = nodes
+                        .iter()
+                        .find_map(|(_, node)| {
+                            (node.role() == egui::accesskit::Role::Button
+                                && node.label() == Some(label))
+                            .then_some(node)
+                        })
+                        .unwrap_or_else(|| panic!("Missing telemetry action: {label}"));
+                    assert_eq!(node.toggled(), Some(selected), "{label}");
+                    assert_eq!(node.is_disabled(), !enabled, "{label}");
+                }
+            }
         }
     }
 }

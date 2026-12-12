@@ -267,7 +267,7 @@ fn model_workspace_card(
             }
             ui.horizontal(|ui| {
                 if theme::quiet_button(ui, translations::text(locale, label))
-                    .on_hover_text(translations::text(locale, view_description(target)))
+                    .on_hover_text(localized_view_description(locale, target))
                     .clicked()
                 {
                     destination = Some(*target);
@@ -361,20 +361,32 @@ impl Desktop {
             return;
         }
         if self.current() == "Search workspaces" {
-            let can_search_project = !self.repo.trim().is_empty() && self.can_navigate();
-            let search_project = ui
-                .add_enabled(
-                    can_search_project,
-                    egui::Button::new(translations::text(self.locale, "Search project knowledge")),
-                )
-                .on_disabled_hover_text(translations::text(
+            let project_search_disabled_reason = if self.repo.trim().is_empty() {
+                Some(translations::text(
                     self.locale,
-                    if self.repo.trim().is_empty() {
-                        "Select a registered project in the toolbar first."
-                    } else {
-                        "Resolve the open prompt before navigating."
-                    },
-                ));
+                    "Select a registered project in the toolbar first.",
+                ))
+            } else if !self.can_navigate() {
+                Some(translations::text(
+                    self.locale,
+                    "Resolve the open prompt before navigating.",
+                ))
+            } else {
+                None
+            };
+            let can_search_project = project_search_disabled_reason.is_none();
+            let search_project = ui.add_enabled(
+                can_search_project,
+                egui::Button::new(translations::text(self.locale, "Search project knowledge")),
+            );
+            let search_project = if let Some(reason) = project_search_disabled_reason {
+                ui.small(reason).widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), reason)
+                });
+                search_project.on_disabled_hover_text(reason)
+            } else {
+                search_project
+            };
             if search_project.clicked() {
                 let (page, view) = view_destination("Knowledge").expect("Knowledge view");
                 self.open_destination(ctx, page, view);
@@ -1055,6 +1067,144 @@ mod tests {
     }
 
     #[test]
+    fn project_knowledge_disabled_reason_is_visible_and_localized() {
+        use crate::settings::Locale;
+
+        for (locale, repo, pending, button, expected) in [
+            (
+                Locale::English,
+                "",
+                false,
+                "Search project knowledge",
+                "Select a registered project in the toolbar first.",
+            ),
+            (
+                Locale::Czech,
+                "",
+                false,
+                "Hledat ve znalostech projektu",
+                "Nejprve vyberte registrovaný projekt na panelu nástrojů.",
+            ),
+            (
+                Locale::English,
+                "C:\\project",
+                true,
+                "Search project knowledge",
+                "Resolve the open prompt before navigating.",
+            ),
+            (
+                Locale::Czech,
+                "C:\\project",
+                true,
+                "Hledat ve znalostech projektu",
+                "Před přechodem vyřešte otevřenou výzvu.",
+            ),
+        ] {
+            let mut app = crate::Desktop::new();
+            app.auto_probe = false;
+            app.locale = locale;
+            app.repo = repo.into();
+            if pending {
+                app.pending = Some(crate::Pending {
+                    label: "test prompt".into(),
+                    payload: serde_json::Value::Null,
+                });
+            }
+            (app.page, app.view) = crate::view_destination("Search workspaces").unwrap();
+
+            let context = egui::Context::default();
+            crate::theme::install(&context);
+            context.enable_accesskit();
+            let output = crate::run_ui_frame(
+                &context,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1100.0, 1800.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.model_workspace(ui, &context),
+            );
+            let update = output.platform_output.accesskit_update.unwrap();
+            assert!(
+                update
+                    .nodes
+                    .iter()
+                    .any(|(_, node)| { node.label().or_else(|| node.value()) == Some(expected) }),
+                "Missing visible disabled reason: {expected}"
+            );
+            assert!(
+                update.nodes.iter().any(|(_, node)| {
+                    node.role() == egui::accesskit::Role::Button
+                        && node.label() == Some(button)
+                        && node.is_disabled()
+                }),
+                "Search action must remain disabled when its reason is shown"
+            );
+        }
+    }
+
+    #[test]
+    fn project_knowledge_action_still_navigates_when_enabled() {
+        let mut app = crate::Desktop::new();
+        app.auto_probe = false;
+        app.repo = "C:\\project".into();
+        (app.page, app.view) = crate::view_destination("Search workspaces").unwrap();
+
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        context.enable_accesskit();
+        let frame = |app: &mut crate::Desktop, events| {
+            crate::run_ui_frame(
+                &context,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1100.0, 1800.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.model_workspace(ui, &context),
+            )
+        };
+        let update = frame(&mut app, vec![])
+            .platform_output
+            .accesskit_update
+            .unwrap();
+        let bounds = update
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == egui::accesskit::Role::Button
+                    && node.label() == Some("Search project knowledge")
+                    && !node.is_disabled()
+            })
+            .and_then(|(_, node)| node.bounds())
+            .expect("enabled Search project knowledge button");
+        let pos = egui::pos2(
+            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+        );
+        for pressed in [true, false] {
+            frame(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert_eq!(app.current(), "Knowledge");
+    }
+
+    #[test]
     fn evaluation_cohort_selection_and_open_menu_are_localized() {
         use crate::settings::Locale;
 
@@ -1154,9 +1304,17 @@ mod tests {
 
     #[test]
     fn model_overview_exposes_every_destination_once_at_compact_and_full_width() {
-        for width in [420.0, 920.0] {
+        use crate::settings::Locale;
+
+        for (width, locale) in [
+            (420.0, Locale::English),
+            (920.0, Locale::English),
+            (420.0, Locale::Czech),
+            (920.0, Locale::Czech),
+        ] {
             let mut app = crate::Desktop::new();
             app.auto_probe = false;
+            app.locale = locale;
             let context = egui::Context::default();
             crate::theme::install(&context);
             context.enable_accesskit();
@@ -1173,13 +1331,18 @@ mod tests {
             );
             let update = output.platform_output.accesskit_update.unwrap();
             for (_, _, links) in super::MODEL_WORKSPACES {
-                for (label, _) in *links {
+                for (label, target) in *links {
+                    let label = if locale == Locale::Czech && *target == "Search workspaces" {
+                        "Přehled indexů"
+                    } else {
+                        super::translations::text(locale, label)
+                    };
                     let buttons: Vec<_> = update
                         .nodes
                         .iter()
                         .filter(|(_, node)| {
                             node.role() == egui::accesskit::Role::Button
-                                && node.label() == Some(*label)
+                                && node.label() == Some(label)
                         })
                         .collect();
                     assert_eq!(

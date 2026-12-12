@@ -57,8 +57,8 @@ const CATALOG: &[(&str, &str)] = &[
     ),
     ("Status and discovery", "Stav a vyhledání"),
     (
-        "Find an installed client and inspect its current connection.",
-        "Vyhledejte nainstalovaného klienta a zkontrolujte jeho aktuální připojení.",
+        "Detect clients and review their reported capabilities.",
+        "Vyhledejte klienty a prohlédněte jejich hlášené schopnosti.",
     ),
     ("Instructions", "Pokyny"),
     (
@@ -202,6 +202,10 @@ const CATALOG: &[(&str, &str)] = &[
     (
         "Detailed telemetry may retain sensitive request content.",
         "Podrobná telemetrie může uchovávat citlivý obsah požadavků.",
+    ),
+    (
+        "Refresh settings to load a current revision before changing telemetry.",
+        "Před změnou telemetrie obnovte nastavení a načtěte jeho aktuální revizi.",
     ),
     ("Telemetry off", "Telemetrie vypnutá"),
     ("Minimal telemetry", "Minimální telemetrie"),

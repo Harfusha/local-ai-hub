@@ -112,16 +112,33 @@ impl HubEntryStatus {
     }
 }
 
-const PROFILES: &[&str] = &[
-    "auto",
-    "cpu",
-    "integrated",
-    "low",
-    "balanced",
-    "medium",
-    "high",
-    "max",
+const PROFILES: &[(&str, &str, &str)] = &[
+    ("auto", "Automatic", "Automatický"),
+    ("cpu", "CPU only", "Pouze CPU"),
+    ("integrated", "Integrated", "Integrovaný"),
+    ("low", "Low", "Nízký"),
+    ("balanced", "Balanced", "Vyvážený"),
+    ("medium", "Medium", "Střední"),
+    ("high", "High", "Vysoký"),
+    ("max", "Maximum", "Maximální"),
 ];
+
+fn profile_key(value: &Value) -> Option<&str> {
+    value
+        .as_str()
+        .filter(|key| PROFILES.iter().any(|(profile, _, _)| profile == key))
+}
+
+fn profile_label(locale: Locale, key: &str) -> &str {
+    PROFILES
+        .iter()
+        .find(|(profile, _, _)| *profile == key)
+        .map_or(key, |(_, english, czech)| match locale {
+            Locale::English => english,
+            Locale::Czech => czech,
+        })
+}
+
 const FLAGS: &[(&str, &str)] = &[
     ("preprocessing.enabled", "Preprocessing enabled"),
     ("code_intelligence.enabled", "Code intelligence enabled"),
@@ -143,6 +160,7 @@ const FLAGS: &[(&str, &str)] = &[
 #[derive(Clone, Default)]
 pub struct Draft {
     active: Map<String, Value>,
+    detected_profile: Option<String>,
     original: Map<String, Value>,
     edited: Map<String, Value>,
     provenance: Vec<(String, String, String, String)>,
@@ -201,13 +219,17 @@ impl Draft {
             return Self::default();
         }
         let config = &response["config"];
-        if let Some(profile) = config
-            .pointer("/hardware/profile")
-            .and_then(Value::as_str)
-            .filter(|p| PROFILES.contains(p))
-        {
+        if let Some(profile) = profile_key(&config["hardware"]["profile"]) {
             original.insert("hardware.profile".into(), Value::String(profile.into()));
         }
+        let hardware = &config["_hardware"];
+        let detected_profile = profile_key(&hardware["profile"])
+            .filter(|profile| {
+                *profile != "auto"
+                    && hardware["inventory_deferred"] != true
+                    && hardware["detection_error"].is_null()
+            })
+            .map(str::to_owned);
         for (key, _) in FLAGS {
             let pointer = format!("/{}", key.replace('.', "/"));
             if let Some(value) = config.pointer(&pointer).and_then(Value::as_bool) {
@@ -237,10 +259,7 @@ impl Draft {
                 }
                 let display = |value: &Value| {
                     if key == "hardware.profile" {
-                        value
-                            .as_str()
-                            .filter(|profile| PROFILES.contains(profile))
-                            .map(str::to_owned)
+                        profile_key(value).map(str::to_owned)
                     } else if key == "telemetry.mode" {
                         value
                             .as_str()
@@ -272,6 +291,7 @@ impl Draft {
             .to_owned();
         Self {
             active,
+            detected_profile,
             edited: original.clone(),
             original,
             provenance,
@@ -322,6 +342,7 @@ impl Draft {
         if current.patch().is_empty() {
             return observed;
         }
+        current.detected_profile = observed.detected_profile;
         // A fresh observation may renew authority only if the draft's exact
         // baseline is unchanged. Otherwise keep the user's edits for review.
         if current.original == observed.original {
@@ -452,30 +473,34 @@ impl Draft {
                 }
             }
         } else {
-            if let Some(Value::String(profile)) = self.edited.get_mut("hardware.profile") {
-                ui.horizontal_wrapped(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                if let Some(Value::String(profile)) = self.edited.get_mut("hardware.profile") {
                     let label = ui.label(translations::text(locale, "Hardware profile"));
                     egui::ComboBox::from_id_salt("hardware_profile_draft")
-                        .selected_text(profile.as_str())
+                        .selected_text(profile_label(locale, profile))
                         .show_ui(ui, |ui| {
-                            for candidate in PROFILES {
-                                ui.selectable_value(profile, (*candidate).into(), *candidate);
+                            for &(key, _, _) in PROFILES {
+                                ui.selectable_value(
+                                    profile,
+                                    key.into(),
+                                    profile_label(locale, key),
+                                );
                             }
                         })
                         .response
                         .labelled_by(label.id);
-                    if let Some(active) =
-                        self.active.get("hardware.profile").and_then(Value::as_str)
-                    {
-                        ui.small(format!(
-                            "{} {active}",
-                            translations::text(locale, "Active profile:")
-                        ));
-                    }
+                } else {
+                    ui.label(translations::text(locale, "Hardware profile: unavailable"));
+                }
+                let active = self.detected_profile.as_deref().map_or_else(
+                    || translations::text(locale, "unavailable"),
+                    |key| profile_label(locale, key),
+                );
+                let summary = format!("{} {active}", translations::text(locale, "Active profile:"));
+                ui.small(&summary).widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), &summary)
                 });
-            } else {
-                ui.label(translations::text(locale, "Hardware profile: unavailable"));
-            }
+            });
             for (title, group) in [
                 ("Indexing & retrieval", 0),
                 ("Tools & integrations", 1),
@@ -564,6 +589,58 @@ mod tests {
         let conflicting = Draft::merge_observed(draft, Draft::from_response(&response(false)));
         assert!(conflicting.revision().is_empty());
         assert_eq!(conflicting.patch()["preprocessing.enabled"], false);
+    }
+
+    #[test]
+    fn detected_profile_and_saved_selection_use_localized_labels() {
+        for (locale, active_label, selected_label) in [
+            (Locale::English, "Active profile: High", "Integrated"),
+            (Locale::Czech, "Aktivní profil: Vysoký", "Integrovaný"),
+        ] {
+            let mut draft = Draft::from_response(&json!({
+                "success": true,
+                "config": {"hardware": {"profile": "auto"}, "_hardware": {"profile": "high"}},
+                "settings_provenance": {"entries": [{
+                    "key": "hardware.profile", "default": "auto", "effective": "auto",
+                    "source": "file changed since Hub load", "saved_override": "integrated"
+                }]}
+            }));
+            let context = egui::Context::default();
+            context.enable_accesskit();
+            let output = crate::run_ui_frame(&context, egui::RawInput::default(), |ui| {
+                draft.render(ui, locale);
+            });
+            let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+            for label in [active_label, selected_label] {
+                assert!(
+                    nodes.iter().any(|(_, node)| {
+                        node.label() == Some(label) || node.value() == Some(label)
+                    }),
+                    "Missing hardware profile label: {label}"
+                );
+            }
+            assert_eq!(draft.original["hardware.profile"], "integrated");
+            assert_eq!(draft.edited["hardware.profile"], "integrated");
+            assert!(draft.patch().is_empty());
+        }
+    }
+
+    #[test]
+    fn active_profile_requires_a_reported_detection() {
+        for hardware in [
+            Value::Null,
+            json!({"profile": "auto"}),
+            json!({"profile": "high", "inventory_deferred": true}),
+            json!({"profile": "high", "detection_error": "RuntimeError"}),
+            json!({"profile": "unknown"}),
+        ] {
+            let draft = Draft::from_response(&json!({
+                "success": true,
+                "config": {"hardware": {"profile": "high"}, "_hardware": hardware}
+            }));
+            assert!(draft.detected_profile.is_none());
+            assert_eq!(draft.edited["hardware.profile"], "high");
+        }
     }
 
     #[test]
