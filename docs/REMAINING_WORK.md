@@ -1,5 +1,19 @@
 # Remaining work
 
+## Missing task root fail-closed check
+
+On dirty HEAD `442f54161a2e0558bd6070522f7af44fe170fcb2`,
+`python -m pytest -n 0 -q --tb=short tests/test_agent_tasks.py::test_completed_rejects_generic_kwargs_evaluator_for_project_rules tests/test_agent_tasks.py::test_completed_uses_receipts_when_no_project_root_is_available`
+initially exited 1: 1 passed, 1 failed. An empty resolved root was accepted
+as distinct from `None`, permitting project resolution against the current
+directory. After rejecting an empty root in lifecycle and evaluator bridge,
+the same command exited 0: 2 passed in 7.75 s. Dirty SHA-256: test
+`0a086306d483f7871507edc64377f27f5f09c26930045561c6c553846e6440d9`,
+bridge `d19955b007109bc76acb79b9616858ec77e32c98c988e6da7226aabebdf153e5`,
+lifecycle `37ef4816d046c1a65ce5132de21d87191af5edff5cc38548b0702f6103a31abf`.
+The evaluator was also dirty. Direct bridge coverage and final-SHA validation
+remain open.
+
 ## Project knowledge language checks
 
 On overall dirty HEAD `64ef802f28f3d8ea3999b04a4ae35f0daf35dc1f`,
