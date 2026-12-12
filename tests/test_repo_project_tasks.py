@@ -131,7 +131,13 @@ def test_completed_task_verification_summary_is_scoped_and_redacted():
     task = {
         "task_id": "task-remediation",
         "status": "completed",
-        "contract": {"acceptance_criteria": ["Recheck finding"]},
+        "contract": {
+            "acceptance_criteria": ["Recheck finding"],
+            "slo_profile": {"verified_execution": {
+                "version": 1,
+                "units": {"Recheck finding": {"evidence_type": "test"}},
+            }},
+        },
         "verification_receipts": {"Recheck finding": "receipt-private"},
     }
     receipt = {
@@ -160,6 +166,42 @@ def test_completed_task_verification_summary_is_scoped_and_redacted():
     assert "private-evidence" not in repr(summary)
     assert "private-command" not in repr(summary)
     assert "private-secret" not in repr(summary)
+
+
+def test_completed_task_without_verified_execution_has_no_verification_summaries():
+    task = {
+        "task_id": "task-ordinary-completion",
+        "status": "completed",
+        "contract": {"acceptance_criteria": ["Routine change"]},
+        "verification_receipts": {"Routine change": "receipt-private"},
+    }
+    receipt = {
+        "receipt_id": "receipt-private",
+        "task_id": "task-ordinary-completion",
+        "criterion": "Routine change",
+        "repository_revision": "a" * 40,
+        "evidence_type": "test",
+        "passed": True,
+    }
+
+    assert build_historical_verification(
+        task, [receipt], source_snapshot_id="b" * 64,
+    ) == []
+
+
+def test_completed_task_with_malformed_explicit_verified_execution_is_rejected():
+    task = {
+        "task_id": "task-invalid-execution-contract",
+        "status": "completed",
+        "contract": {
+            "acceptance_criteria": ["Routine change"],
+            "slo_profile": {"verified_execution": {"version": 1, "units": {}}},
+        },
+        "verification_receipts": {},
+    }
+
+    with pytest.raises(RepoPlanValidationError, match="Invalid completed task verification graph"):
+        build_historical_verification(task, [], source_snapshot_id="b" * 64)
 
 
 def test_task_validation_rejects_missing_criteria(tmp_path: Path):

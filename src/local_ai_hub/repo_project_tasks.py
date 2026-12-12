@@ -209,6 +209,19 @@ def build_historical_verification(
     criteria = contract.get("acceptance_criteria") if isinstance(contract, Mapping) else None
     if not isinstance(criteria, list) or not all(isinstance(item, str) for item in criteria):
         raise _reject("Invalid completed task verification criteria")
+    profile = contract.get("slo_profile") if isinstance(contract, Mapping) else None
+    if profile is None:
+        return []
+    if not isinstance(profile, Mapping):
+        raise _reject("Invalid completed task execution profile")
+    if EXECUTION_KEY not in profile:
+        return []
+    if set(profile) != {EXECUTION_KEY}:
+        raise _reject("Invalid completed task execution profile")
+    try:
+        normalize_execution(criteria, profile[EXECUTION_KEY])
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise _reject("Invalid completed task verification graph") from exc
     if len(criteria) > 8:
         return []
     if re.fullmatch(r"[0-9a-f]{64}", source_snapshot_id) is None:
