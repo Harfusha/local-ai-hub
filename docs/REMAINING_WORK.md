@@ -1,5 +1,18 @@
 # Remaining work
 
+## HTTP persisted-receipt CI regression check
+
+On dirty HEAD `b9544af6eaa6052848e1512139145643207ff33e`,
+`python -m pytest -n 0 -q --tb=short tests/test_project_verification_rules.py::test_http_task_completion_uses_persisted_project_receipts`
+exited 0: 1 passed in 10.13 s. The test was clean, SHA-256
+`341ca4afe39fddaa689750cf56065c72211a30a5cebf86ea7c653db31cfbb8f8`;
+the bridge, lifecycle and evaluator were dirty, SHA-256 respectively
+`3a05d8f36f476dc8ac468ed5613a91b5d6e14fae958098b481228b8b6e4b5db8`,
+`b5f8c28fc102f2c8e1a9b46b0c6710ecf02390037030a1d738a0ca8a7276094b`,
+`e7eb2de8108b7455da08b83b689237925a991ec53fc8ead7291d2c2341e2f34f`.
+The Windows 3.14 CI timeout cause remains unproven; this focused result is not
+final-SHA CI or live acceptance.
+
 ## Owner-bound replay and repeated completion
 
 On dirty HEAD `9950bb40cd515808f51118ea0029247a84ad524d`,
