@@ -37,7 +37,7 @@
         "Install and configure the published version on AdamPC, verify runtime/MCP/model workflows and native desktop behavior, and preserve rollback plus user data.",
         "Each remaining live runtime, model, install, signing, integration, or release gate is independently verified or reported NOT_VERIFIED with its exact blocker and resolution condition."
       ],
-      "blocker": "Hosted run 49040737941 failed on the old candidate cad6cc87. All 21 failing CI nodes now pass individually in the repaired working tree; these local changes are still unpublished, so exact-candidate CI remains open.",
+      "blocker": "The 22 focused CI-repair tests passed on a dirty tree based on cad6cc87. Source repair commit 0e6ed001 is local and unpublished; exact-SHA hosted CI remains open. Broad WIP stays dirty and unstaged.",
       "clarifications": [],
       "depends_on": [
         {
@@ -47,7 +47,7 @@
       ],
       "description": "Reconcile overlapping HUB-001–030, 031–048, 049–075, 076–112, 113–140, audit rounds 3–6, plans and handoffs. Carry forward only current items. Preserve authentic history and receipts. 11 Dec 2026 user steering supersedes earlier scope: work only in the existing master checkout, with no new branches, worktrees, stashes or PRs. Local tests must be targeted, cached, and resource-bounded. Commit verified work, prepare a clean fast-forward publication directly to origin/master after validating the exact source tree and preserving a recovery ref, then install and configure the published version. Restart is authorized when required after data backup and rollback checks. Report every remaining NOT_VERIFIED or fail-closed state with its evidence and resolution condition.",
       "kind": "code",
-      "next_action": "Review the exact CI repair hunks and generated snapshots, stage only the verified repair file set after size review, then publish a new fast-forward candidate and inspect CI on that exact SHA.",
+      "next_action": "Commit the current planner/documentation checkpoint, push the resulting master HEAD as a fast-forward, verify CI on that exact SHA, then handle any fresh failure by owner.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
@@ -282,7 +282,7 @@
         "External platform/model/browser/GPU/host gates pass or name concrete unblock conditions.",
         "Published/release status follows required gates; no false green."
       ],
-      "blocker": "Old candidate cad6cc87 hosted CI failed, but all 21 exact failing nodes now pass individually on the repaired working tree. New candidate CI is pending publication. Live plugin activation and actual Codex Stop remain unverified; repo desktop PID 37832 is still running and untouched, so GUI slot is not confirmed free.",
+      "blocker": "CI repair source is committed locally as 0e6ed001 but unpublished; exact-SHA CI has not run. The 22 focused tests passed on the pre-commit dirty tree. Live plugin activation and actual Codex Stop remain unverified; repo desktop PID 37832 remains running and untouched, so the GUI slot is not confirmed free.",
       "clarifications": [],
       "depends_on": [
         {
@@ -308,7 +308,7 @@
       ],
       "description": "Inspect fresh logs/statuses; validate quarantine database metadata only; keep detailed telemetry Off; use audit APIs for lease status and release nothing without exact new consent. Resolve trusted receipt bridge limitations. After all fixes settle, run targeted fresh tests and required release_check, compileall, critical suite, selftest, platform/CI/package/wheel/sdist provenance gates for exact final SHA.",
       "kind": "code",
-      "next_action": "Integrate the locally verified CI repair chunk, publish a new fast-forward candidate, and verify Documentation plus main CI on that exact SHA. After green CI, complete rollback-backed installation and the separately gated live host/UI acceptance.",
+      "next_action": "Commit the current planner/documentation checkpoint, push the resulting master HEAD as a fast-forward, then verify Documentation and main CI on that exact SHA. After green CI, complete rollback-backed installation and separately gated live host/UI acceptance.",
       "results": [
         {
           "evidence_id": "44282561286",

@@ -716,7 +716,7 @@ No installer runs, runtime probes, model pulls, or GPU work were performed for t
 
 ### Current integration status — 2026-12-13
 
-`master` and `origin/master` are both `cad6cc87e6f09eb645e62ffff1496f5fcaab4b05`. The checkout has 128 modified tracked files and 7 untracked files, with nothing staged; broad desktop, installer, VEE, and runtime WIP remains in the same checkout. Do not treat this dirty tree as a published candidate.
+The repair source commit `0e6ed00140d4bd588952890be03ba87084a15f82` is local and unpublished; `origin/master` remains `cad6cc87e6f09eb645e62ffff1496f5fcaab4b05`. Immediately after that code commit, 97 modified tracked files and 7 untracked files remained dirty; the planner/documentation checkpoint is a separate follow-up, and broad desktop, installer, VEE, and runtime WIP stays outside the repair commit. Do not treat this dirty tree as published.
 
 The exact Ubuntu/Python 3.14 CI failure on this base was run `49040737941`, job `150846267541`: 21 failed, 23,997 passed, 301 skipped in 1246.15s. Its 21 failed nodes were repaired or corrected to their established contract. Targeted rerun below was against the dirty working tree, not a commit; `-n 0` and the normal pytest cache were used. It covered all 21 failed CI cases plus the non-failing automatic-generation parameter: **22 passed in 10.78s**, exit 0.
 
@@ -726,7 +726,7 @@ python -m pytest -n 0 tests/test_mcp_agent_routing.py::test_coord_description_an
 
 Additional focused evidence: `python tools/sync_provider_docs.py --check` exited 0 (67 files, 0 stale); `git diff --check` exited 0 with only LF/CRLF conversion warnings. Previously, `python -m pytest -n 0 tests/test_project_task_completion_atomicity.py::test_project_completion_keeps_canonical_and_sqlite_status_consistent -q --tb=short` exited 0 (8 passed in 68.03s), covering the late-artifact-purge VEE regression on the same base plus dirty working tree; VEE source/test files were unchanged afterward.
 
-The dirty working tree has no new commit. The failed hosted run is still bound to the old SHA; a new fast-forward candidate and exact-SHA CI are still required. No installation or live GUI/Stop acceptance was performed. Plugin activation is unverified, and repo desktop PID 37832 remains running and untouched, so the GUI slot is not confirmed free. Exact installation, process/version, HTTP readiness, MCP, RAG, model, upgrade/rollback, desktop interaction, tray and accessibility evidence remain open as described below.
+The tested source changes were committed locally as `0e6ed001`; the 22-test command ran before that commit against its dirty parent tree, and the commit still needs a push followed by exact-SHA CI. No installation or live GUI/Stop acceptance was performed. Plugin activation is unverified, and repo desktop PID 37832 remains running and untouched, so the GUI slot is not confirmed free. Exact installation, process/version, HTTP readiness, MCP, RAG, model, upgrade/rollback, desktop interaction, tray and accessibility evidence remain open as described below.
 
 ### Historical cleanup inventory (superseded)
 
