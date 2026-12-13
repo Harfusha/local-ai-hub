@@ -1235,14 +1235,14 @@ pub fn observe_live_telemetry(samples: &mut Vec<LiveTelemetrySample>, snapshot: 
         p95_ms: nonnegative(&observability["cohorts"]["agent_http"]["p95_duration_ms"]),
         queue_ms: nonnegative(&observability["avg_queue_wait_ms"]),
     };
-    if sample.requests.is_none() && sample.p95_ms.is_none() && sample.queue_ms.is_none() {
-        return;
-    }
     if samples
         .last()
         .is_some_and(|last| last.scope != sample.scope)
     {
         samples.clear();
+    }
+    if sample.requests.is_none() && sample.p95_ms.is_none() && sample.queue_ms.is_none() {
+        return;
     }
     samples.push(sample);
     if samples.len() > 30 {
@@ -3608,6 +3608,19 @@ mod tests {
                 "avg_queue_wait_ms":6.0
             }}),
         );
+        assert!(samples.is_empty());
+    }
+
+    #[test]
+    fn live_telemetry_clears_previous_scope_without_a_new_sample() {
+        let mut samples = Vec::new();
+        observe_live_telemetry(&mut samples, &json!({"observability":{
+            "scope":"process","data_available":true,"cohorts":{"agent_http":{"events":2}}
+        }}));
+        assert_eq!(samples.len(), 1);
+        observe_live_telemetry(&mut samples, &json!({"observability":{
+            "scope":"retained","data_available":true
+        }}));
         assert!(samples.is_empty());
     }
 
