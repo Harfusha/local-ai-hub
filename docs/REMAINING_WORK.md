@@ -1,5 +1,107 @@
 # Remaining work
 
+## 2026-12-13 release and installer checkpoint
+
+The published baseline is `9a685cefae0451cac4aa0e1d6675ff2e04c62072` on
+`master`. Last available GitHub evidence: Documentation run `49047117091`
+succeeded; CI run `49047117122` completed with failures in fast-contract
+token-policy wording and Ubuntu/Python 3.14 integration model-override
+contracts. A current-turn status refresh failed at transport, so GitHub state
+was not freshly rechecked. The targeted dirty-tree reruns below pass, but do
+not replace exact-SHA CI or live-install acceptance. Live Codex plugin
+activation and actual Stop remain unverified; installation stays gated on
+green CI and an available GUI slot.
+
+### Targeted reruns for published CI failures
+
+On 2026-12-13, after correcting the canonical token-policy wording and updating
+stale router expectations to the enforced quality floor, these focused commands
+passed on the dirty tree based on `9a685cefae0451cac4aa0e1d6675ff2e04c62072`:
+
+- `python -m pytest -n 0 tests/test_router.py::test_second_opinion_enforces_foreground_quality_floor_and_rejects_unknown_model tests/test_router.py::test_fast_route_rejects_explicit_background_model_below_quality_floor -q --tb=short` — exit 0, 8 passed in 0.89 s.
+- `python -m pytest -n 0 tests/test_generation_execution_policy.py::test_only_automatic_default_can_select_a_qualified_alternative tests/test_generation_execution_policy.py::test_reason_automatic_route_and_explicit_same_model_override_require_qualification -q --tb=short` — exit 0, 3 passed in 1.35 s.
+- `python -m pytest -n 0 tests/test_adoption_endpoint_attribution.py::test_second_opinion_model_override_through_mcp_and_http -q --tb=short` — exit 0, 1 passed in 8.94 s.
+- `python -m pytest -n 0 tests/unit/test_mcp_codex_schema_visibility.py::test_registered_task_schema_tracks_live_actions_and_enforces_request_id_scope -q --tb=short` — exit 0, 1 passed in 4.30 s.
+- `python -m pytest -n 0 tests/test_token_economy_tools.py::test_agent_instructions_keep_safe_fallback_without_token_telemetry -q --tb=short` — exit 0, 1 passed in 1.28 s.
+- `python -m pytest -n 0 tests/test_setup_state_owner.py -q --tb=short` — exit 0, 5 passed in 1.11 s.
+- `python tools/sync_provider_docs.py --check` — exit 0, 67 files checked, 0 stale.
+
+These are local focused checks only. The exact candidate remains unpublished and
+has no new GitHub CI receipt. The installer remains uninstalled; actual Codex
+Stop, plugin activation, and free GUI slot remain unverified.
+
+Source/test SHA-256 for the reruns: `src/local_ai_hub/generator.py`
+`fca7d79286b159b9dd273118d3c4759a371ee75a159c3b829c58627f7ea32a13`,
+`tests/test_token_economy_tools.py`
+`fc19966bfa2329cb889ff1ab8840c983db443cc676e1fa3e0f835f64218779ca`,
+`src/local_ai_hub/router.py`
+`98f062ee720d7bd3615284d52ceb907400d5daebb06423287136c9032203996b`,
+`tests/test_router.py`
+`ccca450a15a33ff74d162965dd0f44a2334f60dea168fabb8877f09fe576e0f3`,
+`src/local_ai_hub/service_generation.py`
+`e76213f98c403f701276f9625c135c5cf7aaa033d27ae56544c41cbd61986a9e`,
+`tests/test_generation_execution_policy.py`
+`a34be16fdc0190684e7ded4ce0302d17ef9885268958ec7668427a354698238b`,
+`src/local_ai_hub/service_delegation.py`
+`be12e57aacf7b5d4a09f54d8273f15e0a647bcc77c2eabf45568a374028e6944`,
+`tests/test_adoption_endpoint_attribution.py`
+`c3c6574044016535db6773a94c57dfc50627d69004f67e928c81ed63340c79dd`,
+`src/local_ai_hub/mcp_server.py`
+`2bd4d4883da973c43f2f1f0f8c202f8283e565db2a4eeef5a13c2c8ae52006a0`,
+`tests/unit/test_mcp_codex_schema_visibility.py`
+`461b6c38d42516d91ea60d80e863e66dce80edb0a97931fdcc808783c8cb5bbd`,
+`tests/test_setup_state_owner.py`
+`87612b32fecb68bc519b2258e2b1c168a510c785d2b1e2be319a5a4d957a6288`,
+and `tools/setup.py`
+`478e5785a90f247cf33b904217735a8efcc75781bc896d8a56f64584bda9b366`.
+At this evidence capture, `git status` showed 104 modified tracked files, 7
+untracked files, 0 staged files. All test evidence came from this dirty tree;
+no unrelated paths were staged.
+
+Targeted installer evidence, all with normal pytest cache enabled and `-n 0`:
+
+- `python -m pytest -n 0 tests/unit/test_install_identity.py -q --tb=short` —
+  exit 0, 18 passed in 3.16 s. Test SHA-256
+  `18f1f6d57910b3418e0275c3ebc4b11546a8231474163b2c80263a50f8722ed4`; helper
+  `src/local_ai_hub/install_identity.py` SHA-256
+  `ed88e0a0075f2c51ec8aea806b648ccc96897881fa3daddbdbdebad12bf17cf9`.
+- `python -m pytest -n 0 tests/test_setup_state_owner.py -q --tb=short` — exit 0,
+  5 passed in 1.11 s on 2026-12-13. Test SHA-256
+  `87612b32fecb68bc519b2258e2b1c168a510c785d2b1e2be319a5a4d957a6288`;
+  `tools/setup.py` SHA-256
+  `478e5785a90f247cf33b904217735a8efcc75781bc896d8a56f64584bda9b366`.
+- `python -m pytest -n 0 tests/test_update_install_state_owner.py -q --tb=short` —
+  exit 0, 5 passed in 4.71 s. Test SHA-256
+  `51568f78c495f81c98424343a43d1b8ac032ad30dc200f6c98f1a8c74790f741`;
+  `tools/update_install.py` SHA-256
+  `c1b05a9b72becaabc570d9e67e1dd7d4feafec4dbd109ed96ac9d89c400bd9cb`.
+- `python -m pytest -n 0 tests/test_update_install.py::test_update_refuses_state_migration_and_candidate_start_when_runtime_stop_is_unconfirmed -q --tb=short`
+  — exit 0, 2 passed in 1.08 s. Test SHA-256
+  `2658de76bf0af668b5ea52c7c5b74779c5734060bc88f9018331b6b1177ae8bd`.
+- `python -m pytest -n 0 tests/test_setup.py::test_fresh_target_stop_check_preserves_existing_state_supervisor_marker -q --tb=short`
+  — exit 0, 1 passed in 3.73 s. Test SHA-256
+  `6dc8ec4aa8352acbea900c7dedc8fed4fd1b9390055872f18a43e2626700dd5b`.
+- `python -m pytest -n 0 tests/test_service_startup.py -q --tb=short` — exit 0,
+  30 passed in 3.42 s. Test SHA-256
+  `4ba8df4bce2aff5d32971c206b3b8a836d0192afd440f7a55d056b25ba4c9c10`;
+  `tools/service.py` SHA-256
+  `caafa407ec4984b4f41640521217e45ad2397f98f45f4a0795c2ee225058f83f`.
+
+During test authoring, the update stop fixture first failed before reaching its
+stop assertion because its state schema was invalid, then because the fixture
+lacked the required install identity; both were fixed in the test fixture and
+the final two cases passed. The owner-rollback test first asserted that no state
+restore event could occur; the final test allows restore under lease and checks
+that the prior service remains disabled when owner verification fails. The
+fresh-target test was narrowed to the stop-target contract after an attempted
+callback drove an unrelated real venv/pip setup path; its final targeted run
+passed without that path. These earlier fixture/expectation failures are not
+production acceptance evidence.
+
+At the check, the checkout had 100 modified tracked paths and 7 untracked paths,
+with nothing staged. The listed installer source/tests were dirty or untracked;
+no live installation, plugin activation, or service restart was performed.
+
 ## Outgoing object inventory checkpoint
 
 At local HEAD `ab16f7a79b57cb6c80ee1588a981a9fa72660432`,

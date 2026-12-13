@@ -222,7 +222,7 @@ def test_second_opinion_uses_basic_qwen_by_default():
     assert result["model"] == "qwen2.5-coder:3b"
 
 
-def test_second_opinion_allows_explicit_configured_model_and_rejects_unknown_model():
+def test_second_opinion_enforces_foreground_quality_floor_and_rejects_unknown_model():
     from local_ai_hub.router import ModelRouter
     from local_ai_hub.services import LocalAIServices
 
@@ -240,11 +240,11 @@ def test_second_opinion_allows_explicit_configured_model_and_rejects_unknown_mod
     result = service.second_opinion({**args, "model": "qwen2.5-coder:7b"})
     assert result["model"] == "qwen2.5-coder:7b" and calls == ["qwen2.5-coder:7b"]
     result = service.second_opinion({**args, "model": "qwen2.5-coder:1.5b"})
-    assert result["success"] is True and result["model"] == "qwen2.5-coder:1.5b"
-    assert calls == ["qwen2.5-coder:7b", "qwen2.5-coder:1.5b"]
+    assert result["success"] is False and "second-opinion quality floor" in result["error"]
+    assert calls == ["qwen2.5-coder:7b"]
     result = service.second_opinion({**args, "model": "unconfigured:latest"})
     assert result["success"] is False and "configured model tier" in result["error"]
-    assert calls == ["qwen2.5-coder:7b", "qwen2.5-coder:1.5b"]
+    assert calls == ["qwen2.5-coder:7b"]
 
 
 def test_semantic_language_marks_local_inference_as_required():
@@ -278,7 +278,7 @@ def test_low_and_cpu_profiles_keep_foreground_quality_targets():
 
 
 @pytest.mark.parametrize("profile", ["cpu", "low", "integrated", "balanced", "medium", "high", "max"])
-def test_fast_route_allows_explicit_background_model_override(profile):
+def test_fast_route_rejects_explicit_background_model_below_quality_floor(profile):
     from local_ai_hub.hardware import PROFILE_OVERRIDES
     from local_ai_hub.router import ModelRouter
 
@@ -288,7 +288,8 @@ def test_fast_route_allows_explicit_background_model_override(profile):
     route = router.classify("write a small helper", task_type="code", complexity="fast")
 
     assert route["model"] == models["fast_code"]
-    overridden = router.apply_model_override(route, models["background_code"])
-    assert overridden["model"] == models["background_code"]
-    assert overridden["original_model"] == models["fast_code"]
-    assert overridden["model_override"] is True
+    with pytest.raises(ValueError, match="model override is below the foreground quality floor"):
+        router.apply_model_override(route, models["background_code"])
+    assert route["model"] == models["fast_code"]
+    assert "original_model" not in route
+    assert route.get("model_override") is not True

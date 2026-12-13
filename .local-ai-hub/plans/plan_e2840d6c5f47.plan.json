@@ -37,7 +37,7 @@
         "Install and configure the published version on AdamPC, verify runtime/MCP/model workflows and native desktop behavior, and preserve rollback plus user data.",
         "Each remaining live runtime, model, install, signing, integration, or release gate is independently verified or reported NOT_VERIFIED with its exact blocker and resolution condition."
       ],
-      "blocker": "The 22 focused CI-repair tests passed on a dirty tree based on cad6cc87. Source repair commit 0e6ed001 and the checkpoint follow-up are local but unpublished; exact-SHA hosted CI remains open. Broad WIP stays dirty and unstaged.",
+      "blocker": "Published SHA 9a685cefae0451cac4aa0e1d6675ff2e04c62072: last available evidence says Documentation 49047117091 succeeded and CI 49047117122 completed with failures. Current GitHub refresh failed at transport, so status was not rechecked. Local targeted reruns cover the reported token-policy and model-qualification cases, but the next published candidate still needs exact-SHA CI.",
       "clarifications": [],
       "depends_on": [
         {
@@ -47,7 +47,7 @@
       ],
       "description": "Reconcile overlapping HUB-001–030, 031–048, 049–075, 076–112, 113–140, audit rounds 3–6, plans and handoffs. Carry forward only current items. Preserve authentic history and receipts. 11 Dec 2026 user steering supersedes earlier scope: work only in the existing master checkout, with no new branches, worktrees, stashes or PRs. Local tests must be targeted, cached, and resource-bounded. Commit verified work, prepare a clean fast-forward publication directly to origin/master after validating the exact source tree and preserving a recovery ref, then install and configure the published version. Restart is authorized when required after data backup and rollback checks. Report every remaining NOT_VERIFIED or fail-closed state with its evidence and resolution condition.",
       "kind": "code",
-      "next_action": "Push current master HEAD as a fast-forward, verify CI on that exact SHA, then route any fresh failure by owner.",
+      "next_action": "Reconcile only still-valid audit findings against current spec criteria and exact source revisions. Use the existing plan items; preserve unverified host, Laya, runtime, and installed GUI gates. Attach new CI evidence only after a candidate is published and queried through the connected integration.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
@@ -72,12 +72,12 @@
         "Final integrated revision passes release, focused migration/contract/generator/provider checks, with live runtime/provider acceptance recorded separately."
       ],
       "accountable_role": "primary-agent",
-      "blocker": "No current service fault observed; continue the bounded read-only stability window.",
+      "blocker": "Only the 2026-12-11 read-only observation exists (supervisor PID 32200, Hub PID 26052, ready at that time). No fresh service/process check was performed on 2026-12-13; process and readiness state are unknown. No restart or install was performed.",
       "clarifications": [],
       "depends_on": [],
       "description": "New user-approved scope (2026-11-24): remove obsolete runtime compatibility and repository ballast; upgrades convert supported prior state through explicit versioned migrations; unify MCP/provider/skill/instruction surfaces and docs. Execute from docs/superpowers/plans/2026-11-24-local-ai-hub-canonical-cleanup.md; initial source findings in docs/audits/2026-11-24-local-ai-hub-canonical-cleanup.md. Preserve current user work and reconcile active scoped plans before overlapping edits.",
       "kind": "code",
-      "next_action": "Read-only service check on 2026-12-11 reports supervisor PID 32200 and Hub PID 26052 with matching current owner markers; hub_ready=true, status_stale=false, restarts=0, last_error empty, Ollama online. Continue bounded observation; restart only if new evidence requires it.",
+      "next_action": "Obtain one fresh read-only service/process/HTTP readiness check during runtime acceptance. Confirm current ownership and rollback gates before any restart or installation; preserve existing user data and leave service unchanged meanwhile.",
       "order": 8,
       "results": [
         {
@@ -282,7 +282,7 @@
         "External platform/model/browser/GPU/host gates pass or name concrete unblock conditions.",
         "Published/release status follows required gates; no false green."
       ],
-      "blocker": "CI repair source commit 0e6ed001 plus the planner/documentation checkpoint are local on master but not pushed, so the resulting HEAD has no hosted exact-SHA CI. Local target tests passed on the pre-commit dirty tree. Plugin activation and actual Codex Stop remain unverified; PID 37832 keeps the GUI slot unconfirmed.",
+      "blocker": "Last available GitHub result for published 9a685cefae0451cac4aa0e1d6675ff2e04c62072: Documentation 49047117091 succeeded; CI 49047117122 completed with failures (fast-contract token-policy wording and Ubuntu/Python 3.14 integration model override/schema contract nodes). Current-turn GitHub refresh failed at transport, so terminal state is not freshly rechecked. Local targeted reruns now pass after correcting token-policy wording and stale router tests; they are dirty-tree evidence only. Installer source/test WIP is not published. No install or plugin activation; actual Codex Stop and free GUI slot remain unverified.",
       "clarifications": [],
       "depends_on": [
         {
@@ -308,7 +308,7 @@
       ],
       "description": "Inspect fresh logs/statuses; validate quarantine database metadata only; keep detailed telemetry Off; use audit APIs for lease status and release nothing without exact new consent. Resolve trusted receipt bridge limitations. After all fixes settle, run targeted fresh tests and required release_check, compileall, critical suite, selftest, platform/CI/package/wheel/sdist provenance gates for exact final SHA.",
       "kind": "code",
-      "next_action": "Push current master HEAD as a fast-forward and verify Documentation plus main CI on that exact SHA. After green CI, complete rollback-backed installation and separately gated live host/UI acceptance.",
+      "next_action": "Review remaining scoped release WIP and record fresh targeted evidence. Then stage only reviewed CI fixes, publish a candidate on master, and verify exact-SHA required CI before any installation. Retry GitHub status lookup only through the connected integration when available; keep live install, plugin activation, actual Codex Stop, and GUI acceptance gated.",
       "results": [
         {
           "evidence_id": "44282561286",

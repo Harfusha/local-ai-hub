@@ -1272,7 +1272,7 @@ def generate_token_economy_policy(cfg: dict[str, Any] | None = None) -> str:
     """Generate the compact global policy; the installed skill holds details."""
     return (
         "<!-- BEGIN TOKEN ECONOMY POLICY -->\n"
-        "- Before repository work, use `local-ai-orchestrator` (full reference) and `token-economizer` when useful; ordinary local edits may use native tools.\n"
+        "- Before repository work, use `local-ai-orchestrator` (full reference) and `token-economizer` when useful; ordinary local edits can use native tools directly.\n"
         "- Check the live Hub schema. Use only live Hub actions. `code_index` and `search` are examples when exposed.\n"
         "- Keep reads bounded; preserve errors and uncertainty. Never invent results.\n"
         "- Tests, lint, builds, plans, receipts, hashes, backups, and review stay optional for routine solo edits.\n"
