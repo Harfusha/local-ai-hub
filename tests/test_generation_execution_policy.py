@@ -294,10 +294,10 @@ def test_only_automatic_default_can_select_a_qualified_alternative(tmp_path, exp
         assert runtime.calls[0]["payload"]["model"] == MODEL
 
 
-def test_reason_automatic_route_requires_qualification_but_explicit_same_model_override_does_not(tmp_path):
+def test_reason_automatic_route_and_explicit_same_model_override_require_qualification(tmp_path):
     service, runtime, scheduler = _service(tmp_path)
     automatic = service._generate(
-        MODEL, PROMPT, SYSTEM, 64, 0.0, source="delegate:reasoning", priority=5, route={},
+        MODEL, PROMPT, SYSTEM, 64, 0.0, source="delegate:worker", priority=5, route={},
     )
 
     assert not automatic["success"]
@@ -306,11 +306,11 @@ def test_reason_automatic_route_requires_qualification_but_explicit_same_model_o
     assert runtime.calls == scheduler.calls == []
 
     explicit = service._generate(
-        MODEL, PROMPT, SYSTEM, 64, 0.0, source="delegate:reasoning", priority=5,
+        MODEL, PROMPT, SYSTEM, 64, 0.0, source="delegate:worker", priority=5,
         route={"model": MODEL, "model_override": True},
     )
 
-    assert explicit["success"], explicit
-    assert explicit["model"] == MODEL
-    assert len(runtime.calls) == len(scheduler.calls) == 1
-    assert runtime.calls[0]["payload"]["model"] == MODEL
+    assert not explicit["success"]
+    assert explicit["error_code"] == "model_task_not_qualified"
+    assert explicit["operation_not_started"] and not explicit["retryable"]
+    assert runtime.calls == scheduler.calls == []

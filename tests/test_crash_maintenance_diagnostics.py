@@ -24,6 +24,8 @@ def idle_preprocessor(tmp_path):
     instance._db_lock = threading.RLock()
     instance._stats_lock = threading.Lock()
     instance._stats = {}
+    instance._cpu_wakeup = threading.Event()
+    instance._gpu_wakeup = threading.Event()
     instance._yield = lambda: False
     instance._connect = lambda: sqlite3.connect(instance.db_path)
     instance.code_index = instance.deterministic = instance.rag = None
@@ -35,7 +37,7 @@ def idle_preprocessor(tmp_path):
         con.execute("CREATE TABLE content_lexical(content_hash TEXT PRIMARY KEY, text TEXT, updated_at REAL)")
         con.execute("CREATE TABLE source_index(content_hash TEXT, text_origin TEXT)")
         con.execute("CREATE TABLE file_refs(card_key TEXT, root TEXT, path TEXT, needs_hash INTEGER, content_hash TEXT)")
-        con.execute("CREATE TABLE projects(root TEXT PRIMARY KEY, phase TEXT, status TEXT, paused INTEGER)")
+        con.execute("CREATE TABLE projects(root TEXT PRIMARY KEY, workspace TEXT NOT NULL, phase TEXT, status TEXT, paused INTEGER)")
         old = time.time() - 40 * 86400
         con.executemany("INSERT INTO content_cards(card_key,accessed_at) VALUES (?, ?)", [("orphan", old), ("used", old)])
         con.executemany(

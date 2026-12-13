@@ -12,7 +12,7 @@ Trigger map:
 - every non-trivial repository task: start with indexed `local_ai_repo` evidence
 - exact located source or stored evidence: bounded `local_ai_artifact` slice/get
 - durable task state, shared findings, memory, or overlapping edits: `local_ai_coord`
-- non-trivial work: initialize/checkpoint Agent OS tasks; verify before completion
+- when task tracking, coordination, or verification is requested or otherwise applicable, create an Agent OS task; for non-trivial tracked work, initialize/checkpoint it and verify before completion
 - reusable project facts: find scoped memory; record only verified findings
 - before repeating a failure: check scoped negative knowledge
 - `local_ai_rag` only after indexed repository evidence is insufficient

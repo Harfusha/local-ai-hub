@@ -168,11 +168,18 @@ class ModelRouter:
         if not requested:
             return route_dict
         configured = {
-            str(self.models.get(role))
+            role: str(self.models.get(role))
             for role in ("background_code", "fast_code", "heavy_code", "reasoning", "general")
             if self.models.get(role)
         }
-        if requested not in configured:
+        foreground = {
+            configured[role]
+            for role in ("fast_code", "heavy_code", "reasoning", "general")
+            if role in configured
+        }
+        if requested not in foreground:
+            if requested in configured.values():
+                raise ValueError("model override is below the foreground quality floor")
             raise ValueError("model override must match a configured model tier")
 
         result = dict(route_dict)

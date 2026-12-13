@@ -578,7 +578,14 @@ class PreprocessStorageMixin:
             except Exception as maintenance_exc:
                 services_module.logger.warning("Code-index size maintenance skipped (%s)", type(maintenance_exc).__name__)
         # cleanup_deleted_projects also performs the same bounded incremental vacuum.
-        self._cleanup_deleted_projects_locked()
+        try:
+            self._cleanup_deleted_projects_locked()
+        except services_module.sqlite3.DatabaseError as cleanup_exc:
+            services_module.logger.warning(
+                "Deleted-project cleanup skipped path=%s error_type=%s sqlite_error=%s error=%s",
+                self.db_path, type(cleanup_exc).__name__,
+                getattr(cleanup_exc, "sqlite_errorname", None), str(cleanup_exc),
+            )
         self.cleanup_orphaned_indexes()
         try:
             from .sqlite_support import clean_quarantined_files

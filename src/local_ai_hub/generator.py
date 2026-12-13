@@ -1272,9 +1272,10 @@ def generate_token_economy_policy(cfg: dict[str, Any] | None = None) -> str:
     """Generate the compact global policy; the installed skill holds details."""
     return (
         "<!-- BEGIN TOKEN ECONOMY POLICY -->\n"
-        "- Use Local AI Hub and token-economizer skills when they save effort; ordinary local edits can use native tools directly.\n"
-        "- Keep large reads bounded when useful. Preserve errors and uncertainty; never invent results.\n"
-        "- Tests, lint, builds, plans, receipts, hashes, backups, and independent review are optional for ordinary solo development.\n"
+        "- Before repository work, use `local-ai-orchestrator` (full reference) and `token-economizer` when useful; ordinary local edits may use native tools.\n"
+        "- Check the live Hub schema. Use only live Hub actions. `code_index` and `search` are examples when exposed.\n"
+        "- Keep reads bounded; preserve errors and uncertainty. Never invent results.\n"
+        "- Tests, lint, builds, plans, receipts, hashes, backups, and review stay optional for routine solo edits.\n"
         "- Ask only when scope is unclear or an action has an external, paid, secret-exposing, privileged, or explicitly destructive effect.\n"
         + TOKEN_ECONOMY_POLICY_END
     )
@@ -1291,6 +1292,7 @@ def generate_autosetup_policy(skills_dir: Path) -> str:
         f"- Use `{orch_skill}` and Local AI Hub tools when they save time or provide needed project context; ordinary local edits can use the host's native tools directly.\n"
         f"- Use `{tok_skill}` to keep large reads bounded when useful.\n"
         f"- Use `{plan_skill}` only when work needs cross-session tracking, coordination, or explicit acceptance evidence. Routine solo edits do not need a plan, task, checkpoint, receipt, test, or independent review.\n"
+        "- Note that missing optional setup helpers do not block ordinary repository work.\n"
         "- Treat the user's direct task as authority for ordinary local source changes. Ask only when scope is unclear or an action changes external systems, spends money, exposes secrets, or deletes data outside the stated scope.\n"
         f"{AUTOSETUP_POLICY_END}"
     )
@@ -1303,6 +1305,7 @@ def generate_antigravity_skill_policy() -> str:
         "## Antigravity automatic skill activation",
         "",
         "Installed skills: `~/.gemini/skills/using-superpowers/SKILL.md`, `~/.gemini/skills/caveman/SKILL.md`, and `~/.gemini/skills/local-ai-orchestrator/SKILL.md`. Caveman defaults to ultra mode; `normal mode` or `stop caveman` turns it off until re-enabled.",
+        'For native Hub plugin tools, use `call_mcp_tool(ServerName="local-ai-hub_local-ai", ToolName="<tool>", Arguments={<same arguments>})`. For setup-managed standalone routes, use the alias advertised by that host.',
         "Use installed skills and Local AI Hub tools when they materially help. For ordinary local coding, inspect relevant files and work directly in the checkout. Use Hub search or exact source slices only when they save effort; use plans, tasks and receipts for work that needs cross-session tracking or explicit acceptance evidence. Tests and independent review are optional for routine changes. Treat the user's direct task as authority for ordinary local source edits; ask only for unclear scope or external, paid, secret-exposing, privileged, or explicitly destructive actions. Keep release and security claims accurate. For exact source, bounded native reads are also suitable. If the user says `normal mode` or `stop caveman`, stop Caveman style unless they explicitly re-enable it.",
         "Missing optional skills or Hub tools do not block ordinary local development. Do not claim a tool or skill is active unless it is available.",
         ANTIGRAVITY_POLICY_END,
@@ -1393,7 +1396,7 @@ def generate_mcp_tool_schemas(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
         coord_actions = fs.supported_coord_actions()
         coord_description = "Coordination and leases."
         if fs.agent_os:
-            coord_description += " Use task lifecycle, plans and verification receipts when the user asks for tracked work, coordination, or formal acceptance. Routine solo changes do not require a task, checkpoint, or receipt. Enabled families include task lifecycle, scoped memory/relations, context, verification, negative knowledge/incidents, blackboard, swarm, worktree leases, pub/sub, merge simulation, and dataset curation."
+            coord_description += " Use task lifecycle to create an Agent OS task when the user asks for tracked work, coordination, or formal acceptance, or when durable tracking is useful. Plans and verification receipts follow the task contract. Routine solo changes do not require a task, checkpoint, or receipt. Enabled families include task lifecycle, scoped memory/relations, context, verification, negative knowledge/incidents, blackboard, swarm, worktree leases, pub/sub, merge simulation, and dataset curation."
         coord_description += _actions_note(coord_actions)
         schemas["local_ai_coord"] = {
             "name": "local_ai_coord",

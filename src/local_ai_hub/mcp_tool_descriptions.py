@@ -268,7 +268,7 @@ def describe_coord(
             if "gpu_scheduler_capacity_lease_release" in actions else ""
         )
         purpose = (
-            "Agent OS coordination for task contracts, ownership, checkpoints, and verification receipts"
+            "Agent OS coordination for task contracts, ownership, checkpoints, and verification receipts; create an Agent OS task when durable tracking or verification is useful"
             if features.agent_os else "Coordination for leases"
         )
         return (

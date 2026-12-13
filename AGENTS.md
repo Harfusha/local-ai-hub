@@ -83,5 +83,6 @@ requested or run to diagnose a concrete issue.
 - Use a file-backed plan when the user asks for tracking, or when work spans sessions or owners.
 - Routine solo changes need no plan, task record, checkpoint, receipt, or plan validation.
 - When a plan is useful, reuse an existing plan and task. Never hand-edit plan storage.
+- Use `plan_list` to find the current plan and task; update tasks with `plan_task_edit` and its current `expected_revision`.
 - Run tests or formal acceptance checks only when requested or useful for a concrete issue.
 <!-- END LOCAL AI HUB PLANNER -->

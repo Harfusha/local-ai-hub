@@ -81,11 +81,20 @@ def test_transport_config_applies_only_explicit_profile_feature_gates(tmp_path: 
     # A configured profile permits manual model selection, but does not qualify
     # the automatic semantic route without execution evidence.
     assert {"reason", "review", "second_opinion"} <= set(features.supported_task_actions())
-    for capability in ("semantic_analysis", "repository_review", "cross_file_design"):
+    for capability, expected_available in (
+        ("semantic_analysis", True),
+        ("repository_review", False),
+        ("cross_file_design", True),
+    ):
         status = features.capability_status()[capability]
-        assert status["available"] is False
+        # Advisory availability and measured route qualification stay separate.
+        assert status["available"] is expected_available
+        assert status["state"] == "grey"
         assert status["qualified"] is False
-        assert status["operational_state"] == "unqualified"
+        assert status["operational_state"] == (
+            "available" if expected_available else "unqualified"
+        )
+        assert status["provider_readiness"] == "not_checked"
     assert features.capability_status()["search_summaries"]["available"] is False
 
 

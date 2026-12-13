@@ -227,11 +227,11 @@ class ServiceGenerationMixin:
         qualification: dict[str, Any] | None = None
         preferred_model = model
         installed = installed_policy(self.config)
-        # A caller-selected model is the operator's quality decision. Keep
-        # runtime/context admission, but do not require evaluation receipts.
+        # A caller-selected model narrows selection; it does not waive the
+        # exact-model quality floor. Explicit choices still need qualification.
         explicit_model = effective_route.get("model_override") is True
         advisory_text = advisory_text_generation(source, effective_route)
-        requires_qualification = installed and not (explicit_model or advisory_text)
+        requires_qualification = installed and not advisory_text
         if requires_qualification:
             qualified_routes = qualified_generation_routes(self.config, system=system, source=source, route=effective_route)
             candidates = [model]

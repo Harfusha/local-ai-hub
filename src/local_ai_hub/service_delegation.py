@@ -545,8 +545,40 @@ class ServiceDelegationMixin:
             "reasoning",
             str(args.get("complexity", "auto")),
         )
+        requested_model = str(args.get("model", "")).strip()
+        configured_models = getattr(self.router, "models", {})
+        if requested_model and isinstance(configured_models, dict):
+            task_type = route.get("task_type")
+            complexity = route.get("complexity")
+            if task_type in {"code", "review"}:
+                floor_role = "heavy_code" if complexity == "heavy" else "fast_code"
+            elif task_type == "reasoning":
+                floor_role = (
+                    "reasoning"
+                    if complexity == "heavy" and configured_models.get("reasoning")
+                    else "heavy_code"
+                )
+            else:
+                floor_role = "general" if configured_models.get("general") else "fast_code"
+            role_rank = {"background_code": -1, "fast_code": 0, "general": 0,
+                         "heavy_code": 1, "reasoning": 2}
+            floor_rank = role_rank.get(floor_role, 0)
+            acceptable_models = {
+                str(model)
+                for role, model in configured_models.items()
+                if role_rank.get(role, -1) >= floor_rank and model
+            }
+            if requested_model in configured_models.values() and requested_model not in acceptable_models:
+                return {
+                    "success": False,
+                    "error": "model override is below the second-opinion quality floor",
+                    "error_code": "model_override_quality_floor",
+                    "status_code": 400,
+                    "terminal": True,
+                    "retryable": False,
+                }
         try:
-            route = self.router.apply_model_override(route, str(args.get("model", "")))
+            route = self.router.apply_model_override(route, requested_model)
         except ValueError as exc:
             return {"success": False, "error": str(exc), "error_code": "model_override_not_configured",
                     "status_code": 400, "terminal": True, "retryable": False}

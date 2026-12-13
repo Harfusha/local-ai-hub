@@ -202,11 +202,14 @@ def test_idle_maintenance_protects_running_roots_and_rechecks_over_budget(tmp_pa
         con.executescript(
             "CREATE TABLE content_cards(card_key TEXT, accessed_at REAL);"
             "CREATE TABLE file_refs(card_key TEXT);"
-            "CREATE TABLE projects(root TEXT, status TEXT);"
+            "CREATE TABLE projects(root TEXT, status TEXT, workspace TEXT);"
         )
         con.executemany(
-            "INSERT INTO projects(root,status) VALUES (?,?)",
-            [(registered_root, "running"), (str(tmp_path / "waiting-worktree"), "waiting")],
+            "INSERT INTO projects(root,status,workspace) VALUES (?,?,?)",
+            [
+                (registered_root, "running", "active"),
+                (str(tmp_path / "waiting-worktree"), "waiting", "waiting"),
+            ],
         )
         con.commit()
 
@@ -227,11 +230,18 @@ def test_idle_maintenance_protects_running_roots_and_rechecks_over_budget(tmp_pa
     worker.cfg = {"db_maintenance_interval_seconds": 1800}
     worker._db_lock = threading.RLock()
     worker._db_maintenance_lock = threading.Lock()
+    worker._cpu_wakeup = threading.Event()
+    worker._gpu_wakeup = threading.Event()
     worker._stats_lock = threading.RLock()
     worker._stats = {}
     worker._last_db_maintenance = 0.0
     worker._yield = lambda: False
-    worker._connect = lambda: sqlite3.connect(db_path)
+    def connect():
+        con = sqlite3.connect(db_path)
+        con.row_factory = sqlite3.Row
+        return con
+
+    worker._connect = connect
     worker.code_index = RecordingIndex()
     worker.deterministic = None
     worker.rag = None

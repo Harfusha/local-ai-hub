@@ -625,7 +625,7 @@ class FeatureSet:
         if self.coord:
             lines.append("- durable task state, shared findings, memory, or overlapping edits: `local_ai_coord`")
             if self.agent_os:
-                lines.append("- non-trivial work: initialize/checkpoint Agent OS tasks; verify before completion")
+                lines.append("- when task tracking, coordination, or verification is requested or otherwise applicable, create an Agent OS task; for non-trivial tracked work, initialize/checkpoint it and verify before completion")
                 lines.append("- reusable project facts: find scoped memory; record only verified findings")
                 lines.append("- before repeating a failure: check scoped negative knowledge")
         if self.rag:

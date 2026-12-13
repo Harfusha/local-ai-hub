@@ -7,7 +7,7 @@ import pytest
 from jsonschema import Draft202012Validator
 
 from local_ai_hub.features import FeatureSet
-from local_ai_hub.operation_contracts import operation_tool_input_schema, validate_operation_call
+from local_ai_hub.operation_contracts import operation_actions, operation_tool_input_schema, validate_operation_call
 from local_ai_hub import mcp_server
 
 
@@ -65,7 +65,7 @@ def test_registered_task_schema_tracks_live_actions_and_enforces_request_id_scop
     properties = tool.parameters["properties"]
     actions = properties["action"]["enum"]
 
-    assert actions == list(mcp_server.FEATURES.supported_task_actions())
+    assert actions == list(operation_actions("local_ai_task", mcp_server.FEATURES))
     assert "request_id" in properties
 
     non_submit = next((action for action in actions if action != "submit"), None)
