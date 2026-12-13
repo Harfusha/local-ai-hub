@@ -311,6 +311,39 @@ def test_completion_batch_keeps_first_terminal_result_across_batches(tmp_path: P
     assert row == ("done", 200, '{"value":"first"}')
 
 
+def test_over_budget_completion_batch_retries_smaller_after_rollback(tmp_path: Path, monkeypatch: Any) -> None:
+    from local_ai_hub.sqlite_support import BoundedWriteTransaction
+
+    journal = RecoveryJournal(tmp_path / "state")
+    _claimed(journal, "request-1")
+    _claimed(journal, "request-2")
+    first = ("request-1", "done", 1.0, "first", 200, '{"value":"first"}', 1)
+    other = ("request-2", "done", 2.0, "other", 200, '{"value":"other"}', 2)
+    duplicate = ("request-1", "failed", 3.0, "duplicate", 500, "", 3)
+    attempts = 0
+    original_commit = BoundedWriteTransaction.commit
+
+    def commit(transaction: BoundedWriteTransaction) -> None:
+        nonlocal attempts
+        if transaction.rollback_label == "recovery journal completion":
+            attempts += 1
+            if attempts == 1:
+                transaction.started -= 6.0
+        original_commit(transaction)
+
+    monkeypatch.setattr(BoundedWriteTransaction, "commit", commit)
+    try:
+        journal._write_completion_batch([first, other, duplicate])
+        with closing(sqlite3.connect(journal.path)) as connection:
+            rows = connection.execute(
+                "SELECT request_id,state,status_code FROM requests ORDER BY request_id"
+            ).fetchall()
+        assert rows == [("request-1", "done", 200), ("request-2", "done", 200)]
+        assert attempts == 3
+    finally:
+        journal.close()
+
+
 def test_terminal_completion_replay_distinguishes_json_boolean_from_number(tmp_path: Path) -> None:
     journal = RecoveryJournal(tmp_path / "state")
     _claimed(journal, "request-1")

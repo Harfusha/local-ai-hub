@@ -649,16 +649,18 @@ class RecoveryJournal:
         self,
         batch: list[tuple[str, str, float, str, int, str, int]],
     ) -> None:
-        def write() -> None:
-            # Preserve the first completion in the batch and never replace a
-            # terminal row committed by an earlier batch or another process.
-            first_by_request: dict[str, tuple[str, str, float, str, int, str, int]] = {}
-            for completion in batch:
-                first_by_request.setdefault(completion[0], completion)
+        # Deduplicate before splitting so the first completion wins across all
+        # chunks, not just within a single transaction.
+        first_by_request: dict[str, tuple[str, str, float, str, int, str, int]] = {}
+        for completion in batch:
+            first_by_request.setdefault(completion[0], completion)
+        label = "recovery journal completion"
+
+        def write(completions: list[tuple[str, str, float, str, int, str, int]]) -> None:
             with closing(self._connect()) as con:
-                with write_transaction(con, max_duration_seconds=5.0, rollback_label="recovery journal completion"):
+                with write_transaction(con, max_duration_seconds=5.0, rollback_label=label):
                     updates: list[tuple[str, float, str, int, str, str]] = []
-                    for request_id, state, updated_at, detail, status_code, response_json, _sequence in first_by_request.values():
+                    for request_id, state, updated_at, detail, status_code, response_json, _sequence in completions:
                         existing = con.execute(
                             "SELECT state,detail,status_code,response_json FROM requests WHERE request_id=?",
                             (request_id,),
@@ -708,7 +710,21 @@ class RecoveryJournal:
                         if cursor.rowcount != len(updates):
                             raise ValueError("conflicting completion for request id")
 
-        retry_busy(write, retries=2)
+        def persist(completions: list[tuple[str, str, float, str, int, str, int]]) -> None:
+            try:
+                retry_busy(lambda: write(completions), retries=2)
+            except TimeoutError as exc:
+                # The bounded writer has already rolled this transaction back.
+                # A single slow completion or any other failure still stops dispatch.
+                if len(completions) < 2 or not str(exc).startswith(
+                    f"SQLite write transaction exceeded its duration budget ({label};"
+                ):
+                    raise
+                middle = len(completions) // 2
+                persist(completions[:middle])
+                persist(completions[middle:])
+
+        persist(list(first_by_request.values()))
 
     def _write_behind_loop(self) -> None:
         while True:
