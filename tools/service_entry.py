@@ -2,12 +2,19 @@ from __future__ import annotations
 
 import os
 import sys
+import sysconfig
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SRC = ROOT / "src"
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
+
+
+def _service_source(root: Path) -> Path:
+    venv = (root / ".venv").resolve()
+    if Path(sys.prefix).resolve() == venv:
+        installed = Path(sysconfig.get_path("purelib")).resolve()
+        if installed.is_relative_to(venv) and (installed / "local_ai_hub" / "supervisor.py").is_file():
+            return installed
+    return root / "src"
 
 
 def resolve_service_config(
@@ -57,6 +64,9 @@ def main(argv: list[str] | None = None) -> int:
     if resolved is not None:
         os.environ["LOCAL_AI_CONFIG"] = str(resolved)
     os.chdir(str(ROOT))
+    # A release wheel in this install's environment takes precedence over
+    # the checkout. Editable developer installs still use the source tree.
+    sys.path.insert(0, str(_service_source(ROOT)))
     from local_ai_hub.supervisor import main as supervisor_main
 
     return int(supervisor_main())

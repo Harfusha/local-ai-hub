@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from tools import service_entry
 from tools.service_entry import resolve_service_config
 from tools.prefetch_local_nlp import run_prefetch_local_nlp
 from tools.prefetch_openvino import run_prefetch_openvino
@@ -37,6 +38,26 @@ def test_service_entry_resolve_config_valid_and_fallback(tmp_path: Path) -> None
     env_cfg.write_text("[server]\nport = 9001\n", encoding="utf-8")
     env_fallback = resolve_service_config([], root=other_dir, env={"LOCAL_AI_CONFIG": str(env_cfg)})
     assert env_fallback == env_cfg.resolve()
+
+
+def test_service_entry_runs_packaged_supervisor_before_checkout(tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path / "hub"
+    installed = root / ".venv" / "Lib" / "site-packages"
+    package = installed / "local_ai_hub"
+    package.mkdir(parents=True)
+    (package / "supervisor.py").write_text("", encoding="utf-8")
+
+    monkeypatch.setattr(service_entry.sys, "prefix", str(root / ".venv"))
+    monkeypatch.setattr(service_entry.sysconfig, "get_path", lambda name: str(installed))
+    assert service_entry._service_source(root) == installed.resolve()
+
+    # An editable environment has no physical package here; it must still
+    # launch the developer checkout. An unrelated interpreter must not be used.
+    (package / "supervisor.py").unlink()
+    assert service_entry._service_source(root) == root / "src"
+    (package / "supervisor.py").write_text("", encoding="utf-8")
+    monkeypatch.setattr(service_entry.sys, "prefix", str(tmp_path / "unrelated-python"))
+    assert service_entry._service_source(root) == root / "src"
 
 
 def test_prefetch_local_nlp_malformed_config() -> None:
