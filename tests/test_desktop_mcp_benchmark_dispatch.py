@@ -1,6 +1,7 @@
 import asyncio
 from unittest.mock import patch
 
+from local_ai_hub import services as hub_services
 from local_ai_hub import mcp_server
 
 
@@ -18,3 +19,50 @@ def test_benchmark_dispatch_omits_injected_budget_and_rejects_unsupported_contro
             result = asyncio.run(mcp_server.mcp.call_tool("local_ai_task", {"action": "benchmark", **extra}))
             assert result[1].get("success") is False
         assert not any(call.args[0] == "/api/benchmark" for call in post.call_args_list)
+
+
+def test_mcp_benchmark_reaches_configured_service_runner_without_loading_models(
+    mcp_diagnostics_enabled,
+):
+    generated = []
+    observed = []
+
+    class Tuner:
+        def observe(self, model, result, elapsed_ms):
+            observed.append((model, result["success"], elapsed_ms))
+
+        def stats(self):
+            return {"observations": len(observed)}
+
+    class Service(hub_services.ServiceDelegationMixin):
+        pass
+
+    service = Service()
+    service.config = {"models": {"fast_code": "model-a", "heavy_code": "model-a",
+                                  "reasoning": "model-b", "general": ""}}
+    service.tuner = Tuner()
+
+    def generate(model, prompt, context, max_tokens, temperature, **kwargs):
+        generated.append((model, prompt, context, max_tokens, temperature, kwargs))
+        return {"success": True, "model": model, "eval_count": max_tokens}
+
+    service._generate = generate
+
+    def post(path, payload, **_kwargs):
+        if path == "/api/benchmark":
+            assert payload == {}
+            return service.benchmark()
+        return {"success": True}
+
+    with patch("local_ai_hub.mcp_server.CLIENT.post", side_effect=post):
+        result = asyncio.run(mcp_server.mcp.call_tool("local_ai_task", {"action": "benchmark"}))
+
+    response = result[1]
+    assert response["success"] is True
+    assert [row[0] for row in generated] == ["model-a", "model-b"]
+    assert all(row[1:5] == ("Reply exactly: OK", "", 8, 0.0) for row in generated)
+    assert all(row[5] == {"source": "benchmark", "priority": 2,
+                          "allow_model_fallback": False, "use_cache": False}
+               for row in generated)
+    assert len(observed) == 2
+    assert response["autotune"] == {"observations": 2}

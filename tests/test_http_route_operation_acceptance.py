@@ -199,6 +199,50 @@ def test_http_laya_decision_is_taskless_and_independent_of_agent_os(
     assert calls == [(operation, str(tmp_path), None)]
 
 
+def test_benchmark_http_route_runs_configured_service_without_model_inference(
+    running_http_hub, monkeypatch,
+):
+    base_url, app = running_http_hub
+    app.debug_traces.enabled = True
+    generated = []
+    observed = []
+    app.config["models"] = {
+        "fast_code": "model-a", "heavy_code": "model-a",
+        "reasoning": "model-b", "general": "",
+    }
+
+    class Tuner:
+        def observe(self, model, result, elapsed_ms):
+            observed.append((model, result["success"], elapsed_ms))
+
+        def stats(self):
+            return {"observations": len(observed)}
+
+    app.services.tuner = Tuner()
+
+    def generate(model, prompt, context, max_tokens, temperature, **kwargs):
+        generated.append((model, prompt, context, max_tokens, temperature, kwargs))
+        return {"success": True, "model": model, "eval_count": max_tokens}
+
+    monkeypatch.setattr(app.services, "_generate", generate)
+    request = urllib_request.Request(
+        f"{base_url}/api/benchmark", data=b"{}",
+        headers={"Content-Type": "application/json"}, method="POST",
+    )
+    with _urlopen_with_error_body(request) as http_response:
+        assert http_response.status == 200
+        response = json.loads(http_response.read().decode("utf-8"))
+
+    assert response.get("success") is True, response
+    assert [row[0] for row in generated] == ["model-a", "model-b"]
+    assert all(row[1:5] == ("Reply exactly: OK", "", 8, 0.0) for row in generated)
+    assert all(row[5] == {"source": "benchmark", "priority": 2,
+                          "allow_model_fallback": False, "use_cache": False}
+               for row in generated)
+    assert len(observed) == 2
+    assert response["autotune"] == {"observations": 2}
+
+
 def test_http_post_declaration_not_found_returns_http_404(
     running_http_hub, monkeypatch, tmp_path
 ):
