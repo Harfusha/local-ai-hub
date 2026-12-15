@@ -29,6 +29,43 @@ def _runtime(base_url: str = "http://ollama", *, attempts: int = 1) -> OllamaRun
     return runtime
 
 
+def test_model_request_forwards_attempt_callback_to_stream(monkeypatch: pytest.MonkeyPatch) -> None:
+    runtime = _runtime()
+    callback = lambda *_args: None
+    observed = {}
+
+    def request_stream(endpoint, payload, on_chunk, timeout=None, **kwargs):
+        observed.update(endpoint=endpoint, payload=payload, on_chunk=on_chunk, timeout=timeout, **kwargs)
+        return {"done": True}
+
+    monkeypatch.setattr(runtime, "request_stream", request_stream)
+
+    result = runtime.request("/api/chat", {"model": "test"}, on_request_attempt=callback)
+
+    assert result == {"done": True}
+    assert observed["on_request_attempt"] is callback
+
+
+def test_interruptible_model_request_forwards_attempt_callback(monkeypatch: pytest.MonkeyPatch) -> None:
+    runtime = _runtime()
+    callback = lambda *_args: None
+    observed = {}
+
+    def tracked(endpoint, payload, on_chunk, timeout=None, **kwargs):
+        observed.update(endpoint=endpoint, payload=payload, on_chunk=on_chunk, timeout=timeout, **kwargs)
+        return {"done": True}
+
+    monkeypatch.setattr(runtime, "_request_stream_tracked", tracked)
+
+    result = runtime.request_interruptible(
+        "/api/chat", {"model": "test"}, lambda: False, on_request_attempt=callback,
+    )
+
+    assert result == {"done": True}
+    assert observed["single_attempt"] is True
+    assert observed["on_request_attempt"] is callback
+
+
 def test_missing_ollama_model_fails_without_pull_request(monkeypatch: pytest.MonkeyPatch) -> None:
     runtime = _runtime()
     runtime.config["llama_cpp"] = {"mode": "off"}

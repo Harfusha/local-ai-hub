@@ -301,6 +301,10 @@ class RepetitionWatchdog:
 
 
 class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
+    # ServiceGenerationMixin may attach a private callback to record each Ollama
+    # HTTP dispatch. Other runtimes do not inherit this contract implicitly.
+    _supports_http_attempt_telemetry = True
+
     def __init__(self, config: dict[str, Any], *, managed_name: str = "ollama"):
         self.config = config
         self.base_url = config["server"]["ollama_url"].rstrip("/")
@@ -353,10 +357,12 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         *,
         should_stop: Any | None = None,
         deadline: float | None = None,
+        on_request_attempt: Any | None = None,
     ) -> dict[str, Any]:
         if payload is not None and endpoint in {"/api/chat", "/api/generate"}:
             return self.request_stream(
                 endpoint, payload, None, timeout, should_stop=should_stop, deadline=deadline,
+                on_request_attempt=on_request_attempt,
             )
         if endpoint == "/api/show":
             router = getattr(self, "llama_cpp", None)
@@ -552,9 +558,11 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         self, endpoint: str, payload: dict[str, Any] | None, on_chunk: Any,
         timeout: float | None = None, *, on_thinking: Any | None = None,
         should_stop: Any | None = None, deadline: float | None = None,
+        on_request_attempt: Any | None = None,
     ) -> dict[str, Any]:
         return self._request_stream_tracked(endpoint, payload, on_chunk, timeout,
-                                            on_thinking=on_thinking, should_stop=should_stop, deadline=deadline)
+                                            on_thinking=on_thinking, should_stop=should_stop, deadline=deadline,
+                                            on_request_attempt=on_request_attempt)
 
     def _reserve_mixed_cuda_endpoint(self) -> socket.socket | None:
         managed = self.llama_cpp_managed
@@ -620,6 +628,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         should_stop: Any | None = None, deadline: float | None = None,
         single_attempt: bool = False,
         force_ollama: bool = False,
+        on_request_attempt: Any | None = None,
     ) -> dict[str, Any]:
         emitted = False
 
@@ -669,7 +678,8 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             result = self._request_stream_impl(endpoint, payload, forward, timeout,
                                                on_thinking=forward_thinking, should_stop=should_stop, deadline=deadline,
                                                single_attempt=single_attempt, force_ollama=force_ollama,
-                                               fallback_guard=reserve_cuda_endpoint)
+                                               fallback_guard=reserve_cuda_endpoint,
+                                               on_request_attempt=on_request_attempt)
             if (mixed_lock is not None and not force_ollama and isinstance(payload, dict)
                     and payload.get("model") == llama_cfg.get("managed_model_logical")
                     and isinstance(result, dict) and "error" not in result and "_lah_provider" not in result):
@@ -697,6 +707,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         single_attempt: bool = False,
         force_ollama: bool = False,
         fallback_guard: Any | None = None,
+        on_request_attempt: Any | None = None,
     ) -> dict[str, Any]:
         started = time.monotonic()
         timeout_budget = max(0.05, float(timeout if timeout is not None else self.timeout))
@@ -793,6 +804,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             on_thinking=llama_thinking if callable(on_thinking) else None,
             should_stop=should_stop, deadline=request_deadline,
             work_attempt_admitted=llama_attempt_admitted is True,
+            **({"on_request_attempt": on_request_attempt} if callable(on_request_attempt) else {}),
         ) if llama_dispatch else None
         if not (isinstance(llama_result, dict) and (llama_result.get("preempted") or llama_result.get("timed_out"))):
             provider = "llama.cpp" if llama_selected else "ollama"
@@ -891,6 +903,9 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             tool_calls: list[Any] = []
             emitted_output = False
             stream_error = False
+            request_dispatch_started_at: list[float] = []
+            request_attempt_success = False
+            request_attempt_error_type = "backend_attempt_failed"
             last_error_backend_completed = False
             final: dict[str, Any] = {}
             watchdog = RepetitionWatchdog(max_repeat=3)
@@ -918,9 +933,13 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                 import urllib.request
                 from contextlib import contextmanager
                 active_urlopen = urlopen if urlopen is not _ORIGINAL_URLOPEN else urllib.request.urlopen
+                def mark_request_dispatch(*_args: Any) -> None:
+                    request_dispatch_started_at.append(time.time())
+
                 if active_urlopen is not _ORIGINAL_URLOPEN:
                     @contextmanager
                     def _custom_opener():
+                        mark_request_dispatch()
                         resp = active_urlopen(req, timeout=remaining)
                         try:
                             yield resp
@@ -932,7 +951,12 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                                     pass
                     response_ctx = _custom_opener()
                 else:
-                    response_ctx = _open_interruptible_response(req, deadline, should_stop)
+                    response_ctx = _open_interruptible_response(
+                        req, deadline, should_stop, before_send=mark_request_dispatch,
+                    )
+                # The transport callback marks each HTTP request just before it is
+                # sent (including redirects). Admission, connection setup,
+                # cancellation and deadline failures do not create attempt rows.
                 with response_ctx as response, _cancel_response_on_stop(response, should_stop, deadline):
                     response_lines = iter(response)
                     while True:
@@ -1039,6 +1063,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                         if chunk.get("done") is True:
                             break
                 if timed_out:
+                    request_attempt_error_type = "timeout"
                     return {
                         "error": last_error,
                         "_lah_retry_count": max(0, attempt - 1),
@@ -1046,6 +1071,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                         **({"_lah_partial_response": True} if (emitted_output or generated or chat or thinking_parts) else {}),
                     }
                 if watchdog.loop_detected:
+                    request_attempt_error_type = "model_output_repetition"
                     result = {
                         "error": "model output repetition loop detected",
                         "_lah_repetition_loop_detected": True,
@@ -1074,6 +1100,9 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                 if thinking_parts:
                     final["thinking"] = "".join(thinking_parts)
                 if final.get("done") is True and not final.get("error") and not stream_error:
+                    request_attempt_success = final.get("done_reason") != "length"
+                    if not request_attempt_success:
+                        request_attempt_error_type = "model_output_truncated"
                     if retry_ticket is not None:
                         retry_ticket.complete(input_tokens=measured_usage(final, "prompt_eval_count"),
                                               output_tokens=measured_usage(final, "eval_count"), confirmed=True)
@@ -1085,16 +1114,23 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                         final["_lah_backend_fallback"] = backend_fallback
                     return final
                 if not stream_error:
+                    request_attempt_error_type = "incomplete_stream"
                     return {"error": "Ollama stream ended before a completion marker", "incomplete_stream": True,
                             "retryable": False, "_lah_partial_response": bool(generated or chat or thinking_parts),
                             "_lah_retry_count": max(0, attempt - 1)}
             except HTTPError as exc:
+                status_code = getattr(exc, "code", None)
+                if isinstance(status_code, int) and not isinstance(status_code, bool) and 100 <= status_code <= 599:
+                    request_attempt_error_type = f"http_{status_code}"
+                else:
+                    request_attempt_error_type = "http_error"
                 raw = _read_http_error_body(exc)
                 last_error = f"HTTP {exc.code}: {raw}"
                 last_error_backend_completed = True
                 if exc.code < 500:
                     break
             except URLError as exc:
+                request_attempt_error_type = "timeout" if isinstance(getattr(exc, "reason", None), (socket.timeout, TimeoutError)) else "transport_error"
                 if _stop_requested(should_stop):
                     return {"success": False, "preempted": True, "error": "request cancelled during generation", "_lah_provider": "ollama"}
                 last_error = f"Ollama unavailable: {exc.reason}"
@@ -1102,6 +1138,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                     timed_out = True
                     break
             except (socket.timeout, TimeoutError) as exc:
+                request_attempt_error_type = "timeout"
                 if _stop_requested(should_stop):
                     return {"success": False, "preempted": True, "error": "request cancelled during generation", "_lah_provider": "ollama"}
                 if time.monotonic() >= deadline:
@@ -1115,6 +1152,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                 timed_out = True
                 break
             except Exception as exc:
+                request_attempt_error_type = "transport_error"
                 if _stop_requested(should_stop):
                     return {"success": False, "preempted": True, "error": "request cancelled during generation", "_lah_provider": "ollama"}
                 if time.monotonic() >= deadline:
@@ -1126,8 +1164,21 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                     }
                 last_error = f"{type(exc).__name__}: {exc}"
                 if "timeout" in str(exc).lower() or "timed out" in str(exc).lower():
+                    request_attempt_error_type = "timeout"
                     timed_out = True
                     break
+            finally:
+                if request_dispatch_started_at and callable(on_request_attempt):
+                    for index, started_at in enumerate(request_dispatch_started_at):
+                        is_final_dispatch = index == len(request_dispatch_started_at) - 1
+                        success = is_final_dispatch and request_attempt_success
+                        error_type = (
+                            "" if success else request_attempt_error_type if is_final_dispatch else "http_redirect"
+                        )
+                        try:
+                            on_request_attempt(started_at, success, error_type)
+                        except Exception as exc:
+                            logger.debug("request-attempt telemetry callback failed: %s", type(exc).__name__)
             if timed_out:
                 return {
                     "error": last_error,
@@ -1177,6 +1228,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
     def request_interruptible(
         self, endpoint: str, payload: dict[str, Any] | None, should_stop: Any,
         *, timeout: float | None = None, deadline: float | None = None,
+        on_request_attempt: Any | None = None,
     ) -> dict[str, Any]:
         """Use shared streaming with one generic attempt and bounded OOM recovery.
 
@@ -1186,7 +1238,8 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         """
         return self._request_stream_tracked(endpoint, payload, None, timeout,
                                             should_stop=should_stop, deadline=deadline,
-                                            single_attempt=True)
+                                            single_attempt=True,
+                                            on_request_attempt=on_request_attempt)
 
     def is_online(self) -> bool:
         now = time.monotonic()
@@ -1515,16 +1568,40 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             return list(self._meta_cache.get("installed", []))
         result = self.request("/api/tags", timeout=1.0)
         if "error" not in result and "models" in result:
-            models = [m.get("name", "") for m in result.get("models", []) if m.get("name")]
+            rows = result.get("models", [])
+            models = [m.get("name", "") for m in rows if isinstance(m, dict) and m.get("name")]
+            digests: dict[str, str] = {}
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                name, digest = row.get("name"), row.get("digest")
+                if not isinstance(name, str) or not isinstance(digest, str):
+                    continue
+                normalized = digest[7:] if digest.startswith("sha256:") else digest
+                if len(normalized) == 64 and all(char in "0123456789abcdefABCDEF" for char in normalized):
+                    digests[name.strip().casefold()] = normalized.lower()
             self._meta_cache["installed"] = models
             self._meta_cache_at["installed"] = now
+            self._meta_cache["model_listing_digests"] = digests
+            self._meta_cache_at["model_listing_digests"] = now
             return models
         llama_models = self._online_llama_cpp_models()
         if llama_models is not None:
             self._meta_cache["installed"] = llama_models
             self._meta_cache_at["installed"] = now
+            # Listing digests describe the Ollama /api/tags inventory only.
+            # Never attach a stale Ollama digest to a same-named llama.cpp model.
+            self._meta_cache["model_listing_digests"] = {}
+            self._meta_cache_at["model_listing_digests"] = now
             return llama_models
         return list(self._meta_cache.get("installed", []))
+
+    def model_listing_digest(self, model: str) -> str | None:
+        """Return digest from the single /api/tags inventory used for the listing."""
+        if installed_policy(getattr(self, "config", {})):
+            digests = getattr(self, "_meta_cache", {}).get("model_listing_digests", {})
+            return digests.get(str(model or "").strip().casefold()) if isinstance(digests, dict) else None
+        return self.model_digest(model)
 
     def model_digest(self, model: str, *, force_refresh: bool = False) -> str | None:
         """Return the installed Ollama digest for an exact model name."""

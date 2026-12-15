@@ -14,7 +14,7 @@ import threading
 import uuid
 import time
 from collections import OrderedDict
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping
 
@@ -223,7 +223,11 @@ class MemoryLRUCache:
             for index in range(self.num_shards)
         ]
         self._locks = [threading.RLock() for _ in range(self.num_shards)]
-        self._shards: list[OrderedDict[str, tuple[float, Any]]] = [OrderedDict() for _ in range(self.num_shards)]
+        self._shards: list[OrderedDict[
+            str, tuple[float, Any] | tuple[float, Any, float],
+        ]] = [
+            OrderedDict() for _ in range(self.num_shards)
+        ]
         self._hits = [0] * self.num_shards
         self._misses = [0] * self.num_shards
         self._evictions = [0] * self.num_shards
@@ -236,8 +240,8 @@ class MemoryLRUCache:
         return self._locks[0]
 
     @property
-    def _items(self) -> OrderedDict[str, tuple[float, Any]]:
-        combined: OrderedDict[str, tuple[float, Any]] = OrderedDict()
+    def _items(self) -> OrderedDict[str, tuple[float, Any] | tuple[float, Any, float]]:
+        combined: OrderedDict[str, tuple[float, Any] | tuple[float, Any, float]] = OrderedDict()
         for idx in range(self.num_shards):
             with self._locks[idx]:
                 combined.update(self._shards[idx])
@@ -276,8 +280,13 @@ class MemoryLRUCache:
             if item is None:
                 self._misses[idx] += 1
                 return None
-            created_at, value = item
-            if self.ttl_seconds and now - created_at > self.ttl_seconds:
+            if len(item) == 3:
+                created_at, value, expires_at = item
+                expired = now >= expires_at
+            else:
+                created_at, value = item
+                expired = bool(self.ttl_seconds and now - created_at > self.ttl_seconds)
+            if expired:
                 items.pop(key, None)
                 self._misses[idx] += 1
                 return None
@@ -300,8 +309,13 @@ class MemoryLRUCache:
                     if item is None:
                         self._misses[idx] += 1
                         continue
-                    created_at, value = item
-                    if self.ttl_seconds and now - created_at > self.ttl_seconds:
+                    if len(item) == 3:
+                        created_at, value, expires_at = item
+                        expired = now >= expires_at
+                    else:
+                        created_at, value = item
+                        expired = bool(self.ttl_seconds and now - created_at > self.ttl_seconds)
+                    if expired:
                         items.pop(key, None)
                         self._misses[idx] += 1
                         continue
@@ -322,6 +336,25 @@ class MemoryLRUCache:
                 items.popitem(last=False)
                 self._evictions[idx] += 1
 
+    def set_until(self, key: str, value: Any, expires_at: float) -> None:
+        """Store a value until an absolute monotonic deadline."""
+        if isinstance(expires_at, bool) or not isinstance(expires_at, (int, float)):
+            raise ValueError("expires_at must be finite")
+        expiry = float(expires_at)
+        if not math.isfinite(expiry):
+            raise ValueError("expires_at must be finite")
+        idx = self._shard_idx(key)
+        now = time.monotonic()
+        if self.ttl_seconds > 0:
+            expiry = min(expiry, now + self.ttl_seconds)
+        with self._locks[idx]:
+            items = self._shards[idx]
+            items[key] = (now, value, expiry)
+            items.move_to_end(key)
+            while len(items) > self._shard_limits[idx]:
+                items.popitem(last=False)
+                self._evictions[idx] += 1
+
     def set_many(self, items: Mapping[str, Any]) -> None:
         """Store multiple key-value pairs across memory shards with one lock per shard."""
         by_shard: dict[int, list[tuple[str, Any]]] = {}
@@ -333,6 +366,28 @@ class MemoryLRUCache:
                 shard_items = self._shards[idx]
                 for key, value in entries:
                     shard_items[key] = (now, value)
+                    shard_items.move_to_end(key)
+                    while len(shard_items) > self._shard_limits[idx]:
+                        shard_items.popitem(last=False)
+                        self._evictions[idx] += 1
+
+    def set_many_until(self, items: Mapping[str, tuple[Any, float | None]]) -> None:
+        """Store a batch with absolute monotonic expiries preserved."""
+        by_shard: dict[int, list[tuple[str, Any, float | None]]] = {}
+        for key, (value, expires_at) in items.items():
+            if expires_at is not None:
+                if isinstance(expires_at, bool) or not isinstance(expires_at, (int, float)) or not math.isfinite(expires_at):
+                    raise ValueError("expires_at must be finite")
+                expires_at = float(expires_at)
+            by_shard.setdefault(self._shard_idx(key), []).append((key, value, expires_at))
+        now = time.monotonic()
+        for idx, entries in by_shard.items():
+            with self._locks[idx]:
+                shard_items = self._shards[idx]
+                for key, value, expiry in entries:
+                    if expiry is not None and self.ttl_seconds > 0:
+                        expiry = min(expiry, now + self.ttl_seconds)
+                    shard_items[key] = (now, value) if expiry is None else (now, value, expiry)
                     shard_items.move_to_end(key)
                     while len(shard_items) > self._shard_limits[idx]:
                         shard_items.popitem(last=False)
@@ -662,12 +717,12 @@ class SQLiteCache:
             self.ttl_seconds and now - timestamp > self.ttl_seconds
         )
 
-    def get(self, key: str) -> Any | None:
+    def get_with_expiry(self, key: str) -> tuple[Any, float | None] | None:
+        """Return value and absolute monotonic expiry from one SQLite snapshot."""
         if not isinstance(key, str) or not key or "\x00" in key:
             return None
 
-        def op() -> Any | None:
-            now = time.time()
+        def op() -> tuple[Any, float | None] | None:
             with self._lock, closing(self._connect()) as con:
                 row = con.execute(
                     "SELECT value_json, created_at FROM cache_entries WHERE namespace=? AND cache_key=?",
@@ -675,7 +730,14 @@ class SQLiteCache:
                 ).fetchone()
                 if not row:
                     return None
+                now = time.time()
+                now_monotonic = time.monotonic()
                 if self._expired_or_invalid_timestamp(row[1], now):
+                    con.execute("DELETE FROM cache_entries WHERE namespace=? AND cache_key=?", (self.namespace, key))
+                    con.commit()
+                    return None
+                created_at = self._finite_timestamp(row[1])
+                if created_at is None:
                     con.execute("DELETE FROM cache_entries WHERE namespace=? AND cache_key=?", (self.namespace, key))
                     con.commit()
                     return None
@@ -700,17 +762,24 @@ class SQLiteCache:
                     if len(self._touched_keys) > min(self.max_entries, 8192):
                         self._touched_keys.clear()
                         self._touched_keys.add(key)
-                return value
+                expires_at = (
+                    None if self.ttl_seconds <= 0
+                    else now_monotonic + max(0.0, min(self.ttl_seconds, self.ttl_seconds - (now - created_at)))
+                )
+                return value, expires_at
         return self._safe(op, None)
 
-    def get_many(self, keys: list[str]) -> dict[str, Any]:
-        """Look up multiple keys with chunked SQLite queries."""
+    def get(self, key: str) -> Any | None:
+        result = self.get_with_expiry(key)
+        return result[0] if result is not None else None
+
+    def get_many_with_expiry(self, keys: list[str]) -> dict[str, tuple[Any, float | None]]:
+        """Look up multiple values and absolute monotonic expiries in chunks."""
         if not keys:
             return {}
         unique_keys = list(dict.fromkeys(keys))
-        def op() -> dict[str, Any]:
-            now = time.time()
-            results: dict[str, Any] = {}
+        def op() -> dict[str, tuple[Any, float | None]]:
+            results: dict[str, tuple[Any, float | None]] = {}
             keys_to_touch: list[str] = []
             keys_to_delete: list[str] = []
             with self._lock, closing(self._connect()) as con:
@@ -723,12 +792,22 @@ class SQLiteCache:
                     ).fetchall()
                     for r in rows:
                         k = str(r[0])
+                        now = time.time()
+                        now_monotonic = time.monotonic()
                         if self._expired_or_invalid_timestamp(r[2], now):
                             keys_to_delete.append(k)
                             continue
                         try:
                             val = json_loads(r[1])
-                            results[k] = val
+                            created_at = self._finite_timestamp(r[2])
+                            if created_at is None:
+                                keys_to_delete.append(k)
+                                continue
+                            expires_at = (
+                                None if self.ttl_seconds <= 0
+                                else now_monotonic + max(0.0, min(self.ttl_seconds, self.ttl_seconds - (now - created_at)))
+                            )
+                            results[k] = (val, expires_at)
                             if k not in self._touched_keys:
                                 keys_to_touch.append(k)
                         except Exception:
@@ -756,6 +835,10 @@ class SQLiteCache:
                         self._touched_keys.clear()
             return results
         return self._safe(op, {})
+
+    def get_many(self, keys: list[str]) -> dict[str, Any]:
+        """Look up multiple keys with chunked SQLite queries."""
+        return {key: value for key, (value, _expires_at) in self.get_many_with_expiry(keys).items()}
 
     def set(self, key: str, value: Any) -> None:
         if not isinstance(key, str) or not key or "\x00" in key:
@@ -945,6 +1028,9 @@ class TieredCache:
         self.l1 = MemoryLRUCache(l1_ent, l1_ttl)
         self._coordinator = getattr(l2, "_command_cache_coordinator", None)
         self._l1_generation: int | None = None
+        # Serialize L2 miss promotion against writes when no cross-process
+        # coordinator is configured. L2 itself serializes its SQLite operations.
+        self._l2_access_lock = threading.RLock()
         self.l1_hits = 0
         self.l2_hits = 0
         self.misses = 0
@@ -969,6 +1055,13 @@ class TieredCache:
         self._l1_generation = recovered_generation
         return recovered_generation, False
 
+    def _l2_get_with_expiry(self, key: str) -> tuple[Any | None, float | None]:
+        get_with_expiry = getattr(self.l2, "get_with_expiry", None)
+        if callable(get_with_expiry):
+            result = get_with_expiry(key)
+            return result if result is not None else (None, 0.0)
+        return self.l2.get(key), None
+
     def get_checked(self, key: str) -> tuple[Any | None, bool]:
         """Return cached value and whether coordination state was trustworthy."""
         if self._coordinator is not None:
@@ -987,10 +1080,13 @@ class TieredCache:
                     if value is not None:
                         self.l1_hits += 1
                         return value, True
-                    value = self.l2.get(key)
+                    value, expires_at = self._l2_get_with_expiry(key)
                     if value is not None:
                         self.l2_hits += 1
-                        self.l1.set(key, value)
+                        if expires_at is None:
+                            self.l1.set(key, value)
+                        else:
+                            self.l1.set_until(key, value, expires_at)
                         return value, True
                     self.misses += 1
                     return None, True
@@ -1004,13 +1100,21 @@ class TieredCache:
         if value is not None:
             self.l1_hits += 1
             return value, True
-        value = self.l2.get(key)
-        if value is not None:
-            self.l1.set(key, value)
-            self.l2_hits += 1
-            return value, True
-        self.misses += 1
-        return None, True
+        with self._l2_access_lock:
+            value = self.l1.get(key)
+            if value is not None:
+                self.l1_hits += 1
+                return value, True
+            value, expires_at = self._l2_get_with_expiry(key)
+            if value is not None:
+                if expires_at is None:
+                    self.l1.set(key, value)
+                else:
+                    self.l1.set_until(key, value, expires_at)
+                self.l2_hits += 1
+                return value, True
+            self.misses += 1
+            return None, True
 
     def get(self, key: str) -> Any | None:
         return self.get_checked(key)[0]
@@ -1025,10 +1129,24 @@ class TieredCache:
             self.l1_hits += sum(1 for key in keys if key in results)
             missing_keys = [key for key in keys if key not in results]
             if missing_keys:
-                l2_results = self.l2.get_many(missing_keys)
+                access_lock = self._l2_access_lock if self._coordinator is None else nullcontext()
+                with access_lock:
+                    # A concurrent reader may have filled L1 while this batch
+                    # waited for the L2 access lock.
+                    results.update(self.l1.get_many(missing_keys))
+                    missing_keys = [key for key in missing_keys if key not in results]
+                    l2_results = {}
+                    if missing_keys:
+                        get_many_with_expiry = getattr(self.l2, "get_many_with_expiry", None)
+                        if callable(get_many_with_expiry):
+                            l2_entries = get_many_with_expiry(missing_keys)
+                            l2_results = {key: value for key, (value, _expires_at) in l2_entries.items()}
+                            self.l1.set_many_until(l2_entries)
+                        else:
+                            l2_results = self.l2.get_many(missing_keys)
+                            self.l1.set_many(l2_results)
                 if l2_results:
                     self.l2_hits += len(l2_results)
-                    self.l1.set_many(l2_results)
                     results.update(l2_results)
                 self.misses += len(missing_keys) - len(l2_results)
             return results
@@ -1069,8 +1187,9 @@ class TieredCache:
                 self.l1.clear()
                 self._l1_generation = None
                 return
-        self.l2.set(key, value)
-        self.l1.set(key, value)
+        with self._l2_access_lock:
+            self.l2.set(key, value)
+            self.l1.set(key, value)
 
     def set_many(self, items: Mapping[str, Any]) -> None:
         """Store multiple entries while preserving coordinator failure handling."""
@@ -1095,8 +1214,9 @@ class TieredCache:
                 self.l1.clear()
                 self._l1_generation = None
                 return
-        batch_write(items)
-        self.l1.set_many(items)
+        with self._l2_access_lock:
+            batch_write(items)
+            self.l1.set_many(items)
 
     def delete(self, key: str) -> bool:
         self.l1.delete(key)
@@ -1117,7 +1237,9 @@ class TieredCache:
                 self.l1.clear()
                 self._l1_generation = None
                 raise
-        return self.l2.delete(key) is not False
+        with self._l2_access_lock:
+            self.l1.delete(key)
+            return self.l2.delete(key) is not False
 
     def clear(self) -> int:
         self.l1.clear()
@@ -1135,7 +1257,9 @@ class TieredCache:
             except Exception:
                 self._l1_generation = None
                 raise
-        return self.l2.clear()
+        with self._l2_access_lock:
+            self.l1.clear()
+            return self.l2.clear()
 
     def stats(self) -> dict[str, Any]:
         return {
@@ -1190,6 +1314,22 @@ class SharedComputation:
         self.cancel_event = threading.Event()
         self._drain_lock = threading.Lock()
         self._drain_events: list[Any] = []
+        self._trace_identity_lock = threading.Lock()
+        self._trace_identity: dict[str, str] | None = None
+
+    def capture_trace_identity(self, identity: Mapping[str, Any]) -> None:
+        """Bind only the first admitted subscriber's request identity to this work."""
+        values = {
+            key: value for key in ("request_id", "trace_id", "agent")
+            if isinstance((value := identity.get(key)), str) and value
+        }
+        with self._trace_identity_lock:
+            if self._trace_identity is None:
+                self._trace_identity = values
+
+    def trace_identity(self) -> dict[str, str]:
+        with self._trace_identity_lock:
+            return dict(self._trace_identity or {})
 
     @property
     def remaining_seconds(self) -> float:
@@ -1842,7 +1982,14 @@ class SingleFlightCache:
                 self._misses[idx] += 1
                 self._shared_physical_computations[idx] += 1
                 flight.compute_started = True
-            raw = compute(flight.work)
+            trace_identity = flight.work.trace_identity()
+            if trace_identity:
+                from .trace_context import scoped_context
+
+                with scoped_context(**trace_identity):
+                    raw = compute(flight.work)
+            else:
+                raw = compute(flight.work)
             result = copy.deepcopy(raw) if isinstance(raw, dict) else {
                 "success": False, "error": "shared computation returned an invalid result",
             }
