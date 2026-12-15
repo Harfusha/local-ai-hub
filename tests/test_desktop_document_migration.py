@@ -12,7 +12,8 @@ from local_ai_hub import model_capability_matrix
 
 
 MODEL = "fixture/embedding-model"
-REVISION = "fixture-revision-1"
+REVISION = "1" * 40
+TARGET_REVISION = "2" * 40
 
 
 def _space(value: str) -> str:
@@ -23,6 +24,7 @@ class _EmbeddingService:
     def __init__(self, space: str) -> None:
         self.space_id = space
         self.response_space_id = space
+        self.revision = REVISION
         self.calls: list[dict[str, object]] = []
         self.before_return = None
 
@@ -34,7 +36,7 @@ class _EmbeddingService:
             "backend": "sentence-transformers",
             "device": "cpu",
             "model_digest": None,
-            "model_revision": REVISION,
+            "model_revision": self.revision,
             "embedding_space_id": self.response_space_id,
             "embedding_dimension": 3,
             "normalized": True,
@@ -63,7 +65,7 @@ def _store(tmp_path, monkeypatch):
             "model": MODEL,
             "backend": "sentence-transformers",
             "device": "cpu",
-            "model_revision": REVISION,
+            "model_revision": service.revision,
         }
 
     monkeypatch.setattr(model_capability_matrix, "current_embedding_retrieval_route", route)
@@ -90,6 +92,7 @@ def _ingest(store, root, workspace, *, title, language, content):
 def _request_target(store, service, workspace, target):
     service.space_id = target
     service.response_space_id = target
+    service.revision = TARGET_REVISION
     store._request_workspace_reindex(workspace, target)
 
 
@@ -124,6 +127,15 @@ def test_real_rag_store_migrates_document_vectors_in_bounded_language_batches(tm
     assert all(row[3] == old_space for row in _document_vectors(store, workspace, "English source"))
     with closing(store._connect()) as con:
         assert store._stored_workspace_reindex_target(con, workspace) == target_space
+        old_route = store._document_route_id({
+            "language": "de", "model": MODEL, "backend": "sentence-transformers",
+            "device": "cpu", "model_revision": REVISION,
+        })
+        document_route = con.execute(
+            "SELECT route_id FROM rag_documents WHERE workspace=? AND path=?",
+            (workspace, "doc:German source"),
+        ).fetchone()
+        assert document_route[0] == old_route, "partial batches must not relabel a document route"
 
     while migrate_document_batch(store, workspace):
         pass
@@ -139,6 +151,15 @@ def test_real_rag_store_migrates_document_vectors_in_bounded_language_batches(tm
     with closing(store._connect()) as con:
         assert store._stored_workspace_embedding_space(con, workspace) == target_space
         assert store._stored_workspace_reindex_target(con, workspace) is None
+        target_route = store._document_route_id({
+            "language": "de", "model": MODEL, "backend": "sentence-transformers",
+            "device": "cpu", "model_revision": TARGET_REVISION,
+        })
+        document_route = con.execute(
+            "SELECT route_id FROM rag_documents WHERE workspace=? AND path=?",
+            (workspace, "doc:German source"),
+        ).fetchone()
+        assert document_route[0] == target_route
 
 
 def test_document_migration_rejects_an_embedding_from_the_wrong_space(tmp_path, monkeypatch):

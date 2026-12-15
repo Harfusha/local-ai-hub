@@ -109,6 +109,14 @@ def migrate_document_batch(
             })
         ):
             return False
+    with closing(store._connect()) as con:
+        for path, snapshot in {str(row[0]): row[:9] for row in rows}.items():
+            chunk_count = con.execute(
+                "SELECT count(*) FROM chunks WHERE workspace=? AND path=?",
+                (workspace, path),
+            ).fetchone()
+            if chunk_count is None or int(chunk_count[0]) != snapshot[8]:
+                return False
 
     resolved_language, route = store._embedding_document_route(language)
     if resolved_language != language or not isinstance(route, dict):
