@@ -24,6 +24,9 @@ from local_ai_hub.services import LocalAIServices
 def prep(tmp_path):
     worker = ProjectPreprocessor.__new__(ProjectPreprocessor)
     worker._sqlite_busy_seconds = 5.0
+    state_dir = tmp_path / "hub-state"
+    state_dir.mkdir()
+    worker.config = {"server": {"state_dir": str(state_dir)}}
     worker.cfg = {"hot_queries": ["architecture"]}
     worker._sqlite_write_retries = 6
     worker.rag = create_autospec(RAGStore, instance=True, spec_set=True)
