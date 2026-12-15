@@ -124,7 +124,9 @@ def test_project_bundle_roundtrip_preserves_native_root_indexes(tmp_path: Path, 
     source.mkdir(parents=True)
     target.mkdir(parents=True)
     source_file = "portable_topic.py"
-    (source / source_file).write_text("def portable_topic():\n    return 'source project'\n", encoding="utf-8")
+    portable_source = "def portable_topic():\n    return 'source project'\n"
+    (source / source_file).write_text(portable_source, encoding="utf-8")
+    (target / source_file).write_text(portable_source, encoding="utf-8")
     (target / "old_topic.py").write_text("def old_topic():\n    return 'target project'\n", encoding="utf-8")
     app, _ = _app(tmp_path / "bundle-app")
     try:
@@ -137,6 +139,15 @@ def test_project_bundle_roundtrip_preserves_native_root_indexes(tmp_path: Path, 
             assert app.preprocessor.register(str(root), source="desktop")["success"] is True
             update = app.preprocessor.fast_update_file(str(root), relative)
             assert update["success"] and update["deterministic_updated"]
+        source_ref_path = app.preprocessor._root(str(source))
+        with closing(app.preprocessor._connect()) as con:
+            source_digest = str(con.execute(
+                "SELECT content_hash FROM file_refs WHERE root=? AND path=?", (source_ref_path, source_file),
+            ).fetchone()[0])
+        assert app.code_index.update_files_batch(str(source), [(source_file, source_digest)])[
+            "success"
+        ]
+        assert app.code_index.find_symbol(str(source), "portable_topic")["returned_count"] == 1
         source_workspace = app.rag.workspace_id(str(source))
         target_workspace = app.rag.workspace_id(str(target))
         assert source_workspace != target_workspace
@@ -199,12 +210,38 @@ def test_project_bundle_roundtrip_preserves_native_root_indexes(tmp_path: Path, 
 
         result = app.import_bundle(bundle, target.as_posix())
         assert result["success"] and result["status"] == "complete" and result["files_imported"] == 1
+        assert result["reindex_required"] is True
+        assert result["indexing_status"] == "queued"
         native_target = str(target.resolve())
         assert result["root"] == target.resolve().as_posix()
         registered = app.preprocessor.status()["projects"]
         assert {row["root"] for row in registered} == {str(source.resolve()), native_target}
         restored = next(row for row in registered if row["root"] == native_target)
-        assert restored["status"] == "complete" and restored["workspace"] == target_workspace
+        assert restored["status"] == "queued" and restored["phase"] == "code_index"
+        assert restored["workspace"] == target_workspace
+        assert app.code_index.find_symbol(native_target, "portable_topic")["returned_count"] == 0
+        with closing(app.rag._connect()) as read:
+            binding = read.execute(
+                "SELECT value FROM rag_meta WHERE key=?",
+                (app.rag._workspace_root_identity_key(target_workspace),),
+            ).fetchone()
+            assert binding is not None
+            assert binding[0] == app.rag._project_root_identity(native_target)
+        # A normal destination RAG worker can reprocess imported source rows
+        # under the destination root without an ambiguous-workspace rejection.
+        rag_reindex = app.rag.index_paths_step(
+            native_target, workspace=target_workspace, paths=[source_file],
+        )
+        assert rag_reindex.get("success") is True, rag_reindex
+        # The queued derived-index pass uses the imported file refs and actual
+        # destination files; code symbols are never copied from the source root.
+        with closing(app.preprocessor._connect()) as read:
+            project_row = read.execute(
+                "SELECT * FROM projects WHERE root=?", (native_target,),
+            ).fetchone()
+        assert project_row is not None
+        assert app.preprocessor._step_code_index(dict(project_row)) is True
+        assert app.code_index.find_symbol(native_target, "portable_topic")["returned_count"] == 1
         with closing(app.preprocessor._connect()) as read:
             refs = {
                 row["path"]: row["card_key"] for row in read.execute(
@@ -282,7 +319,7 @@ def test_project_bundle_roundtrip_preserves_native_root_indexes(tmp_path: Path, 
             stale_project = read.execute(
                 "SELECT status,phase,last_complete_at FROM projects WHERE root=?", (stale_root,),
             ).fetchone()
-            assert tuple(stale_project[:2]) == ("queued", "files")
+            assert tuple(stale_project[:2]) == ("queued", "code_index")
             assert stale_project[2] == 0
             refs = {
                 row["path"]: row["card_key"] for row in read.execute(
@@ -303,6 +340,66 @@ def test_project_bundle_roundtrip_preserves_native_root_indexes(tmp_path: Path, 
             ).fetchone()[0] == 0
         assert "stale path claim" not in json.dumps(app.preprocessor.lookup(stale_root, ""))
         assert "stale aggregate claim" not in json.dumps(app.preprocessor.lookup(stale_root, ""))
+    finally:
+        app.close()
+
+
+@pytest.mark.parametrize("foreign_binding", [False, True])
+def test_bundle_import_refuses_ambiguous_or_foreign_rag_workspace_without_replacing_rows(
+    tmp_path: Path, foreign_binding: bool,
+) -> None:
+    source_root = tmp_path / "source-repo"
+    target_root = tmp_path / "target-repo"
+    foreign_root = tmp_path / "foreign-repo"
+    source_root.mkdir()
+    target_root.mkdir()
+    foreign_root.mkdir()
+    bundle = _source_bundle(tmp_path, source_root)
+    app, _ = _app(tmp_path / "target-app")
+    try:
+        workspace = app.rag.workspace_id(str(target_root.resolve()))
+        path = "existing.py"
+        with closing(app.rag._connect()) as con:
+            if foreign_binding:
+                con.execute(
+                    "INSERT INTO rag_meta(key,value) VALUES(?,?)",
+                    (app.rag._workspace_root_identity_key(workspace),
+                     app.rag._project_root_identity(foreign_root)),
+                )
+            con.execute(
+                "INSERT INTO files(workspace,path,mtime_ns,size,content_hash) VALUES(?,?,?,?,?)",
+                (workspace, path, 1, 7, "existing-hash"),
+            )
+            con.execute(
+                "INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (workspace, path, 0, "existing-hash", "preserve these rows", "", ""),
+            )
+            con.commit()
+
+        result = app.import_bundle(bundle, str(target_root))
+
+        assert result["success"] is False
+        assert result["error_code"] == "rag_workspace_binding_conflict"
+        with closing(app.rag._connect()) as read:
+            assert read.execute(
+                "SELECT content_hash FROM files WHERE workspace=? AND path=?", (workspace, path),
+            ).fetchone()[0] == "existing-hash"
+            assert read.execute(
+                "SELECT text FROM chunks WHERE workspace=? AND path=?", (workspace, path),
+            ).fetchone()[0] == "preserve these rows"
+            binding = read.execute(
+                "SELECT value FROM rag_meta WHERE key=?",
+                (app.rag._workspace_root_identity_key(workspace),),
+            ).fetchone()
+            if foreign_binding:
+                assert binding[0] == app.rag._project_root_identity(foreign_root)
+            else:
+                assert binding is None
+        with closing(app.preprocessor._connect()) as read:
+            assert read.execute(
+                "SELECT COUNT(*) FROM projects WHERE root=?", (str(target_root.resolve()),),
+            ).fetchone()[0] == 0
     finally:
         app.close()
 
@@ -501,6 +598,11 @@ def test_bundle_import_recovers_after_store_commit_crash(tmp_path: Path, monkeyp
             con.commit()
         with closing(target_app.rag._connect()) as con:
             con.execute(
+                "INSERT INTO rag_meta(key,value) VALUES(?,?)",
+                (target_app.rag._workspace_root_identity_key(target_workspace),
+                 target_app.rag._project_root_identity(target_storage_root)),
+            )
+            con.execute(
                 "INSERT INTO files(workspace,path,mtime_ns,size,content_hash) VALUES(?,?,?,?,?)",
                 (target_workspace, "old.py", 1, 8, "old-hash"),
             )
@@ -539,10 +641,10 @@ def test_bundle_import_recovers_after_store_commit_crash(tmp_path: Path, monkeyp
             target_app.import_bundle(bundle, target_root_path)
         with closing(target_app.preprocessor._connect()) as con:
             interrupted_project = con.execute(
-                "SELECT status FROM projects WHERE root=?", (target_storage_root,)
+                "SELECT status,phase FROM projects WHERE root=?", (target_storage_root,)
             ).fetchone()
             all_project_roots = [row[0] for row in con.execute("SELECT root FROM projects")]
-        assert interrupted_project is not None and interrupted_project[0] == "complete"
+        assert interrupted_project is not None and tuple(interrupted_project) == ("queued", "code_index")
         assert all_project_roots == [target_storage_root]
         journal_files = list((Path(target_app.config["server"]["state_dir"]) / "bundle-imports").glob("*.json"))
         assert len(journal_files) == 1
@@ -562,7 +664,7 @@ def test_bundle_import_recovers_after_store_commit_crash(tmp_path: Path, monkeyp
     try:
         with closing(recovered_app.preprocessor._connect()) as con:
             project = con.execute(
-                "SELECT status FROM projects WHERE root=?", (target_storage_root,)
+                "SELECT status,phase FROM projects WHERE root=?", (target_storage_root,)
             ).fetchone()
         with closing(recovered_app.deterministic._connect()) as con:
             files = con.execute(
@@ -583,7 +685,7 @@ def test_bundle_import_recovers_after_store_commit_crash(tmp_path: Path, monkeyp
                 "SELECT COUNT(*) FROM agent_events WHERE idempotency_key LIKE 'bundle-import:%'"
             ).fetchone()[0]
 
-        assert project is not None and project[0] == "complete"
+        assert project is not None and tuple(project) == ("queued", "code_index")
         assert [(row[0], row[1]) for row in files] == [("new.py", "new-hash")]
         assert [(row[0], row[1]) for row in chunks] == [("new.py", "new bundle text")]
         assert [row[0] for row in memory_keys] == ["bundle-memory-1", "bundle-memory-2"]

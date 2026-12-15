@@ -207,6 +207,15 @@ class RAGIndexMixin:
     def _workspace_root_identity_key(workspace: str) -> str:
         return "workspace_root_identity:" + stable_hash({"workspace": workspace})
 
+    @staticmethod
+    def _workspace_has_rows(con: sqlite3.Connection, workspace: str) -> bool:
+        """Whether any repository-owned RAG table already uses this workspace."""
+        return any(
+            con.execute(f"SELECT 1 FROM {table} WHERE workspace=? LIMIT 1", (workspace,)).fetchone()
+            is not None
+            for table in ("files", "chunks", "rag_documents", "project_file_owners")
+        )
+
     def _set_workspace_repository_id(self, workspace: str, repository_id: str) -> None:
         guard = getattr(self, "_workspace_locks_guard", None)
         if guard is None:
@@ -267,12 +276,7 @@ class RAGIndexMixin:
                 "SELECT value FROM rag_meta WHERE key=?", (root_key,)
             ).fetchone()
             if bound is None:
-                populated = con.execute(
-                    "SELECT 1 FROM files WHERE workspace=? LIMIT 1", (workspace,)
-                ).fetchone() or con.execute(
-                    "SELECT 1 FROM chunks WHERE workspace=? LIMIT 1", (workspace,)
-                ).fetchone()
-                if populated is not None:
+                if self._workspace_has_rows(con, workspace):
                     raise ValueError(
                         "populated RAG workspace has no repository binding; existing rows were preserved; "
                         "index the repository under a new workspace"
@@ -398,12 +402,7 @@ class RAGIndexMixin:
                         retryable=False,
                     )
                 if bound is None:
-                    populated = con.execute(
-                        "SELECT 1 FROM files WHERE workspace=? LIMIT 1", (workspace,)
-                    ).fetchone() or con.execute(
-                        "SELECT 1 FROM chunks WHERE workspace=? LIMIT 1", (workspace,)
-                    ).fetchone()
-                    if populated is not None:
+                    if self._workspace_has_rows(con, workspace):
                         raise ProjectPolicySyncError(
                             "populated RAG workspace has no repository binding; existing rows were preserved; "
                             "index the repository under a new workspace",

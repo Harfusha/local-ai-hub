@@ -788,6 +788,18 @@ class AppBundleMixin:
                     "success": False,
                     "error": f"RAG database cannot accept bundle import: {exc}",
                 }
+            try:
+                # Refuse a foreign or ambiguous populated destination before
+                # any other import phase mutates project indexes.
+                self.rag.require_workspace_root(workspace=workspace, root=root_path)
+            except ValueError as exc:
+                return {
+                    "success": False,
+                    "error_code": "rag_workspace_binding_conflict",
+                    "error": str(exc),
+                    "terminal": True,
+                    "retryable": False,
+                }
         now = time.time()
 
         def rows(name: str) -> list[dict[str, Any]]:
@@ -863,8 +875,9 @@ class AppBundleMixin:
                 """INSERT INTO projects(root,workspace,status,phase,generation,force_refresh,inventory_hash,structural_hash,registered_at,updated_at,last_complete_at,next_check_at,retry_after,last_error,stats_json,paused,last_requested_at,registration_source)
                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (root_path, workspace,
-                 "queued" if rebuild_file_cards else "complete",
-                 "files" if rebuild_file_cards else "complete", int(project.get("generation", 1) or 1), 0,
+                 "queued",
+                 "code_index" if getattr(self, "code_index", None) is not None else "deterministic",
+                 int(project.get("generation", 1) or 1), 0,
                  project.get("inventory_hash"), project.get("structural_hash"), now, now,
                  0 if rebuild_file_cards else now, 0, 0, None,
                  str(project.get("stats_json", "{}") or "{}"), 0, now, "bundle-import"),
@@ -932,6 +945,22 @@ class AppBundleMixin:
             with capture_import_phase(manifest, "rag", phase_errors), self.rag._index_lock, closing(self.rag._connect()) as con, write_transaction(
                 con, max_duration_seconds=5.0, rollback_label="bundle import"
             ):
+                root_key = self.rag._workspace_root_identity_key(workspace)
+                root_identity = self.rag._project_root_identity(root_path)
+                existing_binding = con.execute(
+                    "SELECT value FROM rag_meta WHERE key=?", (root_key,),
+                ).fetchone()
+                if existing_binding is not None and str(existing_binding[0]) != root_identity:
+                    raise ValueError("RAG workspace is already bound to a different project root")
+                if existing_binding is None:
+                    if self.rag._workspace_has_rows(con, workspace):
+                        raise ValueError(
+                            "populated RAG workspace has no repository binding; existing rows were preserved; "
+                            "import was refused"
+                        )
+                    con.execute(
+                        "INSERT INTO rag_meta(key,value) VALUES(?,?)", (root_key, root_identity),
+                    )
                 has_fts = con.execute(
                     "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunk_fts'"
                 ).fetchone() is not None
@@ -1016,5 +1045,10 @@ class AppBundleMixin:
             "cards_imported": len(rows("content_cards")),
             "rag_chunks_imported": len(rows("rag_chunks")),
             "agent_state_records_imported": restored_agent_records,
+            "reindex_required": bool(getattr(self, "code_index", None) is not None and rows("file_refs")),
+            "indexing_status": (
+                "queued" if getattr(self, "code_index", None) is not None and rows("file_refs")
+                else "not_configured" if getattr(self, "code_index", None) is None else "complete"
+            ),
         }
 
