@@ -1,5 +1,8 @@
 const CATALOG: &[(&str, &str)] = &[
     ("Model speed measurement", "Měření rychlosti modelu"),
+    ("Different context · observed / requested", "Odlišný kontext · naměřeno / požadováno"),
+    ("Cannot compare context sizes", "Velikosti kontextu nelze porovnat"),
+    ("Only the suite label is matched. Previous inputs and settings cannot be verified.", "Shoduje se název sady. Předchozí vstupy a nastavení nelze ověřit."),
     ("Timing, token-count basis and runtime evidence from this run", "Časy, způsob počítání tokenů a provozní údaje z tohoto běhu"),
     ("Model quality check", "Kontrola kvality modelu"),
     ("Built-in case checks and the evidence returned for each case", "Vestavěné kontroly případů a vrácené podklady"),

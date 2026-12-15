@@ -26,7 +26,8 @@ enum Signal {
 impl Signal {
     fn label(self, locale: crate::settings::Locale) -> &'static str {
         match self {
-            Self::NotLoaded | Self::Idle => translations::text(locale, "Not loaded"),
+            Self::NotLoaded => translations::text(locale, "Not loaded"),
+            Self::Idle => translations::text(locale, "Enabled but not loaded"),
             Self::Unknown => translations::text(locale, "Not reported"),
             Self::Disabled => translations::text(locale, "Disabled"),
             Self::Warming => translations::text(locale, "Warming up"),
@@ -84,7 +85,13 @@ fn source_signal(snapshot: Option<&Value>, key: &str) -> Signal {
         return Signal::Unavailable;
     }
     if let Some(loaded) = source["loaded"].as_bool() {
-        return if loaded { Signal::Loaded } else { Signal::Idle };
+        return if loaded {
+            Signal::Loaded
+        } else if source["enabled"] == true {
+            Signal::Idle
+        } else {
+            Signal::Unknown
+        };
     }
     if source["healthy"] == true {
         return Signal::Healthy;
@@ -375,6 +382,12 @@ fn runtime_card(
             field(
                 &mut columns[0],
                 locale,
+                "Enabled",
+                scalar(locale, &data["enabled"]),
+            );
+            field(
+                &mut columns[0],
+                locale,
                 "Active backend",
                 scalar(locale, &data["active_backend"]),
             );
@@ -383,6 +396,12 @@ fn runtime_card(
                 locale,
                 "Configured",
                 scalar(locale, &data["backend"]),
+            );
+            field(
+                &mut columns[1],
+                locale,
+                "Loaded",
+                scalar(locale, &data["loaded"]),
             );
             field(
                 &mut columns[1],
@@ -896,6 +915,53 @@ impl Desktop {
                 "The Hub is preparing its first status snapshot.",
             ));
         }
+        let search = view == "Search runtimes";
+        let tabs: &[&str] = if search {
+            &["Embeddings", "Reranker", "GPU memory", "Managed profiles"]
+        } else {
+            &["Runtime tuning", "Model observations"]
+        };
+        let id = egui::Id::unique(("runtime_tab", self.scope_id, view));
+        let mut selected = ctx.data_mut(|d| d.get_temp::<usize>(id)).unwrap_or_default();
+        ui.horizontal_wrapped(|ui| {
+            for (index, &title) in tabs.iter().enumerate() {
+                let mut label = translations::text(self.locale, title).to_string();
+                if search && index < 2 {
+                    let key = ["embeddings", "reranker"][index];
+                    let state = source_signal(Some(snapshot), key);
+                    if matches!(state, Signal::Failed | Signal::Unavailable | Signal::Disabled) {
+                        label.push_str(" · ");
+                        label.push_str(state.label(self.locale));
+                    }
+                }
+                if theme::tab(ui, &label, selected == index).clicked() {
+                    selected = index;
+                    ctx.data_mut(|d| d.insert_temp(id, index));
+                }
+            }
+        });
+        ui.add_space(10.0);
+        match (search, selected) {
+            (true, 0) => runtime_card(
+                ui, self.locale, snapshot, "embeddings", "Embeddings",
+                "Turns indexed content and queries into search vectors",
+            ),
+            (true, 1) => runtime_card(
+                ui, self.locale, snapshot, "reranker", "Reranker",
+                "Reorders retrieved results for the current query",
+            ),
+            (true, 2) => vram_card(ui, self.locale, snapshot, self.service != Some(false)),
+            (true, _) => managed_profile_card(ui, self.locale, snapshot, self.service != Some(false)),
+            (false, 0) => optimization_cards(ui, self.locale, snapshot),
+            (false, _) => {
+                let query_id = egui::Id::unique(("optimization_model_search", self.scope_id));
+                let mut query =
+                    ctx.data_mut(|data| data.get_temp::<String>(query_id).unwrap_or_default());
+                tuning_models(ui, self.locale, snapshot, &mut query);
+                ctx.data_mut(|data| data.insert_temp(query_id, query));
+            }
+        }
+        ui.add_space(10.0);
         let mut destination = None;
         ui.horizontal_wrapped(|ui| {
             for (title, target) in if view == "Search runtimes" {
@@ -922,42 +988,6 @@ impl Desktop {
                 }
             }
         });
-        ui.add_space(10.0);
-        if view == "Search runtimes" {
-            let count = if ui.available_width() >= 700.0 { 2 } else { 1 };
-            ui.columns(count, |columns| {
-                runtime_card(
-                    &mut columns[0],
-                    self.locale,
-                    snapshot,
-                    "embeddings",
-                    "Embeddings",
-                    "Turns indexed content and queries into search vectors",
-                );
-                if count == 1 {
-                    columns[0].add_space(12.0);
-                }
-                runtime_card(
-                    &mut columns[1 % count],
-                    self.locale,
-                    snapshot,
-                    "reranker",
-                    "Reranker",
-                    "Reorders retrieved results for the current query",
-                );
-            });
-            ui.add_space(12.0);
-            vram_card(ui, self.locale, snapshot, self.service != Some(false));
-            ui.add_space(12.0);
-            managed_profile_card(ui, self.locale, snapshot, self.service != Some(false));
-        } else {
-            optimization_cards(ui, self.locale, snapshot);
-            let query_id = egui::Id::unique(("optimization_model_search", self.scope_id));
-            let mut query =
-                ctx.data_mut(|data| data.get_temp::<String>(query_id).unwrap_or_default());
-            tuning_models(ui, self.locale, snapshot, &mut query);
-            ctx.data_mut(|data| data.insert_temp(query_id, query));
-        }
         if let Some((page, view)) = destination {
             self.open_destination(ctx, page, view);
         }

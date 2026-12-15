@@ -212,7 +212,11 @@ fn prompt_preview_is_explicitly_estimated_and_does_not_claim_model_inference() {
 
 #[test]
 fn drift_baseline_does_not_fabricate_previous_evidence_and_deltas_are_percentage_points() {
-    assert_eq!(drift_change(&drift()), "-50.0 percentage points");
+    let (rendered, _) = render(&mut app("Run evaluation drift", drift()), 1000.0, false);
+    assert!(rendered.contains("-50.0 percentage points"));
+    let mut partial = drift();
+    partial["previous_pass_rate"] = Value::Null;
+    assert_eq!(drift_change_locale(&partial, crate::settings::Locale::English), "Not reported");
     let mut baseline = drift();
     baseline["status"] = json!("baseline");
     baseline["previous_pass_rate"] = json!(0.5);
@@ -378,18 +382,16 @@ fn compact_full_window_keeps_suite_controls_and_all_primary_hardware_measurement
                 "Benchmark content is outside the first usable viewport in {view}: {label}: {bounds:?}");
         }
         if view == "Run evaluation suite" {
-            let search_label = nodes
-                .iter()
-                .find_map(|(id, node)| {
-                    (node.label() == Some("Search cases") || node.value() == Some("Search cases"))
-                        .then_some(*id)
-                })
-                .expect("Case search has an accessible label");
             let input = nodes
                 .iter()
                 .find_map(|(_, node)| {
                     (node.role() == egui::accesskit::Role::TextInput
-                        && node.labelled_by().contains(&search_label))
+                        && node.labelled_by().iter().any(|label_id| {
+                            nodes.iter().any(|(id, label)| {
+                                id == label_id && (label.label() == Some("Search cases")
+                                    || label.value() == Some("Search cases"))
+                            })
+                        }))
                     .then_some(node)
                 })
                 .expect("Case search input is accessible");

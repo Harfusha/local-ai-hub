@@ -122,12 +122,12 @@ fn native_model_workspace_keeps_details_and_management_actions_reachable() {
         (
             "Model inventory",
             json!({"object":"list", "data":[{"id":"exact-model:9b"}]}),
-            "Details",
+            "exact-model:9b",
         ),
         (
             "Resident inventory",
             json!({"loaded_models":["exact-model:9b"], "loaded_model_details":[]}),
-            "Details",
+            "exact-model:9b",
         ),
         (
             "Ollama management",
@@ -147,15 +147,17 @@ fn native_model_workspace_keeps_details_and_management_actions_reachable() {
             .unwrap()
             .nodes
             .iter()
-            .find(|(_, node)| node.label() == Some(action))
+            .find(|(_, node)| {
+                node.role() == egui::accesskit::Role::Button && node.label() == Some(action)
+            })
             .and_then(|(_, node)| node.bounds())
             .unwrap_or_else(|| panic!("Missing {view}: {action}"));
         assert!(
             bounds.x0 >= 0.0 && bounds.x1 <= 800.0 && bounds.y1 <= 675.0,
             "{view}: {action} must fit the real window: {bounds:?}"
         );
-        if action == "Details" {
-            click_in_window(&mut app, &ctx, "Details", true);
+        if action == "exact-model:9b" {
+            click_in_window(&mut app, &ctx, action, true);
             assert!(app.record_detail.is_some());
             let _ = render_frame(&mut app, &ctx, 800.0, vec![], true);
             let output = render_frame(&mut app, &ctx, 800.0, vec![], true);
@@ -165,6 +167,82 @@ fn native_model_workspace_keeps_details_and_management_actions_reachable() {
         assert!(app.pending.is_none());
         assert!(app.operations.is_empty());
     }
+}
+
+#[test]
+fn model_title_return_focus_requires_the_same_scope_view_filter_and_page() {
+    let tag = "long-exact-model:Q4_K_M";
+    let pending = super::ModelLibraryFocusReturn {
+        name: tag.into(),
+        filter: "model".into(),
+        page_names: vec!["long-exact-model:Q4_K_M".into(), "other:tag".into()],
+    };
+    let page = pending.page_names.clone();
+    assert_eq!(super::model_library_return_focus_target(&pending, "model", &page), Some(tag.into()));
+    assert_eq!(super::model_library_return_focus_target(&pending, "changed", &page), None);
+    assert_eq!(super::model_library_return_focus_target(&pending, "model", &["other:tag".into()]), None);
+    let ambiguous_page = vec![tag.into(), tag.into()];
+    let mut ambiguous = pending.clone();
+    ambiguous.page_names = ambiguous_page.clone();
+    assert_eq!(
+        super::model_library_return_focus_target(&ambiguous, "model", &ambiguous_page),
+        None
+    );
+    assert_ne!(
+        super::model_library_focus_return_id(1, "Model inventory", tag),
+        super::model_library_focus_return_id(2, "Model inventory", tag)
+    );
+    assert_ne!(
+        super::model_library_focus_return_id(1, "Model inventory", tag),
+        super::model_library_focus_return_id(1, "Resident inventory", tag)
+    );
+}
+
+#[test]
+fn model_inventory_totals_count_valid_names_and_distinct_families() {
+    let rows = json!([
+        {"id":"family-a:latest"},
+        {"id":"family-a:q4"},
+        {"id":"family-b:latest"},
+        {"id":" "},
+        {"id":null},
+        {"other":"missing-name"}
+    ]);
+    assert_eq!(
+        super::model_inventory_totals(rows.as_array().unwrap(), "id", true),
+        (2, 3)
+    );
+    assert_eq!(
+        super::model_inventory_totals(rows.as_array().unwrap(), "id", false),
+        (3, 3)
+    );
+}
+
+#[test]
+fn exact_model_tag_opens_details_and_return_focus_is_consumed_once() {
+    let ctx = context();
+    let tag = "selected-model:Q4_K_M";
+    let mut app = app("Resident inventory", json!({"loaded_model_details":[{"name":tag}]}));
+    let _ = render_frame(&mut app, &ctx, 800.0, vec![], true);
+    let output = render_frame(&mut app, &ctx, 800.0, vec![], true);
+    let update = output.platform_output.accesskit_update.as_ref().unwrap();
+    assert!(update.nodes.iter().any(|(_, node)| {
+        node.role() == egui::accesskit::Role::Button && node.label() == Some(tag)
+    }));
+    click_in_window(&mut app, &ctx, tag, true);
+    assert_eq!(app.record_detail.as_ref().and_then(|record| record["name"].as_str()), Some(tag));
+    let pointer_id = super::model_library_focus_pointer_id(app.scope_id, "Resident inventory");
+    assert_eq!(ctx.data(|data| data.get_temp::<String>(pointer_id)), Some(tag.into()));
+
+    app.record_detail = None;
+    let _ = render_frame(&mut app, &ctx, 800.0, vec![], true);
+    let returned = render_frame(&mut app, &ctx, 800.0, vec![], true);
+    let returned_update = returned.platform_output.accesskit_update.as_ref().unwrap();
+    assert!(returned_update.nodes.iter().any(|(_, node)| {
+        node.role() == egui::accesskit::Role::Button && node.label() == Some(tag)
+    }));
+    assert_eq!(ctx.data(|data| data.get_temp::<String>(pointer_id)), None);
+    assert_eq!(app.filter, "");
 }
 
 #[test]
@@ -305,8 +383,13 @@ fn partial_resident_inventory_surfaces_confirmed_rows_without_claiming_an_empty_
             .contains(&"Some runtimes could not be checked. Showing confirmed loaded models."));
         assert!(!labels.contains(&"No models in memory"));
         assert_eq!(labels.contains(&"confirmed:7b"), confirmed);
-        assert_eq!(labels.contains(&"ollama"), confirmed);
-        assert_eq!(labels.contains(&"Benchmark…"), confirmed);
+        assert_eq!(
+            labels
+                .iter()
+                .any(|label| label.to_ascii_lowercase().contains("ollama")),
+            confirmed
+        );
+        assert_eq!(labels.contains(&"Benchmark… · confirmed:7b"), confirmed);
         if confirmed {
             let ctx = context();
             let mut render_compact = || {
@@ -324,7 +407,7 @@ fn partial_resident_inventory_surfaces_confirmed_rows_without_claiming_an_empty_
             };
             render_compact();
             let compact = render_compact();
-            for label in ["Benchmark…", "Details"] {
+            for label in ["Benchmark…", "confirmed:7b"] {
                 assert!(
                     compact.shapes.iter().any(|entry| {
                         let egui::Shape::Text(text) = &entry.shape else {
@@ -353,15 +436,30 @@ fn named_resident_models_remain_visible_without_fabricated_memory() {
     let before_details = labels(&output);
     assert!(before_details.contains(&"qwen:7b"));
     assert!(before_details.contains(&"In memory"));
-    assert!(before_details.contains(&"More details"));
-    click(&mut app, &ctx, "More details");
-    let output = frame(&mut app, &ctx, 600.0, vec![]);
+    assert!(!before_details.contains(&"More details"));
+    click_at_width(&mut app, &ctx, "qwen:7b", 600.0, true);
+    let output = render_frame(&mut app, &ctx, 600.0, vec![], true);
     let labels = labels(&output);
     for label in ["Memory", "GPU memory", "Context", "Not reported"] {
         assert!(labels.contains(&label));
     }
     assert!(!labels.iter().any(|label| label.contains("0 MiB")));
     assert!(app.operations.is_empty());
+}
+
+#[test]
+fn library_activity_matches_the_exact_tag_and_accepts_attempts_without_events() {
+    let rows = json!([
+        {"model":"A:tag","calls":0,"inference_attempts":1,"inference_attempts_status":"observed",
+            "last_attempt_at":1800000000.0,"last_attempt_success":false},
+        {"model":"A:other-tag","calls":5,"last_used_at":1900000000.0},
+        {"model":"D:configured","calls":0,"inference_attempts":0,"inference_attempts_status":"unavailable"}
+    ]);
+    let rows = rows.as_array().unwrap();
+    let exact = super::super::exact_model_activity(rows, "A:tag", Some(0)).unwrap();
+    assert_eq!(super::super::attempt_count(exact), Some(1));
+    assert_eq!(super::super::exact_model_activity(rows, "A", Some(0)), None);
+    assert_eq!(super::super::exact_model_activity(rows, "D:configured", Some(0)), None);
 }
 
 #[test]
@@ -379,17 +477,7 @@ fn model_library_actions_fit_compact_and_wide_layouts() {
         );
         let _ = frame(&mut app, &ctx, width, vec![]);
         let mut output = frame(&mut app, &ctx, width, vec![]);
-        if width < 900.0 {
-            assert!(labels(&output).contains(&"More model actions"));
-            click_at_width(&mut app, &ctx, "More model actions", width, false);
-            output = frame(&mut app, &ctx, width, vec![]);
-        }
-        for label in [
-            "Download or remove models",
-            "Copy name",
-            "Benchmark…",
-            "Details",
-        ] {
+        for label in ["Installed models", "Model management"] {
             let node = output
                 .platform_output
                 .accesskit_update
@@ -398,23 +486,50 @@ fn model_library_actions_fit_compact_and_wide_layouts() {
                 .nodes
                 .iter()
                 .find(|(_, node)| node.label() == Some(label))
-                .unwrap_or_else(|| panic!("Missing {label}"));
+                .unwrap_or_else(|| panic!("Missing visible model action {label} at {width}px"));
             let bounds = node.1.bounds().unwrap();
             assert!(
                 bounds.x0 >= 0.0 && bounds.x1 <= f64::from(width),
                 "{label} overflows at {width}: {bounds:?}"
             );
         }
-        if width < 900.0 {
-            click_at_width(&mut app, &ctx, "More model actions", width, false);
-        }
-        click_at_width(&mut app, &ctx, "More details", width, false);
-        output = frame(&mut app, &ctx, width, vec![]);
+        assert!(!labels(&output).contains(&"More model views"));
+        click_at_width(
+            &mut app,
+            &ctx,
+            "namespace/model-with-a-long-name-and-explicit-quantization:Q4_K_M",
+            width,
+            true,
+        );
+        output = render_frame(&mut app, &ctx, width, vec![], true);
+        assert!(labels(&output).contains(&"Copy name"));
+        assert!(labels(&output).contains(&"Q4_K_M"));
         assert!(labels(&output).contains(&"8.00 GiB"));
         assert!(labels(&output).contains(&"6.00 GiB"));
         assert!(labels(&output).contains(&"32768 tokens"));
         assert!(app.pending.is_none());
         assert!(app.operations.is_empty());
+    }
+}
+
+#[test]
+fn model_management_is_visible_and_opens_ollama_management() {
+    for width in [390.0, 1200.0] {
+        let ctx = context();
+        let mut app = app(
+            "Model inventory",
+            json!({"object":"list", "data":[{"id":"exact-model:9b"}]}),
+        );
+        let output = frame(&mut app, &ctx, width, vec![]);
+        assert!(labels(&output).contains(&"Model management"));
+        assert!(app.operations.is_empty());
+
+        click_at_width(&mut app, &ctx, "Model management", width, false);
+        assert_eq!(app.current(), "Ollama management");
+        assert!(app
+            .operations
+            .iter()
+            .all(|operation| !operation.mutating));
     }
 }
 
@@ -435,22 +550,21 @@ fn model_library_columns_and_primary_action_reflow_for_compact_windows() {
         let output = render_frame(&mut app, &ctx, width, vec![], true);
         let update = output.platform_output.accesskit_update.as_ref().unwrap();
         let labels = labels(&output);
-        for column in ["Model", "State", "Source", "Utilization", "Action"] {
-            assert!(labels.contains(&column), "Missing {column} at {width}px");
-        }
-        assert!(labels.contains(&"Ollama"));
         for required in [
-            "Model",
-            "State",
-            "Source",
-            "Utilization",
-            "Action",
-            "Ollama",
+            "In memory",
+            "Memory 8.00 GiB",
+            "GPU memory 6.00 GiB",
+            "Context 32768 tokens",
+            "Benchmark… · namespace/model-with-a-long-name-and-explicit-quantization:Q4_K_M",
         ] {
             let node = update
                 .nodes
                 .iter()
-                .find(|(_, node)| node.label().or_else(|| node.value()) == Some(required))
+                .find(|(_, node)| {
+                    node.label()
+                        .or_else(|| node.value())
+                        .is_some_and(|label| label.contains(required))
+                })
                 .unwrap_or_else(|| panic!("Missing {required} at {width}px"));
             let bounds = node.1.bounds().unwrap();
             assert!(
@@ -461,6 +575,23 @@ fn model_library_columns_and_primary_action_reflow_for_compact_windows() {
                 "{required} is outside the viewport at {width}px: {bounds:?}"
             );
         }
+        let runtime = update
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.label()
+                    .or_else(|| node.value())
+                    .is_some_and(|label| label.to_ascii_lowercase().contains("runtime ollama"))
+            })
+            .unwrap_or_else(|| panic!("Missing reported runtime at {width}px"));
+        let bounds = runtime.1.bounds().unwrap();
+        assert!(
+            bounds.x0 >= 0.0
+                && bounds.x1 <= f64::from(width)
+                && bounds.y0 >= 0.0
+                && bounds.y1 <= 720.0,
+            "Reported runtime is outside the viewport at {width}px: {bounds:?}"
+        );
         let model = update
             .nodes
             .iter()
@@ -472,7 +603,7 @@ fn model_library_columns_and_primary_action_reflow_for_compact_windows() {
             "Model name overflows at {width}px: {model_bounds:?}"
         );
         if width < 500.0 {
-            assert!(labels.contains(&"More model actions"));
+            assert!(!labels.contains(&"More model views"));
             assert!(
                 model_bounds.y1 - model_bounds.y0 >= 28.0,
                 "Long model name did not wrap at compact width: {model_bounds:?}"
@@ -481,8 +612,8 @@ fn model_library_columns_and_primary_action_reflow_for_compact_windows() {
         let action = update
             .nodes
             .iter()
-            .find(|(_, node)| node.label() == Some("Details"))
-            .unwrap_or_else(|| panic!("Missing row action at {width}px"));
+            .find(|(_, node)| node.role() == egui::accesskit::Role::Button && node.label() == Some(name))
+            .unwrap_or_else(|| panic!("Missing accessible model title button at {width}px"));
         let action_bounds = action.1.bounds().unwrap();
         assert!(
             action_bounds.x0 >= 0.0
@@ -509,6 +640,102 @@ fn model_library_columns_and_primary_action_reflow_for_compact_windows() {
         }
         assert!(app.operations.is_empty());
     }
+}
+
+#[test]
+fn wide_model_inventory_keeps_nine_complete_rows_visible() {
+    let rows = [
+        "smoke/alpha:latest",
+        "smoke/beta:latest",
+        "smoke/gamma:latest",
+        "smoke/delta:latest",
+        "smoke/epsilon:latest",
+        "smoke/zeta:latest",
+        "smoke/eta:latest",
+        "smoke/theta:latest",
+        "smoke/iota:latest",
+        "smoke/kappa:latest",
+        "smoke/long-shared-model-name-for-layout-review:revision-q4_K_M",
+        "smoke/long-shared-model-name-for-layout-review:revision-q8_0",
+        "smoke/long-shared-model-name-for-layout-review:revision-q6_K",
+    ]
+    .into_iter()
+    .map(|name| json!({"id":name}))
+    .collect::<Vec<_>>();
+    let mut app = app("Model inventory", json!({"object":"list", "data":rows}));
+    let ctx = context();
+    let mut render = || {
+        crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 760.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        )
+    };
+    render();
+    let output = render();
+    let update = output
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .unwrap();
+    let visible = [
+        "smoke/alpha:latest",
+        "smoke/beta:latest",
+        "smoke/gamma:latest",
+        "smoke/delta:latest",
+        "smoke/epsilon:latest",
+        "smoke/zeta:latest",
+        "smoke/eta:latest",
+        "smoke/theta:latest",
+        "smoke/iota:latest",
+        "smoke/kappa:latest",
+        "smoke/long-shared-model-name-for-layout-review:revision-q4_K_M",
+        "smoke/long-shared-model-name-for-layout-review:revision-q8_0",
+        "smoke/long-shared-model-name-for-layout-review:revision-q6_K",
+    ]
+    .into_iter()
+    .filter_map(|name| {
+        let tag = update.nodes.iter().find(|(_, node)| {
+            node.role() == egui::accesskit::Role::Button && node.label() == Some(name)
+        })?;
+        let tag_bounds = tag.1.bounds()?;
+        let benchmark_label = format!("Benchmark… · {name}");
+        let benchmark = update.nodes.iter().find(|(_, node)| {
+            node.role() == egui::accesskit::Role::Button
+                && node.label() == Some(benchmark_label.as_str())
+        })?;
+        let benchmark_bounds = benchmark.1.bounds()?;
+        let in_viewport = |bounds: egui::accesskit::Rect| {
+            bounds.x0 >= 0.0
+                && bounds.x1 <= 1200.0
+                && bounds.y0 >= 0.0
+                && bounds.y1 <= 716.0
+        };
+        (in_viewport(tag_bounds) && in_viewport(benchmark_bounds)).then(|| {
+            (name, tag_bounds, benchmark_bounds)
+        })
+    })
+    .collect::<Vec<_>>();
+    let action_bounds = update
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| {
+            let label = node.label()?;
+            (node.role() == egui::accesskit::Role::Button
+                && (label.starts_with("smoke/") || label.starts_with("Benchmark… · smoke/")))
+                .then(|| (label.to_owned(), node.bounds()))
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        visible.len() >= 9,
+        "Expected nine complete model tags and benchmark actions within 1200×760 shell bounds (footer at y=716); complete rows: {visible:?}; accessible actions and bounds: {action_bounds:?}"
+    );
 }
 
 #[test]
@@ -567,13 +794,44 @@ fn selected_model_benchmark_preserves_prompt_and_never_starts_inference() {
         json!({"object":"list", "data":[{"id":"exact-model:9b"}]}),
     );
     app.benchmark_prompt = "Keep my existing benchmark prompt".into();
-    click(&mut app, &ctx, "Benchmark…");
+    click(&mut app, &ctx, "Benchmark… · exact-model:9b");
     assert_eq!(app.current(), "Benchmark");
     assert_eq!(app.benchmark_model, "exact-model:9b");
     assert_eq!(app.benchmark_prompt, "Keep my existing benchmark prompt");
     assert_eq!(app.benchmark_operation, "Hardware benchmark");
+    let pointer_id = super::model_library_focus_pointer_id(app.scope_id, "Model inventory");
+    assert_eq!(
+        ctx.data(|data| data.get_temp::<String>(pointer_id)),
+        Some("exact-model:9b".into())
+    );
+    let return_id = super::model_library_focus_return_id(
+        app.scope_id,
+        "Model inventory",
+        "exact-model:9b",
+    );
+    let pending_return = ctx
+        .data(|data| data.get_temp::<super::ModelLibraryFocusReturn>(return_id))
+        .unwrap();
+    assert_eq!(pending_return.filter, "");
+    assert_eq!(pending_return.page_names, vec!["exact-model:9b".to_owned()]);
+    assert_eq!(
+        super::model_library_return_focus_target(
+            &pending_return,
+            &app.filter,
+            &["exact-model:9b".into()]
+        ),
+        Some("exact-model:9b".into())
+    );
     assert!(app.pending.is_none());
     assert!(app.operations.iter().all(|operation| !operation.mutating));
+
+    let (page, view) = view_destination("Model inventory").unwrap();
+    assert!(app.navigate(page, view));
+    app.snapshot_view = "Model inventory".into();
+    app.snapshot = Some(json!({"object":"list", "data":[{"id":"exact-model:9b"}]}));
+    let returned = render_frame(&mut app, &ctx, 800.0, vec![], true);
+    assert!(labels(&returned).contains(&"Benchmark… · exact-model:9b"));
+    assert_eq!(ctx.data(|data| data.get_temp::<String>(pointer_id)), None);
 }
 
 #[test]
@@ -586,7 +844,7 @@ fn loaded_model_detail_shows_identity_before_metrics_and_opens_exact_benchmark()
             "size_bytes":8589934592_u64,"vram_bytes":6442450944_u64
         }]}),
     );
-    click_in_window(&mut app, &ctx, "Details", true);
+    click_in_window(&mut app, &ctx, "selected-model:8b", true);
     assert!(app.record_detail.is_some());
     render_frame(&mut app, &ctx, 800.0, vec![], true);
     let output = render_frame(&mut app, &ctx, 800.0, vec![], true);
@@ -643,9 +901,9 @@ fn model_library_search_and_paging_keep_every_loaded_name_reachable() {
     assert!(!labels(&output).contains(&"model-050:tag"));
     assert!(!labels(&output).contains(&"Next models"));
     app.filter = "intel npu".into();
-    click(&mut app, &ctx, "More details");
+    click_in_window(&mut app, &ctx, "model-120:tag", true);
     for width in [390.0, 800.0] {
-        let output = frame(&mut app, &ctx, width, vec![]);
+        let output = render_frame(&mut app, &ctx, width, vec![], true);
         let text = labels(&output);
         assert!(text.contains(&"model-120:tag"));
         assert!(text.contains(&"Intel NPU"));

@@ -90,10 +90,17 @@ fn evaluation_result_select(
 fn workspace_matches(item: &Value, query: &str, availability: &str) -> bool {
     (availability.trim().is_empty() || workspace_status(item) == availability)
         && (query.trim().is_empty()
-            || ["root", "status", "state", "model", "embedding_model"]
-                .iter()
-                .filter_map(|key| item[*key].as_str())
-                .any(|value| value.to_lowercase().contains(&query.trim().to_lowercase())))
+            || [
+                "project",
+                "root",
+                "status",
+                "state",
+                "model",
+                "embedding_model",
+            ]
+            .iter()
+            .filter_map(|key| item[*key].as_str())
+            .any(|value| value.to_lowercase().contains(&query.trim().to_lowercase())))
 }
 
 fn workspace_status(item: &Value) -> &'static str {
@@ -135,6 +142,278 @@ fn workspace_root_label_for(
     }
 }
 
+fn workspace_path_preview(root: &str) -> String {
+    let separator = root
+        .rfind(['/', '\\'])
+        .map(|index| &root[index..index + 1])
+        .unwrap_or("\\");
+    let mut parts = root
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty())
+        .rev()
+        .take(2)
+        .collect::<Vec<_>>();
+    parts.reverse();
+    if parts.is_empty() {
+        root.to_owned()
+    } else {
+        format!("…{separator}{}", parts.join(separator))
+    }
+}
+
+fn workspace_root_text(ui: &mut egui::Ui, root: &str) {
+    let preview = workspace_path_preview(root);
+    ui.add(egui::Label::new(egui::RichText::new(preview).small()).truncate())
+        .on_hover_text(root)
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, root));
+}
+
+fn workspace_title_text(ui: &mut egui::Ui, title: &str, exact_root: &str) {
+    let accessible = if title == exact_root {
+        title.to_owned()
+    } else {
+        format!("{title} · {exact_root}")
+    };
+    ui.add(egui::Label::new(egui::RichText::new(title).strong()).truncate())
+        .on_hover_text(&accessible)
+        .widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Label, true, accessible.clone())
+        });
+}
+
+fn workspace_offsets(data: &Value, offset: usize, returned: usize) -> (usize, Option<usize>) {
+    let step = data["limit"].as_u64().filter(|n| *n > 0).unwrap_or(100) as usize;
+    let previous = offset.saturating_sub(step);
+    let end = offset.saturating_add(returned);
+    let total = data["total"].as_u64().map(|n| n as usize);
+    let more = total.map_or(data["has_more"] == true, |n| end < n);
+    (previous, (more && end > offset).then_some(end))
+}
+
+fn workspace_verification_time(item: &Value) -> Option<String> {
+    ["last_verified_at", "verified_at", "verifiedAt"]
+        .iter()
+        .map(|key| &item[*key])
+        .find(|value| !value.is_null() && value.as_str().is_none_or(|s| !s.trim().is_empty()))
+        .map(crate::records::display)
+}
+
+fn workspace_display_names(rows: &[&Value], locale: crate::settings::Locale) -> Vec<String> {
+    let names = rows.iter().map(|item| {
+        item["project"].as_str().filter(|name| !name.trim().is_empty())
+    }).collect::<Vec<_>>();
+    rows.iter().enumerate().map(|(index, item)| {
+        let Some(name) = names[index] else {
+            return workspace_root_label_for(locale, item).into_owned();
+        };
+        let duplicates = names.iter().enumerate().filter(|(_, other)| **other == Some(name)).count();
+        if duplicates < 2 {
+            return name.to_owned();
+        }
+        let root = item["root"].as_str().unwrap_or_default();
+        let parts = root
+            .split(|ch| ch == '/' || ch == '\\')
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>();
+        for count in 1..=parts.len() {
+            let suffix = parts[parts.len() - count..].join("/");
+            let conflicts = rows.iter().enumerate().any(|(other_index, other)| {
+                other_index != index && names[other_index] == Some(name)
+                    && other["root"].as_str().is_some_and(|other_root| {
+                        let other_parts = other_root
+                            .split(|ch| ch == '/' || ch == '\\')
+                            .filter(|part| !part.is_empty())
+                            .collect::<Vec<_>>();
+                        other_parts.len() >= count && other_parts[other_parts.len() - count..].join("/") == suffix
+                    })
+            });
+            if !conflicts {
+                return format!("{name} · …/{suffix}");
+            }
+        }
+        format!("{name} · {root}")
+    }).collect()
+}
+
+fn workspace_inventory_rows(
+    ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
+    rows: &[&Value],
+    show_verification_column: bool,
+) {
+    let tr = |key| translations::text(locale, key);
+    let width = ui.available_width();
+    let compact = width < 590.0;
+    let columns = if show_verification_column { 6.0 } else { 5.0 };
+    let weight = if show_verification_column { 100.0 } else { 82.0 };
+    let unit = (width - (columns - 1.0) * ui.spacing().item_spacing.x - 2.0) / weight;
+    let widths = [30.0, 18.0, 18.0, 15.0, 10.0, 9.0];
+    ui.spacing_mut().item_spacing.y = 3.0;
+    let headings = [
+        "Workspace",
+        "Root availability",
+        "Last verification",
+        "Index status",
+        "Files",
+        "Chunks",
+    ];
+    let cell = |ui: &mut egui::Ui, col: usize, text: &str, header: bool| {
+        ui.allocate_ui_with_layout(
+            egui::vec2(unit * widths[col], 20.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_width(unit * widths[col]);
+                let mut label = egui::RichText::new(text);
+                if header || col == 0 {
+                    label = label.strong();
+                }
+                if header {
+                    label = label.small();
+                }
+                let response = ui
+                    .add(egui::Label::new(label).truncate())
+                    .on_hover_text(text);
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Label, true, text)
+                });
+            },
+        );
+    };
+    if !compact {
+        ui.horizontal_top(|ui| {
+            for (col, key) in headings
+                .iter()
+                .enumerate()
+                .filter(|(col, _)| show_verification_column || *col != 2)
+            {
+                cell(ui, col, tr(key), true);
+            }
+        });
+    }
+    let titles = workspace_display_names(rows, locale);
+    for (row_index, item) in rows.iter().enumerate() {
+        let path = workspace_root_label_for(locale, item);
+        let reported_root = item["root"]
+            .as_str()
+            .filter(|root| !root.trim().is_empty());
+        let title = titles[row_index].as_str();
+        let status = workspace_availability_label(locale, workspace_status(item));
+        let verified = workspace_verification_time(item)
+            .unwrap_or_else(|| tr("Not reported").into());
+        let state = match item["status"].as_str().or_else(|| item["state"].as_str()) {
+            Some("ready") => tr("Ready"),
+            Some("indexed") => tr("Indexed"),
+            Some("indexing") => tr("Indexing"),
+            Some("failed") => tr("Failed"),
+            Some(s) if !s.trim().is_empty() => s,
+            _ => tr("Unknown"),
+        };
+        let count = |value: &Value| {
+            value
+                .as_u64()
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| tr("Unknown").into())
+        };
+        let files = count(item.get("files").unwrap_or(&item["documents"]));
+        let chunks = count(&item["chunks"]);
+        let values = [title, status, &verified, state, &files, &chunks];
+        ui.separator();
+        if compact {
+            ui.horizontal(|ui| {
+                workspace_title_text(ui, title, reported_root.unwrap_or(&path));
+                workspace_details_menu(
+                    ui,
+                    locale,
+                    item,
+                    &path,
+                    &verified,
+                    show_verification_column,
+                );
+            });
+            if let Some(root) = reported_root {
+                workspace_root_text(ui, root);
+            }
+            ui.horizontal_wrapped(|ui| {
+                for col in 1..values.len() {
+                    if col == 2 && !show_verification_column {
+                        continue;
+                    }
+                    ui.label(format!("{} · {}", tr(headings[col]), values[col]));
+                }
+            });
+        } else {
+            ui.horizontal_top(|ui| {
+                for (col, value) in values
+                    .iter()
+                    .enumerate()
+                    .filter(|(col, _)| show_verification_column || *col != 2)
+                {
+                    if col == 0 {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(unit * widths[col], 20.0),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.set_width(unit * widths[col]);
+                                ui.horizontal(|ui| {
+                                    workspace_title_text(
+                                        ui,
+                                        *value,
+                                        reported_root.unwrap_or(&path),
+                                    );
+                                    workspace_details_menu(
+                                        ui,
+                                        locale,
+                                        item,
+                                        &path,
+                                        &verified,
+                                        show_verification_column,
+                                    );
+                                });
+                            },
+                        );
+                    } else {
+                        cell(ui, col, value, false);
+                    }
+                }
+            });
+        }
+    }
+}
+
+fn workspace_details_menu(
+    ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
+    item: &Value,
+    path: &str,
+    verified: &str,
+    show_verification: bool,
+) {
+    let tr = |key| translations::text(locale, key);
+    let model = item["embedding_model"]
+        .as_str()
+        .or_else(|| item["model"].as_str());
+    let row_id = item["root"]
+        .as_str()
+        .or_else(|| item["workspace"].as_str())
+        .unwrap_or(path);
+    ui.push_id(("rag_workspace_details", row_id), |ui| {
+        let response = ui.menu_button(tr("Details"), |ui| {
+            ui.label(format!("{}: {}", tr("Project path"), path));
+            ui.label(format!(
+                "{}: {}",
+                tr("Embedding model"),
+                model.unwrap_or(tr("Not reported"))
+            ));
+            if show_verification {
+                ui.label(format!("{}: {}", tr("Last verification"), verified));
+            }
+        });
+        response.response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Details"))
+        });
+    });
+}
+
 fn workspace_inventory_state(snapshot: Option<&Value>) -> &'static str {
     match snapshot {
         None => "not_loaded",
@@ -152,67 +431,6 @@ fn workspace_page_bounds(offset: usize, returned: usize, total: usize) -> (usize
     }
 }
 
-type ModelWorkspace = (
-    &'static str,
-    &'static str,
-    &'static [(&'static str, &'static str)],
-);
-
-const MODEL_WORKSPACES: &[ModelWorkspace] = &[
-    (
-        "Models",
-        "Inspect installed and loaded models alongside the configured routes.",
-        &[
-            ("Installed models", "Model inventory"),
-            ("Resident models", "Resident inventory"),
-            ("Manage Ollama", "Ollama management"),
-            ("Configured routes", "Model configuration"),
-        ],
-    ),
-    (
-        "Search & retrieval",
-        "Inspect repository indexes and the cache layers supporting search.",
-        &[
-            ("Index inventory", "Search workspaces"),
-            ("Search runtimes", "Search runtimes"),
-            ("Cache layers", "Cache layers"),
-        ],
-    ),
-    (
-        "Performance",
-        "Measure model speed, compare quality and review recorded execution.",
-        &[
-            ("Run a benchmark", "Benchmark"),
-            ("Model activity", "Model statistics"),
-            ("Execution profiles", "Execution profiles"),
-            ("Execution routes", "Execution routes"),
-            ("Optimization", "Optimization"),
-        ],
-    ),
-    (
-        "Machine capacity",
-        "See reported CPU, memory and accelerator capacity.",
-        &[("Hardware", "Hardware"), ("GPU & reservations", "GPU")],
-    ),
-    (
-        "Agent runtime",
-        "Inspect agent activity and the local decision model.",
-        &[
-            ("Agent statistics", "Agent statistics"),
-            ("Laya runtime", "Laya"),
-            ("Laya capture", "Laya capture"),
-        ],
-    ),
-    (
-        "Usage & efficiency",
-        "Understand reported token usage and API activity.",
-        &[
-            ("Token efficiency", "Telemetry report"),
-            ("Endpoint analytics", "Endpoint analytics"),
-        ],
-    ),
-];
-
 #[cfg(test)]
 fn model_overview_metric(snapshot: Option<&Value>, path: &str) -> String {
     model_overview_metric_for(crate::settings::Locale::English, snapshot, path)
@@ -223,72 +441,278 @@ fn model_overview_metric_for(
     snapshot: Option<&Value>,
     path: &str,
 ) -> String {
-    snapshot
+    let value = snapshot
         .filter(|snapshot| snapshot["success"] != false)
-        .and_then(|snapshot| snapshot.pointer(path))
-        .and_then(Value::as_u64)
+        .and_then(|snapshot| {
+            let reported = snapshot.pointer(path);
+            if reported.is_none() && path == "/scheduler/pending_jobs_total" {
+                snapshot.pointer("/scheduler/queued")
+            } else {
+                reported
+            }
+        })
+        .and_then(Value::as_u64);
+    value
         .map_or_else(
             || translations::text(locale, "Not reported").into(),
             |value| value.to_string(),
         )
 }
 
-fn model_workspace_card(
+fn model_use_telemetry(snapshot: Option<&Value>) -> Option<&Value> {
+    let snapshot = snapshot?;
+    let dependency = &snapshot["dependency_status"]["telemetry.summary"];
+    let observability = &snapshot["observability"];
+    if snapshot["success"] == false
+        || snapshot["snapshot_stale"] == true
+        || snapshot["snapshot_cached"] == true
+        || snapshot["outcome_unknown"] == true
+        || snapshot["snapshot_warming"] == true
+        || snapshot["hub_online"] == false
+        || dependency["degraded"] == true
+        || dependency["stale"] == true
+        || snapshot["summary_cache_stale"] == true
+        || observability["data_available"] != true
+        || observability["stale"] == true
+        || observability["summary_cache_stale"] == true
+    {
+        return None;
+    }
+    snapshot
+        .get("observability")
+        .filter(|value| value.is_object() && value["success"] != false)
+        .filter(|value| value["enabled"] != false)
+}
+
+fn activity_period(locale: crate::settings::Locale, period: &str) -> &'static str {
+    translations::text(locale, match period {
+        "process" => "Since restart",
+        "window" => "Last 30 days",
+        _ => "Period not reported",
+    })
+}
+
+fn model_activity_rows<'a>(telemetry: &'a Value, period: &str) -> Option<&'a [Value]> {
+    if !matches!(period, "process" | "window") || telemetry["scope"].as_str() != Some(period) {
+        return None;
+    }
+    let rows = telemetry["by_model"].as_array()?;
+    let has_attempts = rows.iter().any(|row| attempt_count(row).is_some());
+    if telemetry["inference_events"].as_u64() == Some(0) && !has_attempts {
+        return Some(&[]);
+    }
+    Some(rows.as_slice())
+}
+
+fn attempt_count(row: &Value) -> Option<u64> {
+    (row["inference_attempts_status"].as_str() == Some("observed"))
+        .then(|| row["inference_attempts"].as_u64().filter(|count| *count > 0))
+        .flatten()
+}
+
+fn attempt_time(row: &Value) -> Option<f64> {
+    attempt_count(row)?;
+    row["last_attempt_at"].as_f64().filter(|time| time.is_finite() && *time > 0.0)
+}
+
+fn activity_time(row: &Value) -> Option<f64> {
+    if attempt_count(row).is_some() {
+        attempt_time(row)
+    } else {
+        event_time(row)
+    }
+}
+
+fn exact_model_activity<'a>(rows: &'a [Value], exact_tag: &str, inference_events: Option<u64>) -> Option<&'a Value> {
+    rows.iter().find(|row| {
+        row["model"].as_str() == Some(exact_tag)
+            && (attempt_count(row).is_some()
+                || (inference_events != Some(0) && row["calls"].as_u64().is_some_and(|count| count > 0)))
+    })
+}
+
+fn recent_model_activity(rows: &[Value], inference_events: Option<u64>) -> Vec<&Value> {
+    let mut measured: Vec<_> = rows.iter().filter(|row| {
+        row["model"].as_str().is_some_and(|name| !name.trim().is_empty())
+            && (attempt_count(row).is_some()
+                || (inference_events != Some(0) && row["calls"].as_u64().is_some_and(|count| count > 0)))
+    }).collect();
+    measured.sort_by(|a, b| {
+        attempt_count(b).is_some().cmp(&attempt_count(a).is_some())
+            .then_with(|| activity_time(b).unwrap_or_default().total_cmp(&activity_time(a).unwrap_or_default()))
+    });
+    measured
+}
+
+fn event_time(row: &Value) -> Option<f64> {
+    row["calls"].as_u64().filter(|n| *n > 0)?;
+    row["last_used_at"].as_f64().filter(|n| n.is_finite() && *n > 0.0)
+}
+
+fn model_event_line(locale: crate::settings::Locale, row: &Value) -> String {
+    let calls = row["calls"].as_u64();
+    let mut parts = Vec::new();
+    if let Some(count) = calls {
+        parts.push(format!("{} {count}", translations::text(locale, "Events")));
+    }
+    if let Some(failed) = row["failures"].as_u64().filter(|n| calls.is_some_and(|total| *n <= total)) {
+        parts.push(format!("{} {failed}", translations::text(locale, "Failures")));
+    }
+    if let Some(timestamp) = event_time(row) {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .ok().map(|duration| duration.as_secs_f64());
+        if let Some(when) = records::localized_relative_time(locale, "last_used_at", &Value::from(timestamp), now) {
+            parts.push(format!("{} · {when}", translations::text(locale, "Last event")));
+        }
+    }
+    parts.join("   ")
+}
+
+fn model_attempt_line(locale: crate::settings::Locale, row: &Value) -> String {
+    let mut parts = vec![format!("{} {}", translations::text(locale, "Attempts"), attempt_count(row).unwrap_or_default())];
+    let result = match row["last_attempt_success"].as_bool() {
+        Some(true) => translations::text(locale, "Succeeded"),
+        Some(false) => translations::text(locale, "Failed"),
+        None => translations::text(locale, "Result unknown"),
+    };
+    parts.push(result.into());
+    if let Some(timestamp) = attempt_time(row) {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .ok().map(|duration| duration.as_secs_f64());
+        if let Some(when) = records::localized_relative_time(locale, "last_used_at", &Value::from(timestamp), now) {
+            parts.push(format!("{} · {when}", translations::text(locale, "Last attempt")));
+        }
+    }
+    parts.join("   ")
+}
+
+fn model_use_preview(
     ui: &mut egui::Ui,
     locale: crate::settings::Locale,
-    group: &ModelWorkspace,
-    icon: usize,
-) -> Option<&'static str> {
-    let (title, description, links) = group;
-    let mut destination = None;
-    theme::card(ui).inner_margin(14).show(ui, |ui| {
+    snapshot: Option<&Value>,
+    period: &str,
+) {
+    let telemetry = model_use_telemetry(snapshot);
+    let t = |key| translations::text(locale, key);
+    theme::card(ui).inner_margin(12).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
-        ui.horizontal(|ui| {
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
-            theme::icon(ui.painter(), rect.shrink(2.0), icon, theme::accent(ui));
-            ui.label(theme::title(
-                translations::text(
-                    locale,
-                    if *title == "Models" {
-                        "Model library"
-                    } else {
-                        title
-                    },
-                ),
-                16.0,
-            ))
-            .on_hover_text(translations::text(locale, description));
+        ui.horizontal_wrapped(|ui| {
+            ui.label(theme::title(t("Recorded activity"), 16.0));
+            ui.small(activity_period(locale, period));
         });
-        ui.add_space(3.0);
-        for (label, target) in *links {
-            // The library is the page's single primary action, directly above.
-            if *target == "Model inventory" {
-                continue;
-            }
-            ui.horizontal(|ui| {
-                if theme::quiet_button(ui, translations::text(locale, label))
-                    .on_hover_text(localized_view_description(locale, target))
-                    .clicked()
-                {
-                    destination = Some(*target);
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new("›").size(16.0).color(theme::muted(ui)));
+        let Some(rows) = telemetry.and_then(|obs| model_activity_rows(obs, period)) else {
+            ui.small(t("Model-use data unavailable in this snapshot."));
+            return;
+        };
+        let measured = recent_model_activity(rows, telemetry.and_then(|obs| obs["inference_events"].as_u64()));
+        if measured.is_empty() {
+            ui.small(if telemetry.is_some_and(|obs| obs["inference_events"] == 0) {
+                t("No recorded inference")
+            } else {
+                t("Model-use data unavailable in this snapshot.")
+            });
+            return;
+        }
+        for row in measured.iter().take(3) {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(row["model"].as_str().unwrap_or_default());
+                ui.small(if attempt_count(row).is_some() {
+                    model_attempt_line(locale, row)
+                } else {
+                    model_event_line(locale, row)
                 });
             });
         }
+        ui.small(t("Events may include cached or shared results."));
     });
-    destination
+}
+
+fn loaded_models_preview(ui: &mut egui::Ui, locale: crate::settings::Locale, snapshot: Option<&Value>) {
+    let t = |key| translations::text(locale, key);
+    theme::card(ui).inner_margin(12).show(ui, |ui| {
+        ui.label(theme::title(t("Loaded models"), 16.0));
+        let Some(snapshot) = snapshot else {
+            ui.small(t("Loaded model inventory is not reported."));
+            return;
+        };
+        let inventory = snapshot.get("overview_resident_models").unwrap_or(snapshot);
+        let dependency = &snapshot["dependency_status"]["runtime.loaded_model_details"];
+        let stale = snapshot["snapshot_stale"] == true
+            || snapshot["snapshot_cached"] == true
+            || snapshot["snapshot_warming"] == true
+            || snapshot["hub_online"] == false
+            || snapshot["loaded_model_inventory_stale"] == true
+            || inventory["snapshot_stale"] == true
+            || inventory["loaded_model_inventory_stale"] == true
+            || inventory["stale"] == true
+            || dependency["stale"] == true;
+        if snapshot["success"] == false || inventory["success"] == false
+            || inventory["degraded"] == true || dependency["degraded"] == true
+            || stale || inventory["loaded_models_available"] == false
+            || inventory["model_inventory_available"] == false
+        {
+            ui.small(t("Loaded model inventory is not reported."));
+            return;
+        }
+        let names = inventory["loaded_models"].as_array().into_iter().flatten()
+            .filter_map(Value::as_str).filter(|name| !name.trim().is_empty())
+            .collect::<Vec<_>>();
+        let names = if names.is_empty() {
+            inventory["loaded_model_details"].as_array().into_iter().flatten()
+                .filter_map(|row| row["name"].as_str()).filter(|name| !name.trim().is_empty())
+                .collect::<Vec<_>>()
+        } else { names };
+        if names.is_empty() {
+            if (inventory["loaded_models"].is_array() || inventory["loaded_model_details"].is_array())
+                && inventory["loaded_model_inventory_partial"] != true
+            {
+                ui.small(t("None loaded"));
+            } else {
+                ui.small(t("Loaded model inventory is not reported."));
+            }
+        } else {
+            let count = names.len();
+            for name in names.into_iter().take(3) { ui.label(name); }
+            if count > 3 {
+                ui.small(format!("+{}", count - 3));
+            }
+        }
+    });
 }
 
 impl Desktop {
+    pub(crate) fn model_statistics_links(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> bool {
+        let mut destination = None;
+        ui.horizontal_wrapped(|ui| {
+            let library = ui.button(translations::text(self.locale, "Installed models"));
+            let focus = ctx.data_mut(|data| data.remove_temp::<(u64, u64)>(
+                egui::Id::unique("focus_statistics_library")
+            ));
+            if focus == Some((self.scope_id, self.view_id)) && self.can_navigate()
+                && !ctx.egui_wants_keyboard_input() && !ctx.input(|input| input.pointer.any_pressed()) {
+                library.request_focus();
+            }
+            if library.clicked() {
+                destination = view_destination("Model inventory");
+            }
+            if theme::quiet_button(ui, translations::text(self.locale, "Resident models")).clicked() {
+                destination = view_destination("Resident inventory");
+            }
+        });
+        if let Some((page, view)) = destination {
+            self.open_destination(ctx, page, view);
+            return true;
+        }
+        false
+    }
+
     pub(super) fn models(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         self.model_workspace(ui, ctx);
     }
 
     fn model_overview(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let mut destination = None;
-        ui.horizontal_wrapped(|ui| {
+        ui.horizontal(|ui| {
             if theme::primary_button(ui, translations::text(self.locale, "Installed models"))
                 .clicked()
             {
@@ -299,7 +723,16 @@ impl Desktop {
         let snapshot = self
             .snapshot
             .as_ref()
-            .filter(|_| self.snapshot_view == "Models & search");
+            .filter(|_| {
+                self.snapshot_view == "Models & search"
+                    && self.response_error.is_none()
+                    && self.service != Some(false)
+            });
+        if self.service == Some(false) {
+            if ui.button(translations::text(self.locale, "Check service health")).clicked() {
+                destination = view_destination("Runtime health");
+            }
+        }
         egui::Frame::new()
             .fill(ui.visuals().faint_bg_color)
             .corner_radius(8)
@@ -307,16 +740,6 @@ impl Desktop {
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
-                    let color = theme::status_color(ui, self.service);
-                    theme::badge(
-                        ui,
-                        match self.service {
-                            Some(true) => translations::text(self.locale, "Hub online"),
-                            Some(false) => translations::text(self.locale, "Hub offline"),
-                            None => translations::text(self.locale, "Connection not checked"),
-                        },
-                        color,
-                    );
                     for (label, path) in [
                         ("Active", "/observability/active_request_count"),
                         ("Queued", "/scheduler/pending_jobs_total"),
@@ -326,7 +749,7 @@ impl Desktop {
                         let value = model_overview_metric_for(self.locale, snapshot, path);
                         let compact = if value == translations::text(self.locale, "Not reported") { "—" } else { &value };
                         ui.label(egui::RichText::new(format!("{label}: {compact}")).size(12.0))
-                            .on_hover_text(format!("{label}: {value} · last loaded Hub observation"));
+                            .on_hover_text(format!("{label}: {value} · {}", translations::text(self.locale, "Last observed")));
                     }
                     ui.small(if snapshot.is_some() { translations::text(self.locale, "Last observed") } else { translations::text(self.locale, "Not loaded") })
                         .on_hover_text(translations::text(self.locale, "Refresh to load runtime activity. A dash means the Hub has not reported this value."));
@@ -334,18 +757,15 @@ impl Desktop {
                 ui.small(translations::text(self.locale, "Active request count covers the current Hub process."));
             });
         ui.add_space(12.0);
-        let count = if ui.available_width() >= 620.0 { 2 } else { 1 };
-        ui.columns(count, |columns| {
-            for (index, group) in MODEL_WORKSPACES.iter().enumerate() {
-                let ui = &mut columns[index % count];
-                if let Some(target) =
-                    model_workspace_card(ui, self.locale, group, [4, 3, 1, 5, 2, 0][index])
-                {
-                    destination = view_destination(target);
-                }
-                ui.add_space(10.0);
-            }
-        });
+        if ui.available_width() >= 680.0 {
+            ui.columns(2, |columns| {
+                model_use_preview(&mut columns[0], self.locale, snapshot, &self.metrics_period);
+                loaded_models_preview(&mut columns[1], self.locale, snapshot);
+            });
+        } else {
+            model_use_preview(ui, self.locale, snapshot, &self.metrics_period);
+            loaded_models_preview(ui, self.locale, snapshot);
+        }
         if let Some((page, view)) = destination {
             self.open_destination(ctx, page, view);
         }
@@ -375,18 +795,25 @@ impl Desktop {
                 None
             };
             let can_search_project = project_search_disabled_reason.is_none();
-            let search_project = ui.add_enabled(
-                can_search_project,
-                egui::Button::new(translations::text(self.locale, "Search project knowledge")),
-            );
-            let search_project = if let Some(reason) = project_search_disabled_reason {
-                ui.small(reason).widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), reason)
-                });
-                search_project.on_disabled_hover_text(reason)
-            } else {
-                search_project
-            };
+            let search_project = ui
+                .horizontal_wrapped(|ui| {
+                    let search_project = ui.add_enabled(
+                        can_search_project,
+                        egui::Button::new(translations::text(
+                            self.locale,
+                            "Search project knowledge",
+                        )),
+                    );
+                    if let Some(reason) = project_search_disabled_reason {
+                        ui.small(reason).widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), reason)
+                        });
+                        search_project.on_disabled_hover_text(reason)
+                    } else {
+                        search_project
+                    }
+                })
+                .inner;
             if search_project.clicked() {
                 let (page, view) = view_destination("Knowledge").expect("Knowledge view");
                 self.open_destination(ctx, page, view);
@@ -445,44 +872,46 @@ impl Desktop {
                         ));
                         return;
                     }
+                    let page_offset = data["offset"]
+                        .as_u64()
+                        .map_or(self.workspace_page_offset, |n| n as usize);
+                    let mut page_label = String::new();
                     if let Some(total) = total {
-                        if total > 0 && self.workspace_page_offset >= total {
+                        if total > 0 && page_offset >= total {
                             ui.colored_label(
                                 ui.visuals().warn_fg_color,
                                 translations::text(self.locale, "This page is beyond the current inventory. Use Previous to return."),
                             );
                         } else if !workspaces.is_empty() {
-                            let (first, last) = workspace_page_bounds(
-                                self.workspace_page_offset,
-                                workspaces.len(),
-                                total,
-                            );
+                            let (first, last) =
+                                workspace_page_bounds(page_offset, workspaces.len(), total);
                             let range = if first == last {
                                 first.to_string()
                             } else {
                                 format!("{first}–{last}")
                             };
-                            ui.label(format!(
+                            page_label = format!(
                                 "{} {range} {} {total}",
                                 translations::text(self.locale, "Workspaces"),
                                 translations::text(self.locale, "of")
-                            ));
+                            );
                         }
                     } else {
-                        ui.label(format!(
+                        page_label = format!(
                             "{} {}; {}",
                             workspaces.len(),
                             translations::text(self.locale, "workspaces on this page"),
                             translations::text(self.locale, "total unknown")
-                        ));
+                        );
                     }
                     ui.horizontal_wrapped(|ui| {
-                        let label = ui.label(translations::text(
-                            self.locale,
-                            "Filter indexes on this page",
-                        ));
-                        ui.text_edit_singleline(&mut self.filter)
-                            .labelled_by(label.id);
+                        let label = translations::text(self.locale, "Filter indexes on this page");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.filter)
+                                .desired_width(246.0)
+                                .hint_text(label),
+                        )
+                        .on_hover_text(label);
                         egui::ComboBox::from_label(translations::text(
                             self.locale,
                             "Project status",
@@ -507,6 +936,15 @@ impl Desktop {
                                 );
                             }
                         });
+                        if (!self.filter.is_empty()
+                            || !self.workspace_availability_filter.is_empty())
+                            && ui
+                                .button(translations::text(self.locale, "Clear filters"))
+                                .clicked()
+                        {
+                            self.filter.clear();
+                            self.workspace_availability_filter.clear();
+                        }
                         if ui
                             .button(translations::text(self.locale, WORKSPACE_REVIEW_LABEL))
                             .clicked()
@@ -521,6 +959,49 @@ impl Desktop {
                             workspace_matches(item, &query, &self.workspace_availability_filter)
                         })
                         .collect();
+                    let show_verification_column = workspaces
+                        .iter()
+                        .any(|item| workspace_verification_time(item).is_some());
+                    if !show_verification_column && !workspaces.is_empty() {
+                        ui.small(translations::text(
+                            self.locale,
+                            "Verification time is not reported for this page.",
+                        ));
+                    }
+                    let (previous, next) = workspace_offsets(data, page_offset, workspaces.len());
+                    let mut page_change = None;
+                    let idle = !self.current_read_is_pending();
+                    ui.horizontal_wrapped(|ui| {
+                        if !page_label.is_empty() {
+                            ui.label(page_label);
+                        }
+                        ui.label(format!(
+                            "{}/{} {}",
+                            rows.len(),
+                            workspaces.len(),
+                            translations::text(self.locale, "matching on this page")
+                        ));
+                        if page_offset > 0 || next.is_some() {
+                            if ui
+                                .add_enabled(
+                                    idle && page_offset > 0,
+                                    egui::Button::new(translations::text(self.locale, "Previous")),
+                                )
+                                .clicked()
+                            {
+                                page_change = Some(previous);
+                            }
+                            if ui
+                                .add_enabled(
+                                    idle && next.is_some(),
+                                    egui::Button::new(translations::text(self.locale, "Next")),
+                                )
+                                .clicked()
+                            {
+                                page_change = next;
+                            }
+                        }
+                    });
                     if rows.is_empty() {
                         ui.label(if workspaces.is_empty() {
                             translations::text(self.locale, "No workspaces are returned on this page. Refresh to update the inventory.")
@@ -528,103 +1009,15 @@ impl Desktop {
                             translations::text(self.locale, "No workspaces match these filters.")
                         });
                     } else {
-                        for item in &rows {
-                            theme::card(ui).show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                let path = workspace_root_label_for(self.locale, item);
-                                let path = path.as_ref();
-                                ui.strong(
-                                    item["project"]
-                                        .as_str()
-                                        .filter(|name| !name.trim().is_empty())
-                                        .unwrap_or(path),
-                                );
-                                if item["project"].as_str().is_some_and(|name| name != path) {
-                                    ui.small(path);
-                                }
-                                ui.horizontal_wrapped(|ui| {
-                                    let status = workspace_status(item);
-                                    let color = match status {
-                                        "available" => theme::status_color(ui, Some(true)),
-                                        "missing" => ui.visuals().error_fg_color,
-                                        _ => theme::muted(ui),
-                                    };
-                                    let status_label = translations::text(
-                                        self.locale,
-                                        match status {
-                                            "available" => "Available",
-                                            "missing" => "Missing",
-                                            "unverified" => "Unverified",
-                                            "unknown" => "Unknown",
-                                            "unregistered" => "Unregistered",
-                                            _ => "Unknown",
-                                        },
-                                    );
-                                    theme::badge(ui, status_label, color);
-                                    let presentation_color = theme::accent(ui);
-                                    theme::badge(
-                                        ui,
-                                        item["status"]
-                                            .as_str()
-                                            .or_else(|| item["state"].as_str())
-                                            .unwrap_or(translations::text(self.locale, "Unknown")),
-                                        presentation_color,
-                                    );
-                                });
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.strong(crate::records::display(
-                                        item.get("files").unwrap_or(&item["documents"]),
-                                    ));
-                                    ui.small(translations::text(self.locale, "Files"));
-                                    ui.add_space(10.0);
-                                    ui.strong(crate::records::display(&item["chunks"]));
-                                    ui.small(translations::text(self.locale, "Chunks"));
-                                });
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.small(translations::text(self.locale, "Embedding model"));
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(
-                                                item["embedding_model"]
-                                                    .as_str()
-                                                    .or_else(|| item["model"].as_str())
-                                                    .unwrap_or(translations::text(
-                                                        self.locale,
-                                                        "Unknown",
-                                                    )),
-                                            )
-                                            .monospace(),
-                                        )
-                                        .wrap(),
-                                    );
-                                });
-                            });
-                        }
+                        ui.scope(|ui| {
+                            workspace_inventory_rows(
+                                ui,
+                                self.locale,
+                                &rows,
+                                show_verification_column,
+                            )
+                        });
                     }
-                    let page_offset = self.workspace_page_offset;
-                    let can_next =
-                        total.is_some_and(|total| page_offset + workspaces.len() < total);
-                    let mut page_change = None;
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(
-                                page_offset > 0,
-                                egui::Button::new(translations::text(self.locale, "Previous")),
-                            )
-                            .clicked()
-                        {
-                            page_change = Some(page_offset.saturating_sub(100));
-                        }
-                        if ui
-                            .add_enabled(
-                                can_next,
-                                egui::Button::new(translations::text(self.locale, "Next")),
-                            )
-                            .clicked()
-                        {
-                            page_change = Some(page_offset + 100);
-                        }
-                    });
                     if let Some(offset) = page_change {
                         self.workspace_page_offset = offset;
                         self.refresh(ctx);
@@ -730,7 +1123,6 @@ impl Desktop {
         ui.separator();
         match self.benchmark_operation.as_str() {
             "Hardware benchmark" => {
-                ui.small(translations::text(self.locale, "The prompt is sent to the configured model provider after confirmation."));
                 let label = ui.label(translations::text(self.locale, "Model (empty uses the configured default)"));
                 ui.add(egui::TextEdit::singleline(&mut self.benchmark_model).char_limit(160).desired_width(f32::INFINITY).hint_text(translations::text(self.locale, "Configured default")))
                     .labelled_by(label.id);
@@ -738,7 +1130,7 @@ impl Desktop {
                 ui.add(egui::TextEdit::multiline(&mut self.benchmark_prompt).char_limit(12000).desired_rows(3).desired_width(f32::INFINITY))
                     .labelled_by(label.id);
                 let enabled = self.can_edit_context() && !self.benchmark_prompt.trim().is_empty();
-                let run = ui.horizontal_wrapped(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let label = ui.label(translations::text(self.locale, "Output token limit"));
                     ui.add(egui::DragValue::new(&mut self.benchmark_num_tokens).range(1..=1000))
                         .labelled_by(label.id);
@@ -748,8 +1140,17 @@ impl Desktop {
                             .range(4096..=32768),
                     )
                     .labelled_by(label.id);
-                    ui.add_enabled(enabled, egui::Button::new(translations::text(self.locale, "Run hardware benchmark"))).clicked()
+                });
+                let target = match self.benchmark_model.trim() {
+                    "" => translations::text(self.locale, "Configured default"),
+                    name => name,
+                };
+                let run = ui.horizontal_wrapped(|ui| {
+                    let response = ui.add_enabled(enabled, egui::Button::new(translations::text(self.locale, "Run hardware benchmark")));
+                    ui.add(egui::Label::new(format!("{} · {target}", translations::text(self.locale, "One request"))).wrap());
+                    response.clicked()
                 }).inner;
+                ui.small(translations::text(self.locale, "The prompt is sent to the configured model provider after confirmation."));
                 ui.small(translations::text(self.locale, "The Hub checks the requested context against its current memory budget."));
                 if run {
                     self.confirm(
@@ -787,7 +1188,7 @@ impl Desktop {
             }
             "Prompt evaluation" => {
                 let label = ui.label(translations::text(self.locale, "Prompt template"));
-                ui.add(egui::TextEdit::multiline(&mut self.benchmark_prompt).char_limit(12000).desired_rows(5).desired_width(f32::INFINITY))
+                ui.add(egui::TextEdit::multiline(&mut self.benchmark_template).char_limit(12000).desired_rows(5).desired_width(f32::INFINITY))
                     .labelled_by(label.id);
                 ui.small(translations::text(self.locale, "Use {name} or {{name}} for a variable named name."));
                 let label = ui.label(translations::text(self.locale, "Variables (JSON)"));
@@ -801,7 +1202,7 @@ impl Desktop {
                     );
                 }
                 let enabled = self.can_edit_context()
-                    && !self.benchmark_prompt.trim().is_empty()
+                    && !self.benchmark_template.trim().is_empty()
                     && variables_error.is_none();
                 if ui
                     .add_enabled(enabled, egui::Button::new(translations::text(self.locale, "Preview prompt template")))
@@ -812,7 +1213,7 @@ impl Desktop {
                         request(
                             "prompt_eval",
                             json!({
-                                "template": self.benchmark_prompt,
+                                "template": self.benchmark_template,
                                 "variables_json": self.prompt_eval_variables, "confirmed": true,
                             }),
                         ),
@@ -844,9 +1245,9 @@ impl Desktop {
             "Compare model routes" => {
                 ui.small(translations::text(self.locale, "Sends the prompt through the automatic and high-complexity routes (two inference requests)."));
                 let label = ui.label(translations::text(self.locale, "Comparison prompt"));
-                ui.add(egui::TextEdit::multiline(&mut self.benchmark_prompt).desired_rows(5).desired_width(f32::INFINITY))
+                ui.add(egui::TextEdit::multiline(&mut self.benchmark_compare_prompt).desired_rows(5).desired_width(f32::INFINITY))
                     .labelled_by(label.id);
-                let enabled = self.can_edit_context() && !self.benchmark_prompt.trim().is_empty();
+                let enabled = self.can_edit_context() && !self.benchmark_compare_prompt.trim().is_empty();
                 if ui
                     .add_enabled(enabled, egui::Button::new(translations::text(self.locale, "Compare model routes")))
                     .clicked()
@@ -856,7 +1257,7 @@ impl Desktop {
                         request(
                             "compare",
                             json!({
-                                "prompt": self.benchmark_prompt, "confirmed": true,
+                                "prompt": self.benchmark_compare_prompt, "confirmed": true,
                             }),
                         ),
                     );
@@ -1016,12 +1417,79 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::{
-        evaluation_cohort_label, ollama_inventory_status, workspace_availability_label,
+        attempt_time, exact_model_activity, evaluation_cohort_label, model_activity_rows,
+        model_attempt_line, model_event_line, ollama_inventory_status, recent_model_activity,
+        workspace_availability_label,
         workspace_inventory_state, workspace_matches, workspace_root_label, workspace_status,
         WORKSPACE_REVIEW_LABEL,
     };
     use eframe::egui;
     use serde_json::json;
+
+    #[test]
+    fn model_events_require_matching_period_and_positive_count() {
+        let mut data = json!({"scope":"window","inference_events":7,
+            "by_model":[{"calls":7,"failures":2,"last_used_at":1700000000}]});
+        assert!(super::model_activity_rows(&data, "process").is_none());
+        let row = &super::model_activity_rows(&data, "window").unwrap()[0];
+        let line = super::model_event_line(crate::settings::Locale::Czech, row);
+        assert!(line.contains("Události 7") && line.contains("Chyby 2"));
+        assert_eq!(super::event_time(row), Some(1700000000.0));
+        data["inference_events"] = json!(0);
+        assert!(super::model_activity_rows(&data, "window").unwrap().is_empty());
+        assert_eq!(super::event_time(&json!({"calls":0,"last_used_at":12})), None);
+        assert_eq!(super::event_time(&json!({"calls":2,"last_used_at":0})), None);
+    }
+
+    #[test]
+    fn model_attempts_are_distinct_from_events_cache_and_exact_name_aliases() {
+        use crate::settings::Locale;
+
+        let telemetry = json!({"scope":"window","inference_events":0,"by_model":[
+            {"model":"A:tag","calls":8,"failures":0,"last_used_at":1900000000.0,
+                "inference_attempts":1,"inference_attempts_status":"observed","last_attempt_at":1800000000.0,"last_attempt_success":false},
+            {"model":"B:tag","calls":0,"failures":0,"inference_attempts":1,"inference_attempts_status":"observed",
+                "last_attempt_at":1900000000.0,"last_attempt_success":true},
+            {"model":"C:tag","calls":3,"failures":1,"last_used_at":1850000000.0,
+                "inference_attempts":0,"inference_attempts_status":"observed","last_attempt_success":null},
+            {"model":"D:configured","calls":0,"failures":0,"inference_attempts":null,"inference_attempts_status":"unavailable",
+                "last_attempt_at":null,"last_attempt_success":null},
+            {"model":"E:unknown-time","calls":9,"last_used_at":2000000000.0,
+                "inference_attempts":1,"inference_attempts_status":"observed","last_attempt_at":null,"last_attempt_success":null}
+        ]});
+        let rows = model_activity_rows(&telemetry, "window").expect("attempts survive zero events");
+        let ordered = recent_model_activity(rows, Some(0));
+        assert_eq!(ordered.iter().map(|row| row["model"].as_str().unwrap()).collect::<Vec<_>>(),
+            ["B:tag", "A:tag", "E:unknown-time"]);
+        assert_eq!(attempt_time(&ordered[0]), Some(1900000000.0));
+        assert_eq!(attempt_time(&ordered[1]), Some(1800000000.0));
+        assert_eq!(attempt_time(&ordered[2]), None);
+        assert_eq!(exact_model_activity(rows, "C:tag", Some(0)), None);
+        assert!(model_attempt_line(Locale::English, ordered[0]).contains("Succeeded"));
+        assert!(model_attempt_line(Locale::Czech, ordered[1]).contains("Selhalo"));
+        let unknown = json!({"model":"unknown","inference_attempts":2,"inference_attempts_status":"observed",
+            "last_attempt_at":1800000000.0,"last_attempt_success":null});
+        assert!(model_attempt_line(Locale::English, &unknown).contains("Result unknown"));
+        assert!(model_attempt_line(Locale::Czech, &unknown).contains("Výsledek neznámý"));
+        assert_eq!(exact_model_activity(rows, "A", Some(0)), None);
+        assert_eq!(exact_model_activity(rows, "A:tag", Some(0)).unwrap()["model"], "A:tag");
+        assert_eq!(exact_model_activity(rows, "B:tag", Some(0)).unwrap()["model"], "B:tag");
+        assert_eq!(exact_model_activity(rows, "E:unknown-time", Some(0)).unwrap()["model"], "E:unknown-time");
+        assert_eq!(exact_model_activity(rows, "D:configured", Some(0)), None);
+
+        let events_only_with_missing_time = json!([
+            {"model":"C:tag","calls":3,"failures":1,"last_used_at":1850000000.0,
+                "inference_attempts":0,"inference_attempts_status":"observed"},
+            {"model":"D:event-no-time","calls":4,"failures":0,"last_used_at":null}
+        ]);
+        let event_rows = recent_model_activity(events_only_with_missing_time.as_array().unwrap(), Some(7));
+        assert_eq!(event_rows.iter().map(|row| row["model"].as_str().unwrap()).collect::<Vec<_>>(),
+            ["C:tag", "D:event-no-time"]);
+        let no_time_line = model_event_line(Locale::English, event_rows[1]);
+        assert!(no_time_line.contains("Events 4"));
+        assert!(!no_time_line.contains("Last event"));
+        assert!(model_activity_rows(&telemetry, "invalid").is_none());
+    }
 
     #[test]
     fn workspace_availability_selection_uses_localized_display_text() {
@@ -1291,19 +1759,44 @@ mod tests {
     }
 
     #[test]
-    fn model_overview_links_keep_all_operational_destinations_reachable() {
-        for (_, _, links) in super::MODEL_WORKSPACES {
-            for (_, target) in *links {
-                assert!(
-                    crate::view_destination(target).is_some(),
-                    "Missing model workspace {target}"
-                );
-            }
+    fn model_destinations_remain_grouped_and_searchable_after_overview_compaction() {
+        use std::collections::BTreeSet;
+
+        let (_, model_views) = crate::navigation::PAGES
+            .iter()
+            .find(|(page, _)| *page == "Models")
+            .expect("Models navigation section");
+        let expected_groups = [
+            "MODEL LIFECYCLE",
+            "HARDWARE & BENCHMARKING",
+            "TELEMETRY & ROUTING",
+            "LAYA & SEARCH",
+        ];
+        let mut observed_groups = BTreeSet::new();
+        for target in *model_views {
+            let group = crate::navigation::view_group(target);
+            assert!(
+                expected_groups.contains(&group),
+                "Unexpected model navigation group for {target}: {group}"
+            );
+            observed_groups.insert(group);
+            assert!(
+                crate::view_destination(target).is_some(),
+                "Missing model destination {target}"
+            );
+            let destination = crate::navigation::search_views(target);
+            assert!(
+                destination.iter().any(|(page, view)| {
+                    crate::navigation::PAGES[*page].1[*view] == *target
+                }),
+                "Model destination is absent from global view search: {target}"
+            );
         }
+        assert_eq!(observed_groups.len(), expected_groups.len());
     }
 
     #[test]
-    fn model_overview_exposes_every_destination_once_at_compact_and_full_width() {
+    fn model_overview_keeps_one_primary_action_at_compact_and_full_width() {
         use crate::settings::Locale;
 
         for (width, locale) in [
@@ -1330,33 +1823,43 @@ mod tests {
                 |ui| app.model_overview(ui, &context),
             );
             let update = output.platform_output.accesskit_update.unwrap();
-            for (_, _, links) in super::MODEL_WORKSPACES {
-                for (label, target) in *links {
-                    let label = if locale == Locale::Czech && *target == "Search workspaces" {
-                        "Přehled indexů"
-                    } else {
-                        super::translations::text(locale, label)
-                    };
-                    let buttons: Vec<_> = update
-                        .nodes
-                        .iter()
-                        .filter(|(_, node)| {
-                            node.role() == egui::accesskit::Role::Button
-                                && node.label() == Some(label)
-                        })
-                        .collect();
-                    assert_eq!(
-                        buttons.len(),
-                        1,
-                        "Each model destination needs exactly one visible action: {label}"
-                    );
-                    let bounds = buttons[0].1.bounds().unwrap();
-                    assert!(
-                        bounds.x0 >= 0.0 && bounds.x1 <= f64::from(width),
-                        "Model navigation overflows at {width}: {label} at {bounds:?}"
-                    );
-                }
+            let primary = super::translations::text(locale, "Installed models");
+            let primary_buttons: Vec<_> = update
+                .nodes
+                .iter()
+                .filter(|(_, node)| {
+                    node.role() == egui::accesskit::Role::Button
+                        && node.label() == Some(primary)
+                })
+                .collect();
+            assert_eq!(
+                primary_buttons.len(),
+                1,
+                "Expected one primary model entry point: {primary}"
+            );
+            let bounds = primary_buttons[0].1.bounds().unwrap();
+            assert!(
+                bounds.x0 >= 0.0 && bounds.x1 <= f64::from(width),
+                "Primary model action overflows at {width}: {primary} at {bounds:?}"
+            );
+
+            for label in [
+                "Resident models",
+                "Model activity",
+                "Configured routes",
+                "Prepare benchmark",
+                "More tools",
+            ] {
+                let label = super::translations::text(locale, label);
+                assert!(!update.nodes.iter().any(|(_, node)| {
+                    node.role() == egui::accesskit::Role::Button && node.label() == Some(label)
+                }), "Overview should not duplicate grouped navigation action: {label}");
             }
+            assert!(!update.nodes.iter().any(|(_, node)| {
+                node.role() == egui::accesskit::Role::ComboBox
+                    && node.label().is_none_or(|label| label.trim().is_empty())
+            }), "Models & search must not expose an unnamed ComboBox");
+            assert!(!update.nodes.iter().any(|(_, node)| node.role() == egui::accesskit::Role::Button && node.label() == Some("Manage Ollama")));
             assert!(app.operations.is_empty());
         }
     }
@@ -1383,6 +1886,89 @@ mod tests {
             ),
             "0"
         );
+        assert_eq!(
+            super::model_overview_metric(
+                Some(&json!({"success":true,"scheduler":{"queued":7}})), path
+            ),
+            "7"
+        );
+        assert_eq!(
+            super::model_overview_metric(
+                Some(&json!({"success":true,"scheduler":{"queued":7,"pending_jobs_total":0}})), path
+            ),
+            "0"
+        );
+    }
+
+    #[test]
+    fn workspace_names_distinguish_same_project_name_by_root_suffix() {
+        let alpha = json!({"project":"Shared", "root":"C:/work/alpha/Shared"});
+        let beta = json!({"project":"Shared", "root":"C:/work/beta/Shared"});
+        let rows = [&alpha, &beta];
+        assert_eq!(
+            super::workspace_display_names(&rows, crate::settings::Locale::English),
+            vec!["Shared · …/alpha/Shared", "Shared · …/beta/Shared"]
+        );
+    }
+
+    #[test]
+    fn verification_time_stays_unknown_until_reported() {
+        assert_eq!(super::workspace_verification_time(&json!({})), None);
+        assert_eq!(super::workspace_verification_time(&json!({"verified_at":"2026-12-13T10:00:00Z"})), Some("2026-12-13T10:00:00Z".to_owned()));
+    }
+
+    #[test]
+    fn workspace_page_shows_verification_column_only_when_some_row_reports_time() {
+        let mut app = crate::Desktop::new();
+        app.auto_probe = false;
+        (app.page, app.view) = crate::view_destination("Search workspaces").unwrap();
+        app.snapshot_view = "Search workspaces".into();
+        app.snapshot = Some(json!({
+            "success":true,"total":2,"limit":100,"offset":0,
+            "workspaces":[
+                {"project":"Known","root":"/repo/known","verified_at":"2026-12-13T10:00:00Z"},
+                {"project":"Unknown","root":"/repo/unknown"}
+            ]
+        }));
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        context.enable_accesskit();
+        let output = crate::run_ui_frame(
+            &context,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 900.0))),
+                ..Default::default()
+            },
+            |ui| app.model_workspace(ui, &context),
+        );
+        let labels = output.platform_output.accesskit_update.unwrap().nodes.into_iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+            .collect::<Vec<_>>();
+        assert!(labels.contains(&"Last verification".to_owned()));
+        assert!(labels.contains(&"Not reported".to_owned()));
+        assert!(!labels.contains(&"Verification time is not reported for this page.".to_owned()));
+    }
+
+    #[test]
+    fn model_use_telemetry_rejects_stale_or_unknown_observations() {
+        for snapshot in [
+            json!({"success":true,"snapshot_warming":true,"observability":{"enabled":true,"by_model":[{"model":"old","calls":9}]}}),
+            json!({"success":true,"dependency_status":{"telemetry.summary":{"stale":true}},"observability":{"enabled":true,"by_model":[{"model":"old","calls":9}]}}),
+            json!({"success":false,"observability":{"enabled":true,"by_model":[{"model":"old","calls":9}]}}),
+            json!({"success":true,"snapshot_stale":true,"observability":{"enabled":true,"data_available":true}}),
+            json!({"success":true,"snapshot_cached":true,"observability":{"enabled":true,"data_available":true}}),
+            json!({"success":true,"hub_online":false,"observability":{"enabled":true,"data_available":true}}),
+            json!({"success":true,"observability":{"enabled":true,"data_available":false}}),
+            json!({"success":true,"observability":{"enabled":true,"data_available":true,"summary_cache_stale":true}}),
+            json!({"success":true,"dependency_status":{"telemetry.summary":{"degraded":true}},"observability":{"enabled":true,"data_available":true}}),
+        ] {
+            assert!(super::model_use_telemetry(Some(&snapshot)).is_none());
+        }
+        let fresh = json!({"success":true,"hub_online":true,
+            "dependency_status":{"telemetry.summary":{"degraded":false,"stale":false}},
+            "observability":{"enabled":true,"data_available":true,
+                "by_model":[{"model":"current","calls":2}]}});
+        assert!(super::model_use_telemetry(Some(&fresh)).is_some());
     }
 
     #[test]
@@ -1391,6 +1977,10 @@ mod tests {
         app.auto_probe = false;
         app.snapshot_view = "Models & search".into();
         app.snapshot = Some(json!({"success":true,
+            "overview_resident_models":{"success":true,"loaded_models_available":true,
+                "model_inventory_available":true,"loaded_models":["resident-qwen"]},
+            "observability":{"enabled":true,"data_available":true,"scope":"process","inference_events":7,
+                "by_model":[{"model":"used-llama","calls":7,"last_used_at":1700000000.0}]},
             "scheduler":{"inflight":7,"inflight_jobs":[{},{},{},{},{},{},{}],
                 "queued":11,"pending_jobs_total":11,"pending_jobs":[{}],"pending_jobs_truncated":true}
         }));
@@ -1401,12 +1991,20 @@ mod tests {
             app.model_overview(ui, &context)
         });
         let update = output.platform_output.accesskit_update.unwrap();
-        for label in ["Running: 7", "Queued: 11"] {
+        for label in [
+            "Running: 7",
+            "Queued: 11",
+            "used-llama",
+            "resident-qwen",
+            "Events 7",
+            "Since restart",
+        ] {
             assert!(
-                update
-                    .nodes
-                    .iter()
-                    .any(|(_, node)| node.label().or_else(|| node.value()) == Some(label)),
+                update.nodes.iter().any(|(_, node)| {
+                    node.label()
+                        .or_else(|| node.value())
+                        .is_some_and(|value| value.starts_with(label))
+                }),
                 "Missing observed scheduler total {label}"
             );
         }
@@ -1482,6 +2080,16 @@ mod tests {
             "Unregistered project (RAG index only)"
         );
         assert!(!workspace_matches(&unregistered, "private-id", ""));
+        assert!(workspace_matches(
+            &json!({"project":"Scan2CAD", "root":"/repo/scan2cad"}),
+            "scan2cad",
+            ""
+        ));
+        assert!(!workspace_matches(
+            &json!({"project":"Scan2CAD", "workspace":"private-index-id"}),
+            "private-index-id",
+            ""
+        ));
         let unknown = json!({"registration_status":"unknown"});
         assert_eq!(workspace_root_label(&unknown), "Project root unknown");
         let retired = json!({"repository_root":"/retired", "path":"/obsolete"});
@@ -1495,6 +2103,254 @@ mod tests {
         });
         assert_eq!(workspace_root_label(&registered), "/repo/project");
         assert!(!workspace_root_label(&registered).contains("abcdef123456"));
+    }
+
+    #[test]
+    fn unregistered_rag_workspace_is_presented_as_index_only_without_project_identity() {
+        for (locale, width) in [
+            (crate::settings::Locale::English, 800.0),
+            (crate::settings::Locale::Czech, 1200.0),
+        ] {
+            let mut app = crate::Desktop::new();
+            app.auto_probe = false;
+            app.locale = locale;
+            (app.page, app.view) = crate::view_destination("Search workspaces").unwrap();
+            app.snapshot_view = "Search workspaces".into();
+            app.snapshot = Some(json!({
+                "success":true,
+                "total":25,
+                "limit":100,
+                "offset":0,
+                "workspaces":[{
+                    "workspace":"private-index-id",
+                    "registration_status":"unregistered",
+                    "files":869,
+                    "chunks":3236,
+                    "status":"indexed"
+                }]
+            }));
+
+            let context = egui::Context::default();
+            crate::theme::install(&context);
+            context.enable_accesskit();
+            let output = crate::run_ui_frame(
+                &context,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 1000.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.model_workspace(ui, &context),
+            );
+            let labels = output
+                .platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes
+                .into_iter()
+                .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+                .collect::<Vec<_>>();
+            assert!(labels.contains(
+                &super::translations::text(locale, "Unregistered project (RAG index only)")
+                    .to_owned()
+            ));
+            assert!(labels.contains(&super::translations::text(locale, "Unregistered").to_owned()));
+            assert!(labels.iter().any(|label| label.contains("869")));
+            assert!(labels.iter().any(|label| label.contains("3236")));
+            assert!(labels.contains(&format!(
+                "1/1 {}",
+                super::translations::text(locale, "matching on this page")
+            )));
+            assert!(labels.contains(
+                &super::translations::text(locale, "Verification time is not reported for this page.")
+                    .to_owned()
+            ));
+            assert!(!labels.contains(&super::translations::text(locale, "Last verification").to_owned()));
+            assert!(!labels.contains(&super::translations::text(locale, "Not reported").to_owned()));
+            assert!(!labels
+                .iter()
+                .any(|label| label.contains("private-index-id")));
+        }
+    }
+
+    #[test]
+    fn workspace_path_preview_keeps_only_the_two_rightmost_components() {
+        assert_eq!(super::workspace_path_preview(r"C:\Users\Adam\repo\project"), r"…\repo\project");
+        assert_eq!(super::workspace_path_preview("/repo/project"), "…/repo/project");
+        assert_eq!(super::workspace_path_preview("project"), "…\\project");
+    }
+
+    #[test]
+    fn workspace_rows_show_reported_root_and_hide_missing_root_at_all_widths() {
+        for (locale, width) in [
+            (crate::settings::Locale::English, 1000.0),
+            (crate::settings::Locale::Czech, 390.0),
+        ] {
+            let mut app = crate::Desktop::new();
+            app.auto_probe = false;
+            app.locale = locale;
+            (app.page, app.view) = crate::view_destination("Search workspaces").unwrap();
+            app.snapshot_view = "Search workspaces".into();
+            app.snapshot = Some(json!({
+                "success":true,
+                "total":2,
+                "limit":100,
+                "offset":0,
+                "workspaces":[
+                    {"project":"Registered", "root":"/repo/registered", "registration_status":"registered", "root_available":true, "status":"ready", "files":4, "chunks":12},
+                    {"workspace":"unregistered-index", "registration_status":"unregistered", "status":"indexed", "files":2, "chunks":5}
+                ]
+            }));
+
+            let context = egui::Context::default();
+            crate::theme::install(&context);
+            context.enable_accesskit();
+            let output = crate::run_ui_frame(
+                &context,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 800.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.model_workspace(ui, &context),
+            );
+            let update = output.platform_output.accesskit_update.unwrap();
+            let labels = update
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+                .collect::<Vec<_>>();
+
+            assert!(labels.iter().any(|label| label.contains("/repo/registered")));
+            assert!(labels.iter().any(|label| label.contains("Registered")));
+            let title = update
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.label()
+                        .or_else(|| node.value())
+                        .is_some_and(|label| label.starts_with("Registered"))
+                })
+                .expect("Registered workspace title must remain visible");
+            let title_bounds = title.1.bounds().unwrap();
+            let details = update
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.role() == egui::accesskit::Role::Button
+                        && node
+                            .label()
+                            .or_else(|| node.value())
+                            == Some(super::translations::text(locale, "Details"))
+                        && node.bounds().is_some_and(|bounds| {
+                            bounds.y0 < title_bounds.y1 && title_bounds.y0 < bounds.y1
+                        })
+                })
+                .expect("Registered workspace Details control must share its title row");
+            let details_bounds = details.1.bounds().unwrap();
+            assert!(details_bounds.y0 < title_bounds.y1 && title_bounds.y0 < details_bounds.y1);
+            if width >= 590.0 {
+                for value in ["Available", "Ready", "4", "12"] {
+                    assert!(
+                        update.nodes.iter().any(|(_, node)| {
+                            node.label().or_else(|| node.value()) == Some(value)
+                                && node.bounds().is_some_and(|bounds| {
+                                    bounds.y0 < title_bounds.y1
+                                        && title_bounds.y0 < bounds.y1
+                                })
+                        }),
+                        "Workspace value {value} should share the single table row at width {width}"
+                    );
+                }
+            }
+            assert!(!labels.iter().any(|label| label.contains("unregistered-index")));
+            assert!(labels.iter().any(|label| label.contains(
+                super::translations::text(locale, "Unregistered project (RAG index only)")
+            )));
+            assert!(app.operations.is_empty());
+        }
+    }
+
+    #[test]
+    fn workspace_pages_use_server_limit_and_actual_returned_count() {
+        let data = json!({"limit":10,"total":25});
+        for (offset, count, previous, next) in [
+            (0, 10, 0, Some(10)),
+            (10, 10, 0, Some(20)),
+            (20, 5, 10, None),
+            (30, 0, 20, None),
+        ] {
+            assert_eq!(
+                super::workspace_offsets(&data, offset, count),
+                (previous, next)
+            );
+        }
+        assert_eq!(super::workspace_page_bounds(10, 10, 25), (11, 20));
+        assert_eq!(super::workspace_page_bounds(20, 5, 25), (21, 25));
+        assert_eq!(super::workspace_offsets(&data, 10, 0), (0, None));
+    }
+
+    #[test]
+    fn workspace_filter_counts_only_matching_rows_returned_on_the_page() {
+        let mut app = crate::Desktop::new();
+        app.auto_probe = false;
+        (app.page, app.view) = crate::view_destination("Search workspaces").unwrap();
+        app.snapshot_view = "Search workspaces".into();
+        app.filter = "alpha".into();
+        app.workspace_page_offset = 10;
+        let rows: Vec<_> = (11..=20)
+            .map(|n| {
+                let name = if matches!(n, 12 | 15) {
+                    "Alpha"
+                } else {
+                    "Beta"
+                };
+                json!({"project":format!("{name} project {n}"), "root":format!("/repo/{n}"),
+                       "registration_status":"registered", "root_available":true,
+                       "status":"ready", "files":4, "chunks":12})
+            })
+            .collect();
+        app.snapshot = Some(json!({
+            "success":true,
+            "total":25,
+            "limit":10,
+            "offset":10,
+            "workspaces":rows
+        }));
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        context.enable_accesskit();
+        let output = crate::run_ui_frame(
+            &context,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 800.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.model_workspace(ui, &context),
+        );
+        let labels = output
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .into_iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+            .collect::<Vec<_>>();
+        assert!(labels.contains(&"2/10 matching on this page".to_owned()));
+        assert!(labels.contains(&"Workspaces 11–20 of 25".to_owned()));
+        assert!(labels.contains(&"Clear filters".to_owned()));
+        assert!(labels.contains(&"Alpha project 12".to_owned()));
+        assert!(labels.contains(&"Alpha project 15".to_owned()));
+        assert!(!labels.iter().any(|label| label.contains("Beta project")));
+        assert!(labels.contains(&"Verification time is not reported for this page.".to_owned()));
+        assert!(app.operations.is_empty());
     }
 
     #[test]

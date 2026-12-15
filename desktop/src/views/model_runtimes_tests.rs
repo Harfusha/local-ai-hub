@@ -41,7 +41,13 @@ fn app(view: &str, snapshot: Value) -> Desktop {
 }
 
 fn render(app: &mut Desktop, width: f32) -> egui::FullOutput {
+    render_tab(app, width, 0)
+}
+
+fn render_tab(app: &mut Desktop, width: f32, index: usize) -> egui::FullOutput {
     let context = egui::Context::default();
+    let id = egui::Id::unique(("runtime_tab", app.scope_id, app.current()));
+    context.data_mut(|d| d.insert_temp(id, index));
     theme::install(&context);
     context.enable_accesskit();
     let input = egui::RawInput {
@@ -87,6 +93,10 @@ fn runtime_signals_preserve_disabled_unknown_failed_stale_and_degraded_states() 
         (
             json!({"embeddings":{"enabled":true,"loaded":false}}),
             Signal::Idle,
+        ),
+        (
+            json!({"embeddings":{"loaded":false}}),
+            Signal::Unknown,
         ),
         (
             json!({"embeddings":{"enabled":true,"loaded":true}}),
@@ -175,13 +185,29 @@ fn memory_gauge_requires_current_valid_measurements_and_never_uses_policy_pressu
 
 #[test]
 fn search_runtime_workspace_shows_actual_devices_fallback_and_policy_without_writes() {
-    for width in [420.0, 960.0] {
+    for width in [420.0, 800.0, 1200.0] {
         let mut app = app("Search runtimes", fixture());
         let output = render(&mut app, width);
-        let text = labels(&output);
+        let first = labels(&output);
+        assert!(first.contains("embedding-model"));
+        assert!(!first.contains("measured GPU memory use"));
+        assert!(!first.contains("Actually active"));
+        let mut text = first;
+        for index in 1..4 {
+            let other = labels(&render_tab(&mut app, width, index));
+            assert!(!other.contains("embedding-model"));
+            assert_eq!(other.contains("measured GPU memory use"), index == 2);
+            assert_eq!(other.contains("Actually active"), index == 2);
+            assert_eq!(other.contains("Managed Ollama profiles"), index == 3);
+            text.push_str(&other);
+        }
         for label in [
             "Embeddings",
             "Reranker",
+            "Enabled",
+            "Loaded",
+            "Yes",
+            "No",
             "Active backend",
             "sentence_transformers",
             "Active device",
@@ -213,11 +239,40 @@ fn search_runtime_workspace_shows_actual_devices_fallback_and_policy_without_wri
 }
 
 #[test]
+fn enabled_embedding_not_loaded_is_distinct_from_failed_load() {
+    let mut snapshot = fixture();
+    snapshot["embeddings"]["loaded"] = json!(false);
+    snapshot["embeddings"]["active_backend"] = Value::Null;
+    snapshot["embeddings"]["active_device"] = Value::Null;
+    snapshot["embeddings"]["computed_runtime"] = json!(0);
+    snapshot["embeddings"]["fallback_reason"] = Value::Null;
+    for width in [800.0, 1200.0] {
+        let mut app = app("Search runtimes", snapshot.clone());
+        let text = labels(&render(&mut app, width));
+        assert!(text.contains("Enabled but not loaded"));
+        assert!(text.contains("Enabled"));
+        assert!(text.contains("Loaded"));
+        assert!(!text.contains("Load failed"));
+        assert!(!text.contains("Load error"));
+    }
+
+    let mut app = app("Search runtimes", snapshot);
+    app.locale = crate::settings::Locale::Czech;
+    let text = labels(&render(&mut app, 800.0));
+    assert!(text.contains("Zapnuto, ale nenačteno"));
+    assert!(text.contains("Načteno"));
+}
+
+#[test]
 fn optimization_workspace_exposes_tuning_and_reuse_with_sample_and_quality_limits() {
     for width in [420.0, 960.0] {
         let mut app = app("Optimization", fixture());
         let output = render(&mut app, width);
-        let text = labels(&output);
+        let mut text = labels(&output);
+        assert!(!text.contains("model-a"));
+        let samples = labels(&render_tab(&mut app, width, 1));
+        assert!(!samples.contains("Adaptive learning"));
+        text.push_str(&samples);
         for label in [
             "Runtime tuning",
             "Adaptive learning",
@@ -312,7 +367,7 @@ fn managed_profile_view_keeps_tiered_verification_and_handoff_failure_visible_wi
             "handoff":{"count":3,"unload_failures":1,"active_endpoint":"smart","last_error":"Unload was not confirmed"}
         });
         let mut app = app("Search runtimes", snapshot);
-        let output = render(&mut app, width);
+        let output = render_tab(&mut app, width, 3);
         let text = labels(&output);
         for label in [
             "Managed Ollama profiles",

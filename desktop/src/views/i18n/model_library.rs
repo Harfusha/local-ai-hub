@@ -1,5 +1,26 @@
 use crate::settings::Locale;
 
+pub(super) fn tags(locale: crate::settings::Locale, count: usize) -> &'static str {
+    use crate::settings::Locale::*;
+    match (locale, count) {
+        (_, 1) => "tag",
+        (English, _) => "tags",
+        (Czech, 2..=4) => "tagy",
+        (Czech, _) => "tagů",
+    }
+}
+
+pub(super) fn weight_sets(locale: crate::settings::Locale, count: usize) -> &'static str {
+    use crate::settings::Locale::*;
+    match (locale, count) {
+        (English, 1) => "weight set",
+        (English, _) => "weight sets",
+        (Czech, 1) => "sada vah",
+        (Czech, 2..=4) => "sady vah",
+        (Czech, _) => "sad vah",
+    }
+}
+
 const CATALOG: &[(&str, &str)] = &[
     ("Download or remove models", "Stáhnout nebo odebrat modely"),
     ("Refresh to check the selected runtime and retrieve a current model inventory.", "Obnovte údaje vybraného běhového prostředí a načtěte aktuální seznam modelů."),
@@ -17,6 +38,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Use Refresh to read the models reported by the selected runtime.", "Tlačítkem Obnovit načtěte modely nahlášené vybraným běhovým prostředím."),
     ("Installed models", "Nainstalované modely"),
     ("Loaded models", "Načtené modely"),
+    ("Model management", "Správa modelů"),
     ("Routing & configuration", "Směrování a konfigurace"),
     ("Task qualification", "Kvalifikace úloh"),
     ("Inspect model memory use and context size from the last runtime observation.", "Prohlédněte využití paměti a velikost kontextu z posledního pozorování běhového prostředí."),
@@ -44,6 +66,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Installed in Ollama", "Nainstalováno v Ollama"),
     ("Select a model to manage its download. Removal is available only after memory status is verified.", "Vyberte model pro správu jeho stažení. Odebrání je možné až po ověření stavu paměti."),
     ("In memory", "V paměti"),
+    ("Open model details", "Otevřít podrobnosti modelu"),
     ("Not loaded", "Nenačteno"),
     ("Memory status unknown", "Stav paměti neznámý"),
     ("Download size", "Velikost stažení"),
@@ -55,10 +78,10 @@ const CATALOG: &[(&str, &str)] = &[
     ("Models reported · {count}", "Nahlášené modely · {count}"),
     ("Model families · {count}", "Rodiny modelů · {count}"),
     ("Variants · {count}", "Varianty · {count}"),
+    ("Variants · {count} / {total}", "Varianty · {count} / {total}"),
     ("Variants", "varianty"),
-    ("Tags", "tagy"),
-    ("Weight sets", "sady vah"),
-    ("Same weights · {count} tags", "Stejné váhy · {count} tagy"),
+    ("Same weights", "Stejné váhy"),
+    ("Weight set count unknown", "Počet sad vah není znám"),
     ("Matches · {count}", "Výsledky · {count}"),
     ("All models", "Všechny modely"),
     ("Model inventory has not been loaded. Refresh to check installed models.", "Seznam modelů nebyl načten. Obnovte jej a ověřte nainstalované modely."),
@@ -80,7 +103,6 @@ const CATALOG: &[(&str, &str)] = &[
     ("Benchmark…", "Benchmark…"),
     ("Open a benchmark with this model selected. Inference starts only after review.", "Otevřít benchmark s vybraným modelem. Inference začne až po kontrole."),
     ("This reported name cannot be used as a benchmark model identifier.", "Tento nahlášený název nelze použít jako identifikátor modelu pro benchmark."),
-    ("Details", "Podrobnosti"),
     ("Reported model memory placement, not GPU utilization.", "Nahlášené rozložení paměti modelu, nikoli využití GPU."),
     ("GPU memory", "Paměť GPU"),
     ("Download Ollama model", "Stáhnout model Ollama"),
@@ -93,7 +115,6 @@ const CATALOG: &[(&str, &str)] = &[
     ("Model memory", "Paměť modelu"),
     ("Not loaded", "Nenačteno"),
     ("More details", "Další podrobnosti"),
-    ("More model actions", "Další akce modelů"),
     (
         "Client handshake not verified",
         "Spojení s klientem neověřeno",
@@ -125,7 +146,7 @@ mod tests {
             ("Model memory", "Paměť modelu"),
             ("Not loaded", "Nenačteno"),
             ("More details", "Další podrobnosti"),
-            ("More model actions", "Další akce modelů"),
+            ("Model management", "Správa modelů"),
             (
                 "Client handshake not verified",
                 "Spojení s klientem neověřeno",

@@ -427,6 +427,19 @@ fn hardware_result(ui: &mut egui::Ui, result: &Value, locale: crate::settings::L
             ),
         ],
     );
+    let requested = result["requested_context_tokens"].as_u64().filter(|n| *n > 0);
+    let observed = result["loaded_model_context_tokens"].as_u64().filter(|n| *n > 0);
+    if let (Some(target), Some(actual)) = (requested, observed) {
+        if target != actual {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                format!("{} · {actual} / {target}",
+                    translations::text(locale, "Different context · observed / requested")),
+            );
+        }
+    } else {
+        ui.small(translations::text(locale, "Cannot compare context sizes"));
+    }
     if result
         .get("measurement_warning")
         .is_some_and(|value| !value.is_null() && value != "")
@@ -771,25 +784,24 @@ fn suite_result(
         );
         return None;
     };
-    ui.add_space(if ui.available_width() < 900.0 {
-        4.0
-    } else {
-        12.0
-    });
-    theme::section_heading(
-        ui,
-        translations::text(locale, "Case results"),
-        translations::text(
-            locale,
-            "Inspect failures, captured output and the checks behind each result",
-        ),
-    );
+    ui.add_space(6.0);
+    if ui.available_width() >= 900.0 {
+        theme::section_heading(
+            ui,
+            translations::text(locale, "Case results"),
+            translations::text(
+                locale,
+                "Inspect failures, captured output and the checks behind each result",
+            ),
+        );
+    }
+    let input_width = (ui.available_width() - 300.0).clamp(110.0, 240.0);
     ui.horizontal_wrapped(|ui| {
         let label = ui.label(translations::text(locale, "Search cases"));
         ui.add(
             egui::TextEdit::singleline(&mut filter.query)
                 .char_limit(256)
-                .desired_width(240.0),
+                .desired_width(input_width),
         )
         .labelled_by(label.id);
         ui.checkbox(
@@ -900,34 +912,25 @@ fn pass_rate_locale(value: &Value, locale: crate::settings::Locale) -> String {
     }
 }
 
-#[cfg(test)]
-fn drift_change(result: &Value) -> String {
-    if result["status"] == "baseline" {
-        return "No previous run".into();
-    }
-    result["drift_delta"]
-        .as_f64()
-        .filter(|delta| delta.is_finite() && (-1.0..=1.0).contains(delta))
-        .map_or_else(
-            || "Not reported".into(),
-            |delta| format!("{:+.1} percentage points", delta * 100.0),
-        )
-}
-
 fn drift_change_locale(result: &Value, locale: crate::settings::Locale) -> String {
     if result["status"] == "baseline" {
-        translations::text(locale, "No previous run").into()
-    } else if let Some(delta) = result["drift_delta"]
-        .as_f64()
-        .filter(|delta| delta.is_finite() && (-1.0..=1.0).contains(delta))
-    {
-        format!(
-            "{delta:+.1} {}",
-            translations::text(locale, "percentage points")
-        )
-    } else {
-        translations::text(locale, "Not reported").into()
+        return translations::text(locale, "No previous run").into();
     }
+    let rate = |key: &str| measured(&result[key]).filter(|v| *v <= 1.0);
+    if let (Some(before), Some(after), Some(delta)) = (
+        rate("previous_pass_rate"),
+        rate("current_pass_rate"),
+        result["drift_delta"].as_f64(),
+    ) {
+        if (-1.0..=1.0).contains(&delta) && (after - before - delta).abs() < 0.0005 {
+            return format!(
+                "{:+.1} {}",
+                delta * 100.0,
+                translations::text(locale, "percentage points")
+            );
+        }
+    }
+    translations::text(locale, "Not reported").into()
 }
 
 fn drift_result(ui: &mut egui::Ui, result: &Value, locale: crate::settings::Locale) {
@@ -972,15 +975,49 @@ fn drift_result(ui: &mut egui::Ui, result: &Value, locale: crate::settings::Loca
         ],
     );
     suite_summary(ui, &result["summary"], locale);
-    ui.small(translations::text(locale, "The server compares this suite label with its previous saved summary. Previous case details and the current case outputs are not included in this response."));
+    if result["status"] != "baseline" {
+        ui.small(translations::text(locale, "Only the suite label is matched. Previous inputs and settings cannot be verified."));
+    }
 }
 
 impl Desktop {
     pub(super) fn benchmark_operation_chooser(&mut self, ui: &mut egui::Ui) {
+        let selected = OPERATIONS
+            .iter()
+            .find(|row| row.0 == self.benchmark_operation);
+        let operation_label = translations::text(self.locale, "Operation");
+        let effect = selected.map(|row| translations::text(self.locale, row.3));
         let description = ui
             .horizontal_wrapped(|ui| {
-                egui::ComboBox::from_label(translations::text(self.locale, "Operation"))
-                    .width((ui.available_width() - 90.0).clamp(120.0, 360.0))
+                let operation_label_width = ui.fonts_mut(|fonts| {
+                    fonts
+                        .layout_no_wrap(
+                            operation_label.to_owned(),
+                            ui.style().text_styles[&egui::TextStyle::Button].clone(),
+                            ui.visuals().text_color(),
+                        )
+                        .size()
+                        .x
+                });
+                let effect_width = effect.map_or(0.0, |text| {
+                    ui.fonts_mut(|fonts| {
+                        fonts
+                            .layout_no_wrap(
+                                text.to_owned(),
+                                egui::FontId::proportional(12.0),
+                                ui.visuals().text_color(),
+                            )
+                            .size()
+                            .x
+                    }) + 22.0
+                });
+                let reserved_width = operation_label_width
+                    + effect_width
+                    + ui.spacing().item_spacing.x * 2.0
+                    + 6.0;
+                let selector_width = (ui.available_width() - reserved_width).clamp(120.0, 360.0);
+                egui::ComboBox::from_label(operation_label)
+                    .width(selector_width)
                     .selected_text(operation_title(self.locale, &self.benchmark_operation))
                     .show_ui(ui, |ui| {
                         for (key, title, description, _) in OPERATIONS {
@@ -992,17 +1029,14 @@ impl Desktop {
                             .on_hover_text(translations::text(self.locale, description));
                         }
                     });
-                OPERATIONS
-                    .iter()
-                    .find(|row| row.0 == self.benchmark_operation)
-                    .map(|(_, _, description, effect)| {
-                        theme::badge(
-                            ui,
-                            translations::text(self.locale, effect),
-                            theme::muted(ui),
-                        );
-                        *description
-                    })
+                selected.map(|(_, _, description, effect)| {
+                    theme::badge(
+                        ui,
+                        translations::text(self.locale, effect),
+                        theme::muted(ui),
+                    );
+                    *description
+                })
             })
             .inner;
         if let Some(description) = description {
