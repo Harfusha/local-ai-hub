@@ -194,6 +194,7 @@ class RAGMaintenanceMixin:
         embedding_route = None
         lexical_only = True
         embedding_space = _space_override or self._embedding_space_id()
+        batch_embedding_space = None
         processed_paths: list[str] = []
         embedded_chunks = 0
         reused_chunks = 0
@@ -431,7 +432,7 @@ class RAGMaintenanceMixin:
 
             # 2. Bulk load existing chunks
             all_rels = sorted({f["rel"] for f in file_data} | set(deleted_unique))
-            old_chunks: dict[tuple[str, int, str], str] = {}
+            old_chunks: dict[tuple[str, int, str], tuple[Any, str]] = {}
             with closing(self._connect()) as con:
                 # Load in chunks of 500
                 for i in range(0, len(all_rels), 500):
@@ -446,8 +447,9 @@ class RAGMaintenanceMixin:
                         (workspace, *batch_rels),
                     ).fetchall()
                     for r in rows:
-                        if embedding_space and str(r[4] or "").strip() == embedding_space:
-                            old_chunks[(str(r[0]), int(r[1]), str(r[2]))] = r[3]
+                        row_space = str(r[4] or "").strip()
+                        if embedding_space and row_space == embedding_space:
+                            old_chunks[(str(r[0]), int(r[1]), str(r[2]))] = (r[3], row_space)
 
             # 3. Build records and identify missing embeddings
             all_missing_texts: list[str] = []
@@ -462,10 +464,11 @@ class RAGMaintenanceMixin:
                         stable_hash({"chunk_hash": source_chunk_hash, "language": item["language"], "route_id": item["route_id"]})
                         if item["language"] is not None or item["route_id"] is not None else source_chunk_hash
                     )
-                    embedding = old_chunks.get((rel, chunk_no, chash))
+                    cached = old_chunks.get((rel, chunk_no, chash))
+                    embedding = cached[0] if cached is not None else None
                     records.append({
                         "chunk_no": chunk_no, "text": chunk, "hash": chash, "embedding": embedding,
-                        "embedding_space": embedding_space if embedding is not None else "",
+                        "embedding_space": cached[1] if embedding is not None and cached is not None else "",
                     })
                     if embedding is None and item["route"] is not None:
                         all_missing_texts.append(chunk)
@@ -569,7 +572,6 @@ class RAGMaintenanceMixin:
                         "processed_paths": processed_paths, "embedded_chunks": embedded_chunks,
                         "reused_chunks": reused_chunks,
                     }
-                batch_embedding_space = None
                 by_language: dict[str | None, list[tuple[str, tuple[int, int]]]] = {}
                 for text, pointer in zip(all_missing_texts, missing_pointers):
                     language = file_data[pointer[0]]["language"]
@@ -643,6 +645,27 @@ class RAGMaintenanceMixin:
                             file_data[f_idx]["records"][rec_idx]["embedding"] = embedding
                             file_data[f_idx]["records"][rec_idx]["embedding_space"] = batch_embedding_space
                         embedded_chunks += len(batch_pointers)
+
+            if batch_embedding_space is None and not lexical_only and embedding_space_resolved:
+                reused_spaces: set[str] = set()
+                valid_reused_identity = True
+                for item in file_data:
+                    for record in item["records"]:
+                        if not record["embedding"]:
+                            continue
+                        route = item["route"]
+                        if route is None or self._document_route_id(route) != item["route_id"]:
+                            valid_reused_identity = False
+                            break
+                        reused_space = record.get("embedding_space")
+                        if not isinstance(reused_space, str) or not reused_space.strip():
+                            valid_reused_identity = False
+                            break
+                        reused_spaces.add(reused_space.strip())
+                    if not valid_reused_identity:
+                        break
+                if valid_reused_identity and len(reused_spaces) == 1:
+                    batch_embedding_space = next(iter(reused_spaces))
 
             if callable(should_yield) and should_yield():
                 return {

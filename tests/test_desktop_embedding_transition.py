@@ -10,8 +10,10 @@ class _TransitionEmbedder:
 
     def __init__(self, identity):
         self.identity = identity
+        self.calls = 0
 
     def embed(self, texts, **_kwargs):
+        self.calls += 1
         identity = self.identity
         vector = [1.0, 0.0, 0.0] if identity["space"] == "space-a" else [0.0, 1.0, 0.0]
         return {
@@ -75,6 +77,25 @@ def test_incremental_reindex_pins_observed_target_until_all_old_vectors_are_repl
             (workspace,),
         ).fetchone()
     assert old is not None and old[0] and old[1] == "space-a"
+
+    # Simulate a missing migration marker after one valid B batch. Reusing the
+    # persisted B vector must restore the target without another model call.
+    embed_calls = store.services.calls
+    store.services.space_id = "space-b"
+    with closing(store._connect()) as con:
+        con.execute(
+            "DELETE FROM rag_meta WHERE key=?",
+            (store._workspace_reindex_target_key(workspace),),
+        )
+        con.commit()
+    repeated = store.index_paths_step(
+        str(root), workspace=workspace, paths=["one.md"], document_languages=languages,
+    )
+    assert repeated["success"] is True
+    assert store.services.calls == embed_calls
+    with closing(store._connect()) as con:
+        assert store._stored_workspace_embedding_space(con, workspace) == "space-a"
+        assert store._stored_workspace_reindex_target(con, workspace) == "space-b"
 
     two = store.index_paths_step(
         str(root), workspace=workspace, paths=["two.md"], document_languages=languages,
