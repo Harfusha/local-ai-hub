@@ -167,11 +167,13 @@ Verified updates can replace original bundled skills and plugins using the recor
 
 The project export card reads the selected project's indexing status, available file/card/RAG counts and measured progress. An incomplete index remains exportable after review, with a clear partial-index label. The workspace keeps a recent index observation for the selected project when an export receipt arrives. **Refresh index status** reads only the selected project. **View project indexing** opens its indexing controls. Diagnostic export remains available without choosing a project.
 
-Choose **Export** for project or encrypted diagnostic archives. Use **Restore** to import a project archive. **Results** shows the exact source or destination ZIP, reviewed project, reported restored counts and transfer outcome. An incomplete import retains its recovery and cleanup state; unknown outcomes do not offer automatic replay. **Back to archive actions** preserves the current inputs. Diagnostic passwords stay behind explicit reveal/copy controls even when technical view is selected.
+Choose **Export** for project or encrypted diagnostic archives. Use **Restore** to import a project archive. **Results** shows the exact source or destination ZIP, reviewed project, reported restored counts and transfer outcome. Cancel in the file picker or during review to stop before transfer. Once started, the transfer cannot be stopped from this window. If recovery is pending, the Hub attempts recovery at startup. Check the destination before retrying an uncertain import. **Back to archive actions** preserves the current inputs. Diagnostic passwords stay behind explicit reveal/copy controls even when technical view is selected.
 
-Choose the registered source project and open **Diagnostics → Export & restore**. Use **Choose export destination…** or enter a new ZIP path, then choose **Export project** and confirm the project and file. Check **Archive saved**, the ZIP path and the number of bytes written. If the download was incomplete, check the destination. Choose a new name if a file exists, then confirm the export again.
+Choose the registered source project and open **Diagnostics → Export & restore**. Use **Choose export destination…** or enter a new ZIP path, then choose **Export project** and confirm the project and file. Check **Archive saved**, the ZIP path and the number of bytes written. The app checks the download length and ZIP signature in a temporary file before publishing the archive. An interrupted download leaves any existing destination untouched. Choose a new name if a file already exists.
 
-To restore the indexed data into a different project, choose **Back to archive actions**, select the destination project, open **Restore**, choose the saved ZIP and confirm **Import project**. Check the reported destination and restored counts in **Results**. If the import outcome is unknown, check the recovery record before taking further action.
+To restore an archive, choose **Back to archive actions** and **Restore**. Check **Restore target**. Use **Change project…** to select another folder. Choose the saved ZIP and review both paths before confirming **Import project**. Check the destination and restored counts in the result. If the import outcome is unknown, check the recovery record before taking further action.
+
+Keep the original source files in the target folder. The ZIP contains saved index data. When the result says indexing is queued, choose **Verify indexing in Projects** and check for paused or failed work. Wait for indexing to finish, then try a known symbol.
 
 ### Interface previews
 
@@ -195,6 +197,8 @@ The Home and section-navigation screenshots show an earlier layout. Follow the n
 | Project export contents | [Partial indexing state](images/desktop-completeness/export-readiness-light.png) |
 
 ### Inspect the Hub from one place
+
+In **Work → Endpoint analytics**, switch between the list and rankings for the same period. In narrow windows, open **Filter & sort** to select a source or change the order. **Reset filters** restores the full list and default ordering.
 
 **Diagnostics → Observability** combines Hub health, degraded dependencies, recording availability and workload with direct links to **Logs**, **Request traces** and **Recent errors**. Stale recording status is labeled as last reported. Unavailable sources appear as unknown. The active-request count covers the current Hub process. Open **Active requests** to inspect individual requests in pages of up to 24. While focused, the 30-second status cycle refreshes this health overview. A searchable directory groups diagnostic destinations into **Requests & logs**, **Work & agents**, **Models & resources**, and **Health & recovery**. Each card preserves Back/Forward navigation and draft protection.
 
@@ -499,7 +503,7 @@ For the five **All projects** tabs, see [Read the visual workspace](#read-the-vi
 
 **Models → Hardware** opens a dedicated summary that leads with detected processor capacity, memory and graphics inventory. Live usage is secondary and appears only when the platform provider reports it. Detected accelerator identities are visible; **Reported hardware details** contains the bounded inventory and measurement descriptions, and **Technical data** retains the underlying response. **Models → Accelerators** also exposes the reported reservation state. RAM use is estimated from the sampled available-memory value. Unsupported sensors, stale readings, and inventory-only devices are identified instead of treated as zero or live measurements.
 
-Instruction Compression uses the configured staging directory by default. An optional override is applied consistently to staging, review, apply, and restore; staging may create it beneath an existing non-link parent, while manifest operations require an existing non-link directory. The selected path is included in confirmations.
+Instruction Compression uses the configured staging directory by default. An override in **Advanced options** is applied consistently to staging, review, apply, and restore; staging may create it beneath an existing non-link parent, while manifest operations require an existing non-link directory. The selected path is included in confirmations.
 
 **Settings** opens on **Desktop**. Theme and language change immediately and persist when you exit. Choose **Hub settings** to edit the Hub configuration. The hardware profile and feature switches show the values you can edit, with saved overrides filled in. **Defaults and active sources** lists the reported active values and their sources. For example, after saving `cpu`, the selector shows `cpu` while the running Hub can still report `auto`. The workspace shows when the Hub requests a restart. **Activity mode** controls how the running Hub shares the machine.
 
@@ -538,7 +542,11 @@ The native desktop workflow defines bridge tests against a real loopback HTTP se
 
 ## Verified execution
 
-In **Tasks → Create task**, choose **Add criterion** to start a new line with the selected evidence type. Type the result you expect after the prefix. You can also enter one criterion per line using `source_review:`, `test:` or `benchmark:`. Drafts with an explicit execution graph keep the evidence types in that graph. Session-scoped tasks require a session ID.
+In **Tasks → New task**, enter one observable result per line. Use **Apply type to untyped lines** and select **Source review**, **Test** or **Benchmark**. Lines already assigned a type keep it. For different types, use **Add criterion** for individual lines. An explicit execution graph supplies its own evidence types.
+
+If the project needs an identity, open the Knowledge initialization form from the error. Check the project folder and mode before confirming. This creates project metadata and can update the repository’s local Git configuration. Return to the draft with **Back** and review the task before submitting it.
+
+From **Home → Agent events**, select the project and choose **Choose a task**. Open the task by its goal, then choose **Live events**. Check the selected stream and project. Select a sequence number to see details. **Follow live** starts collection while this window is focused. **Advanced stream options** provides a manual stream ID, filters, a starting position and a single five-second listen.
 
 Open **Work Center** from the selected task’s contract, run history or verification result. **View task history** loads recorded events for that task. **Live events** opens its event stream. **Status** pages requirements and verification receipts separately, newest receipts first. It also offers independent critic review. A required review blocks completion until the reviewer identity and task binding are verified.
 
