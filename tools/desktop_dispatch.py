@@ -21,12 +21,27 @@ def dispatch(bridge: Any, control: Any, request: dict[str, Any], progress=None) 
         raise ValueError("args must be an object")
 
     if op == "tray_snapshot":
-        status = control.read("Overview")
-        resources = control.read("Tray resources")
+        status = control.read("Overview", desktop_monitor=True)
+        resources = control.read("Tray resources", desktop_monitor=True)
         try:
-            gpu = control.read("GPU")
+            gpu = control.read("GPU", desktop_monitor=True)
         except Exception:
             gpu = {"available": False}
+        if not isinstance(gpu, dict):
+            gpu = {"available": False}
+        reservation = resources.get("gpu_reservation") if isinstance(resources, dict) else None
+        if not (
+            isinstance(resources, dict)
+            and resources.get("success") is True
+            and isinstance(reservation, dict)
+            and reservation.get("success") is True
+        ):
+            reservation = {
+                "success": False,
+                "state": "unknown",
+                "error": "GPU reservation status unavailable",
+            }
+        gpu["gpu_reservation"] = reservation
         return {
             "status": status,
             "resources": resources,

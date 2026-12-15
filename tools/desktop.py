@@ -190,6 +190,7 @@ class HubControl:
         before: int | None = None,
         limit: int | None = None,
         offset: int | None = None,
+        desktop_monitor: bool = False,
     ) -> dict[str, Any]:
         path = VIEWS[view]
         if limit is not None or offset is not None:
@@ -242,7 +243,14 @@ class HubControl:
         try:
             if not client._online(timeout=2.0):
                 raise RuntimeError("Hub is not reachable. Use Start Hub if it is stopped.")
-            data = client.get(path, timeout=15.0, requires_heavy_work=False)
+            monitor_resources = (
+                desktop_monitor is True and view == "Tray resources"
+                and path == "/api/desktop/resources"
+            )
+            get_options = {"timeout": 15.0, "requires_heavy_work": False}
+            if monitor_resources:
+                get_options["desktop_monitor"] = True
+            data = client.get(path, **get_options)
             if view in {"Projects", "Project and diagnostics archives"} and (
                 data.get("success") is not True or not isinstance(data.get("projects"), list)
             ):
@@ -269,7 +277,10 @@ class HubControl:
                 ]
             if view == "Overview" and not isinstance(data.get("loaded_model_details"), list):
                 try:
-                    resident = client.get("/api/models/resident", timeout=1.5, requires_heavy_work=False)
+                    resident_options = {"timeout": 1.5, "requires_heavy_work": False}
+                    if desktop_monitor is True and view == "Overview":
+                        resident_options["desktop_monitor"] = True
+                    resident = client.get("/api/models/resident", **resident_options)
                     if isinstance(resident, dict) and resident.get("success") is True:
                         data["overview_resident_models"] = resident
                 except (OSError, RuntimeError, ValueError):
@@ -294,7 +305,7 @@ class HubControl:
                 except Exception:
                     watch_status = {"success": False, "error": "Live status unavailable"}
                 data["watch_status"] = watch_status
-            if view == "GPU":
+            if view == "GPU" and desktop_monitor is not True:
                 try:
                     data["gpu_reservation"] = client.post(
                         "/api/gpu-reservation", {"action": "status"}, timeout=15.0,

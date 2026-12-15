@@ -86,3 +86,41 @@ def test_fixture_only_serves_the_inventory_routes():
     assert response_for_get("/api/rag/workspaces", responses)[0] == "workspaces"
     assert response_for_get("/api/preprocess/projects", responses) is None
     assert response_for_get("/api/telemetry/report?days=7", responses) is None
+
+
+def test_three_passive_tray_snapshots_do_not_count_resources_or_leak_active_requests(tmp_path):
+    from local_ai_hub import http_server
+    from tools import desktop, desktop_smoke
+    from tools.desktop import HubControl
+    from tools.desktop_dispatch import dispatch
+
+    fixture_evidence = {}
+    with desktop_smoke.isolated_hub(
+        tmp_path, health=True, projects=True, inventory_fixture=True, evidence=fixture_evidence,
+    ) as (config, _ready, _url, _observed):
+        app = http_server.APP
+        assert app is not None
+        control = HubControl(str(config))
+
+        manual = control.read("Tray resources")
+        assert manual.get("success") is True
+
+        def resource_endpoint_calls():
+            stats = control.read("Endpoint analytics")
+            assert stats.get("success") is True
+            row = next(
+                (item for item in stats["items"]
+                 if item.get("type") == "endpoint" and item.get("name") == "/api/desktop/resources"),
+                None,
+            )
+            return 0 if row is None else row["calls"]
+
+        manual_calls = resource_endpoint_calls()
+        assert manual_calls >= 1
+
+        for _ in range(3):
+            snapshot = dispatch(desktop, control, {"op": "tray_snapshot", "args": {}})
+            assert snapshot["resources"].get("success") is True
+            assert app.telemetry.realtime_summary(light=True)["active_request_count"] == 0
+
+        assert resource_endpoint_calls() == manual_calls

@@ -19,24 +19,42 @@ def test_tray_snapshot_uses_hub_status_resources_and_system_gpu_view():
     control = MagicMock()
     control.read.side_effect = [
         {"success": True, "mode": "active"},
-        {"success": True, "cpu_percent": 2.5, "memory_bytes": 1024},
+        {
+            "success": True, "cpu_percent": 2.5, "memory_bytes": 1024,
+            "gpu_reservation": {
+                "success": True, "reservation_present": True, "state": "reserved",
+                "expired": False, "manual_intervention_required": False,
+            },
+        },
         {
             "available": True,
             "gpu_utilization_pct": 12.0,
-            "gpu_reservation": {"success": True, "state": "reserved"},
         },
     ]
 
-    assert dispatch(desktop, control, {"op": "tray_snapshot", "args": {}}) == {
+    assert dispatch(desktop, control, {"op": "tray_snapshot", "args": {"desktop_monitor": False}}) == {
         "status": {"success": True, "mode": "active"},
-        "resources": {"success": True, "cpu_percent": 2.5, "memory_bytes": 1024},
+        "resources": {
+            "success": True, "cpu_percent": 2.5, "memory_bytes": 1024,
+            "gpu_reservation": {
+                "success": True, "reservation_present": True, "state": "reserved",
+                "expired": False, "manual_intervention_required": False,
+            },
+        },
         "gpu": {
             "available": True,
             "gpu_utilization_pct": 12.0,
-            "gpu_reservation": {"success": True, "state": "reserved"},
+            "gpu_reservation": {
+                "success": True, "reservation_present": True, "state": "reserved",
+                "expired": False, "manual_intervention_required": False,
+            },
         },
     }
-    assert control.read.call_args_list == [call("Overview"), call("Tray resources"), call("GPU")]
+    assert control.read.call_args_list == [
+        call("Overview", desktop_monitor=True),
+        call("Tray resources", desktop_monitor=True),
+        call("GPU", desktop_monitor=True),
+    ]
 
 
 def test_tray_snapshot_keeps_hub_metrics_when_gpu_telemetry_fails():
@@ -53,7 +71,31 @@ def test_tray_snapshot_keeps_hub_metrics_when_gpu_telemetry_fails():
 
     assert result["status"]["success"] is True
     assert result["resources"]["cpu_percent"] == 2.5
-    assert result["gpu"] == {"available": False}
+    assert result["gpu"] == {
+        "available": False,
+        "gpu_reservation": {
+            "success": False, "state": "unknown",
+            "error": "GPU reservation status unavailable",
+        },
+    }
+
+
+def test_tray_snapshot_does_not_trust_reservation_from_failed_resources():
+    from tools.desktop_dispatch import dispatch
+
+    control = MagicMock()
+    control.read.side_effect = [
+        {"success": True, "mode": "active"},
+        {"success": False, "gpu_reservation": {"success": True, "state": "reserved"}},
+        {"available": True, "gpu_utilization_pct": 10.0},
+    ]
+
+    result = dispatch(desktop, control, {"op": "tray_snapshot", "args": {}})
+
+    assert result["gpu"]["gpu_reservation"] == {
+        "success": False, "state": "unknown",
+        "error": "GPU reservation status unavailable",
+    }
 
 
 def test_native_settings_form_matches_the_server_override_allowlist():
@@ -114,6 +156,22 @@ def test_gpu_read_preserves_hardware_when_reservation_status_is_unavailable():
             "success": False, "state": "unknown",
             "error": "GPU reservation status unavailable",
         }
+        client.close.assert_called_once()
+
+
+def test_passive_gpu_hardware_read_skips_reservation_post():
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        client.get.return_value = {"success": True, "hardware": {"gpus": [{"vram_total_mb": 8192}]}}
+
+        result = desktop.HubControl().read("GPU", desktop_monitor=True)
+
+        assert result["hardware"]["gpus"][0]["vram_total_mb"] == 8192
+        client.get.assert_called_once_with(
+            "/api/hardware/gpu", timeout=15.0, requires_heavy_work=False,
+        )
+        client.post.assert_not_called()
         client.close.assert_called_once()
 
 
@@ -584,7 +642,13 @@ def test_desktop_resources_route_passes_configured_ollama_url(monkeypatch):
         HttpGetMixin.do_GET(handler)
 
     snapshot.assert_called_once_with(backend_url)
-    handler._send.assert_called_once_with(200, {"success": True})
+    handler._send.assert_called_once_with(200, {
+        "success": True,
+        "gpu_reservation": {
+            "success": False,
+            "error": "GPU reservation status unavailable",
+        },
+    })
 
 
 @pytest.mark.parametrize("path", ["/", "/dashboard", "/dashboard/", "/favicon.ico"])
@@ -1137,6 +1201,43 @@ def test_live_period_is_allowlisted_and_not_injected():
             "/api/models/resident",
             "/api/telemetry/endpoint-stats",
         ]
+
+
+def test_desktop_monitor_marks_only_overview_resident_and_tray_resource_gets():
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        client.get.side_effect = [
+            {"success": True},
+            {"success": True, "loaded_model_details": []},
+            {"success": True},
+            {"success": True, "cpu_percent": 2.5},
+        ]
+        control = desktop.HubControl()
+
+        control.read("Overview", desktop_monitor=True)
+        control.read("Tray resources", desktop_monitor=True)
+
+        assert client.get.call_args_list == [
+            call("/api/live/status?light=1&scope=process", timeout=15.0, requires_heavy_work=False),
+            call("/api/models/resident", timeout=1.5, requires_heavy_work=False, desktop_monitor=True),
+            call("/api/telemetry/endpoint-stats", timeout=1.5, requires_heavy_work=False),
+            call("/api/desktop/resources", timeout=15.0, requires_heavy_work=False, desktop_monitor=True),
+        ]
+        assert client.close.call_count == 2
+
+
+def test_manual_resident_inventory_does_not_use_desktop_monitor_class():
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        client.get.return_value = {"success": True, "loaded_model_details": []}
+
+        desktop.HubControl().read("Resident inventory")
+
+        client.get.assert_called_once_with(
+            "/api/models/resident", timeout=15.0, requires_heavy_work=False,
+        )
 
 
 def test_stats_reset_unavailable_is_not_success(tmp_path):
