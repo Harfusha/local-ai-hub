@@ -473,7 +473,7 @@ def test_bundle_roundtrip_preserves_rag_language_provenance_without_qualifying_s
             con.execute(
                 "INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) "
                 "VALUES(?,?,?,?,?,?,?)",
-                (workspace, "doc:guide", 0, "chunk-hash", "indexed text", "[1,0]", "space-a"),
+                (workspace, "doc:guide", 0, "chunk-hash", "indexed text", "[1,0]", "b" * 64),
             )
             con.execute(
                 "INSERT INTO rag_documents(workspace,path,language,route_id,content_hash) VALUES(?,?,?,?,?)",

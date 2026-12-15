@@ -154,6 +154,83 @@ class RAGIndexMixin:
                      for value in (expected_digest, expected_revision))
         return not pinned or any(matches)
 
+    def _embedding_safe_chunks(
+        self, chunks: list[str], route: dict[str, Any] | None,
+    ) -> list[str]:
+        """Split configured-route chunks that cannot fit embedding model input."""
+        if not route or not isinstance(route.get("model"), str):
+            return chunks
+
+        services = getattr(self, "services", None)
+        embeddings = getattr(services, "embeddings", None)
+        model = getattr(embeddings, "_model", None)
+        loaded_route_model = (
+            model is not None
+            and getattr(embeddings, "_loaded_model_name", None) == route.get("model")
+        )
+        if loaded_route_model:
+            max_length = getattr(model, "max_seq_length", None)
+            prompt_getter = getattr(embeddings, "_embedding_prompt", None)
+            if type(max_length) is int and max_length > 0 and callable(prompt_getter):
+                try:
+                    prompt = prompt_getter(False)
+                except Exception:
+                    # Preserve the embedding admission failure when prompt
+                    # metadata cannot be established; do not guess a limit.
+                    return chunks
+                if not isinstance(prompt, str):
+                    return chunks
+                from .auxiliary_execution import AuxiliaryAdmissionError, auxiliary_model_tokens
+
+                def fits(part: str) -> bool:
+                    try:
+                        auxiliary_model_tokens(model, [prompt + part], max_length=max_length)
+                        return True
+                    except AuxiliaryAdmissionError as exc:
+                        if exc.result().get("error_code") == "invalid_auxiliary_input":
+                            return False
+                        raise
+
+                return self._split_chunks_by_fit(chunks, fits)
+
+        # Cold BGE-small route has a verified 512-position limit. Reserve
+        # 32 UTF-8 bytes for prompt and special-token overhead; do not load it.
+        if (
+            route["model"].casefold() == "harfusha/local-ai-hub-bge-small-en-v1-5-code"
+            and not loaded_route_model
+        ):
+            return self._split_chunks_by_fit(
+                chunks, lambda part: len(part.encode("utf-8")) <= 448,
+            )
+        return chunks
+
+    @staticmethod
+    def _split_chunks_by_fit(chunks: list[str], fits: Any) -> list[str]:
+        """Deterministically bisect oversized chunks without dropping characters."""
+        result: list[str] = []
+        pending = list(reversed(chunks))
+        while pending:
+            part = pending.pop()
+            if fits(part) or len(part) <= 1:
+                result.append(part)
+                continue
+            midpoint = len(part) // 2
+            # Prefer whitespace, then punctuation, near midpoint. This keeps
+            # identifiers intact when possible and always makes strict progress.
+            radius = max(1, len(part) // 8)
+            lower = max(0, midpoint - radius)
+            upper = min(len(part) - 1, midpoint + radius)
+            whitespace = [i for i in range(lower, upper + 1) if part[i].isspace()]
+            punctuation = set(".,;:()[]{}=+-/*\\<>\"'`|")
+            candidates = whitespace or [i for i in range(lower, upper + 1) if part[i] in punctuation]
+            boundary = min(candidates, key=lambda i: (abs(i - midpoint), i)) if candidates else midpoint
+            split = boundary + 1
+            if split >= len(part):
+                split = midpoint
+            pending.append(part[split:])
+            pending.append(part[:split])
+        return result
+
     @staticmethod
     def _get_ts_language(language: str) -> Any:
         """Load a tree-sitter Language object for the given language identifier."""
@@ -1191,7 +1268,7 @@ class RAGIndexMixin:
             route = route_by_path[rel]
             route_id = route_id_by_path[rel]
             cache_hash = stable_hash({"content_hash": file_hash, "language": language, "route_id": route_id})
-            file_chunks = self._chunks(text, path=rel)
+            file_chunks = self._embedding_safe_chunks(self._chunks(text, path=rel), route)
             seen_simhashes: list[int] = []
             chunk_seq = 0
             for chunk in file_chunks:

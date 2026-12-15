@@ -347,15 +347,10 @@ class RAGMaintenanceMixin:
                             read_uncertain_paths.add(rel)
                             continue
                     file_hash = hashlib.sha1(raw, usedforsecurity=False).hexdigest()
-                    chunks = list(self._chunks(text, path=rel))
                     stored_language, stored_route_id, _stored_source_hash = old_provenance.get(rel, (None, None, None))
                     language = document_languages[rel] if rel in document_languages else stored_language
-                    # The route selector can choose a qualified default language
-                    # when the document language is unknown. Always ask it; a
-                    # missing route still fails closed below when vectors exist.
-                    route = self._embedding_retrieval_route("document", language=language)
-                    if language is None and route is not None:
-                        language = str(route.get("language") or "") or None
+                    language, route = self._embedding_document_route(language)
+                    chunks = self._embedding_safe_chunks(self._chunks(text, path=rel), route)
                     route_id = self._document_route_id(route)
                     cache_hash = stable_hash({
                         "content_hash": file_hash, "language": language, "route_id": route_id,
@@ -608,7 +603,7 @@ class RAGMaintenanceMixin:
                             }
                         if not isinstance(vectors_result, dict) or not vectors_result.get("success"):
                             return vectors_result if isinstance(vectors_result, dict) else {"success": False, "error": "embed failed"}
-                        if any(vectors_result.get(key) != route.get(key) for key in ("model", "backend", "device", "model_digest")):
+                        if not self._embedding_route_matches(route, vectors_result):
                             return {"success": False, "workspace": workspace, "degraded": True,
                                     "error_code": "embedding_route_identity_changed", "request_not_sent": False,
                                     "terminal": True, "retryable": False}

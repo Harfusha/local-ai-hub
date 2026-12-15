@@ -319,7 +319,9 @@ class RAGWorkspaceMixin:
             or document_content_hash != stored_content_hash
         )
 
-        raw_chunks = self._text_chunks(indexed_text, size=1000, overlap=100)
+        raw_chunks = self._embedding_safe_chunks(
+            self._text_chunks(indexed_text, size=1000, overlap=100), embedding_route,
+        )
         if not raw_chunks:
             raw_chunks = [indexed_text[:1000]]
 

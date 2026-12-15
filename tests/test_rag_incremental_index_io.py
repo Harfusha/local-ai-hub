@@ -672,7 +672,8 @@ def test_sqlite_timeout_after_delete_preserves_previous_rag_snapshot(tmp_path, m
     rejected = store.index_paths_step(str(root), workspace=ws, paths=["guide.md"])
     assert rejected["success"] is False
     assert rejected["error"] == "publish_failed"
-    assert rejected["retryable"] is False
+    assert rejected["timed_out"] is True
+    assert rejected["retryable"] is True
     assert "simulated publish timeout" in rejected["error_detail"]
     assert snapshot() == previous
 
@@ -830,8 +831,9 @@ def test_content_override_may_omit_one_terminal_newline(tmp_path):
     assert result["success"] is True
     assert result["processed_paths"] == ["guide.md"]
     assert result["read_uncertain_paths"] == []
-    assert store.indexed_paths(workspace=ws, paths=["guide.md"]) == set()
-    assert store.indexed_lexical_paths(workspace=ws, paths=["guide.md"]) == {"guide.md"}
+    assert store.indexed_paths(workspace=ws, paths=["guide.md"]) == {"guide.md"}
+    # This helper reports only route-less rows; this document uses embedding route.
+    assert store.indexed_lexical_paths(workspace=ws, paths=["guide.md"]) == set()
     with closing(store._connect()) as con:
         chunks = con.execute(
             "SELECT text FROM chunks WHERE workspace=? AND path=? ORDER BY chunk_no",

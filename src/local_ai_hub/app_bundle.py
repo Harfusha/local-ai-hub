@@ -663,6 +663,39 @@ class AppBundleMixin:
         ):
             return {"success": False, "error": "invalid RAG chunk embedding"}
 
+        imported_embedding_space: str | None = None
+        if self.rag is not None:
+            observed_spaces: set[str] = set()
+            vector_spaces: set[str] = set()
+            for row in tables.get("rag_chunks", []):
+                raw_embedding = row.get("embedding")
+                has_vector = raw_embedding is not None and len(raw_embedding) > 0
+                if has_vector:
+                    if isinstance(raw_embedding, str):
+                        trimmed_embedding = raw_embedding.strip()
+                        has_vector = bool(trimmed_embedding) and trimmed_embedding != "[]"
+                    else:
+                        has_vector = raw_embedding != b"[]"
+                raw_space = row.get("embedding_space")
+                if raw_space is not None and not isinstance(raw_space, str):
+                    return {"success": False, "error": "invalid RAG embedding-space identity"}
+                space = raw_space if isinstance(raw_space, str) else ""
+                if space and not re.fullmatch(r"[0-9a-f]{64}", space):
+                    return {"success": False, "error": "invalid RAG embedding-space identity"}
+                if space:
+                    observed_spaces.add(space)
+                if has_vector:
+                    if not space:
+                        return {
+                            "success": False,
+                            "error": "embedded RAG chunk has no embedding-space identity; bundle import refused",
+                        }
+                    vector_spaces.add(space)
+            if len(observed_spaces) > 1:
+                return {"success": False, "error": "mixed RAG embedding spaces; bundle import refused"}
+            if vector_spaces:
+                imported_embedding_space = next(iter(vector_spaces))
+
         rag_file_fields = {
             "workspace", "path", "mtime_ns", "size", "content_hash",
             "source_hash", "language", "route_id", "chunk_count",
@@ -792,10 +825,33 @@ class AppBundleMixin:
                 # Refuse a foreign or ambiguous populated destination before
                 # any other import phase mutates project indexes.
                 self.rag.require_workspace_root(workspace=workspace, root=root_path)
+                if imported_embedding_space is not None:
+                    with closing(self.rag._connect()) as con:
+                        stored_space = self.rag._stored_workspace_embedding_space(con, workspace)
+                        has_unbound_vectors = con.execute(
+                            """SELECT 1 FROM chunks WHERE workspace=? AND embedding IS NOT NULL
+                               AND length(embedding)>0
+                               AND NOT (typeof(embedding)='text' AND trim(embedding)='[]')
+                               AND NOT (typeof(embedding)='blob' AND embedding=X'5B5D') LIMIT 1""",
+                            (workspace,),
+                        ).fetchone() is not None
+                    if stored_space is not None and stored_space != imported_embedding_space:
+                        raise ValueError(
+                            "destination RAG workspace uses a different embedding space; existing state was preserved"
+                        )
+                    if stored_space is None and has_unbound_vectors:
+                        raise ValueError(
+                            "destination RAG vectors have no embedding-space identity; existing state was preserved"
+                        )
             except ValueError as exc:
                 return {
                     "success": False,
-                    "error_code": "rag_workspace_binding_conflict",
+                    "error_code": (
+                        "rag_embedding_space_conflict"
+                        if "embedding space" in str(exc).casefold()
+                        or "embedding-space identity" in str(exc).casefold()
+                        else "rag_workspace_binding_conflict"
+                    ),
                     "error": str(exc),
                     "terminal": True,
                     "retryable": False,
@@ -999,6 +1055,11 @@ class AppBundleMixin:
                         ))
                 if has_fts:
                     self.rag._insert_chunk_fts_rows(con, fts_rows)
+                embedding_space_key = self.rag._workspace_embedding_space_key(workspace)
+                if imported_embedding_space is not None:
+                    self.rag._store_workspace_embedding_space(con, workspace, imported_embedding_space)
+                else:
+                    con.execute("DELETE FROM rag_meta WHERE key=?", (embedding_space_key,))
                 for document in rows("rag_documents"):
                     con.execute(
                         "INSERT INTO rag_documents(workspace,path,language,route_id,content_hash) VALUES(?,?,?,?,?)",
