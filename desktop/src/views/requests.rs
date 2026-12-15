@@ -819,6 +819,9 @@ impl Desktop {
             let can_reset_request_filters = active_filter_count > 0
                 || self.telemetry_before != 0
                 || !self.telemetry_page_back.is_empty();
+            let mut action_choice_selected = false;
+            let mut status_choice_selected = false;
+            let mut period_choice_selected = false;
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.spacing_mut().button_padding.x = 5.0;
@@ -853,6 +856,7 @@ impl Desktop {
                             ),
                         );
                         if all_actions.clicked() {
+                            action_choice_selected = true;
                             ui.close();
                         }
                         for (action, count) in &action_counts {
@@ -862,6 +866,7 @@ impl Desktop {
                                 format!("{} ({count})", request_action_label(self.locale, action)),
                             );
                             if option.clicked() {
+                                action_choice_selected = true;
                                 ui.close();
                             }
                         }
@@ -875,6 +880,11 @@ impl Desktop {
                         format!("{action_name}: {action_value}"),
                     )
                 });
+                if action_choice_selected {
+                    // Closing an action option can drop keyboard focus. Keep
+                    // the next Tab on the adjacent HTTP status selector.
+                    action_control.request_focus();
+                }
                 let status_name = translations::text(self.locale, "Request status");
                 let status_value = match self.request_status.as_str() {
                     "outcome_unknown" => translations::text(self.locale, "Outcome unknown").to_owned(),
@@ -886,13 +896,17 @@ impl Desktop {
                 let status_control = egui::ComboBox::from_id_salt(("request_status", self.scope_id))
                     .selected_text(status_value.clone())
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(
+                        let all_statuses = ui.selectable_value(
                             &mut self.request_status,
                             "all".into(),
                             translations::text(self.locale, "All HTTP statuses"),
                         );
+                        if all_statuses.clicked() {
+                            status_choice_selected = true;
+                            ui.close();
+                        }
                         for status in ["failed", "outcome_unknown", "2xx", "4xx", "5xx"] {
-                            ui.selectable_value(
+                            let option = ui.selectable_value(
                                 &mut self.request_status,
                                 status.into(),
                                 match status {
@@ -901,6 +915,10 @@ impl Desktop {
                                     _ => status,
                                 },
                             );
+                            if option.clicked() {
+                                status_choice_selected = true;
+                                ui.close();
+                            }
                         }
                     })
                     .response
@@ -912,6 +930,9 @@ impl Desktop {
                         format!("{status_name}: {status_value}"),
                     )
                 });
+                if status_choice_selected {
+                    status_control.request_focus();
+                }
                 let period_name = translations::text(self.locale, "Time period");
                 let period_value = translations::text(
                         self.locale,
@@ -921,11 +942,15 @@ impl Desktop {
                     .selected_text(period_value)
                     .show_ui(ui, |ui| {
                         for (period, label) in records::REQUEST_PERIODS {
-                            ui.selectable_value(
+                            let option = ui.selectable_value(
                                 &mut self.request_period,
                                 period.into(),
                                 translations::text(self.locale, label),
                             );
+                            if option.clicked() {
+                                period_choice_selected = true;
+                                ui.close();
+                            }
                         }
                     })
                     .response
@@ -937,6 +962,9 @@ impl Desktop {
                         format!("{period_name}: {period_value}"),
                     )
                 });
+                if period_choice_selected {
+                    period_control.request_focus();
+                }
                 if !reset_with_loaded_count && can_reset_request_filters {
                     let reset = ui.button(translations::text(self.locale, "Reset filters"));
                     reset.widget_info(|| {
