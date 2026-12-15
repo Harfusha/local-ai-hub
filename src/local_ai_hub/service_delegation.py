@@ -214,6 +214,7 @@ class ServiceDelegationMixin:
         namespace = str(project.coordination_id or "")
         return project, project.config_digest, namespace, revision
 
+    @request_budgeted
     def delegate(
         self, args: dict[str, Any], *, cancel_event: threading.Event | None = None,
         laya_checked: bool = False,
@@ -311,6 +312,11 @@ class ServiceDelegationMixin:
         temperature = float(args.get("temperature", 0.15))
         source = f"delegate:{task_type}"
         priority = int(args.get("priority", 5))
+        # Delegation is a local advisory answer. Keep it usable without a
+        # model-quality receipt; the final transport still enforces the exact
+        # selected model, local provider, request budget and context envelope.
+        route["advisory_model"] = str(route.get("model") or "")
+        route["local_only"] = True
         if bool(args.get("conversation", False)):
             if project_settings is not None:
                 _conversation_model, project_payload = self.model_policy.apply_project_settings(
@@ -431,6 +437,7 @@ class ServiceDelegationMixin:
         })
         return result
 
+    @request_budgeted
     def review(self, args: dict[str, Any], *, cancel_event: threading.Event | None = None) -> dict[str, Any]:
         reject_retired_tenancy_fields(args)
         if "context" in args:
@@ -463,6 +470,7 @@ class ServiceDelegationMixin:
             result.setdefault("bypass_reason", quality["reason"])
         return result
 
+    @request_budgeted
     def reason(self, args: dict[str, Any], *, cancel_event: threading.Event | None = None) -> dict[str, Any]:
         reject_retired_tenancy_fields(args)
         if "task" in args:
@@ -533,6 +541,7 @@ class ServiceDelegationMixin:
                 return ""
         return result["text"].strip()[:300]
 
+    @request_budgeted
     def second_opinion(self, args: dict[str, Any], *, cancel_event: threading.Event | None = None) -> dict[str, Any]:
         reject_retired_tenancy_fields(args)
         question = str(args.get("question", "") or args.get("task", "") or args.get("prompt", ""))
@@ -546,37 +555,6 @@ class ServiceDelegationMixin:
             str(args.get("complexity", "auto")),
         )
         requested_model = str(args.get("model", "")).strip()
-        configured_models = getattr(self.router, "models", {})
-        if requested_model and isinstance(configured_models, dict):
-            task_type = route.get("task_type")
-            complexity = route.get("complexity")
-            if task_type in {"code", "review"}:
-                floor_role = "heavy_code" if complexity == "heavy" else "fast_code"
-            elif task_type == "reasoning":
-                floor_role = (
-                    "reasoning"
-                    if complexity == "heavy" and configured_models.get("reasoning")
-                    else "heavy_code"
-                )
-            else:
-                floor_role = "general" if configured_models.get("general") else "fast_code"
-            role_rank = {"background_code": -1, "fast_code": 0, "general": 0,
-                         "heavy_code": 1, "reasoning": 2}
-            floor_rank = role_rank.get(floor_role, 0)
-            acceptable_models = {
-                str(model)
-                for role, model in configured_models.items()
-                if role_rank.get(role, -1) >= floor_rank and model
-            }
-            if requested_model in configured_models.values() and requested_model not in acceptable_models:
-                return {
-                    "success": False,
-                    "error": "model override is below the second-opinion quality floor",
-                    "error_code": "model_override_quality_floor",
-                    "status_code": 400,
-                    "terminal": True,
-                    "retryable": False,
-                }
         try:
             route = self.router.apply_model_override(route, requested_model)
         except ValueError as exc:
@@ -592,6 +570,8 @@ class ServiceDelegationMixin:
             project_settings=project_settings,
         )
         model = str(route["model"])
+        route["advisory_model"] = model
+        route["local_only"] = True
         package = build_prompt(
             operation="second_opinion",
             model=model,
@@ -621,6 +601,7 @@ class ServiceDelegationMixin:
             result["laya_model_route"] = laya_model_route
         return result
 
+    @request_budgeted
     def speculative_draft(self, args: dict[str, Any], *, cancel_event: threading.Event | None = None) -> dict[str, Any]:
         """Return a bounded advisory draft with accurately scoped verification."""
         from .execution_admission import capability_rejection, installed_policy
@@ -642,8 +623,6 @@ class ServiceDelegationMixin:
                 key in result and result[key] is not False for key in (
                     "outcome_unknown", "cleanup_unconfirmed", "in_progress", "timed_out", "cancelled", "preempted", "partial", "output_truncated"))
 
-        direct_options = {"allow_model_fallback": False, "route": {"task_kind": "code_generation", "purpose": "local_ai_task.speculative_draft",
-            "language": "en", "domain": "code", "recipe_version": "direct-v1"}} if installed else {}
         if cancel_event is not None and cancel_event.is_set():
             return {"success": False, "cancelled": True, "reason": "cancelled"}
         task = args.get("task", "")
@@ -660,6 +639,10 @@ class ServiceDelegationMixin:
         models_cfg = self.config.get("models", {}) if isinstance(self.config.get("models"), dict) else {}
         fast_model = str(models_cfg.get("fast_code", "qwen2.5-coder:3b"))
         draft_model = str(args.get("draft_model") or models_cfg.get("draft_code", "")).strip()
+        direct_options = {"allow_model_fallback": False, "route": {
+            "task_type": "code", "purpose": "local_ai_task.speculative_draft",
+            "model": fast_model, "advisory_model": fast_model, "local_only": True,
+        }} if installed else {}
         use_cascade = args.get("use_cascade", bool(not installed and draft_model and draft_model != fast_model))
         cascade_layers: list[str] = []
         laya_model_route = None
@@ -834,8 +817,12 @@ class ServiceDelegationMixin:
                 "You are an expert code reviewer. Return only valid JSON.",
                 512,
                 0.1,
-                source="review:speculative",
+                source="second-opinion",
                 priority=6,
+                route={
+                    "task_type": "review", "model": smart_model,
+                    "advisory_model": smart_model, "local_only": True,
+                } if installed else None,
                 **({"allow_model_fallback": False, "use_cache": False} if installed else {}),
                 **({"cancel_event": cancel_event} if cancel_event is not None else {}),
             )
@@ -974,6 +961,7 @@ class ServiceDelegationMixin:
         self._lint_daemons.close()
         self._biome_daemons.close()
 
+    @request_budgeted
     def task_scaffold(self, args: dict[str, Any], *, cancel_event: threading.Event | None = None) -> dict[str, Any]:
         """Generate boilerplate code, DTOs, interfaces, or unit test scaffolds using local model."""
         reject_retired_tenancy_fields(args)
@@ -1013,7 +1001,9 @@ class ServiceDelegationMixin:
             float(args.get("temperature", 0.1)),
             source="scaffold",
             priority=5,
-            route={"model_override": bool(args.get("model"))},
+            route={"task_kind": "code_generation", "purpose": "scaffold", "language": language,
+                   "domain": "code", "prompt_contract": "code-scaffold-v1", "recipe_version": "direct-v1",
+                   "advisory_model": fast_model, "local_only": True},
             **({"cancel_event": cancel_event} if cancel_event is not None else {}),
         )
         if cancel_event is not None and cancel_event.is_set():
@@ -1054,6 +1044,7 @@ class ServiceDelegationMixin:
             "validated": False,
         }
 
+    @request_budgeted
     def vision(
         self,
         args: dict[str, Any],
@@ -1073,8 +1064,10 @@ class ServiceDelegationMixin:
             max_output_tokens=self._VISION_MAX_OUTPUT_TOKENS,
             scheduler=getattr(self, "scheduler", None),
             context_budget_factor=self._battery_context_budget_factor(),
+            telemetry=getattr(self, "telemetry", None),
         ).run(args, cancel_event=cancel_event)
 
+    @request_budgeted
     def transcribe(
         self,
         args: dict[str, Any],

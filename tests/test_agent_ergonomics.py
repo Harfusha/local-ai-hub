@@ -45,12 +45,10 @@ def _qualified_local_capability_profile(monkeypatch):
         "tasks": True,
         "hardware_profile": "high",
         "vision": True,
-        "bounded_work_tier": True,
         "local_semantic_analysis": True,
-        "local_vision_qualified": True,
         "local_code_generation_qualified": True,
-        "local_automation_qualified": True,
-        "bounded_work_qualified": True,
+        "automation_enabled": True,
+        "bounded_work_enabled": True,
     }.items():
         monkeypatch.setattr(features, name, value)
     operations = [
@@ -966,6 +964,8 @@ def test_vision_rejects_image_path_aliases(alias):
 def test_transcribe_uses_candidate():
     with (
         patch.object(FEATURES, "tasks", True),
+        patch.object(FEATURES, "transcription_enabled", True),
+        patch.object(FEATURES, "transcription_task_enabled", True),
         patch.object(FEATURES, "has_any_model", return_value=True),
         patch("local_ai_hub.mcp_server.CLIENT") as mc,
     ):
@@ -1619,7 +1619,7 @@ def test_status_rejects_action_aliases():
 # ---------------------------------------------------------------------------
 
 def test_work_uses_canonical_work_id_and_task():
-    with patch("local_ai_hub.mcp_server.CLIENT") as mc, patch.object(FEATURES, "work_orchestrator", True), patch.object(FEATURES, "bounded_work_tier", True):
+    with patch("local_ai_hub.mcp_server.CLIENT") as mc, patch.object(FEATURES, "work_orchestrator", True), patch.object(FEATURES, "bounded_work_enabled", True):
         mc.post.return_value = {"success": True, "work_id": "W-123", "status": "running"}
         res_get = local_ai_work(action="get", work_id="W-123")
         assert res_get.get("success") is True, f"work get with work_id= failed: {res_get}"

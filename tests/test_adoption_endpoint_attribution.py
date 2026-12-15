@@ -2,7 +2,7 @@ from local_ai_hub import mcp_server
 from local_ai_hub.endpoint_stats import EndpointStatsStore
 
 
-def test_bypass_signal_is_not_counted_as_target_tool_call(monkeypatch):
+def test_bypass_signal_is_not_counted_as_target_tool_call(monkeypatch, mcp_diagnostics_enabled):
     class Collector:
         def __init__(self):
             self.events = []
@@ -348,9 +348,10 @@ def test_second_opinion_model_override_through_mcp_and_http(tmp_path, monkeypatc
         allowed = call("qwen2.5-coder:7b")
         assert allowed["success"] is True, allowed.get("error", allowed)
         assert calls == ["qwen2.5-coder:7b"]
-        refused = call("qwen2.5-coder:1.5b")
-        assert refused["success"] is False and "quality floor" in refused["error"], refused
-        assert calls == ["qwen2.5-coder:7b"]
+        also_allowed = call("qwen2.5-coder:1.5b")
+        assert also_allowed["success"] is True, also_allowed.get("error", also_allowed)
+        assert also_allowed["advisory_only"] is True
+        assert calls == ["qwen2.5-coder:7b", "qwen2.5-coder:1.5b"]
         assert complexities == ["fast", "fast"]
     finally:
         client.close()
