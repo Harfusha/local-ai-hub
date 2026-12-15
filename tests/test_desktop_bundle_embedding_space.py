@@ -121,6 +121,29 @@ def test_desktop_bundle_restore_preserves_stale_chunker_version(tmp_path: Path) 
         app.close()
 
 
+def test_desktop_bundle_restore_without_chunker_metadata_requires_reindex(tmp_path: Path) -> None:
+    bundle, _source_root, _identity = _embedded_bundle(tmp_path)
+
+    def remove_workspace_metadata(tables: dict) -> None:
+        tables.pop("rag_workspace_metadata", None)
+
+    bundle_without_metadata = _rewrite_tables(bundle, remove_workspace_metadata)
+    target_root = tmp_path / "restored-project"
+    target_root.mkdir()
+    (target_root / "manual.md").write_text("portable manual text\n", encoding="utf-8")
+    app = _app(tmp_path / "target-app")
+    try:
+        result = app.import_bundle(bundle_without_metadata, str(target_root))
+        assert result["success"] is True
+
+        workspace = app.rag.workspace_id(str(target_root.resolve()))
+        with closing(app.rag._connect()) as con:
+            assert app.rag._stored_workspace_chunker_version(con, workspace) is None
+            assert not app.rag._workspace_chunker_index_is_current(con, workspace)
+    finally:
+        app.close()
+
+
 def test_desktop_bundle_rejects_mixed_embedding_spaces_before_import_mutates(tmp_path: Path) -> None:
     bundle, _source_root, _identity = _embedded_bundle(tmp_path)
 

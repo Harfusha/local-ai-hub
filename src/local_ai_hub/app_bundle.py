@@ -712,7 +712,7 @@ class AppBundleMixin:
         rag_owner_fields = {"workspace", "root", "path"}
         rag_workspace_metadata_fields = {"workspace", "chunker_version"}
         if self.rag is not None and not {
-            "rag_files", "rag_chunks", "rag_documents", "rag_project_file_owners", "rag_workspace_metadata",
+            "rag_files", "rag_chunks", "rag_documents", "rag_project_file_owners",
         } <= set(tables):
             return {"success": False, "error": "bundle is missing required RAG tables"}
         if any(set(row) != rag_file_fields for row in tables.get("rag_files", [])):
