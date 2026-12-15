@@ -3,9 +3,9 @@
 Offline mode uses an empty installation. Online mode runs a real isolated Hub
 with inference, preprocessing, managed tools and observability disabled; no
 production state.
-Both modes measure idle, active F5 input and minimized use. Online active F5
-refreshes require a successful Projects inventory from the isolated Hub, matching
-the native landing view. Samples include Rust desktop and separately bounded child data.
+Both modes measure idle, active F5 input and minimized use. Online mode confirms
+the native Overview read and one keyboard refresh through the live status bridge.
+Samples include Rust desktop and separately bounded child data.
 """
 from __future__ import annotations
 
@@ -21,12 +21,14 @@ import sys
 import tempfile
 import threading
 import time
+from urllib.parse import parse_qs, urlsplit
 from urllib.request import urlopen
 
 from local_ai_hub.process_utils import popen_managed, safe_unlink, terminate_tree
 
 
-PROJECTS_REFRESH_PATH = "/api/preprocess/projects"
+OVERVIEW_READ_PATH = "/api/live/status"
+OVERVIEW_AUTO_PROBE_SECONDS = 30.0
 
 
 def _peek_returncode(process):
@@ -39,9 +41,46 @@ def _peek_returncode(process):
 
 
 @contextmanager
-def isolated_hub(temp: Path):
+def isolated_hub(
+    temp: Path,
+    health: bool = False,
+    requests: bool = False,
+    projects: bool = False,
+    evidence: dict[str, object] | None = None,
+    inventory_fixture: bool = False,
+    activity_fixture: bool = False,
+):
+    if inventory_fixture and not projects:
+        raise ValueError("inventory_fixture=True requires projects=True for isolated index identities")
+    if inventory_fixture and evidence is None:
+        raise ValueError("inventory_fixture=True requires an evidence dictionary")
+    if activity_fixture and evidence is None:
+        raise ValueError("activity_fixture=True requires an evidence dictionary")
+
     from local_ai_hub import http_server
     from local_ai_hub.app import LocalAIApp
+
+    if health or requests or projects or activity_fixture:
+        if __package__:
+            from .desktop_smoke_health import (
+                enable_detailed_telemetry, enable_isolated_project_registration,
+                seed_activity_fixture, seed_health_diagnostics, seed_projects, seed_request_journey,
+            )
+        else:
+            from desktop_smoke_health import (
+                enable_detailed_telemetry, enable_isolated_project_registration,
+                seed_activity_fixture, seed_health_diagnostics, seed_projects, seed_request_journey,
+            )
+
+    if inventory_fixture:
+        if __package__:
+            from .desktop_smoke_inventory import build_inventory_fixture, response_for_get
+        else:
+            from desktop_smoke_inventory import build_inventory_fixture, response_for_get
+
+    inventory_responses: dict[str, dict] = {}
+    inventory_evidence: dict[str, object] = {"served_paths": []}
+    activity_evidence: dict[str, object] = {"page_requests": []}
 
     observed_ready = threading.Event()
     observed_refresh = threading.Event()
@@ -58,14 +97,40 @@ def isolated_hub(temp: Path):
         def do_GET(self):
             self._smoke_status = None
             self._smoke_payload = None
+            if inventory_fixture:
+                fixture_response = response_for_get(self.path, inventory_responses)
+                if fixture_response is not None:
+                    _, payload = fixture_response
+                    self._send(200 if payload.get("success") is not False else 400, payload)
+                    inventory_evidence["served_paths"].append(self.path)
+                    return
             super().do_GET()
             payload = self._smoke_payload
-            if self._smoke_status != 200 or not isinstance(payload, dict) or payload.get("success") is not True:
+            if activity_fixture and urlsplit(self.path).path == "/api/live":
+                query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                events = payload.get("events", []) if isinstance(payload, dict) else []
+                sequences = [
+                    int(item["seq"]) for item in events
+                    if isinstance(item, dict) and isinstance(item.get("seq"), int)
+                ]
+                activity_evidence["page_requests"].append({
+                    "path": self.path,
+                    "after": (query.get("after") or [None])[0],
+                    "before": (query.get("before") or [None])[0],
+                    "limit": (query.get("limit") or [None])[0],
+                    "status_code": self._smoke_status,
+                    "success": isinstance(payload, dict) and payload.get("success") is True,
+                    "returned_count": len(events) if isinstance(events, list) else 0,
+                    "first_seq": min(sequences) if sequences else None,
+                    "last_seq": max(sequences) if sequences else None,
+                })
+            if self._smoke_status != 200 or not isinstance(payload, dict):
                 return
-            if self.path == "/ready" and payload.get("ready") is True:
+            if (self.path == "/ready" and payload.get("ready") is True
+                    and payload.get("success") is True):
                 observed_ready.set()
             else:
-                _observe_successful_projects_refresh(
+                _observe_successful_overview_read(
                     self.path, self._smoke_status, observed_refresh, payload,
                 )
 
@@ -77,7 +142,7 @@ def isolated_hub(temp: Path):
     port = server.server_address[1]
     ready_url = f"http://127.0.0.1:{port}/ready"
     try:
-        config.write_text(
+        config_text = (
             "[local_ai_hub]\nconfig_schema_version = 1\n[server]\n"
             + "port = " + str(port) + "\n"
             + "state_dir = " + json.dumps(str(temp / "state"))
@@ -86,10 +151,30 @@ def isolated_hub(temp: Path):
             + "\n[preprocessing]\nenabled = false"
             + "\n[code_intelligence]\nenabled = false\nserena_enabled = false\npreprocess_serena = false"
             + "\n[setup]\ninstall_optional_tools = false\ninstall_dir = " + json.dumps(str(temp / "installation"))
-            + "\n[prewarm]\nenabled = false\n[models]\nallow_hf_downloads = false\n",
-            encoding="utf-8",
+            + "\n[prewarm]\nenabled = false\n[models]\nallow_hf_downloads = false\n"
         )
+        if health or requests or activity_fixture:
+            config_text = enable_detailed_telemetry(config_text)
+        if projects:
+            config_text = enable_isolated_project_registration(config_text)
+        config.write_text(config_text, encoding="utf-8")
         app = LocalAIApp(str(config))
+        seeded_evidence: dict[str, object] = {}
+        if health:
+            seeded_evidence["health"] = seed_health_diagnostics(app, temp)
+        if requests:
+            seeded_evidence["requests"] = seed_request_journey(app, temp)
+        if projects:
+            seeded_evidence["projects"] = seed_projects(app, temp)
+        if inventory_fixture:
+            responses, inventory_evidence = build_inventory_fixture(seeded_evidence["projects"])
+            inventory_responses.update(responses)
+            seeded_evidence["inventory_fixture"] = inventory_evidence
+        if activity_fixture:
+            seeded_evidence["activity"] = seed_activity_fixture(app, temp)
+            activity_evidence = seeded_evidence["activity"]
+        if evidence is not None:
+            evidence.update(seeded_evidence)
         http_server.APP = app
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -231,36 +316,52 @@ def _send_refresh_key(process):
         subprocess.run(["xdotool", "key", "F5"], check=True, timeout=3)
 
 
-def _verified_refresh(process, window_id, observed_refresh, timeout=20):
+def _verified_refresh(process, window_id, observed_refresh, window_started_at, timeout=5):
+    # The periodic Overview probe uses the same bridge read. Verify keyboard
+    # refresh only before the UI's first 30-second auto-probe can occur.
+    if time.monotonic() - window_started_at >= OVERVIEW_AUTO_PROBE_SECONDS - 5:
+        raise RuntimeError("Cannot attribute Overview read to F5 after periodic probing may begin")
     focus_window(process, window_id)
     observed_refresh.clear()
+    key_sent_at = time.monotonic()
     _send_refresh_key(process)
     if not observed_refresh.wait(timeout=timeout):
-        raise RuntimeError("Native F5 refresh did not reach the isolated Hub with a successful Projects inventory")
+        raise RuntimeError("Native F5 did not trigger a successful isolated Hub Overview read")
+    read_at = getattr(observed_refresh, "last_overview_read_at", 0.0)
+    if not key_sent_at <= read_at <= key_sent_at + timeout:
+        raise RuntimeError("Observed Overview read did not follow the injected F5 key")
+    if time.monotonic() - window_started_at >= OVERVIEW_AUTO_PROBE_SECONDS - 5:
+        raise RuntimeError("Cannot attribute Overview read to F5 after periodic probing may begin")
 
 
-def _is_successful_projects_refresh(path: str, status: int | None, payload=None) -> bool:
-    # The desktop opens Projects by default; F5 there reads this inventory.
-    if path.partition("?")[0] != PROJECTS_REFRESH_PATH or status != 200:
+def _is_successful_overview_read(path: str, status: int | None, payload=None) -> bool:
+    parsed = urlsplit(path)
+    if parsed.path != OVERVIEW_READ_PATH or status != 200:
         return False
-    if payload is None:
-        return True
+    if parsed.query != "light=1&scope=process" or not isinstance(payload, dict):
+        return False
     return (
-        isinstance(payload, dict)
-        and payload.get("success") is True
-        and isinstance(payload.get("projects"), list)
+        payload.get("hub_online") is True
+        and (
+            payload.get("success") is True
+            or payload.get("degraded") is True
+            and isinstance(payload.get("dependency_status"), dict)
+        )
         and not payload.get("outcome_unknown")
     )
 
 
-def _observe_successful_projects_refresh(path: str, status: int | None, observed_refresh, payload=None) -> None:
-    if _is_successful_projects_refresh(path, status, payload):
+def _observe_successful_overview_read(path: str, status: int | None, observed_refresh, payload=None) -> None:
+    if _is_successful_overview_read(path, status, payload):
+        observed_refresh.last_overview_read_at = time.monotonic()
         observed_refresh.set()
 
 
-def _wait_for_initial_view_read(observed_refresh, timeout=15):
+def _wait_for_initial_view_read(observed_refresh, window_started_at, timeout=15):
     if not observed_refresh.wait(timeout=timeout):
-        raise RuntimeError("Initial native Projects read did not return a successful inventory")
+        raise RuntimeError("Initial native Overview read did not return a live Hub status")
+    if time.monotonic() - window_started_at >= OVERVIEW_AUTO_PROBE_SECONDS - 5:
+        raise RuntimeError("Initial Overview read arrived too late to distinguish it from periodic probing")
 
 
 def _sample_resources(process, monitored, seconds, activity=None):
@@ -455,15 +556,15 @@ def measure(binary: Path, temp: Path, env: dict[str, str], sample_seconds: float
                 if not observed_ready.wait(timeout=15):
                     raise RuntimeError("Real desktop adapter did not reach isolated Hub readiness")
                 first_ready = time.monotonic() - started
-                _wait_for_initial_view_read(observed_refresh)
-                _verified_refresh(process, window_id, observed_refresh)
+                _wait_for_initial_view_read(observed_refresh, started)
+                _verified_refresh(process, window_id, observed_refresh, started)
                 refresh_verified = True
             monitored = psutil.Process(process.pid)
             time.sleep(2)
             idle = _sample_resources(process, monitored, sample_seconds)
             if online is not None:
-                active_activity = lambda: _verified_refresh(process, window_id, observed_refresh)
-                active_verification = "each F5 followed by a successful isolated Hub Projects inventory"
+                active_activity = lambda: _send_refresh_key(process)
+                active_verification = "F5 input injected while online; one separate F5-to-Overview read was verified before periodic probing"
             else:
                 active_activity = lambda: _send_refresh_key(process)
                 active_verification = "foreground F5 input injected; Hub absent"
@@ -480,6 +581,7 @@ def measure(binary: Path, temp: Path, env: dict[str, str], sample_seconds: float
                 "platform": platform.platform(), "machine": platform.machine(),
                 "glibc": platform.libc_ver(), "first_window_seconds": startup,
                 "first_adapter_ready_request_seconds": first_ready,
+                "initial_view": "Overview" if online is not None else None,
                 **{f"idle_{name}": value for name, value in idle.items()},
                 "active_method": "F5 refresh, at most once per second",
                 "active_verification": active_verification,
