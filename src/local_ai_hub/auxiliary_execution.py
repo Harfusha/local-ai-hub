@@ -1,8 +1,8 @@
-"""Qualification and bounded accounting for retrieval and advisory inference.
+"""Runtime validation and bounded accounting for auxiliary inference.
 
 Adapters describe the actual immutable model, provider, device and final input.
-This module shares the capability matrix with generation; it never chooses a
-larger model or turns a failed optional enrichment into a retrieval failure.
+This module validates server-selected routes without turning optional model
+qualification receipts into a runtime gate.
 """
 from __future__ import annotations
 
@@ -15,11 +15,19 @@ import json
 from typing import Any, Iterator
 
 from .budget import estimate_tokens
-from .execution_admission import capability_rejection, installed_policy
-from .model_capability_matrix import execution_settings_identity, load_execution_manifest, select_task_route
+from .model_capability_matrix import execution_settings_identity
 from .request_budget import BudgetExceededError, current_execution_budget
 
 _AUXILIARY_BOUNDARY: ContextVar[tuple[Mapping[str, Any], str] | None] = ContextVar("auxiliary_boundary", default=None)
+_AUXILIARY_PURPOSES = {
+    "embedding": frozenset({"document", "query"}),
+    "reranking": frozenset({"relevance"}),
+}
+_AUXILIARY_IDENTITY_FIELDS = (
+    "model_digest", "provider", "device", "runtime_version", "quantization",
+    "tokenizer_digest", "template_digest", "prompt_contract", "recipe_version",
+    "stop_contract", "execution_settings_hash",
+)
 
 
 @contextmanager
@@ -35,30 +43,53 @@ def admit_auxiliary_attempt(runtime: Any, payload: Mapping[str, Any], attempt: i
     """Final Ollama /api/embed handoff. Return None on admission, otherwise a result."""
     boundary = _AUXILIARY_BOUNDARY.get()
     config = boundary[0] if boundary else getattr(runtime, "config", {})
-    if not installed_policy(config):
-        return None
+    if not isinstance(payload, Mapping):
+        return _auxiliary_rejection("Embedding request payload must be an object.", "invalid_auxiliary_input")
+    model = payload.get("model")
+    purpose = boundary[1] if boundary is not None else "document"
+    try:
+        if not isinstance(config, Mapping):
+            _reject_auxiliary("Auxiliary configuration is unavailable.", "invalid_auxiliary_config")
+        if type(attempt) is not int or attempt < 1:
+            _reject_auxiliary("Embedding attempt number is invalid.", "invalid_auxiliary_input")
+        _validate_auxiliary_configuration(
+            config, kind="embedding", model=model, purpose=purpose, require_configured_model=True,
+        )
+        check_auxiliary_budget("ollama embedding admission")
+    except (AuxiliaryAdmissionError, BudgetExceededError) as error:
+        return error.result()
     if (type(payload.get("input")) is list and not payload["input"]
             and set(payload) <= {"model", "input", "keep_alive"}
-            and isinstance(payload.get("model"), str) and payload["model"].strip()):
+            and _bounded_text(payload.get("model"))
+            and ("keep_alive" not in payload or _bounded_text(payload["keep_alive"])
+                 or type(payload["keep_alive"]) is int)):
         # Ollama EmbedHandler returns an empty vector batch immediately after
         # model loading, before tokenization/encoding. Keep this exemption
         # narrower than an empty text: [""] still requires admission.
         return None
     if boundary is None:
-        return capability_rejection("Auxiliary inference requires a server-owned task boundary.")
+        return _auxiliary_rejection(
+            "Auxiliary inference requires a server-owned task boundary.",
+            "auxiliary_boundary_missing",
+        )
     try:
         texts = payload.get("input")
-        if not isinstance(texts, list) or not texts or not all(isinstance(text, str) for text in texts):
-            return capability_rejection("Embedding input must be an explicit bounded text batch.")
-        model = payload.get("model", "")
+        if not isinstance(texts, list):
+            _reject_auxiliary("Embedding input must be an explicit bounded text batch.", "invalid_auxiliary_input")
+        input_tokens = auxiliary_tokens(texts)
+        _validate_auxiliary_payload(
+            kind="embedding", model=model, payload=payload, input_tokens=input_tokens,
+            resource_counts={"items": len(texts)},
+        )
         execution = ollama_auxiliary_execution(runtime, model, payload, "embedding-v1")
         admit_auxiliary(config, kind="embedding", model=model, purpose=boundary[1],
-            payload=payload, execution=execution, input_tokens=auxiliary_tokens(texts), resource_counts={"items": len(texts)})
+            payload=payload, execution=execution, input_tokens=input_tokens,
+            resource_counts={"items": len(texts)})
         if attempt > 1:
             budget = current_execution_budget()
             if budget is None:
-                return capability_rejection("The auxiliary request budget is unavailable.")
-            budget.reserve(model, auxiliary_tokens(texts), 0, kind="embedding", retry=True).complete()
+                return _auxiliary_rejection("The auxiliary retry budget is unavailable.", "auxiliary_budget_unavailable")
+            budget.reserve(model, input_tokens, 0, kind="embedding", retry=True).complete()
         return None
     except (AuxiliaryAdmissionError, BudgetExceededError) as error:
         return error.result()
@@ -71,6 +102,111 @@ class AuxiliaryAdmissionError(RuntimeError):
 
     def result(self) -> dict[str, Any]:
         return dict(self._result)
+
+
+def _auxiliary_rejection(reason: str, code: str = "invalid_auxiliary_request") -> dict[str, Any]:
+    return {
+        "success": False, "error_code": code, "error": reason,
+        "terminal": True, "retryable": False, "operation_not_started": True,
+    }
+
+
+def _reject_auxiliary(reason: str, code: str = "invalid_auxiliary_request") -> None:
+    raise AuxiliaryAdmissionError(_auxiliary_rejection(reason, code))
+
+
+def _bounded_text(value: Any) -> bool:
+    return (
+        type(value) is str and bool(value.strip()) and value == value.strip()
+        and not any(ord(char) < 32 for char in value)
+    )
+
+
+def _valid_input_text(value: Any) -> bool:
+    return type(value) is str and bool(value.strip()) and "\x00" not in value
+
+
+def _execution_envelope_sha256(execution: Mapping[str, Any]) -> str:
+    envelope = {key: execution.get(key) for key in _AUXILIARY_IDENTITY_FIELDS}
+    return hashlib.sha256(canonical_json(envelope).encode("utf-8")).hexdigest()
+
+
+def _configured_model(config: Mapping[str, Any], kind: str) -> str:
+    models = config.get("models", {})
+    if not isinstance(models, Mapping):
+        _reject_auxiliary("Configured auxiliary model settings are invalid.", "invalid_auxiliary_config")
+    key, default = {
+        "embedding": ("embedding", "qwen3-embedding:0.6b"),
+        "reranking": ("reranker", "BAAI/bge-reranker-base"),
+    }[kind]
+    value = models.get(key)
+    if value is None or value == "":
+        value = default
+    if not _bounded_text(value):
+        _reject_auxiliary("Configured auxiliary model name is invalid.", "invalid_auxiliary_config")
+    return value
+
+
+def _validate_auxiliary_configuration(
+    config: Mapping[str, Any], *, kind: str, model: str, purpose: str,
+    require_configured_model: bool,
+) -> None:
+    purposes = _AUXILIARY_PURPOSES.get(kind)
+    if purposes is None or type(purpose) is not str or purpose not in purposes:
+        _reject_auxiliary("Unsupported auxiliary task or purpose.", "unsupported_auxiliary_task")
+    if not _bounded_text(model):
+        _reject_auxiliary("Auxiliary model name is invalid.", "invalid_auxiliary_model")
+    configured = _configured_model(config, kind)
+    if require_configured_model and model != configured:
+        _reject_auxiliary("Auxiliary model does not match the configured route.", "auxiliary_model_mismatch")
+    if kind == "reranking" and model != configured:
+        _reject_auxiliary("Reranker model does not match the configured route.", "auxiliary_model_mismatch")
+    models = config.get("models", {})
+    backend_key = "embedding_backend" if kind == "embedding" else "reranker_backend"
+    device_key = "embedding_device" if kind == "embedding" else "reranker_device"
+    for key in (backend_key, device_key):
+        value = models.get(key, "auto")
+        if value not in (None, "", "auto") and not _bounded_text(value):
+            _reject_auxiliary("Auxiliary backend or device setting is invalid.", "invalid_auxiliary_config")
+    features = config.get("features", {})
+    if not isinstance(features, Mapping):
+        _reject_auxiliary("Auxiliary feature settings are invalid.", "invalid_auxiliary_config")
+    feature_names = ("rag", "local_models") if kind == "embedding" else ("rag", "local_models", "reranker")
+    for feature in feature_names:
+        value = features.get(feature, True)
+        if type(value) is not bool:
+            _reject_auxiliary(f"Auxiliary feature setting {feature} is invalid.", "invalid_auxiliary_config")
+        if not value:
+            _reject_auxiliary(f"Auxiliary feature {feature} is disabled.", "auxiliary_feature_disabled")
+
+
+def _validate_auxiliary_payload(
+    *, kind: str, model: str, payload: Mapping[str, Any], input_tokens: int,
+    resource_counts: Mapping[str, int],
+) -> None:
+    # Provider adapters handle tokenization and batch limits. Validate the final
+    # shape and the counts used to charge this request before handing it off.
+    if type(input_tokens) is not int or input_tokens < 1 or not isinstance(payload, Mapping):
+        _reject_auxiliary("Invalid auxiliary payload or token count.", "invalid_auxiliary_input")
+    items = payload.get("input")
+    if not isinstance(items, list) or not items or payload.get("model", model) != model:
+        _reject_auxiliary("Invalid auxiliary input or model.", "invalid_auxiliary_input")
+    if kind == "embedding":
+        count_key = "items"
+        valid = all(_valid_input_text(text) for text in items)
+    else:
+        count_key = "candidates"
+        valid = all(isinstance(pair, (list, tuple)) and len(pair) == 2
+                    and all(_valid_input_text(text) for text in pair) for pair in items)
+    if not valid or not isinstance(payload.get("options", {}), Mapping):
+        _reject_auxiliary("Invalid auxiliary inputs or options.", "invalid_auxiliary_input")
+    if (not isinstance(resource_counts, Mapping) or type(resource_counts.get(count_key)) is not int
+            or resource_counts != {count_key: len(items)}):
+        _reject_auxiliary("Auxiliary item count does not match its payload.", "invalid_auxiliary_count")
+    try:
+        canonical_json(payload)
+    except (TypeError, ValueError, UnicodeError, RecursionError):
+        _reject_auxiliary("Auxiliary payload is not valid JSON.", "invalid_auxiliary_input")
 
 
 def canonical_json(value: Any) -> str:
@@ -95,7 +231,7 @@ independent tokenizer must provide its observed digest explicitly.
             runtime_version = importlib.metadata.version(package) if package else None
         except importlib.metadata.PackageNotFoundError:
             runtime_version = None
-    return {
+    identity = {
         "model_digest": model_digest, "provider": provider, "device": device,
         "runtime_version": runtime_version, "quantization": quantization,
         "tokenizer_digest": tokenizer_digest or model_digest,
@@ -104,6 +240,8 @@ independent tokenizer must provide its observed digest explicitly.
         "stop_contract": "no-generated-tokens-v1",
         "execution_settings_hash": execution_settings_identity(payload),
     }
+    identity["execution_envelope_sha256"] = _execution_envelope_sha256(identity)
+    return identity
 
 
 def ollama_auxiliary_execution(runtime: Any, model: str, payload: Mapping[str, Any], contract: str) -> dict[str, Any]:
@@ -142,43 +280,49 @@ def admit_auxiliary(
     input_tokens: int, resource_counts: Mapping[str, int],
     language: str = "en", domain: str = "retrieval",
 ) -> dict[str, Any]:
-    """Revalidate the exact final auxiliary route, including completed cache hits."""
+    """Validate the actual final auxiliary route, including completed cache hits."""
     check_auxiliary_budget(kind)
-    if not installed_policy(config):
-        return {"success": True, "qualification": {}}
-    if any(not isinstance(execution.get(key), str) or not execution[key].strip()
-           for key in ("model_digest", "provider", "device", "runtime_version")):
-        raise AuxiliaryAdmissionError(capability_rejection("The actual auxiliary model identity or device is unavailable."))
-    if execution.get("execution_settings_hash") != execution_settings_identity(payload):
-        raise AuxiliaryAdmissionError(capability_rejection("The actual auxiliary settings differ from the qualified execution."))
-    manifest = load_execution_manifest(config)
-    tasks = dict(manifest.get("tasks", {}))
-    cell = dict(tasks.get(kind, {}))
-    cell["routes"] = [route for route in cell.get("routes", ())
-                      if route.get("device") == execution["device"]
-                      and route.get("runtime_version") == execution["runtime_version"]]
-    tasks[kind] = cell
-    budget = current_execution_budget()
-    selected = select_task_route(
-        {**manifest, "tasks": tasks}, kind, purpose=purpose, language=language,
-        domain=domain, modality={"embedding": "embedding", "reranking": "ranking"}.get(kind, "text"), input_tokens=input_tokens, output_tokens=0,
-        variant=model, execution=execution, resource_counts=resource_counts,
-        max_total_ms=budget.deadline.remaining_seconds * 1000 if budget else None,
+    _validate_auxiliary_configuration(
+        config, kind=kind, model=model, purpose=purpose, require_configured_model=False,
     )
-    if selected is None:
-        raise AuxiliaryAdmissionError(capability_rejection("No current qualification covers this exact auxiliary task and payload."))
-    return {"success": True, "qualification": selected}
+    if domain != "retrieval":
+        _reject_auxiliary("Auxiliary task domain is invalid.", "unsupported_auxiliary_task")
+    if (type(language) is not str or not language or language != language.strip()
+            or len(language) > 64 or any(ord(char) < 32 for char in language)):
+        _reject_auxiliary("Auxiliary language is invalid.", "invalid_auxiliary_input")
+    _validate_auxiliary_payload(
+        kind=kind, model=model, payload=payload, input_tokens=input_tokens,
+        resource_counts=resource_counts,
+    )
+    if not isinstance(execution, Mapping):
+        _reject_auxiliary("Actual auxiliary execution identity is unavailable.", "auxiliary_identity_unavailable")
+    for key in ("provider", "device", "runtime_version"):
+        if not _bounded_text(execution.get(key)):
+            _reject_auxiliary("Actual auxiliary model identity or device is unavailable.", "auxiliary_identity_unavailable")
+    if execution.get("execution_settings_hash") != execution_settings_identity(payload):
+        _reject_auxiliary("Actual auxiliary settings changed before handoff.", "auxiliary_settings_changed")
+    expected_envelope = _execution_envelope_sha256(execution)
+    if execution.get("execution_envelope_sha256") != expected_envelope:
+        _reject_auxiliary("Actual auxiliary execution identity changed before handoff.", "auxiliary_identity_changed")
+    digest = execution.get("model_digest")
+    # Scores are request-local when the reranker has no cacheable revision.
+    # Embeddings, in contrast, must identify the vector space before storage.
+    if kind == "reranking" and digest is None:
+        return {"success": True, "qualification": {}}
+    if not _bounded_text(digest):
+        _reject_auxiliary("Actual model digest is unavailable.", "auxiliary_identity_unavailable")
+    digest_value = digest.removeprefix("sha256:")
+    if len(digest_value) not in {40, 64} or any(char not in "0123456789abcdefABCDEF" for char in digest_value):
+        _reject_auxiliary("Actual auxiliary model digest is invalid.", "auxiliary_identity_unavailable")
+    return {"success": True, "qualification": {}}
 
 
 def auxiliary_preflight(config: Mapping[str, Any], *, kind: str, model: str, purpose: str) -> None:
-    """Avoid cold model setup when no current task receipt could admit it."""
+    """Validate configured model route before cold setup without requiring a receipt."""
     check_auxiliary_budget(kind + " setup")
-    if not installed_policy(config):
-        return
-    cell = load_execution_manifest(config).get("tasks", {}).get(kind, {})
-    if not any(route.get("model") == model and route.get("purpose") == purpose
-               for route in cell.get("routes", ())):
-        raise AuxiliaryAdmissionError(capability_rejection("The requested auxiliary task has no current qualified route."))
+    _validate_auxiliary_configuration(
+        config, kind=kind, model=model, purpose=purpose, require_configured_model=True,
+    )
 
 
 def check_auxiliary_budget(stage: str) -> None:
@@ -226,7 +370,7 @@ truncating input using an optimistic character/token estimate.
         if tokens is None:
             tokens = sum(len(str(part).encode("utf-8")) for part in parts) + 32
         if max_length is not None and tokens > max_length:
-            raise AuxiliaryAdmissionError(capability_rejection("The final auxiliary input would be truncated by its tokenizer or model."))
+            _reject_auxiliary("The final auxiliary input would be truncated by its tokenizer or model.", "invalid_auxiliary_input")
         total += tokens
     return total
 

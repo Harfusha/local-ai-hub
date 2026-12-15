@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import threading
 import time
 import sys
@@ -19,13 +20,13 @@ from local_ai_hub.reranker import Reranker
 def test_embedding_preload_exempts_only_an_empty_input_list():
     from local_ai_hub.auxiliary_execution import admit_auxiliary_attempt
 
-    runtime = SimpleNamespace(config={"_execution_manifest": {}})
+    runtime = SimpleNamespace(config={"models": {"embedding": "embedding"}})
     assert admit_auxiliary_attempt(runtime, {"model": "embedding", "input": [], "keep_alive": "5m"}, 1) is None
     assert admit_auxiliary_attempt(runtime, {"model": "embedding", "input": [], "keep_alive": 0}, 1) is None
     for payload in ({"model": "embedding", "input": [""]}, {"model": "embedding", "input": ""},
                     {"model": "embedding"}, {"model": "embedding", "input": [], "prompt": "inference"}):
         result = admit_auxiliary_attempt(runtime, payload, 1)
-        assert result["error_code"] == "model_task_not_qualified"
+        assert result["error_code"] == "auxiliary_boundary_missing"
 
 
 def configured(tmp_path):
@@ -117,7 +118,7 @@ def test_qualified_embedding_with_request_budget_keeps_the_snapshot_lock_on_the_
     assert budget.snapshot()["usage"]["auxiliary_calls"] == 1
 
 
-def test_embeddings_charge_batches_and_recheck_qualification_before_cached_vectors(tmp_path, monkeypatch):
+def test_embeddings_charge_batches_and_keep_actual_cache_after_qualification_expires(tmp_path, monkeypatch):
     model, backend, path = embedding(tmp_path, monkeypatch)
     budget = ExecutionBudget.from_request(model.config)
     with execution_budget_scope(budget):
@@ -132,18 +133,22 @@ def test_embeddings_charge_batches_and_recheck_qualification_before_cached_vecto
         assert len(backend.calls) == 2
         assert budget.snapshot()["usage"]["auxiliary_calls"] == 2
         path.write_text("{}", encoding="utf-8")
-        refused = model.encode(["alpha"])
-        assert refused["error_code"] == "model_task_not_qualified"
+        cached_after_expiry = model.encode(["alpha"])
+        assert cached_after_expiry["success"] is True and cached_after_expiry["computed"] == 0
         assert len(backend.calls) == 2
+        fresh_after_expiry = model.encode(["delta"])
+        assert fresh_after_expiry["success"] is True, fresh_after_expiry
+        assert backend.calls == [["alpha", "beta"], ["gamma"], ["delta"]]
 
 
-def test_unqualified_embeddings_never_load_or_infer(tmp_path, monkeypatch):
-    config = configured(tmp_path)
-    config["models"] = {"embedding": "unknown", "embedding_backend": "sentence-transformers"}
-    model = EmbeddingModel(config)
-    monkeypatch.setattr(model, "_ensure_model", lambda: pytest.fail("unqualified model was loaded"))
+def test_missing_embedding_qualification_does_not_block_configured_backend(tmp_path, monkeypatch):
+    model, backend, path = embedding(tmp_path, monkeypatch)
+    path.write_text("{}", encoding="utf-8")
+
     result = model.encode(["query"], query=True)
-    assert result["error_code"] == "model_task_not_qualified"
+
+    assert result["success"] is True, result
+    assert backend.calls == [["query"]]
 
 
 def test_exhausted_auxiliary_allowance_prevents_shared_backend_handoff(tmp_path, monkeypatch):
@@ -163,8 +168,8 @@ def test_default_embedding_prompt_is_part_of_admission_and_token_envelope(tmp_pa
     assert model._embedding_prompt(True) == "Search for: "
     assert model._embedding_input_tokens(["a"], False) > len("a") + 32
     result = model.encode(["alpha"])
-    assert result["error_code"] == "model_task_not_qualified"
-    assert backend.calls == []
+    assert result["success"] is True, result
+    assert backend.calls == [["alpha"]]
 
 
 def test_owned_embedding_transport_cannot_split_one_admitted_physical_batch(monkeypatch):
@@ -192,7 +197,7 @@ def test_cancelled_embeddings_do_not_load_or_read_cached_outputs(tmp_path, monke
     assert result["budget_reason"] == "cancelled" and backend.calls == []
 
 
-def test_reranker_charges_actual_micro_batches_and_keeps_warm_cache_qualified(tmp_path, monkeypatch):
+def test_reranker_charges_actual_micro_batches_and_reuses_cache_without_receipts(tmp_path, monkeypatch):
     monkeypatch.setattr("local_ai_hub.auxiliary_execution.importlib.metadata.version", lambda _package: "test-runtime.1")
     config = configured(tmp_path)
     config["models"] = {"reranker": "rank", "reranker_backend": "torch", "reranker_device": "cpu"}
@@ -230,7 +235,9 @@ def test_reranker_charges_actual_micro_batches_and_keeps_warm_cache_qualified(tm
         assert model.rerank("q", ["one", "two", "three"], qualification=qualification)["cache_hits"] == 3
         assert len(calls) == 2 and budget.snapshot()["usage"]["auxiliary_calls"] == 2
         path.write_text("{}", encoding="utf-8")
-        assert model.rerank("q", ["one"], qualification=qualification)["error_code"] == "model_task_not_qualified"
+        cached = model.rerank("q", ["one"], qualification=qualification)
+        assert cached["success"] and cached["cache_hits"] == 1
+        assert len(calls) == 2 and budget.snapshot()["usage"]["auxiliary_calls"] == 2
         assert len(calls) == 2
 
 
@@ -265,35 +272,21 @@ def test_short_embedding_subscriber_does_not_cancel_long_subscriber(tmp_path, mo
     assert long["physical_execution_budget"]["usage"]["physical_calls"] == 1
 
 
-def test_laya_installed_receipt_uses_one_advisory_without_hidden_quality_probes(tmp_path, monkeypatch):
+def test_laya_verified_fixture_runs_one_advisory_without_quality_probe(tmp_path):
     from test_laya_runtime import FakeAgent, candidate, lifecycle, make_checkpoint, request_and_evidence, REVISION
     from local_ai_hub.laya_runtime import LayaRuntimeAdapter
 
     config = configured(tmp_path)
     checkpoint = make_checkpoint(tmp_path)
     request, decision_input = request_and_evidence()
-    state, questions = LayaRuntimeAdapter._decision_input(request, decision_input)
-    payload = {"state": state, "questions": questions, "options": {"advisory": True}}
-    from local_ai_hub.auxiliary_execution import canonical_json
-
-    execution = auxiliary_identity(model_digest="a" * 64, provider="torch", device="cpu",
-        tokenizer_digest="b" * 64, runtime_version="2.11.0", payload=payload,
-        contract="laya-advice-v1", prompt=canonical_json(questions))
-    qualify(config, kind="laya_advice", model="convaiinnovations/laya-multilingual",
-        purpose=request.category.value, payload=payload, execution=execution, count="payload_bytes", domain="coordination")
-    from local_ai_hub.auxiliary_execution import auxiliary_preflight
-
-    auxiliary_preflight(config, kind="laya_advice", model="convaiinnovations/laya-multilingual",
-        purpose=request.category.value)
+    fixture_digest = hashlib.sha256(b"fixture").hexdigest()
     calls = []
     agent = FakeAgent("cpu")
     original = agent.predict
     agent.predict = lambda *args: calls.append(args) or original(*args)
     adapter = LayaRuntimeAdapter(checkpoint_path=checkpoint, revision=REVISION,
-        expected_sha256={"model.safetensors": "a" * 64, "tokenizer/tokenizer.json": "b" * 64},
-        device_candidates=[candidate("cpu", "cpu", quality_passed=None)], loader=lambda *_a, **_k: agent,
-        qualify_devices=True, config=config)
-    monkeypatch.setattr(adapter, "_qualify_prediction", lambda *_a: pytest.fail("hidden quality inference"))
+        expected_sha256={"model.safetensors": fixture_digest, "tokenizer/tokenizer.json": fixture_digest},
+        device_candidates=[candidate("cpu", "cpu", quality_passed=None)], loader=lambda *_a, **_k: agent)
     ledger = ExecutionBudget.from_request(config)
     with execution_budget_scope(ledger):
         outcome = adapter.evaluate_decision(request, decision_input, session_lifecycle=lifecycle())
@@ -301,14 +294,14 @@ def test_laya_installed_receipt_uses_one_advisory_without_hidden_quality_probes(
     assert len(calls) == 1 and ledger.snapshot()["usage"]["auxiliary_calls"] == 1
 
 
-def test_laya_auxiliary_preflight_requires_installed_receipt(tmp_path):
+def test_retrieval_preflight_rejects_non_retrieval_task(tmp_path):
     from local_ai_hub.auxiliary_execution import auxiliary_preflight
 
     config = configured(tmp_path)
     with pytest.raises(AuxiliaryAdmissionError) as error:
         auxiliary_preflight(config, kind="laya_advice", model="convaiinnovations/laya-multilingual",
             purpose="context_source")
-    assert error.value.result()["error_code"] == "model_task_not_qualified"
+    assert error.value.result()["error_code"] == "unsupported_auxiliary_task"
 
 
 @pytest.mark.parametrize("cancel", [False, True])

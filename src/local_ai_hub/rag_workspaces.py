@@ -303,7 +303,7 @@ class RAGWorkspaceMixin:
             }
         indexed_text = "\n".join(index_parts)
         document_content_hash = _fragment_hash(indexed_text)
-        embedding_route = self._embedding_retrieval_route("document", language=document_language) if document_language else None
+        document_language, embedding_route = self._embedding_document_route(document_language)
         route_id = self._document_route_id(embedding_route)
         with closing(self._connect()) as con:
             old_provenance = con.execute(
@@ -337,7 +337,7 @@ class RAGWorkspaceMixin:
         observed_embedding_space = ""
         if embedding_route is not None and self.services is None:
             return {"success": False, "error_code": "embedding_backend_unavailable",
-                    "error": "qualified document route has no embedding service", "request_not_sent": True,
+                    "error": "configured document route has no embedding service", "request_not_sent": True,
                     "terminal": True, "retryable": False}
 
         if self.services is not None and not lexical_only:
@@ -352,17 +352,17 @@ class RAGWorkspaceMixin:
                         language=document_language,
                     )
                 except Exception as exc:
-                    return {"success": False, "error_code": "qualified_embedding_failed",
+                    return {"success": False, "error_code": "document_embedding_failed",
                             "error": f"document embedding failed: {type(exc).__name__}",
                             "request_not_sent": False, "terminal": False, "retryable": True}
                 if not isinstance(vec_res, dict) or not vec_res.get("success"):
                     return vec_res if isinstance(vec_res, dict) else {
-                        "success": False, "error_code": "qualified_embedding_failed",
+                        "success": False, "error_code": "document_embedding_failed",
                         "error": "document embedding returned no result", "terminal": False, "retryable": True,
                     }
-                if any(vec_res.get(key) != embedding_route.get(key) for key in ("model", "backend", "device", "model_digest")):
+                if not self._embedding_route_matches(embedding_route, vec_res):
                     return {"success": False, "error_code": "embedding_route_identity_changed",
-                            "error": "document embedding runtime differs from its qualified route",
+                            "error": "document embedding runtime differs from its configured route",
                             "request_not_sent": False, "terminal": True, "retryable": False}
                 vectors = vec_res.get("embeddings", [])
                 if len(vectors) != len(batch_records):
@@ -485,10 +485,10 @@ class RAGWorkspaceMixin:
             return {
                 "success": False, "workspace": clean_ws, "document_title": doc_title,
                 "error_code": "embedding_retrieval_unavailable_index_preserved",
-                "error": "semantic embedding evidence is unavailable; existing document vectors were preserved",
+                "error": "configured embedding route is unavailable; existing document vectors were preserved",
                 "index_preserved": True, "request_not_sent": True,
                 "retryable": False, "degraded": True,
-                "fallback": "embedding_qualification_unavailable",
+                "fallback": "embedding_route_unavailable",
             }
 
         embedded_chunks = sum(bool(r["embedding_space"]) for r in records)
@@ -503,7 +503,7 @@ class RAGWorkspaceMixin:
             "embedding_status": "embedded" if embedded else "degraded",
             "degraded": not embedded,
             "retrieval_mode": "lexical_only" if lexical_only else "semantic",
-            "fallback": "embedding_qualification_unavailable" if lexical_only else None,
+            "fallback": "embedding_route_unavailable" if lexical_only else None,
             "language_reindex_required": bool(old_provenance) and provenance_changed and lexical_only,
         }
 
