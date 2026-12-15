@@ -460,6 +460,7 @@ class RAGSearchMixin:
             result["fully_indexed"] = True
         if not latest_chunker_index_current:
             result["degraded"] = True
+            result["fully_indexed"] = False
             result["reindex_required"] = True
             result["index_state"] = "stale"
             result["stale_reason"] = "chunker_version_mismatch"

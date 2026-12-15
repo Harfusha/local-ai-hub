@@ -9,6 +9,7 @@ from pathlib import Path
 
 from local_ai_hub import app as app_module
 from local_ai_hub.app import LocalAIApp
+from local_ai_hub.rag_constants import RAG_CHUNKER_VERSION
 
 
 def _app(config_dir: Path) -> LocalAIApp:
@@ -26,7 +27,9 @@ def _app(config_dir: Path) -> LocalAIApp:
     return LocalAIApp(str(config_path))
 
 
-def _embedded_bundle(tmp_path: Path) -> tuple[bytes, Path, str]:
+def _embedded_bundle(
+    tmp_path: Path, *, chunker_version: str = RAG_CHUNKER_VERSION,
+) -> tuple[bytes, Path, str]:
     source_root = tmp_path / "source-project"
     source_root.mkdir()
     (source_root / "manual.md").write_text("portable manual text\n", encoding="utf-8")
@@ -50,6 +53,10 @@ def _embedded_bundle(tmp_path: Path) -> tuple[bytes, Path, str]:
                  "[0.25,0.75]", identity),
             )
             source_app.rag._store_workspace_embedding_space(con, workspace, identity)
+            con.execute(
+                "INSERT INTO rag_meta(key,value) VALUES(?,?)",
+                (source_app.rag._workspace_chunker_version_key(workspace), chunker_version),
+            )
             con.commit()
         return source_app.export_bundle(root), source_root, identity
     finally:
@@ -85,10 +92,31 @@ def test_desktop_bundle_restore_rebinds_embedding_space_for_incremental_indexing
         with closing(app.rag._connect()) as con:
             assert app.rag._stored_workspace_embedding_space(con, workspace) == identity
             assert app.rag._workspace_has_vectors_in_space(con, workspace, identity)
+            assert app.rag._stored_workspace_chunker_version(con, workspace) == RAG_CHUNKER_VERSION
+            assert app.rag._workspace_chunker_index_is_current(con, workspace)
 
         incremental = app.rag.index_paths_step(str(target_root), workspace=workspace, paths=[])
         assert incremental["success"] is True
         assert incremental.get("error_code") != "embedding_space_rebuild_required"
+    finally:
+        app.close()
+
+
+def test_desktop_bundle_restore_preserves_stale_chunker_version(tmp_path: Path) -> None:
+    stale_version = "python-ast-contiguous-gaps-v2"
+    bundle, _source_root, _identity = _embedded_bundle(tmp_path, chunker_version=stale_version)
+    target_root = tmp_path / "restored-project"
+    target_root.mkdir()
+    (target_root / "manual.md").write_text("portable manual text\n", encoding="utf-8")
+    app = _app(tmp_path / "target-app")
+    try:
+        result = app.import_bundle(bundle, str(target_root))
+        assert result["success"] is True
+
+        workspace = app.rag.workspace_id(str(target_root.resolve()))
+        with closing(app.rag._connect()) as con:
+            assert app.rag._stored_workspace_chunker_version(con, workspace) == stale_version
+            assert not app.rag._workspace_chunker_index_is_current(con, workspace)
     finally:
         app.close()
 

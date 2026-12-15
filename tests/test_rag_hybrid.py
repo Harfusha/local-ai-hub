@@ -458,6 +458,32 @@ def test_semantic_search_marks_old_chunker_index_as_incomplete(tmp_path, monkeyp
     assert result["index_state"] == "stale"
 
 
+def test_semantic_search_reports_incomplete_without_fallback_for_stale_chunker(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    root = tmp_path / "stale-chunker-semantic-search"
+    root.mkdir()
+    (root / "module.py").write_text("def indexed_value(): return 'stable source'\n", encoding="utf-8")
+    workspace = "stale-chunker-semantic-search"
+    monkeypatch.setattr(rag_index, "RAG_CHUNKER_VERSION", "v1")
+    assert store.index(str(root), workspace=workspace)["success"] is True
+
+    monkeypatch.setattr(rag_index, "RAG_CHUNKER_VERSION", "v2")
+    result = store.search(
+        "stable source", workspace=workspace, top_k=2,
+        use_reranker=False, semantic_only=True,
+    )
+
+    assert result["success"] is True
+    assert result["results"]
+    assert result.get("retrieval_mode") != "lexical_fallback"
+    assert result.get("result_source") != "lexical_fallback"
+    assert result.get("fallback_used") is not True
+    assert result["fully_indexed"] is False
+    assert result["reindex_required"] is True
+    assert result["degraded"] is True
+    assert result["index_state"] == "stale"
+
+
 def test_semantic_backend_failure_preserves_chunker_stale_status(tmp_path, monkeypatch):
     store = _store(tmp_path)
     root = tmp_path / "backend-failure-stale-chunker"

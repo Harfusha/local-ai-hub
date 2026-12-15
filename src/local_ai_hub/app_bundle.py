@@ -242,6 +242,11 @@ class AppBundleMixin:
                         (root_path, workspace, storage_root, root_path),
                     ).fetchall(),
                 )
+                chunker_version = self.rag._stored_workspace_chunker_version(con, workspace)
+                tables["rag_workspace_metadata"] = (
+                    [{"workspace": workspace, "chunker_version": chunker_version}]
+                    if chunker_version is not None else []
+                )
 
         encoded_tables = self._bundle_encode(tables)
         canonical = json_dumps(encoded_tables, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -648,7 +653,7 @@ class AppBundleMixin:
         allowed_tables = {
             "projects", "file_refs", "content_cards", "module_cards", "project_cards", "external_index_state",
             "deterministic_files", "deterministic_facts", "dependencies", "scripts", "rag_files", "rag_chunks",
-            "rag_documents", "rag_project_file_owners",
+            "rag_documents", "rag_project_file_owners", "rag_workspace_metadata",
         }
         for name, tbl_rows in tables.items():
             if name not in allowed_tables:
@@ -705,7 +710,10 @@ class AppBundleMixin:
         }
         rag_document_fields = {"workspace", "path", "language", "route_id", "content_hash"}
         rag_owner_fields = {"workspace", "root", "path"}
-        if self.rag is not None and not {"rag_files", "rag_chunks", "rag_documents", "rag_project_file_owners"} <= set(tables):
+        rag_workspace_metadata_fields = {"workspace", "chunker_version"}
+        if self.rag is not None and not {
+            "rag_files", "rag_chunks", "rag_documents", "rag_project_file_owners", "rag_workspace_metadata",
+        } <= set(tables):
             return {"success": False, "error": "bundle is missing required RAG tables"}
         if any(set(row) != rag_file_fields for row in tables.get("rag_files", [])):
             return {"success": False, "error": "incompatible RAG file schema; bundle import refused"}
@@ -715,6 +723,20 @@ class AppBundleMixin:
             return {"success": False, "error": "incompatible RAG document schema; bundle import refused"}
         if any(set(row) != rag_owner_fields for row in tables.get("rag_project_file_owners", [])):
             return {"success": False, "error": "incompatible RAG project ownership schema; bundle import refused"}
+        workspace_metadata_rows = tables.get("rag_workspace_metadata", [])
+        if (
+            len(workspace_metadata_rows) > 1
+            or any(set(row) != rag_workspace_metadata_fields for row in workspace_metadata_rows)
+            or any(
+                type(row["chunker_version"]) is not str
+                or not row["chunker_version"]
+                or row["chunker_version"] != row["chunker_version"].strip()
+                or "\0" in row["chunker_version"]
+                or len(row["chunker_version"]) > 128
+                for row in workspace_metadata_rows
+            )
+        ):
+            return {"success": False, "error": "invalid RAG workspace metadata; bundle import refused"}
 
         def valid_rag_path(value: Any) -> bool:
             if type(value) is not str or not value or "\0" in value:
@@ -787,6 +809,7 @@ class AppBundleMixin:
                 *tables.get("rag_chunks", []),
                 *tables.get("rag_documents", []),
                 *tables.get("rag_project_file_owners", []),
+                *workspace_metadata_rows,
             )
         ):
             return {"success": False, "error": "RAG rows do not match the bundle workspace"}
@@ -796,6 +819,9 @@ class AppBundleMixin:
         ):
             return {"success": False, "error": "RAG project ownership does not match the bundle root"}
         root = str(target_root or orig_root)
+        imported_chunker_version = (
+            workspace_metadata_rows[0]["chunker_version"] if workspace_metadata_rows else None
+        )
         root_obj = Path(root).expanduser().resolve(strict=False) if root else None
         if root_obj is None or not root_obj.is_dir():
             return {"success": False, "error": "target repository root does not exist"}
@@ -1060,6 +1086,14 @@ class AppBundleMixin:
                     self.rag._store_workspace_embedding_space(con, workspace, imported_embedding_space)
                 else:
                     con.execute("DELETE FROM rag_meta WHERE key=?", (embedding_space_key,))
+                chunker_version_key = self.rag._workspace_chunker_version_key(workspace)
+                if imported_chunker_version is not None:
+                    con.execute(
+                        "INSERT OR REPLACE INTO rag_meta(key,value) VALUES(?,?)",
+                        (chunker_version_key, imported_chunker_version),
+                    )
+                else:
+                    con.execute("DELETE FROM rag_meta WHERE key=?", (chunker_version_key,))
                 for document in rows("rag_documents"):
                     con.execute(
                         "INSERT INTO rag_documents(workspace,path,language,route_id,content_hash) VALUES(?,?,?,?,?)",
