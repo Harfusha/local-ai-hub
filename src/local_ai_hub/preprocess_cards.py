@@ -272,6 +272,14 @@ class PreprocessCardsMixin:
     def _step_file_card(self, row: dict[str, Any]) -> bool:
         from . import preprocess as services_module
         root = str(row["root"])
+        with self._db_lock, services_module.closing(self._connect()) as con:
+            pending_hash = con.execute(
+                "SELECT 1 FROM file_refs WHERE root=? AND needs_hash=1 LIMIT 1",
+                (root,),
+            ).fetchone()
+        if pending_hash is not None:
+            self._set_project(root, phase="hash")
+            return True
         enrich_cards = self._file_card_enrichment_enabled()
         bg_cfg = self.config.get("background_gpu", {})
         batch_size = max(1, int(bg_cfg.get("file_batch_size", 64)))
