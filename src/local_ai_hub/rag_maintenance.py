@@ -23,6 +23,7 @@ from .rag_constants import (
     _INDEX_EMBED_BATCH_SIZE,
     _RAGSourceChangedBeforePublish,
 )
+from .rag_text import decode_rag_text, source_override_matches
 from .scheduler import QueueFullError
 from .sqlite_support import is_busy_error, retry_busy, write_transaction
 
@@ -460,15 +461,13 @@ class RAGMaintenanceMixin:
                     if raw is None:
                         read_uncertain_paths.add(rel)
                         continue
-                    text = raw.decode("utf-8", errors="replace").replace("\r\n", "\n")
+                    text = decode_rag_text(raw)
+                    if text is None:
+                        read_uncertain_paths.add(rel)
+                        continue
                     if override is not None:
-                        cached_text = str(override).replace("\r\n", "\n")
-                        if (
-                            text != cached_text
-                            and text != cached_text + "\n"
-                            and cached_text != text + "\n"
-                        ):
-                            # Only a missing terminal LF is source-index normalization.
+                        if not source_override_matches(raw, text, str(override)):
+                            # Cached text must still be a normalization of the live bytes.
                             read_uncertain_paths.add(rel)
                             continue
                     file_hash = hashlib.sha1(raw, usedforsecurity=False).hexdigest()

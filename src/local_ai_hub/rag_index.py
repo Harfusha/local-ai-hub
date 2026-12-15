@@ -31,6 +31,7 @@ from .rag_constants import (
     _INDEX_EMBED_BATCH_SIZE,
     _RAGSourceChangedBeforePublish,
 )
+from .rag_text import decode_rag_text
 from .scheduler import QueueFullError
 from .sqlite_support import is_busy_error, retry_busy, write_transaction
 
@@ -1183,10 +1184,14 @@ class RAGIndexMixin:
                     unchanged_paths.append(rel)
                     continue
                 if file_hash == old.get("source_hash"):
-                    if rel not in paths_with_chunks and self._chunks(
-                        raw.decode("utf-8", errors="replace").replace("\r\n", "\n"),
-                        path=rel,
-                    ):
+                    needs_chunk_check = rel not in paths_with_chunks
+                    text = decode_rag_text(raw) if needs_chunk_check else None
+                    if needs_chunk_check and text is None:
+                        skipped += 1
+                        read_uncertain_paths.add(rel)
+                        unchanged_paths.append(rel)
+                        continue
+                    if needs_chunk_check and self._chunks(text, path=rel):
                         # Lost-chunk recovery: an unchanged nonblank document
                         # with no persisted chunks is not a complete index.
                         changed_paths.append(rel)
@@ -1264,7 +1269,11 @@ class RAGIndexMixin:
                     read_uncertain_paths.add(rel)
                     continue
                 read_files += 1
-                text = raw.decode("utf-8", errors="replace").replace("\r\n", "\n")
+                text = decode_rag_text(raw)
+                if text is None:
+                    skipped += 1
+                    read_uncertain_paths.add(rel)
+                    continue
                 file_hash = hashlib.sha1(raw, usedforsecurity=False).hexdigest()
             except Exception:
                 skipped += 1
