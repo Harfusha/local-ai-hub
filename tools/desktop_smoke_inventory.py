@@ -12,17 +12,20 @@ from urllib.parse import parse_qs, urlsplit
 
 MODEL_INVENTORY_PATH = "/api/models"
 RESIDENT_INVENTORY_PATH = "/api/models/resident"
+OLLAMA_MANAGEMENT_PATH = "/api/models/manage"
 WORKSPACES_PATH = "/api/rag/workspaces"
 FIXTURE_PROVENANCE = "synthetic desktop smoke fixture; not runtime inventory"
 
 
 def fixture_route(path: str) -> str | None:
-    """Resolve only the three GET paths used by the desktop inventory views."""
+    """Resolve only the GET paths used by desktop inventory views."""
     parsed = urlsplit(path)
     if parsed.path == MODEL_INVENTORY_PATH:
         return "models"
     if parsed.path == RESIDENT_INVENTORY_PATH:
         return "resident"
+    if parsed.path == OLLAMA_MANAGEMENT_PATH:
+        return "ollama_management"
     if parsed.path == WORKSPACES_PATH:
         return "workspaces"
     return None
@@ -59,6 +62,17 @@ def build_inventory_fixture(project_evidence: dict[str, Any]) -> tuple[dict[str,
         model_rows.append(row)
 
     resident_name = short_tags[0][0]
+    management_rows = [
+        {
+            "name": name,
+            "size_gb": round((index + 1) * 0.37, 2),
+            "modified_at": "",
+            "running": name == resident_name,
+            "vram_mb": 0,
+            "synthetic_fixture": True,
+        }
+        for index, (name, _) in enumerate(short_tags + [(name, "l") for name in long_group])
+    ]
     resident = {
         "success": True,
         "loaded_models_available": True,
@@ -108,6 +122,13 @@ def build_inventory_fixture(project_evidence: dict[str, Any]) -> tuple[dict[str,
             "fixture_provenance": FIXTURE_PROVENANCE,
         },
         "resident": resident,
+        "ollama_management": {
+            "success": True,
+            "models": management_rows,
+            "count": len(management_rows),
+            "running_status_available": True,
+            "fixture_provenance": FIXTURE_PROVENANCE,
+        },
         "workspaces": workspaces,
     }
     evidence = {
@@ -119,6 +140,7 @@ def build_inventory_fixture(project_evidence: dict[str, Any]) -> tuple[dict[str,
             "long_similar_tag_group": long_group,
             "missing_digest_names": sorted(missing_digest),
             "resident_name": resident_name,
+            "ollama_management_model_names": [row["name"] for row in management_rows],
             "workspace_projects": [
                 {"group": row["group"], "name": row["name"], "root": row["root"]}
                 for row in projects
@@ -134,7 +156,7 @@ def build_inventory_fixture(project_evidence: dict[str, Any]) -> tuple[dict[str,
 
 
 def response_for_get(path: str, responses: dict[str, dict]) -> tuple[str, dict] | None:
-    """Return fixture only for the exact model and workspace routes."""
+    """Return fixture only for the exact inventory and workspace GET routes."""
     route = fixture_route(path)
     if route is None:
         return None
