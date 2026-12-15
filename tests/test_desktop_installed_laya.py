@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
 import local_ai_hub.laya_runtime as laya_runtime
+from local_ai_hub.laya_decisions import DecisionCategory, DecisionInput, DecisionMode, DecisionRequest
 
 
 def test_installed_laya_probe_and_prediction_worker_share_install_root(tmp_path: Path, monkeypatch) -> None:
@@ -72,3 +74,58 @@ def test_installed_laya_probe_and_prediction_worker_share_install_root(tmp_path:
     assert worker_args["worker"] == worker.resolve()
     assert worker_args["device"] == "cpu"
     assert model.device == "cpu"
+
+
+def test_model_unavailable_log_exposes_only_fixed_gpu_capacity_category(tmp_path: Path, caplog) -> None:
+    adapter = laya_runtime.LayaRuntimeAdapter(
+        checkpoint_path=tmp_path / "r1",
+        revision="r1",
+        expected_sha256={
+            "model.safetensors": "a" * 64,
+            "tokenizer/tokenizer.json": "b" * 64,
+        },
+        device_candidates=[laya_runtime.DeviceCandidate(
+            provider="torch.cpu", device="cpu", device_class="cpu",
+            device_name="Synthetic CPU", runtime_version="test-runtime",
+            available=True, supports_laya=True, quality_passed=True,
+        )],
+    )
+    request = DecisionRequest(
+        decision_id="safe-decision",
+        mode=DecisionMode.ADVISORY,
+        category=DecisionCategory.MODEL_ROUTE,
+        repository_id="safe-repository",
+        task_id=None,
+        session_id="safe-session",
+        evidence_ids=("safe-evidence",),
+        options=("fast", "smart"),
+    )
+    decision_input = DecisionInput.from_mapping({
+        "state": {
+            "task_type": "code", "complexity": "fast", "context_present": "true",
+            "semantic_required": "true",
+        },
+        "training_content": {"task_input": "safe task"},
+    })
+
+    class FailingLifecycle:
+        status = {"provider_close_configured": True}
+
+        @contextmanager
+        def inference_session(self, _loader):
+            raise RuntimeError("private request payload") from laya_runtime._LayaCapacityUnavailable(
+                "private GPU lease identifier"
+            )
+            yield None
+
+    caplog.set_level("WARNING", logger=laya_runtime.__name__)
+    outcome = adapter._evaluate_decision(
+        request, decision_input, session_lifecycle=FailingLifecycle(),
+    )
+
+    assert outcome.decision.reason_codes == ("MODEL_UNAVAILABLE",)
+    assert len(caplog.records) == 1
+    assert caplog.records[0].message == "Laya decision unavailable; category=gpu_capacity"
+    assert caplog.records[0].exc_info is None
+    assert "private request payload" not in caplog.text
+    assert "private GPU lease identifier" not in caplog.text

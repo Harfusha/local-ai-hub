@@ -17,6 +17,7 @@ import importlib
 import importlib.metadata
 import inspect
 import json
+import logging
 import math
 import os
 import queue
@@ -47,6 +48,7 @@ from .laya_decisions import (
 )
 
 _DEVICE_PRIORITY = {"npu": 0, "dgpu": 1, "igpu": 2, "cpu": 3}
+_LOGGER = logging.getLogger(__name__)
 _WORKER = Path(__file__).resolve().parents[2] / "tools" / "laya_runtime_worker.py"
 
 
@@ -461,6 +463,27 @@ class _LayaCleanupUnconfirmed(LayaRuntimeUnavailable):
 
 class _LayaCapacityUnavailable(LayaRuntimeUnavailable):
     """A transient admission denial that must not retire an otherwise valid device."""
+
+
+def _laya_failure_category(error: BaseException) -> str:
+    chain: list[BaseException] = []
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen and len(chain) < 8:
+        seen.add(id(current))
+        chain.append(current)
+        current = current.__cause__
+    if any(isinstance(item, _LayaCapacityUnavailable) for item in chain):
+        return "gpu_capacity"
+    if any(isinstance(item, FileNotFoundError) for item in chain):
+        return "missing_file"
+    if any(isinstance(item, (TimeoutError, subprocess.TimeoutExpired)) for item in chain):
+        return "worker_timeout"
+    if any(isinstance(item, (OSError, subprocess.SubprocessError)) for item in chain):
+        return "worker_startup"
+    if any(isinstance(item, LayaRuntimeUnavailable) for item in chain):
+        return "runtime_unavailable"
+    return "other"
 
 
 class LayaRuntimeAdapter:
@@ -986,6 +1009,9 @@ class LayaRuntimeAdapter:
                     selected = self._selected_device
                     if selected is None:
                         raise
+                    _LOGGER.warning(
+                        "Laya decision failed; category=%s", _laya_failure_category(exc),
+                    )
                     failed = DecisionResult(
                         request=request,
                         success=False,
@@ -1072,7 +1098,10 @@ class LayaRuntimeAdapter:
             return LayaRuntimeOutcome(decision=failed, runtime=None, execution_error={
                 "success": False, "error": str(error), "outcome_unknown": True,
                 "cleanup_unconfirmed": True, "terminal": False, "retryable": False})
-        except Exception:
+        except Exception as exc:
+            _LOGGER.warning(
+                "Laya decision unavailable; category=%s", _laya_failure_category(exc),
+            )
             reason = "MODEL_UNAVAILABLE"
             failed = DecisionResult(
                 request=request,
