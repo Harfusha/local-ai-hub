@@ -1000,7 +1000,8 @@ class PreprocessRegistryMixin:
             return self.status()
         resolved = self._root(root)
         def _resume_tx(con: sqlite3.Connection) -> None:
-            con.execute("UPDATE projects SET paused=0,status='queued',retry_after=0,next_check_at=?,last_requested_at=? WHERE root=?", (services_module.time.time(),services_module.time.time(),resolved))
+            now = services_module.time.time()
+            con.execute("UPDATE projects SET paused=0,status='queued',phase=CASE WHEN phase='complete' THEN 'inventory' ELSE phase END,retry_after=0,next_check_at=?,last_requested_at=? WHERE root=?", (now, now, resolved))
             self._rebalance_processing_slots(con, preferred_root=resolved)
         self._write_retry(_resume_tx, actor_priority=0)
         self._wake_all(); return self.status(resolved)
