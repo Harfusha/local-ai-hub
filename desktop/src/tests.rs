@@ -153,6 +153,73 @@ fn activity_page_request_carries_sequence_cursor() {
 }
 
 #[test]
+fn activity_older_page_request_uses_before_without_changing_live_after_cursor() {
+    assert_eq!(
+        activity_older_page_request(42, 50),
+        json!({
+            "op": "read", "args": {"view": "Activity", "before": 42, "limit": 50}
+        })
+    );
+}
+
+#[test]
+fn activity_paging_uses_retention_boundary_and_backward_progress() {
+    let clamped_initial_page = (96..=100)
+        .map(|seq| json!({"seq": seq}))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        older_activity_page_state(&clamped_initial_page, Some(1), None),
+        OlderActivityPageState::More
+    );
+
+    let final_page = (1..=5).map(|seq| json!({"seq": seq})).collect::<Vec<_>>();
+    assert_eq!(
+        older_activity_page_state(&final_page, Some(1), Some(6)),
+        OlderActivityPageState::Exhausted
+    );
+    assert_eq!(
+        older_activity_page_state(&[], Some(1), Some(6)),
+        OlderActivityPageState::Exhausted
+    );
+
+    let repeated_page = (6..=10)
+        .map(|seq| json!({"seq": seq}))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        older_activity_page_state(&repeated_page, Some(1), Some(6)),
+        OlderActivityPageState::Stalled
+    );
+}
+
+#[test]
+fn activity_paging_reports_when_local_byte_limit_discards_older_page() {
+    let payload = "x".repeat(3_000_000);
+    let mut buffer = vec![
+        json!({"seq": 101, "payload": payload.clone()}),
+        json!({"seq": 102, "payload": payload.clone()}),
+    ];
+    let previous_oldest = buffer
+        .iter()
+        .filter_map(|event| event["seq"].as_i64())
+        .min();
+    let page = vec![json!({"seq": 100, "payload": payload})];
+    let server_state = older_activity_page_state(&page, Some(90), Some(101));
+    assert_eq!(server_state, OlderActivityPageState::More);
+
+    records::merge_events(&mut buffer, &page, 500);
+    let retained_oldest = buffer
+        .iter()
+        .filter_map(|event| event["seq"].as_i64())
+        .min();
+    assert_eq!(buffer.len(), 2);
+    assert_eq!(retained_oldest, Some(101));
+    assert_eq!(
+        older_activity_merged_page_state(server_state, previous_oldest, retained_oldest),
+        OlderActivityPageState::LocallyLimited
+    );
+}
+
+#[test]
 fn incident_record_args_preserves_scoped_form_fields() {
     assert_eq!(
         incident_record_args(
@@ -1195,13 +1262,19 @@ fn compact_task_workspace_leaves_room_for_the_result_below_app_navigation() {
     let _ = crate::run_ui_frame(&ctx, input(), |ui| app.render_ui(ui));
     let output = crate::run_ui_frame(&ctx, input(), |ui| app.render_ui(ui));
     let tree = output.platform_output.accesskit_update.unwrap();
+    let accessible_names = tree
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| node.label().or(node.value()))
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
     for expected in [
         "Contract",
         "Run history",
         "Verification",
         "More actions",
         "Back to task list",
-        "Technical data",
+        "Data",
         "Next step",
         "Review the exact current evidence.",
     ] {
@@ -1211,7 +1284,11 @@ fn compact_task_workspace_leaves_room_for_the_result_below_app_navigation() {
             .find_map(|(_, node)| {
                 (node.label() == Some(expected) || node.value() == Some(expected)).then_some(node)
             })
-            .unwrap_or_else(|| panic!("Missing compact task content: {expected}"));
+            .unwrap_or_else(|| {
+                panic!(
+                    "Missing compact task content: {expected}; accessible names at this viewport: {accessible_names:?}"
+                )
+            });
         let bounds = node.bounds().unwrap();
         assert!(
             bounds.x0 >= 0.0 && bounds.x1 <= 800.0 && bounds.y0 >= 0.0 && bounds.y1 < 470.0,

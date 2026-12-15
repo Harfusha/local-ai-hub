@@ -16,10 +16,15 @@ mod model_runtimes;
 mod models;
 mod projects;
 mod requests;
+pub(crate) use archive_results::should_auto_open_project_export_receipt;
+pub(crate) use requests::{
+    known_request_action_label, request_history_active_filter_label,
+    request_history_filter_count,
+};
 mod service_health;
 mod settings;
 mod tasks;
-pub(crate) use tasks::task_state_label;
+pub(crate) use tasks::{incident_cell, task_state_label};
 mod transfers;
 #[path = "i18n/views.rs"]
 mod translations;
@@ -92,17 +97,20 @@ impl Desktop {
     pub(super) fn worktrees(&mut self, ui: &mut egui::Ui) {
         let label = ui.label(translations::text(
             self.locale,
-            "Worktree path (release); repository root above",
+            "Worktree path to release",
         ));
         ui.text_edit_singleline(&mut self.entity)
             .labelled_by(label.id);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             for (title, op) in [
                 ("Prune stale worktrees", "worktree_prune"),
                 ("Release worktree", "worktree_release"),
             ] {
                 let title = translations::text(self.locale, title);
-                if ui.button(title).clicked() {
+                let ready = !self.repo.trim().is_empty() && (op == "worktree_prune"
+                    || (!self.entity.trim().is_empty()
+                        && std::path::Path::new(&self.entity) != std::path::Path::new(&self.repo)));
+                if ui.add_enabled(ready, egui::Button::new(title)).clicked() {
                     self.confirm(
                         title,
                         request(

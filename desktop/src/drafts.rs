@@ -67,6 +67,367 @@ mod tests {
             "checkpoint":{"state_data":{"contract_revision":revision}}})
     }
 
+    fn select_view(app: &mut Desktop, view: &str) {
+        let (page, index) = view_destination(view).unwrap();
+        assert!(app.navigate(page, index));
+    }
+
+    #[test]
+    fn memory_record_is_a_private_generic_workspace_draft() {
+        for (locale, title, detail) in [
+            (
+                crate::settings::Locale::English,
+                "Memory record",
+                "Memory record changes",
+            ),
+            (
+                crate::settings::Locale::Czech,
+                "Záznam paměti",
+                "Změny záznamu paměti",
+            ),
+        ] {
+            let mut app = app();
+            app.locale = locale;
+            select_view(&mut app, "Memory");
+            app.memory_key = "private-key".into();
+            app.memory_value = "private value".into();
+            app.reason = "private quarantine reason".into();
+            let entries = app.draft_inventory();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].title, title);
+            assert_eq!(localized_draft_detail(locale, &entries[0].detail), detail);
+            assert!(!entries[0].title.contains("private-key"));
+            assert!(!entries[0].detail.contains("private value"));
+            assert!(!entries[0].detail.contains("private quarantine reason"));
+        }
+    }
+
+    #[test]
+    fn memory_quarantine_reason_is_scoped_to_memory_not_shared_reason_field() {
+        let mut app = app();
+        select_view(&mut app, "Memory");
+        app.reason = "private quarantine reason".into();
+        assert!(app.memory_record_dirty());
+        select_view(&mut app, "Settings");
+        app.reason = "unrelated settings reason".into();
+        assert!(app.memory_record_dirty());
+        assert_eq!(app.draft_inventory().len(), 1);
+
+        app.view_cache.clear();
+        app.reason = "unrelated reason".into();
+        assert!(!app.memory_record_dirty());
+    }
+
+    #[test]
+    fn resuming_memory_draft_opens_its_matching_panel_without_changing_content() {
+        let ctx = egui::Context::default();
+        let mut create = app();
+        create.memory_key = "keep-key".into();
+        create.memory_value = "keep-value".into();
+        let entry = create.draft_inventory().pop().unwrap();
+        assert!(create.resume_draft(&ctx, &entry));
+        assert_eq!(create.memory_panel_key(&ctx), "create");
+        assert!(!create.shell.open_plan_editor);
+        assert_eq!(create.memory_key, "keep-key");
+        assert_eq!(create.memory_value, "keep-value");
+
+        let mut quarantine = app();
+        select_view(&mut quarantine, "Memory");
+        quarantine.reason = "keep reason".into();
+        let entry = quarantine.draft_inventory().pop().unwrap();
+        assert!(quarantine.resume_draft(&ctx, &entry));
+        assert_eq!(quarantine.memory_panel_key(&ctx), "manage");
+        assert!(!quarantine.shell.open_plan_editor);
+        assert_eq!(quarantine.reason, "keep reason");
+    }
+
+    #[test]
+    fn memory_write_clears_only_the_exact_successful_submission_in_same_scope() {
+        let mut app = app();
+        select_view(&mut app, "Memory");
+        app.memory_key = "key".into();
+        app.memory_value = "original".into();
+        let payload = request("memory_record", app.memory_args("memory_record"));
+        app.remember_draft_submission(41, &payload);
+        app.memory_value = "edited after submit".into();
+        app.finish_draft_submission(41, &json!({"success":true}));
+        assert_eq!(app.memory_key, "key");
+        assert_eq!(app.memory_value, "edited after submit");
+
+        app.memory_value = "saved".into();
+        let payload = request("memory_record", app.memory_args("memory_record"));
+        app.remember_draft_submission(42, &payload);
+        app.finish_draft_submission(42, &json!({"success":false}));
+        assert_eq!(app.memory_key, "key");
+        assert_eq!(app.memory_value, "saved");
+
+        let payload = request("memory_record", app.memory_args("memory_record"));
+        app.remember_draft_submission(43, &payload);
+        app.memory_scope = "global".into();
+        app.finish_draft_submission(43, &json!({"success":true}));
+        assert_eq!(app.memory_key, "key");
+        assert_eq!(app.memory_value, "saved");
+
+        app.memory_scope = "repository".into();
+        let payload = request("memory_record", app.memory_args("memory_record"));
+        app.remember_draft_submission(44, &payload);
+        app.finish_draft_submission(44, &json!({"success":true,"outcome_unknown":true}));
+        assert_eq!(app.memory_key, "key");
+        assert_eq!(app.memory_value, "saved");
+
+        let payload = request("memory_record", app.memory_args("memory_record"));
+        app.remember_draft_submission(45, &payload);
+        app.finish_draft_submission(45, &json!({"success":true}));
+        assert!(app.memory_key.is_empty());
+        assert!(app.memory_value.is_empty());
+    }
+
+    #[test]
+    fn memory_quarantine_clears_only_same_scope_submitted_reason_after_success() {
+        let mut app = app();
+        select_view(&mut app, "Memory");
+        app.memory_scope = "session".into();
+        app.memory_scope_id = "session_1".into();
+        app.memory_record_id = "record_1".into();
+        app.reason = "submitted reason".into();
+        let payload = request("memory_quarantine", app.memory_args("memory_quarantine"));
+        app.remember_draft_submission(51, &payload);
+        app.reason = "newer reason".into();
+        app.finish_draft_submission(51, &json!({"success":true}));
+        assert_eq!(app.reason, "newer reason");
+
+        app.reason = "submitted reason".into();
+        let payload = request("memory_quarantine", app.memory_args("memory_quarantine"));
+        app.remember_draft_submission(52, &payload);
+        app.finish_draft_submission(52, &json!({"success":false}));
+        assert_eq!(app.reason, "submitted reason");
+
+        let payload = request("memory_quarantine", app.memory_args("memory_quarantine"));
+        app.remember_draft_submission(53, &payload);
+        app.finish_draft_submission(53, &json!({"success":true}));
+        assert!(app.reason.is_empty());
+    }
+
+    #[test]
+    fn scope_reset_restores_safe_memory_defaults() {
+        let mut app = app();
+        app.memory_scope = "global".into();
+        app.memory_kind = "decision".into();
+        app.memory_limit = 25;
+        app.reset_scope();
+        assert_eq!(app.memory_scope, "repository");
+        assert_eq!(app.memory_kind, "fact");
+        assert_eq!(app.memory_limit, 100);
+        assert!(app.memory_scope_id.is_empty());
+        assert!(app.memory_record_id.is_empty());
+        assert!(app.memory_key.is_empty());
+        assert!(app.memory_value.is_empty());
+    }
+
+    #[test]
+    fn confirmed_project_switch_lists_memory_draft_generically_then_discards_it() {
+        let mut app = app();
+        app.installation_open = false;
+        select_view(&mut app, "Memory");
+        app.memory_scope = "global".into();
+        app.memory_kind = "decision".into();
+        app.memory_key = "private-key".into();
+        app.memory_value = "private-value".into();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut host_value = String::new();
+        fn prime_context(ctx: &egui::Context, host_value: &mut String) -> egui::FullOutput {
+            crate::run_ui_frame(
+                ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 500.0),
+                    )),
+                    focused: true,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.add(egui::TextEdit::singleline(host_value).id_salt("draft_dialog_host"));
+                },
+            )
+        }
+        fn visible_app_frame(
+            app: &mut Desktop,
+            ctx: &egui::Context,
+            events: Vec<egui::Event>,
+        ) -> egui::FullOutput {
+            crate::run_ui_frame(
+                ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 500.0),
+                    )),
+                    events,
+                    focused: true,
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            )
+        }
+        fn collect_painted_text(shape: &egui::epaint::Shape, text: &mut Vec<String>) {
+            match shape {
+                egui::epaint::Shape::Text(shape) => text.push(shape.galley.text().to_owned()),
+                egui::epaint::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect_painted_text(shape, text);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let _ = prime_context(&ctx, &mut host_value);
+        assert!(app.pending.is_none(), "test must be idle before the project-switch action");
+        assert!(app.drafts.pending.is_none());
+
+        app.request_workspace_transition(
+            &ctx,
+            Transition::Project {
+                root: "/other".into(),
+                destination: None,
+            },
+        );
+        assert_eq!(app.draft_inventory().len(), 1);
+        let pending_scope = app
+            .drafts
+            .pending
+            .as_ref()
+            .map(|pending| pending.scope_id);
+        assert_eq!(
+            pending_scope,
+            Some(app.scope_id),
+            "project-switch request did not create same-scope confirmation; in-flight operation: {:?}",
+            app.pending.as_ref().map(|pending| &pending.label)
+        );
+        // egui 0.37 uses the first Modal Area frame to measure its content and
+        // intentionally hides that sizing pass. The repaint that follows is
+        // the first frame where its text and controls are visible.
+        let _sizing_frame = visible_app_frame(&mut app, &ctx, vec![]);
+        let output = visible_app_frame(&mut app, &ctx, vec![]);
+        let expected_heading = translations::text(app.locale, "Keep your unsaved work?");
+        let mut painted_text = Vec::new();
+        for clipped in &output.shapes {
+            collect_painted_text(&clipped.shape, &mut painted_text);
+        }
+        let center_layer = ctx.layer_id_at(egui::pos2(400.0, 250.0));
+        let center_layer_report = center_layer.map(|layer| {
+            (
+                layer.short_debug_format(),
+                ctx.memory(|memory| memory.area_rect(layer.id)),
+            )
+        });
+        let safe_text = |text: &String| {
+            text.replace("private-key", "[redacted key]")
+                .replace("private-value", "[redacted value]")
+        };
+        let diagnostic_painted_text = painted_text.iter().map(safe_text).collect::<Vec<_>>();
+        assert!(
+            painted_text.iter().any(|text| text.contains(expected_heading)),
+            "same-scope confirmation remained pending but heading was not painted; center layer/bounds: {center_layer_report:?}; painted text: {diagnostic_painted_text:?}"
+        );
+        assert_eq!(
+            app.drafts.pending.as_ref().map(|pending| pending.scope_id),
+            Some(app.scope_id),
+            "confirmation was cleared during the visible app frame"
+        );
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let actual_labels = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label())
+            .collect::<Vec<_>>();
+        let actual_values = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.value())
+            .collect::<Vec<_>>();
+        let draft_texts = actual_labels
+            .iter()
+            .chain(actual_values.iter())
+            .copied()
+            .collect::<Vec<_>>();
+        let expected_title = translations::text(app.locale, "Memory record");
+        let entries = app.draft_inventory();
+        let expected_detail = localized_draft_detail(app.locale, &entries[0].detail);
+        let safe_diagnostic = |text: &&str| {
+            text.replace("private-key", "[redacted key]")
+                .replace("private-value", "[redacted value]")
+        };
+        let diagnostic_labels = actual_labels.iter().map(safe_diagnostic).collect::<Vec<_>>();
+        let diagnostic_values = actual_values.iter().map(safe_diagnostic).collect::<Vec<_>>();
+        assert!(
+            draft_texts
+                .iter()
+                .any(|text| text.contains(expected_heading)),
+            "heading was painted but not exposed through AccessKit; labels: {diagnostic_labels:?}; values: {diagnostic_values:?}; center layer/bounds: {center_layer_report:?}"
+        );
+        assert!(
+            tree.nodes.iter().any(|(_, node)| {
+                node.role() == egui::accesskit::Role::Button
+                    && node.label() == Some(translations::text(app.locale, "Discard and switch"))
+            }),
+            "confirmation button not exposed; labels: {diagnostic_labels:?}; values: {diagnostic_values:?}; painted shapes: {}",
+            output.shapes.len()
+        );
+        assert!(
+            draft_texts.iter().any(|text| text.contains(expected_title)),
+            "expected draft title {expected_title:?}; actual labels: {diagnostic_labels:?}; actual values: {diagnostic_values:?}"
+        );
+        assert!(
+            draft_texts.iter().any(|text| text.contains(&expected_detail)),
+            "expected draft detail {expected_detail:?}; actual labels: {diagnostic_labels:?}; actual values: {diagnostic_values:?}"
+        );
+        assert!(!draft_texts.iter().any(|text| {
+            text.contains("private-key") || text.contains("private-value")
+        }));
+
+        let _ = visible_app_frame(&mut app, &ctx, vec![]);
+        let button_frame = visible_app_frame(&mut app, &ctx, vec![]);
+        let bounds = button_frame
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .into_iter()
+            .find(|(_, node)| {
+                node.role() == egui::accesskit::Role::Button
+                    && node.label() == Some("Discard and switch")
+            })
+            .and_then(|(_, node)| node.bounds())
+            .expect("visible confirmation button has bounds");
+        let position = egui::pos2(
+            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+        );
+        for pressed in [true, false] {
+            let _ = visible_app_frame(
+                &mut app,
+                &ctx,
+                vec![
+                    egui::Event::PointerMoved(position),
+                    egui::Event::PointerButton {
+                        pos: position,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert_eq!(app.repo, "/other");
+        assert_eq!(app.memory_scope, "repository");
+        assert_eq!(app.memory_kind, "fact");
+        assert_eq!(app.memory_limit, 100);
+        assert!(app.memory_key.is_empty());
+        assert!(app.memory_value.is_empty());
+    }
+
     fn frame(app: &mut Desktop, ctx: &egui::Context, events: Vec<egui::Event>) -> egui::FullOutput {
         crate::run_ui_frame(
             ctx,
@@ -169,6 +530,127 @@ mod tests {
     }
 
     #[test]
+    fn closing_unsaved_work_dialog_returns_keyboard_focus_to_editor() {
+        let mut app = app();
+        dirty_plan(&mut app);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut editor_value = "Keep editing".to_owned();
+        fn dialog_frame(
+            app: &mut Desktop,
+            ctx: &egui::Context,
+            editor_value: &mut String,
+            events: Vec<egui::Event>,
+        ) -> (egui::Id, egui::FullOutput) {
+            let mut editor_id = None;
+            let output = crate::run_ui_frame(
+                ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 500.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    editor_id = Some(
+                        ui.add(
+                            egui::TextEdit::singleline(editor_value).id_salt("focus_return_editor"),
+                        )
+                        .id,
+                    );
+                    app.draft_dialogs(ui.ctx());
+                },
+            );
+            (editor_id.unwrap(), output)
+        }
+        fn click_dialog_button(
+            app: &mut Desktop,
+            ctx: &egui::Context,
+            editor_value: &mut String,
+            label: &str,
+        ) {
+            let output = dialog_frame(app, ctx, editor_value, vec![]).1;
+            let bounds = output
+                .platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes
+                .into_iter()
+                .find(|(_, node)| {
+                    node.role() == egui::accesskit::Role::Button && node.label() == Some(label)
+                })
+                .and_then(|(_, node)| node.bounds())
+                .unwrap_or_else(|| panic!("button {label} not rendered"));
+            let pos = egui::pos2(
+                ((bounds.x0 + bounds.x1) / 2.0) as f32,
+                ((bounds.y0 + bounds.y1) / 2.0) as f32,
+            );
+            for pressed in [true, false] {
+                let _ = dialog_frame(
+                    app,
+                    ctx,
+                    editor_value,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        }
+
+        let editor_id = dialog_frame(&mut app, &ctx, &mut editor_value, vec![]).0;
+        ctx.memory_mut(|memory| memory.request_focus(editor_id));
+        app.request_workspace_transition(
+            &ctx,
+            Transition::Project {
+                root: "/other".into(),
+                destination: None,
+            },
+        );
+        let _ = dialog_frame(&mut app, &ctx, &mut editor_value, vec![]);
+        let _ = dialog_frame(
+            &mut app,
+            &ctx,
+            &mut editor_value,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: Some(egui::Key::Escape),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let _ = dialog_frame(&mut app, &ctx, &mut editor_value, vec![]);
+        let _ = dialog_frame(&mut app, &ctx, &mut editor_value, vec![]);
+
+        assert!(app.drafts.pending.is_none());
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(editor_id));
+
+        ctx.memory_mut(|memory| memory.request_focus(editor_id));
+        app.request_workspace_transition(
+            &ctx,
+            Transition::Project {
+                root: "/another-project".into(),
+                destination: None,
+            },
+        );
+        let _ = dialog_frame(&mut app, &ctx, &mut editor_value, vec![]);
+        click_dialog_button(&mut app, &ctx, &mut editor_value, "Keep working");
+        let _ = dialog_frame(&mut app, &ctx, &mut editor_value, vec![]);
+        let _ = dialog_frame(&mut app, &ctx, &mut editor_value, vec![]);
+
+        assert!(app.drafts.pending.is_none());
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(editor_id));
+    }
+
+    #[test]
     fn close_is_cancelled_for_dirty_work_and_clean_close_keeps_hub_lifecycle_untouched() {
         let mut app = app();
         dirty_plan(&mut app);
@@ -185,6 +667,10 @@ mod tests {
         assert!(out.viewport_output[&egui::ViewportId::ROOT]
             .commands
             .contains(&egui::ViewportCommand::CancelClose));
+        assert!(app.drafts.pending.is_none());
+        assert!(app.drafts.tray_unavailable_close_warning);
+        assert!(app.operations.is_empty());
+        click(&mut app, &ctx, "Exit desktop");
         assert!(app.drafts.pending.is_some());
         assert!(app.operations.is_empty());
         click(&mut app, &ctx, "Keep working");
@@ -770,6 +1256,7 @@ pub(super) struct PendingTransition {
 #[derive(Default)]
 pub(super) struct State {
     pub pending: Option<PendingTransition>,
+    restore_focus: Option<egui::Id>,
     pub allow_close: bool,
     pub tray_unavailable_close_warning: bool,
     pub new_plan: NewPlanItem,
@@ -802,6 +1289,21 @@ enum Submission {
         patch: serde_json::Map<String, Value>,
         revision: String,
     },
+    MemoryRecord {
+        scope_id: u64,
+        memory_scope: String,
+        memory_scope_id: String,
+        kind: String,
+        key: String,
+        value: String,
+    },
+    MemoryQuarantine {
+        scope_id: u64,
+        memory_scope: String,
+        memory_scope_id: String,
+        record_id: String,
+        reason: String,
+    },
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -813,6 +1315,7 @@ enum Target {
     Knowledge,
     NewPlan,
     NewPlanTask(String),
+    Memory,
 }
 
 #[derive(Clone)]
@@ -841,6 +1344,7 @@ fn localized_draft_detail(locale: crate::settings::Locale, detail: &str) -> Stri
         "Knowledge record changes" => Some(translations::text(locale, "Knowledge record changes")),
         "New plan" => Some(translations::text(locale, "New plan")),
         "New task in a plan" => Some(translations::text(locale, "New task in a plan")),
+        "Memory record changes" => Some(translations::text(locale, "Memory record changes")),
         _ => None,
     };
     if let Some(translated) = translated {
@@ -887,6 +1391,14 @@ fn form_dirty(form: &TaskFormState, description: &str) -> bool {
         || (!form.task_risk.is_empty() && form.task_risk != "normal")
 }
 
+fn memory_scope_value(args: &Value) -> String {
+    ["task_id", "session_id", "clone_id", "worktree_id", "branch"]
+        .into_iter()
+        .find_map(|field| args[field].as_str())
+        .unwrap_or_default()
+        .to_owned()
+}
+
 impl TaskFormState {
     pub(super) fn from_observed(task: &Value) -> Option<(Self, String)> {
         let contract = &task["contract"];
@@ -929,10 +1441,24 @@ impl CachedView {
             || (view == "Tasks" && form_dirty(&self.task_form, &self.description))
             || (view == "Changes & commits" && self.changes.has_draft())
             || (view == "Work Center" && self.execution.has_draft())
+            || (view == "Memory" && !self.reason.trim().is_empty())
     }
 }
 
 impl Desktop {
+    pub(crate) fn memory_quarantine_reason_dirty(&self) -> bool {
+        (self.current() == "Memory" && !self.reason.trim().is_empty())
+            || self.view_cache.iter().any(|(scope, view, cached)| {
+                *scope == self.scope_id && view == "Memory" && !cached.reason.trim().is_empty()
+            })
+    }
+
+    pub(super) fn memory_record_dirty(&self) -> bool {
+        !self.memory_key.trim().is_empty()
+            || !self.memory_value.trim().is_empty()
+            || self.memory_quarantine_reason_dirty()
+    }
+
     fn project_form_value(&self) -> Value {
         let skip_phases = ["rag", "call_graph", "modules"]
             .iter()
@@ -1006,6 +1532,23 @@ impl Desktop {
             Some(Submission::Settings {
                 patch: self.settings_draft.patch(),
                 revision: self.settings_draft.revision().into(),
+            })
+        } else if payload["op"] == "memory_record" {
+            Some(Submission::MemoryRecord {
+                scope_id: self.scope_id,
+                memory_scope: payload["args"]["scope"].as_str().unwrap_or_default().into(),
+                memory_scope_id: memory_scope_value(&payload["args"]),
+                kind: payload["args"]["kind"].as_str().unwrap_or_default().into(),
+                key: payload["args"]["key"].as_str().unwrap_or_default().into(),
+                value: payload["args"]["value"].as_str().unwrap_or_default().into(),
+            })
+        } else if payload["op"] == "memory_quarantine" {
+            Some(Submission::MemoryQuarantine {
+                scope_id: self.scope_id,
+                memory_scope: payload["args"]["scope"].as_str().unwrap_or_default().into(),
+                memory_scope_id: memory_scope_value(&payload["args"]),
+                record_id: payload["args"]["record_id"].as_str().unwrap_or_default().into(),
+                reason: payload["args"]["reason"].as_str().unwrap_or_default().into(),
             })
         } else {
             None
@@ -1151,6 +1694,50 @@ impl Desktop {
                         cached
                             .settings_draft
                             .acknowledge_save(&patch, &revision, value);
+                    }
+                }
+            }
+            Submission::MemoryRecord {
+                scope_id,
+                memory_scope,
+                memory_scope_id,
+                kind,
+                key,
+                value: submitted_value,
+            } => {
+                if self.scope_id == scope_id
+                    && self.memory_scope == memory_scope
+                    && self.memory_scope_id == memory_scope_id
+                    && self.memory_kind == kind
+                    && self.memory_key == key
+                    && self.memory_value == submitted_value
+                {
+                    self.memory_key.clear();
+                    self.memory_value.clear();
+                }
+            }
+            Submission::MemoryQuarantine {
+                scope_id,
+                memory_scope,
+                memory_scope_id,
+                record_id,
+                reason,
+            } => {
+                if self.scope_id == scope_id
+                    && self.memory_scope == memory_scope
+                    && self.memory_scope_id == memory_scope_id
+                    && self.memory_record_id == record_id
+                {
+                    if self.current() == "Memory" && self.reason == reason {
+                        self.reason.clear();
+                    }
+                    for (cached_scope, view, cached) in &mut self.view_cache {
+                        if *cached_scope == scope_id
+                            && view == "Memory"
+                            && cached.reason == reason
+                        {
+                            cached.reason.clear();
+                        }
                     }
                 }
             }
@@ -1385,6 +1972,14 @@ impl Desktop {
                 "Changed configuration overrides".into(),
             );
         }
+        if self.memory_record_dirty() {
+            push(
+                Target::Memory,
+                "Memory",
+                translations::text(self.locale, "Memory record").into(),
+                "Memory record changes".into(),
+            );
+        }
         if self.current() == "Tasks" && self.task_form_dirty() {
             push(
                 Target::Task,
@@ -1549,9 +2144,21 @@ impl Desktop {
                     request("plan_detail", json!({"root":self.repo,"id":plan_id})),
                 );
             }
+            Target::Memory => {
+                let panel = if !self.memory_key.trim().is_empty()
+                    || !self.memory_value.trim().is_empty()
+                {
+                    "create"
+                } else if self.memory_quarantine_reason_dirty() {
+                    "manage"
+                } else {
+                    "search"
+                };
+                self.set_memory_panel_key(ctx, panel);
+            }
             _ => {}
         }
-        self.shell.open_plan_editor = true;
+        self.shell.open_plan_editor = !matches!(&entry.target, Target::Memory);
         self.shell.drafts_open = false;
         self.status = "Draft restored. Review your changes before saving.".into();
         true
@@ -1573,6 +2180,7 @@ impl Desktop {
             self.shell.command_open = false;
             self.shell.project_open = false;
             self.shell.drafts_open = false;
+            self.drafts.restore_focus = ctx.memory(|memory| memory.focused());
             self.drafts.pending = Some(PendingTransition {
                 scope_id: self.scope_id,
                 transition,
@@ -1647,6 +2255,12 @@ impl Desktop {
             .is_some_and(|pending| pending.scope_id != self.scope_id)
         {
             self.drafts.pending = None;
+            self.drafts.restore_focus = None;
+        }
+        if self.drafts.pending.is_none() {
+            if let Some(focus) = self.drafts.restore_focus.take() {
+                ctx.memory_mut(|memory| memory.request_focus(focus));
+            }
         }
         if self.drafts.pending.is_some() {
             let entries = self.draft_inventory();
@@ -1678,6 +2292,9 @@ impl Desktop {
                 let pending = self.drafts.pending.take().unwrap();
                 if decision == 2 {
                     self.perform_workspace_transition(ctx, pending.transition);
+                }
+                if decision != 0 {
+                    self.drafts.restore_focus = None;
                 }
                 if decision == 1 {
                     self.installation_open = false;

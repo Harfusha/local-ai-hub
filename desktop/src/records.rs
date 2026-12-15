@@ -7,6 +7,40 @@ pub struct Records<'a> {
     pub present: bool,
 }
 
+/// A concise outcome for telemetry history rows. Inference attempt rows use
+/// only the model-attempt status; transport success is a separate signal.
+pub(crate) fn telemetry_outcome(
+    locale: crate::settings::Locale,
+    row: &Value,
+) -> String {
+    use crate::settings::Locale;
+
+    let inference_attempt = row["event_type"] == "stage"
+        && row["stage"].as_str() == Some("inference_attempt");
+    let key = if inference_attempt {
+        match row["attempt_status"].as_str().map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+            Some("success") => "Model succeeded",
+            Some("failure") => "Model failed",
+            _ => "Model result unknown",
+        }
+    } else {
+        match row["success"].as_bool() {
+            Some(true) => "Succeeded",
+            Some(false) => "Failed",
+            None => "Outcome unknown",
+        }
+    };
+    match (locale, key) {
+        (Locale::Czech, "Model succeeded") => "Model uspěl".to_owned(),
+        (Locale::Czech, "Model failed") => "Model selhal".to_owned(),
+        (Locale::Czech, "Model result unknown") => "Výsledek modelu neznámý".to_owned(),
+        (Locale::Czech, "Succeeded") => "Uspělo".to_owned(),
+        (Locale::Czech, "Failed") => "Selhalo".to_owned(),
+        (Locale::Czech, "Outcome unknown") => "Výsledek neznámý".to_owned(),
+        _ => key.to_owned(),
+    }
+}
+
 /// Labels and widths describe the returned data, without changing the exact
 /// identifiers used when selecting a record or issuing a scoped request.
 pub fn column_label(field: &str) -> String {
@@ -258,6 +292,10 @@ pub fn request_period_label(period: &str) -> &'static str {
 }
 
 pub fn records<'a>(view: &str, response: &'a Value) -> Option<Records<'a>> {
+    // Activity owns a filtered, linked event presentation; a second generic table duplicates its rows and empty state.
+    if view == "Activity" {
+        return None;
+    }
     if view == "Semaphores" {
         let Some(semaphores) = response.get("semaphores").and_then(Value::as_object) else {
             return Some(Records {
@@ -392,7 +430,7 @@ pub fn records<'a>(view: &str, response: &'a Value) -> Option<Records<'a>> {
         ),
         "Commands" => (
             &["/runtime_stats/commands/active"],
-            &["command", "cwd", "class", "age_ms", "timeout_seconds"],
+            &["name", "class", "cwd", "age_ms", "timeout_seconds", "execution_id"],
         ),
         "Process sessions" => (
             &["/metrics/sessions"],
@@ -488,11 +526,10 @@ pub fn records<'a>(view: &str, response: &'a Value) -> Option<Records<'a>> {
             &["/incidents", "/items"],
             &[
                 "incident_id",
-                "operation_class",
+                "status",
                 "error_class",
                 "redacted_message",
-                "status",
-                "resolved",
+                "operation_class",
                 "attempts",
                 "confidence",
                 "updated_at",
@@ -537,7 +574,7 @@ pub fn records<'a>(view: &str, response: &'a Value) -> Option<Records<'a>> {
         ),
         "Worktrees" => (
             &["/worktrees", "/items"],
-            &["path", "branch", "head", "status"],
+            &["worktree", "branch", "head"],
         ),
         "File leases" => (
             &["/leases"],
@@ -792,16 +829,31 @@ pub fn selection_id<'a>(view: &str, item: &'a Value) -> Option<&'a str> {
         "Plans" => "id",
         "Ollama management" => "name",
         "File leases" => "lease_id",
-        "Worktrees" => "path",
+        "Worktrees" => "worktree",
         _ => return None,
     };
     item.get(key)?.as_str().filter(|id| !id.trim().is_empty())
 }
 
 pub fn recovery_request_id(item: &Value) -> Option<&str> {
-    item["request_id"]
-        .as_str()
-        .filter(|id| !id.trim().is_empty() && id.len() <= 128 && id.is_ascii())
+    let id = item["request_id"].as_str()?;
+    if item.get("request_id_exact").and_then(Value::as_bool) == Some(false) {
+        return None;
+    }
+    let visible_ascii = (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|byte| (0x21..=0x7e).contains(&byte));
+    if !visible_ascii {
+        return None;
+    }
+    let lower = id.to_ascii_lowercase();
+    let is_mask = matches!(
+        lower.as_str(),
+        "redacted" | "<redacted>" | "[redacted]" | "<path>" | "[path]" | "<request_id>" | "<id>" | "..."
+    ) || lower.contains("<redacted>")
+        || lower.contains("[redacted]");
+    (!is_mask).then_some(id)
 }
 
 pub fn can_retry_async_job(item: &Value) -> bool {
@@ -1077,6 +1129,38 @@ pub fn request_outcome(item: &Value) -> String {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct RequestFields {
+    pub model: String,
+    pub project: String,
+    pub agent: String,
+    pub route: String,
+}
+
+impl RequestFields {
+    pub fn active_count(&self) -> usize {
+        [&self.model, &self.project, &self.agent, &self.route]
+            .into_iter()
+            .filter(|value| !value.trim().is_empty())
+            .count()
+    }
+
+    // Prepare the search terms once per loaded page, outside the row loop.
+    pub fn predicate(&self) -> impl Fn(&Value) -> bool {
+        let [model, project, agent, route] = [&self.model, &self.project, &self.agent, &self.route]
+            .map(|value| value.trim().to_lowercase());
+        move |row| {
+            let contains = |key: &str, term: &str| {
+                term.is_empty() || row[key].as_str().is_some_and(|s| s.to_lowercase().contains(term))
+            };
+            contains("model", &model)
+                && (contains("project", &project) || contains("root", &project))
+                && contains("agent", &agent)
+                && (contains("route", &route) || contains("action", &route))
+        }
+    }
+}
+
 pub fn request_period_matches(item: &Value, period: &str, now_epoch_seconds: f64) -> bool {
     let window_seconds = match period {
         "" => return true,
@@ -1096,10 +1180,35 @@ pub fn request_period_matches(item: &Value, period: &str, now_epoch_seconds: f64
         .is_some_and(|created_at| created_at >= now_epoch_seconds - window_seconds)
 }
 
+pub fn endpoint_value(key: &str, value: &Value) -> String {
+    let missing = || "—".to_owned();
+    match key {
+        "type" => match value.as_str() {
+            Some("endpoint") => "HTTP".into(),
+            Some("mcp") => "MCP".into(),
+            _ => missing(),
+        },
+        "success_rate" => value.as_f64()
+            .filter(|rate| (0.0..=100.0).contains(rate))
+            .map_or_else(missing, |rate| format!("{rate:.1}%")),
+        "p50_ms" | "p95_ms" | "p99_ms" => value.as_f64()
+            .filter(|ms| ms.is_finite() && *ms >= 0.0)
+            .map_or_else(missing, |ms| format!("{ms:.1}")),
+        "calls" | "fail_calls" => value.as_u64().map_or_else(missing, |n| n.to_string()),
+        _ if value.is_null() => missing(),
+        _ => display(value),
+    }
+}
+
 pub fn endpoint_matches(item: &Value, scope: &str) -> bool {
     match scope {
         "active" => item["calls"].as_u64().is_some_and(|n| n > 0),
         "unused" => item["calls"].as_u64() == Some(0),
+        "slow" | "failing" => item["issues"].as_array().is_some_and(|issues| {
+            issues
+                .iter()
+                .any(|issue| issue.as_str() == Some(scope))
+        }),
         _ => true,
     }
 }
@@ -1108,17 +1217,24 @@ pub fn endpoint_type_matches(item: &Value, kind: &str) -> bool {
     kind == "all" || item["type"].as_str() == Some(kind)
 }
 
-fn active_endpoint_rows<'a>(response: &'a Value, kind: &str) -> Vec<&'a Value> {
+fn endpoint_benchmark_rows<'a>(response: &'a Value, kind: &str, scope: &str, filter: &str) -> Vec<&'a Value> {
+    let scope = match scope {
+        "all" | "active" | "slow" | "failing" => scope,
+        "unused" => return Vec::new(),
+        _ => "active",
+    };
     let Some(mut rows) = records("Endpoint analytics", response).map(|records| records.values)
     else {
         return Vec::new();
     };
-    rows.retain(|item| endpoint_matches(item, "active") && endpoint_type_matches(item, kind));
+    let needle = filter.to_lowercase();
+    rows.retain(|item| endpoint_matches(item, scope) && endpoint_type_matches(item, kind)
+        && (needle.is_empty() || item.to_string().to_lowercase().contains(&needle)));
     rows
 }
 
-pub fn endpoint_latency_rows<'a>(response: &'a Value, kind: &str) -> Vec<&'a Value> {
-    let mut rows = active_endpoint_rows(response, kind);
+pub fn endpoint_latency_rows<'a>(response: &'a Value, kind: &str, scope: &str, filter: &str) -> Vec<&'a Value> {
+    let mut rows = endpoint_benchmark_rows(response, kind, scope, filter);
     rows.retain(|item| {
         item["p95_ms"]
             .as_f64()
@@ -1129,8 +1245,9 @@ pub fn endpoint_latency_rows<'a>(response: &'a Value, kind: &str) -> Vec<&'a Val
     rows
 }
 
-pub fn endpoint_traffic_rows<'a>(response: &'a Value, kind: &str) -> Vec<&'a Value> {
-    let mut rows = active_endpoint_rows(response, kind);
+pub fn endpoint_traffic_rows<'a>(response: &'a Value, kind: &str, scope: &str, filter: &str) -> Vec<&'a Value> {
+    let mut rows = endpoint_benchmark_rows(response, kind, scope, filter);
+    rows.retain(|item| item["calls"].as_u64().is_some());
     sort_records(&mut rows, "calls", true);
     rows.truncate(5);
     rows
@@ -1215,6 +1332,15 @@ pub fn sort_trace_records(values: &mut [&Value], mode: &str) {
 /// Numeric timestamps in the canonical inventories are Unix seconds. Keep the
 /// exact value in hover/technical data; present a readable relative time in rows.
 pub fn relative_time(field: &str, value: &Value, now: Option<f64>) -> Option<String> {
+    localized_relative_time(crate::settings::Locale::English, field, value, now)
+}
+
+pub fn localized_relative_time(
+    locale: crate::settings::Locale,
+    field: &str,
+    value: &Value,
+    now: Option<f64>,
+) -> Option<String> {
     if !matches!(
         field,
         "created_at"
@@ -1222,6 +1348,7 @@ pub fn relative_time(field: &str, value: &Value, now: Option<f64>) -> Option<Str
             | "started_at"
             | "expires_at"
             | "last_seen"
+            | "last_used_at"
             | "timestamp"
             | "last_verified_at"
             | "modified_at"
@@ -1235,7 +1362,10 @@ pub fn relative_time(field: &str, value: &Value, now: Option<f64>) -> Option<Str
     }
     let seconds = delta.abs() as u64;
     if seconds < 1 {
-        return Some("Just now".into());
+        return Some(match locale {
+            crate::settings::Locale::Czech => "Právě teď",
+            crate::settings::Locale::English => "Just now",
+        }.into());
     }
     let (amount, unit) = match seconds {
         0..60 => (seconds, "sec"),
@@ -1243,6 +1373,20 @@ pub fn relative_time(field: &str, value: &Value, now: Option<f64>) -> Option<Str
         3600..86400 => (seconds / 3600, "hr"),
         _ => (seconds / 86400, "days"),
     };
+    if locale == crate::settings::Locale::Czech {
+        let unit = match unit {
+            "sec" => "s",
+            "min" => "min",
+            "hr" => "h",
+            _ if delta >= 0.0 && amount == 1 => "dnem",
+            _ if delta >= 0.0 => "dny",
+            _ if amount == 1 => "den",
+            _ if amount <= 4 => "dny",
+            _ => "dní",
+        };
+        let prefix = if delta < 0.0 { "Za" } else { "Před" };
+        return Some(format!("{prefix} {amount} {unit}"));
+    }
     let unit = if amount == 1 && unit == "days" {
         "day"
     } else {
@@ -1316,6 +1460,29 @@ pub fn live_event_gap(
     (missing_end >= missing_start && missing_end > 0).then_some((missing_start, missing_end))
 }
 
+// merge_events retains unique sequence numbers in ascending order. Only
+// dismiss a reported gap after all missing rows survived the local limits.
+pub fn remaining_activity_gap(gap: Option<(i64, i64)>, retained: &[Value]) -> Option<(i64, i64)> {
+    let (mut first, mut last) = gap?;
+    for seq in retained.iter().filter_map(|row| row["seq"].as_i64()) {
+        if seq == first {
+            if first == last {
+                return None;
+            }
+            first += 1;
+        }
+    }
+    for seq in retained.iter().rev().filter_map(|row| row["seq"].as_i64()) {
+        if seq == last {
+            if first == last {
+                return None;
+            }
+            last -= 1;
+        }
+    }
+    Some((first, last))
+}
+
 pub fn merge_events(buffer: &mut Vec<Value>, incoming: &[Value], limit: usize) {
     use std::collections::BTreeSet;
     let mut ids: BTreeSet<i64> = buffer.iter().filter_map(|v| v["seq"].as_i64()).collect();
@@ -1348,6 +1515,31 @@ pub fn merge_events(buffer: &mut Vec<Value>, incoming: &[Value], limit: usize) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn telemetry_outcome_uses_model_attempt_status_without_inferencing_from_transport() {
+        use crate::settings::Locale;
+
+        for (locale, expected) in [
+            (Locale::English, ["Model succeeded", "Model failed", "Model result unknown", "Succeeded", "Failed", "Outcome unknown"]),
+            (Locale::Czech, ["Model uspěl", "Model selhal", "Výsledek modelu neznámý", "Uspělo", "Selhalo", "Výsledek neznámý"]),
+        ] {
+            let attempt = |attempt_status: &str, success: bool, transport: bool| json!({
+                "event_type":"stage",
+                "stage":"inference_attempt",
+                "attempt_status":attempt_status,
+                "success":success,
+                "attempt_transport_success":transport,
+            });
+            assert_eq!(telemetry_outcome(locale, &attempt("success", false, false)), expected[0]);
+            assert_eq!(telemetry_outcome(locale, &attempt("failure", true, true)), expected[1]);
+            assert_eq!(telemetry_outcome(locale, &attempt("unknown", false, false)), expected[2]);
+            assert_eq!(telemetry_outcome(locale, &attempt("unrecognized", true, false)), expected[2]);
+            assert_eq!(telemetry_outcome(locale, &json!({"success":true})), expected[3]);
+            assert_eq!(telemetry_outcome(locale, &json!({"success":false})), expected[4]);
+            assert_eq!(telemetry_outcome(locale, &json!({})), expected[5]);
+        }
+    }
 
     #[test]
     fn column_labels_follow_locale_and_keep_unknown_field_fallback() {
@@ -1407,6 +1599,15 @@ mod tests {
         assert_eq!(selection_id("Work orders", &item), None);
         assert_eq!(selection_id("Memory", &item), None);
     }
+    #[test]
+    fn worktree_row_selects_the_git_inventory_path_only() {
+        let response = json!({"worktrees":[{"worktree":"C:/Project/demo","branch":"master","path":"wrong"}]});
+        let table = records("Worktrees", &response).unwrap();
+        assert_eq!(table.columns[0], "worktree");
+        assert_eq!(selection_id("Worktrees", table.values[0]), Some("C:/Project/demo"));
+        assert_eq!(selection_id("Worktrees", &json!({"branch":"master"})), None);
+    }
+
     #[test]
     fn semaphore_and_lease_tables_use_canonical_shapes() {
         let response = json!({"semaphores":{"gpu":{"name":"gpu","capacity":1}}});
@@ -1475,17 +1676,38 @@ mod tests {
         );
     }
     #[test]
-    fn recovery_trace_link_accepts_only_bounded_ascii_request_ids() {
+    fn recovery_trace_link_matches_hub_request_id_contract_and_exactness() {
         assert_eq!(
             recovery_request_id(&json!({"request_id":"request-1"})),
             Some("request-1")
         );
         assert_eq!(recovery_request_id(&json!({"request_id":""})), None);
+        assert_eq!(recovery_request_id(&json!({"request_id":"request 1"})), None);
+        assert_eq!(
+            recovery_request_id(&json!({"request_id":"job-unredacted-37"})),
+            Some("job-unredacted-37")
+        );
+        assert_eq!(recovery_request_id(&json!({"request_id":" request-1"})), None);
+        assert_eq!(recovery_request_id(&json!({"request_id":"request-1\n"})), None);
+        for mask in ["<redacted>", "[REDACTED]", "<path>", "<request_id>", "..."] {
+            assert_eq!(recovery_request_id(&json!({"request_id":mask})), None, "{mask}");
+        }
         assert_eq!(
             recovery_request_id(&json!({"request_id":"x".repeat(129)})),
             None
         );
         assert_eq!(recovery_request_id(&json!({"request_id":"réquest"})), None);
+        let max_id = "x".repeat(128);
+        let max_item = json!({"request_id":max_id.clone()});
+        assert_eq!(recovery_request_id(&max_item), Some(max_id.as_str()));
+        assert_eq!(
+            recovery_request_id(&json!({"request_id":"request-1", "request_id_exact":false})),
+            None
+        );
+        assert_eq!(
+            recovery_request_id(&json!({"request_id":"request-1", "request_id_exact":true})),
+            Some("request-1")
+        );
     }
     #[test]
     fn async_job_retry_button_requires_known_safe_review_admission_failure() {
@@ -1547,6 +1769,7 @@ mod tests {
             "failure",
             "PRIMARY agent"
         ));
+        assert!(event_matches_filters(&failed, "", "", "QWEN"));
         assert!(!event_matches_filters(&failed, "", "success", ""));
 
         assert!(event_matches_filters(
@@ -1827,6 +2050,33 @@ mod endpoint_filter_tests {
     }
 
     #[test]
+    fn slow_scope_checks_issue_list_instead_of_primary_status() {
+        assert!(endpoint_matches(
+            &json!({"status": "failing", "issues": ["failing", "slow"]}),
+            "slow"
+        ));
+        assert!(!endpoint_matches(
+            &json!({"status": "slow", "issues": []}),
+            "slow"
+        ));
+        assert!(!endpoint_matches(&json!({"status": "slow"}), "slow"));
+        assert!(!endpoint_matches(&json!({"issues": "slow"}), "slow"));
+    }
+
+    #[test]
+    fn failing_scope_uses_issue_list_not_any_historical_failure() {
+        assert!(endpoint_matches(
+            &json!({"fail_calls": 0, "issues": ["failing"]}),
+            "failing"
+        ));
+        assert!(!endpoint_matches(
+            &json!({"fail_calls": 1, "issues": []}),
+            "failing"
+        ));
+        assert!(!endpoint_matches(&json!({"fail_calls": 1}), "failing"));
+    }
+
+    #[test]
     fn endpoint_type_filter_keeps_only_the_selected_kind() {
         let http = json!({"type": "endpoint"});
         let mcp = json!({"type": "mcp"});
@@ -1857,13 +2107,45 @@ mod endpoint_filter_tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            names(endpoint_latency_rows(&response, "all")),
+            names(endpoint_latency_rows(&response, "all", "all", "")),
+            ["unused", "http-slowest", "mcp-2", "http-3", "mcp-4"]
+        );
+        assert_eq!(
+            names(endpoint_latency_rows(&response, "all", "active", "")),
             ["http-slowest", "mcp-2", "http-3", "mcp-4", "http-5"]
         );
         assert_eq!(
-            names(endpoint_traffic_rows(&response, "endpoint")),
+            names(endpoint_traffic_rows(&response, "endpoint", "active", "")),
             ["http-7", "http-5", "http-3", "http-slowest"]
         );
+    }
+
+    #[test]
+    fn endpoint_benchmark_scope_filters_before_top_five_ranking() {
+        let response = json!({"items": [
+            {"name":"busy-1","type":"endpoint","calls":1000,"p95_ms":900,"issues":[]},
+            {"name":"busy-2","type":"endpoint","calls":900,"p95_ms":800,"issues":[]},
+            {"name":"busy-3","type":"endpoint","calls":800,"p95_ms":700,"issues":[]},
+            {"name":"busy-4","type":"endpoint","calls":700,"p95_ms":600,"issues":[]},
+            {"name":"busy-5","type":"endpoint","calls":600,"p95_ms":500,"issues":[]},
+            {"name":"rare-failing","type":"endpoint","calls":1,"p95_ms":1,"issues":["failing"]}
+        ]});
+        let names = |rows: Vec<&Value>| {
+            rows.iter()
+                .map(|row| row["name"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            names(endpoint_latency_rows(&response, "all", "failing", "")),
+            ["rare-failing"]
+        );
+        assert_eq!(
+            names(endpoint_traffic_rows(&response, "all", "failing", "")),
+            ["rare-failing"]
+        );
+        assert!(endpoint_latency_rows(&response, "all", "unused", "").is_empty());
+        assert!(endpoint_traffic_rows(&response, "all", "unused", "").is_empty());
     }
 
     #[test]
@@ -1908,6 +2190,19 @@ mod request_filter_tests {
             "re"
         ));
         assert!(request_matches(&json!({"success":false}), "failed", ""));
+    }
+
+    #[test]
+    fn activity_gap_only_closes_when_backfill_is_retained() {
+        let mut rows = vec![json!({"seq":6}), json!({"seq":7})];
+        let gap = live_event_gap(0, 1, Some(6));
+        let older: Vec<_> = (1..=5).map(|seq| json!({"seq":seq})).collect();
+        merge_events(&mut rows, &older, 4);
+        assert_eq!(remaining_activity_gap(gap, &rows), Some((1, 3)));
+        merge_events(&mut rows, &[older[0].clone(), older[2].clone()], 7);
+        assert_eq!(remaining_activity_gap(gap, &rows), Some((2, 2)));
+        merge_events(&mut rows, &older, 7);
+        assert_eq!(remaining_activity_gap(gap, &rows), None);
     }
 
     #[test]

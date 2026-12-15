@@ -378,6 +378,7 @@ fn view_search_aliases(view: &str) -> &'static [&'static str] {
             "game mode",
             "hern\u{00ed} re\u{017e}im",
             "hr\u{00e1}n\u{00ed}",
+            "re\u{017e}im \u{010d}innosti",
         ],
         "Recent errors" => &[
             "transport closed",
@@ -577,6 +578,9 @@ mod catalog_tests {
                 mode,
             ),
             (crate::settings::Locale::Czech, "herni rezim", mode),
+            (crate::settings::Locale::Czech, "re\u{017e}im \u{010d}innosti", mode),
+            (crate::settings::Locale::Czech, "rezim cinnosti", mode),
+            (crate::settings::Locale::Czech, "Re\u{017e}im aktivity", mode),
             (crate::settings::Locale::English, "Transport closed", errors),
             (crate::settings::Locale::Czech, "Transport closed", errors),
             (

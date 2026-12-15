@@ -514,6 +514,9 @@ pub(super) fn view_request(view: &str, root: &str, id: &str) -> Value {
 pub(super) fn activity_page_request(after: i64) -> Value {
     request("read", json!({"view": "Activity", "after": after}))
 }
+pub(super) fn activity_older_page_request(before: i64, limit: i64) -> Value {
+    request("read", json!({"view": "Activity", "before": before, "limit": limit}))
+}
 pub(super) fn update_check_request() -> Value {
     request("update_check", json!({"confirmed": true}))
 }

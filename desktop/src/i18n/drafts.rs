@@ -25,6 +25,8 @@ const CATALOG: &[(&str, &str)] = &[
     ("Repository configuration", "Konfigurace repozitáře"),
     ("Save outcome needs review", "Výsledek uložení je třeba zkontrolovat"),
     ("Knowledge record changes", "Změny záznamu znalostí"),
+    ("Memory record", "Záznam paměti"),
+    ("Memory record changes", "Změny záznamu paměti"),
     ("New plan", "Nový plán"),
     ("Untitled plan item", "Nepojmenovaná položka plánu"),
     ("New task", "Nová úloha"),

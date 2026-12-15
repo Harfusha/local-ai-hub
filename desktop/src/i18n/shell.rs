@@ -1,4 +1,6 @@
 const CATALOG: &[(&str, &str)] = &[
+    ("Data", "Data"),
+    ("Close technical data", "Zavřít technická data"),
     ("All projects", "Všechny projekty"),
     ("Select project…", "Vybrat projekt…"),
     ("Select registered project · Ctrl/Cmd+L", "Vybrat registrovaný projekt · Ctrl/Cmd+L"),
@@ -26,6 +28,14 @@ const CATALOG: &[(&str, &str)] = &[
     ("Find a view  Ctrl+K", "Najít zobrazení  Ctrl+K"),
     ("Find a view", "Najít zobrazení"),
     ("Find", "Najít"),
+    ("Views", "Pohledy"),
+    ("Requests", "Požadavky"),
+    ("Endpoints", "Endpointy"),
+    ("Section views", "Pohledy sekce"),
+    ("Models", "Modely"),
+    ("Hardware", "Hardware"),
+    ("Laya / search", "Laya / hledání"),
+    ("Telemetry", "Telemetrie"),
     ("Expand or collapse navigation", "Rozbalit nebo sbalit navigaci"),
     ("views", "zobrazení"),
     ("Find in this section", "Hledat v této sekci"),
@@ -41,6 +51,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Workspace", "Pracovní prostor"),
     ("View result", "Zobrazit výsledek"),
     ("Results", "Výsledky"),
+    ("View error", "Zobrazit chybu"),
     ("A new operation result is ready. Open its recorded response.", "Výsledek nové operace je připraven. Otevřete zaznamenanou odpověď."),
     ("Inspect the latest response. Your workspace and edits are kept.", "Prohlédněte si poslední odpověď. Pracovní prostor i úpravy zůstanou zachovány."),
     ("Return to the workspace and your preserved edits.", "Vraťte se do pracovního prostoru k zachovaným úpravám."),
@@ -49,7 +60,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Go to a view", "Přejít na zobrazení"),
     ("Where do you want to go?", "Kam chcete přejít?"),
     ("Search by view name or action…", "Hledat podle názvu zobrazení nebo akce…"),
-    ("↑ ↓ Select · Enter Open · Esc Close", "↑ ↓ Výběr · Enter Otevřít · Esc Zavřít"),
+    ("Arrow Up/Down: select · Enter: open · Esc: close", "Šipky nahoru/dolů: vybrat · Enter: otevřít · Esc: zavřít"),
     ("No matching views. Try a shorter search.", "Žádná zobrazení neodpovídají. Zkuste kratší hledání."),
     ("Open a local folder", "Otevřít místní složku"),
     ("Select a project", "Vybrat projekt"),
@@ -57,10 +68,11 @@ const CATALOG: &[(&str, &str)] = &[
     ("Open or select a project", "Otevřít nebo vybrat projekt"),
     ("Registered project", "Registrovaný projekt"),
     ("Filter registered projects", "Filtrovat registrované projekty"),
-    ("Project name…", "Název projektu…"),
+    ("Project name or path…", "Název projektu nebo cesta…"),
     ("No registered projects match the filter.", "Filtru neodpovídá žádný registrovaný projekt."),
     ("Select a registered project…", "Vyberte registrovaný projekt…"),
-    ("Registered projects are not loaded yet.", "Registrované projekty se ještě nenačetly."),
+    ("Loading registered projects…", "Načítají se registrované projekty…"),
+    ("Registered project list is unavailable.", "Seznam registrovaných projektů není dostupný."),
     ("Connect to the Hub to load registered projects.", "Připojte se k Hubu a načtěte registrované projekty."),
     ("Showing the last loaded project list. Refresh Projects for current data.", "Zobrazuje se poslední načtený seznam. Aktuální údaje načtete obnovením stránky Projekty."),
     ("No registered projects are available in this view.", "V tomto zobrazení nejsou dostupné žádné registrované projekty."),
@@ -100,5 +112,11 @@ mod tests {
             text(Locale::Czech, "Showing the last loaded project list. Refresh Projects for current data."),
             "Zobrazuje se poslední načtený seznam. Aktuální údaje načtete obnovením stránky Projekty."
         );
+    }
+
+    #[test]
+    fn section_views_navigation_label_is_available_in_both_locales() {
+        assert_eq!(text(Locale::English, "Section views"), "Section views");
+        assert_eq!(text(Locale::Czech, "Section views"), "Pohledy sekce");
     }
 }

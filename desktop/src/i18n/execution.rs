@@ -1,6 +1,7 @@
 const CATALOG: &[(&str, &str)] = &[
     ("Verification status unavailable.", "Stav ověření není k dispozici."),
-    ("Verified execution", "Ověřené provádění"),
+    ("No receipts recorded", "Zatím nejsou žádné doklady"),
+    ("Receipt count unavailable", "Počet dokladů není dostupný"),
     ("Profile", "Profil"),
     ("Status", "Stav"),
     ("Confirmation", "Potvrzení"),

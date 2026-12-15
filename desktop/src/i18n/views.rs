@@ -1,7 +1,7 @@
 const CATALOG: &[(&str, &str)] = &[
     (
-        "Worktree path (release); repository root above",
-        "Cesta k pracovnímu stromu (vydání); kořen repozitáře je výše",
+        "Worktree path to release",
+        "Cesta k pracovnímu stromu pro uvolnění",
     ),
     (
         "Prune stale worktrees",
@@ -25,16 +25,16 @@ mod tests {
         assert_eq!(
             text(
                 Locale::English,
-                "Worktree path (release); repository root above"
+                "Worktree path to release"
             ),
-            "Worktree path (release); repository root above"
+            "Worktree path to release"
         );
         assert_eq!(
             text(
                 Locale::Czech,
-                "Worktree path (release); repository root above"
+                "Worktree path to release"
             ),
-            "Cesta k pracovnímu stromu (vydání); kořen repozitáře je výše"
+            "Cesta k pracovnímu stromu pro uvolnění"
         );
         assert_eq!(
             text(Locale::English, "Prune stale worktrees"),

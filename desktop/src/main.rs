@@ -169,6 +169,190 @@ struct Completed {
     probe: bool,
     live: bool,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OlderActivityPageState {
+    More,
+    Exhausted,
+    Stalled,
+    LocallyLimited,
+}
+
+fn older_activity_page_state(
+    events: &[Value],
+    oldest: Option<i64>,
+    before: Option<i64>,
+) -> OlderActivityPageState {
+    if events.is_empty() {
+        return OlderActivityPageState::Exhausted;
+    }
+    let Some(minimum_sequence) = events
+        .iter()
+        .filter_map(|event| event["seq"].as_i64())
+        .min()
+    else {
+        return if before.is_some() {
+            OlderActivityPageState::Stalled
+        } else {
+            OlderActivityPageState::More
+        };
+    };
+    if oldest.is_some_and(|oldest| oldest >= minimum_sequence) {
+        return OlderActivityPageState::Exhausted;
+    }
+    if before.is_some_and(|before| minimum_sequence >= before) {
+        return OlderActivityPageState::Stalled;
+    }
+    OlderActivityPageState::More
+}
+
+fn older_activity_merged_page_state(
+    page_state: OlderActivityPageState,
+    previous_oldest: Option<i64>,
+    retained_oldest: Option<i64>,
+) -> OlderActivityPageState {
+    if page_state == OlderActivityPageState::More
+        && previous_oldest.is_some_and(|previous| {
+            retained_oldest.map_or(true, |retained| retained >= previous)
+        })
+    {
+        OlderActivityPageState::LocallyLimited
+    } else {
+        page_state
+    }
+}
+
+fn should_preserve_live_record_detail(
+    label: &str,
+    current_view: &str,
+    snapshot_view: &str,
+    live: bool,
+    mutating: bool,
+    probe: bool,
+    same_scope: bool,
+    same_view: bool,
+    has_record_detail: bool,
+    response: &Value,
+) -> bool {
+    let requires_live_stream = matches!(label, "Activity" | "Agent event stream");
+    if !matches!(label, "Activity" | "Agent event stream" | "Active requests")
+        || current_view != label
+        || snapshot_view != label
+        || (requires_live_stream && !live)
+        || mutating
+        || probe
+        || !same_scope
+        || !same_view
+        || !has_record_detail
+        || response["success"] != true
+        || response["permission_denied"] == true
+        || response["authorized"] == false
+        || response["permissions_available"] == false
+        || response["telemetry_available"] == false
+        || response["cursor_reset"] == true
+        || response["replay_cursor_reset"] == true
+    {
+        return false;
+    }
+    let reset_control = response["controls"].as_array().is_some_and(|controls| {
+        controls.iter().any(|control| {
+            matches!(
+                control["kind"].as_str(),
+                Some("cursor_reset" | "replay_cursor_reset")
+            )
+        })
+    });
+    if reset_control {
+        return false;
+    }
+    match label {
+        "Activity" | "Agent event stream" => response["events"].is_array(),
+        "Active requests" => records::records(label, response)
+            .is_some_and(|table| table.present),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod live_record_detail_tests {
+    use super::should_preserve_live_record_detail;
+    use serde_json::{json, Value};
+
+    fn response(label: &str) -> Value {
+        match label {
+            "Activity" | "Agent event stream" => json!({"success":true,"events":[]}),
+            "Active requests" => {
+                json!({"success":true,"observability":{"active_requests":[]}})
+            }
+            _ => json!({"success":true}),
+        }
+    }
+
+    fn preserve(label: &str, value: &Value) -> bool {
+        should_preserve_live_record_detail(
+            label,
+            label,
+            label,
+            label != "Active requests",
+            false,
+            false,
+            true,
+            true,
+            true,
+            value,
+        )
+    }
+
+    #[test]
+    fn live_record_detail_survives_only_verified_same_view_reads() {
+        for label in ["Activity", "Agent event stream", "Active requests"] {
+            assert!(preserve(label, &response(label)), "valid {label} read");
+        }
+
+        assert!(!preserve("Requests", &response("Requests")));
+        assert!(!should_preserve_live_record_detail(
+            "Activity", "Agent event stream", "Activity", true, false, false, true, true, true,
+            &response("Activity")
+        ));
+        assert!(!should_preserve_live_record_detail(
+            "Activity", "Activity", "Other view", true, false, false, true, true, true,
+            &response("Activity")
+        ));
+        assert!(!should_preserve_live_record_detail(
+            "Activity", "Activity", "Activity", true, false, false, false, true, true,
+            &response("Activity")
+        ));
+        assert!(!should_preserve_live_record_detail(
+            "Activity", "Activity", "Activity", true, false, false, true, false, true,
+            &response("Activity")
+        ));
+        assert!(!should_preserve_live_record_detail(
+            "Activity", "Activity", "Activity", true, false, false, true, true, false,
+            &response("Activity")
+        ));
+
+        for invalid in [
+            json!({"success":false,"events":[]}),
+            json!({"success":true}),
+            json!({"success":true,"events":[],"telemetry_available":false}),
+            json!({"success":true,"events":[],"authorized":false}),
+            json!({"success":true,"events":[],"permission_denied":true}),
+            json!({"success":true,"events":[],"permissions_available":false}),
+            json!({"success":true,"events":[],"cursor_reset":true}),
+            json!({"success":true,"events":[],"controls":[{"kind":"replay_cursor_reset"}]}),
+        ] {
+            assert!(!preserve("Activity", &invalid), "invalid response: {invalid}");
+        }
+
+        for (live, mutating, probe) in [(false, false, false), (true, true, false), (true, false, true)] {
+            assert!(!should_preserve_live_record_detail(
+                "Activity", "Activity", "Activity", live, mutating, probe, true, true, true,
+                &response("Activity")
+            ));
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 struct TaskFormState {
     goal: String,
@@ -187,6 +371,7 @@ struct TaskFormState {
 
 #[derive(Clone)]
 struct TaskSearchState {
+    resume_editor: bool,
     offset: i64,
     back: Vec<i64>,
     limit: i64,
@@ -219,6 +404,11 @@ struct CachedView {
     activity_after: i64,
     activity_events: Vec<Value>,
     activity_follow: bool,
+    activity_older_exhausted: bool,
+    activity_older_stalled: bool,
+    activity_older_locally_limited: bool,
+    activity_older_request_id: Option<u64>,
+    activity_older_before: Option<i64>,
     activity_gap: Option<(i64, i64)>,
     activity_reset_from: Option<i64>,
     live_events: Vec<Value>,
@@ -239,6 +429,7 @@ struct CachedView {
     execution: views::execution::State,
     plan_draft: Option<PlanDraft>,
     status: String,
+    status_locale: settings::Locale,
 }
 
 impl CachedView {
@@ -437,15 +628,98 @@ fn operation_result_label(
         Some("bundle_import") => "Import project".into(),
         Some("diagnostics_export") => "Export encrypted diagnostics".into(),
         None => match label.as_str() {
+            "Operator catalog" => localized_view_label(locale, "Approved actions").into(),
+            "Knowledge query" => translations::text(locale, "Knowledge query").into(),
+            "Knowledge catalog" => translations::text(locale, "Knowledge catalog").into(),
+            knowledge_workflow::editor::PREVIEW => translations::text(locale, knowledge_workflow::editor::PREVIEW).into(),
+            knowledge_workflow::editor::SAVE => translations::text(locale, knowledge_workflow::editor::SAVE).into(),
+            knowledge_workflow::editor::RECOVER => translations::text(locale, knowledge_workflow::editor::RECOVER).into(),
+            "Trace detail" => translations::text(locale, "Trace detail").into(),
+            "Plans" => translations::text(locale, "Plans").into(),
+            "Plan detail" => translations::text(locale, "Plan detail").into(),
+            "Plan board" => translations::text(locale, "Plan board").into(),
+            "Incident preview" => translations::text(locale, "Incident preview").into(),
+            "Incident verification" => translations::text(locale, "Incident verification").into(),
+            "Incidents" => translations::text(locale, "Incidents").into(),
             "Export project" => translations::text(locale, "Export project").into(),
             "Import project" => translations::text(locale, "Import project").into(),
             "Export encrypted diagnostics" => {
                 translations::text(locale, "Export encrypted diagnostics").into()
             }
-            _ => label,
+            _ => view_destination(&label)
+                .map(|(page, view)| localized_view_label(locale, PAGES[page].1[view]).into())
+                .unwrap_or(label),
         },
         _ => label,
     }
+}
+
+#[derive(Clone, Copy)]
+enum GeneratedResponseStatus {
+    DegradedHub,
+    Failed,
+    Received,
+}
+
+fn generated_response_status(
+    locale: settings::Locale,
+    label: &str,
+    kind: GeneratedResponseStatus,
+    display_capped: bool,
+) -> String {
+    let message = match kind {
+        GeneratedResponseStatus::DegradedHub => {
+            "degraded Hub state received — review the reported dependencies"
+        }
+        GeneratedResponseStatus::Failed => "operation failed — inspect details",
+        GeneratedResponseStatus::Received => "response received",
+    };
+    format!(
+        "{}: {}{}",
+        operation_result_label(locale, None, label.to_owned()),
+        translations::text(locale, message),
+        if display_capped {
+            translations::text(locale, " (display capped)")
+        } else {
+            ""
+        }
+    )
+}
+
+fn relocalize_cached_response_status(
+    status: &str,
+    source_locale: settings::Locale,
+    locale: settings::Locale,
+    view: &str,
+) -> Option<String> {
+    if source_locale == locale {
+        return None;
+    }
+    let response_labels = [
+        Some(view),
+        (view == "Trace index").then_some("Trace detail"),
+    ];
+    for response_label in response_labels.into_iter().flatten() {
+        for kind in [
+            GeneratedResponseStatus::DegradedHub,
+            GeneratedResponseStatus::Failed,
+            GeneratedResponseStatus::Received,
+        ] {
+            for display_capped in [false, true] {
+                if status
+                    == generated_response_status(source_locale, response_label, kind, display_capped)
+                {
+                    return Some(generated_response_status(
+                        locale,
+                        response_label,
+                        kind,
+                        display_capped,
+                    ));
+                }
+            }
+        }
+    }
+    None
 }
 
 fn workspace_page_request(mut request: Value, offset: usize) -> Value {
@@ -528,6 +802,8 @@ struct Desktop {
     benchmark_operation: String,
     benchmark_model: String,
     benchmark_prompt: String,
+    benchmark_template: String,
+    benchmark_compare_prompt: String,
     benchmark_num_tokens: i64,
     benchmark_context_tokens: i64,
     benchmark_suite_name: String,
@@ -592,10 +868,13 @@ struct Desktop {
     changes: views::changes::State,
     execution: views::execution::State,
     plan_draft: Option<PlanDraft>,
+    // A verified alternative to a dirty draft, never restored from view history.
+    plan_observed_draft: Option<PlanDraft>,
     parked_plan_drafts: VecDeque<PlanDraft>,
     description: String,
     archive_path: String,
     archive_index_observation: Option<(Instant, Value)>,
+    pending_archive_result_auto_open: Option<(u64, u64, u64)>,
     semaphore: String,
     capacity: i64,
     semaphore_ttl_seconds: i64,
@@ -614,6 +893,7 @@ struct Desktop {
     trace_min_ms: i64,
     request_status: String,
     request_action: String,
+    request_fields: records::RequestFields,
     request_period: String,
     request_sort: String,
     request_desc: bool,
@@ -653,8 +933,15 @@ struct Desktop {
     endpoint_sort: String,
     endpoint_desc: bool,
     activity_after: i64,
+    recent_activity_period: String,
     activity_events: Vec<Value>,
     activity_follow: bool,
+    activity_paused_through: Option<u64>,
+    activity_older_exhausted: bool,
+    activity_older_stalled: bool,
+    activity_older_locally_limited: bool,
+    activity_older_request_id: Option<u64>,
+    activity_older_before: Option<i64>,
     activity_gap: Option<(i64, i64)>,
     activity_reset_from: Option<i64>,
     stream_id: String,
@@ -678,6 +965,9 @@ struct Desktop {
     board_compact: bool,
     board_filter: work_board::Filter,
     vision_path: String,
+    vision_local: bool,
+    vision_pixels: Option<Value>,
+    vision_texture: Option<egui::TextureHandle>,
     vision_selected_bundle: Option<Value>,
     vision_page_cursor: Option<Value>,
     vision_cursor_back: Vec<Option<Value>>,
@@ -736,6 +1026,7 @@ struct Desktop {
     status: String,
     transfer_progress: Arc<Mutex<BTreeMap<u64, TransferProgress>>>,
     service: Option<bool>,
+    probe_failed: bool,
     last_probe: Instant,
     auto_probe: bool,
     installation_open: bool,
@@ -791,6 +1082,8 @@ impl Desktop {
             benchmark_operation: "Hardware benchmark".into(),
             benchmark_model: String::new(),
             benchmark_prompt: String::new(),
+            benchmark_template: String::new(),
+            benchmark_compare_prompt: String::new(),
             benchmark_num_tokens: 40,
             benchmark_context_tokens: 8192,
             benchmark_suite_name: "default".into(),
@@ -842,7 +1135,7 @@ impl Desktop {
             incident_query: String::new(),
             incident_limit: 100,
             incident_operation_class: "command".into(),
-            incident_error_class: "RuntimeError".into(),
+            incident_error_class: String::new(),
             incident_message: String::new(),
             incident_root_cause: String::new(),
             incident_verified_fix: String::new(),
@@ -855,10 +1148,12 @@ impl Desktop {
             changes: views::changes::State::default(),
             execution: views::execution::State::default(),
             plan_draft: None,
+            plan_observed_draft: None,
             parked_plan_drafts: VecDeque::new(),
             description: String::new(),
             archive_path: String::new(),
             archive_index_observation: None,
+            pending_archive_result_auto_open: None,
             semaphore: String::new(),
             capacity: 1,
             semaphore_ttl_seconds: 300,
@@ -877,6 +1172,7 @@ impl Desktop {
             trace_min_ms: 0,
             request_status: "all".into(),
             request_action: String::new(),
+            request_fields: records::RequestFields::default(),
             request_period: String::new(),
             request_sort: "created_at".into(),
             request_desc: true,
@@ -916,8 +1212,15 @@ impl Desktop {
             endpoint_sort: "calls".into(),
             endpoint_desc: true,
             activity_after: 0,
+            recent_activity_period: "all".into(),
             activity_events: Vec::new(),
             activity_follow: false,
+            activity_paused_through: None,
+            activity_older_exhausted: false,
+            activity_older_stalled: false,
+            activity_older_locally_limited: false,
+            activity_older_request_id: None,
+            activity_older_before: None,
             activity_gap: None,
             activity_reset_from: None,
             stream_id: String::new(),
@@ -928,7 +1231,7 @@ impl Desktop {
             live_events: Vec::new(),
             auto_live: false,
             last_live: Instant::now(),
-            plan_status: "planned".into(),
+            plan_status: String::new(),
             plan_query: String::new(),
             plan_lifecycle: String::new(),
             plan_limit: 100,
@@ -941,6 +1244,9 @@ impl Desktop {
             board_compact: true,
             board_filter: work_board::Filter::default(),
             vision_path: String::new(),
+            vision_local: false,
+            vision_pixels: None,
+            vision_texture: None,
             vision_selected_bundle: None,
             vision_page_cursor: None,
             vision_cursor_back: Vec::new(),
@@ -1011,6 +1317,7 @@ impl Desktop {
             },
             transfer_progress: Arc::new(Mutex::new(BTreeMap::new())),
             service: None,
+            probe_failed: false,
             last_probe: Instant::now() - Duration::from_secs(30),
             auto_probe: true,
             installation_open,
@@ -1033,8 +1340,7 @@ impl Desktop {
 
     fn from_creation_context(cc: &eframe::CreationContext<'_>, start_in_tray: bool) -> Self {
         let mut desktop = Self::new();
-        (desktop.page, desktop.view) = view_destination("Projects").expect("Projects view");
-        desktop.inventory_prefetch.enable();
+        desktop.prepare_creation_start();
         theme::install(&cc.egui_ctx);
         install_native_window_shortcuts(&cc.egui_ctx);
         desktop.shell = shell::State::load(cc.storage);
@@ -1062,6 +1368,21 @@ impl Desktop {
         }
         desktop.read_after_navigation(&cc.egui_ctx);
         desktop
+    }
+
+    fn prepare_creation_start(&mut self) {
+        (self.page, self.view) = view_destination("Overview").expect("Overview view");
+        self.inventory_prefetch.enable();
+        // The initial Overview read is itself the first liveness check.
+        // Delay the periodic Overview refresh so it cannot duplicate startup.
+        self.last_probe = Instant::now();
+    }
+
+    fn confirm_overview_connection(&mut self, value: &Value) {
+        if let Some(online) = value["hub_online"].as_bool() {
+            self.service = Some(online);
+        }
+        self.probe_failed = false;
     }
 
     fn current(&self) -> &'static str {
@@ -1131,6 +1452,11 @@ impl Desktop {
                 activity_after: self.activity_after,
                 activity_events: self.activity_events.clone(),
                 activity_follow: self.activity_follow,
+                activity_older_exhausted: self.activity_older_exhausted,
+                activity_older_stalled: self.activity_older_stalled,
+                activity_older_locally_limited: self.activity_older_locally_limited,
+                activity_older_request_id: self.activity_older_request_id,
+                activity_older_before: self.activity_older_before,
                 activity_gap: self.activity_gap,
                 activity_reset_from: self.activity_reset_from,
                 live_events: self.live_events.clone(),
@@ -1145,6 +1471,9 @@ impl Desktop {
                 task_form: self.current_task_form(),
                 task_search: matches!(self.current(), "Tasks" | "Run history").then(|| {
                     TaskSearchState {
+                        resume_editor: self.current() == "Tasks"
+                            && self.shell.expanded_actions
+                            && self.task_form_dirty(),
                         offset: self.task_offset,
                         back: self.task_back.clone(),
                         limit: self.task_limit,
@@ -1166,6 +1495,7 @@ impl Desktop {
                 execution: self.execution.clone(),
                 plan_draft: self.plan_draft.clone(),
                 status: self.status.clone(),
+                status_locale: self.locale,
             },
         ));
         self.trim_view_cache(MAX_VIEW_CACHE_BYTES);
@@ -1221,6 +1551,7 @@ impl Desktop {
         self.changes = views::changes::State::default();
         self.execution = views::execution::State::default();
         self.plan_draft = None;
+        self.plan_observed_draft = None;
         self.goal.clear();
         self.criteria.clear();
         self.task_contract_revision.clear();
@@ -1234,6 +1565,9 @@ impl Desktop {
         self.task_session.clear();
         self.task_risk = "normal".into();
         let target = PAGES[page].1[view];
+        if target == "Projects" {
+            self.filter = self.history.project_list_filter.take().unwrap_or_default();
+        }
         if matches!(target, "Tasks" | "Run history") {
             self.task_offset = 0;
             self.task_back.clear();
@@ -1285,6 +1619,11 @@ impl Desktop {
         self.activity_after = cached.activity_after;
         self.activity_events = cached.activity_events;
         self.activity_follow = cached.activity_follow;
+        self.activity_older_exhausted = cached.activity_older_exhausted;
+        self.activity_older_stalled = cached.activity_older_stalled;
+        self.activity_older_locally_limited = cached.activity_older_locally_limited;
+        self.activity_older_request_id = cached.activity_older_request_id;
+        self.activity_older_before = cached.activity_older_before;
         self.activity_gap = cached.activity_gap;
         self.activity_reset_from = cached.activity_reset_from;
         self.live_events = cached.live_events;
@@ -1309,6 +1648,10 @@ impl Desktop {
         self.task_form_baseline = cached.task_form.baseline;
         self.task_contract_lists = cached.task_form.lists;
         if let Some(search) = cached.task_search {
+            if target == "Tasks" && search.resume_editor && self.task_form_dirty() {
+                self.shell.open_plan_editor = true;
+                self.shell.expanded_actions = true;
+            }
             self.task_offset = search.offset;
             self.task_back = search.back;
             self.task_limit = search.limit;
@@ -1326,7 +1669,14 @@ impl Desktop {
         self.changes = cached.changes;
         self.execution = cached.execution;
         self.plan_draft = cached.plan_draft;
-        self.status = cached.status;
+        self.plan_observed_draft = None;
+        self.status = relocalize_cached_response_status(
+            &cached.status,
+            cached.status_locale,
+            self.locale,
+            target,
+        )
+        .unwrap_or(cached.status);
         // A log cursor addresses an accepted reader session. Reload on return
         // instead of displaying a generic cached response as that session.
         if target == "Service health" {
@@ -1566,7 +1916,16 @@ impl Desktop {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        let Some((index, done)) = ready else { return };
+        let Some((index, mut done)) = ready else { return };
+        // Even a late or rejected inspection must not deposit pixels in
+        // activity history, raw results, search, or the copyable receipt.
+        let local_preview = if done.label == "Image inspection" {
+            done.result.as_mut().ok()
+                .and_then(Value::as_object_mut)
+                .and_then(|fields| fields.remove("local_preview"))
+        } else {
+            None
+        };
         let operation = self.operations.remove(index);
         if inventory_prefetch::changes_registered_projects(&operation.key) {
             self.invalidate_project_registry();
@@ -1722,6 +2081,15 @@ impl Desktop {
             }
             return;
         }
+        // A live read can finish after the user has stopped following. Keep the
+        // receipt but do not change the displayed history or its resume cursor.
+        if done.live && done.label == "Activity" && !operation.mutating
+            && self.activity_paused_through.is_some_and(|id| done.request_id <= id)
+            && self.activity_older_request_id != Some(done.request_id)
+        {
+            self.retain_background_result(done);
+            return;
+        }
         if !operation.mutating
             && !done.probe
             && !operation.key.starts_with("log_sources:")
@@ -1800,15 +2168,21 @@ impl Desktop {
                 return;
             }
         }
+        self.pending_archive_result_auto_open = None;
+        if done.label == "Plan detail" || operation.mutating {
+            self.plan_observed_draft = None;
+        }
         match done.result {
             Ok(value) if done.probe => {
                 self.service = value["online"].as_bool();
+                self.probe_failed = false;
                 self.configure_inventory_watch(&value);
                 self.installation_error = None;
                 self.status = translations::text(self.locale, "Hub connection checked.").into();
                 self.last_probe = Instant::now();
             }
             Err(error) if done.probe => {
+                self.probe_failed = true;
                 if error.starts_with("Hub installation not found.") {
                     self.report_missing_install(&error);
                 } else {
@@ -1821,6 +2195,27 @@ impl Desktop {
                 self.last_probe = Instant::now();
             }
             Ok(mut value) => {
+                let keep_live_record_detail = should_preserve_live_record_detail(
+                    &done.label,
+                    self.current(),
+                    &self.snapshot_view,
+                    done.live,
+                    operation.mutating,
+                    done.probe,
+                    operation.scope_id == done.scope_id && done.scope_id == self.scope_id,
+                    operation.label == done.label
+                        && done.view_id == operation_view_id
+                        && operation_view_id == self.view_id,
+                    self.record_detail.is_some(),
+                    &value,
+                );
+                if done.label == "Image inspection" && self.current() == "Vision review"
+                    && self.vision_local && value["success"] == true
+                    && value["file"].as_str() == Some(self.vision_path.trim())
+                {
+                    self.vision_texture = None;
+                    self.vision_pixels = local_preview;
+                }
                 self.fence_project_registry_read(&done.label, done.request_id, &mut value);
                 self.response_error = None;
                 if done.label == "Trace detail" {
@@ -1838,11 +2233,7 @@ impl Desktop {
                     && value["success"] == true
                     && value["plan"]["id"].as_str() == Some(self.entity.as_str())
                 {
-                    self.plan_draft = PlanDraft::merge_observed(
-                        self.plan_draft.take(),
-                        PlanDraft::from_response(&value, &self.entity, &self.plan_task),
-                    );
-                    self.revision = value["file_revision"].as_str().unwrap_or_default().into();
+                    self.observe_plan_detail(&value);
                     let mut record = if self.plan_task.is_empty() {
                         value["plan"].clone()
                     } else {
@@ -1864,7 +2255,7 @@ impl Desktop {
                 }
 
                 if done.label == "Overview" {
-                    self.service = Some(true);
+                    self.confirm_overview_connection(&value);
                     summary::observe_live_telemetry(&mut self.live_telemetry_samples, &value);
                 }
                 if done.label == "Runtime health" {
@@ -1881,26 +2272,98 @@ impl Desktop {
                 if done.live {
                     self.last_live = Instant::now();
                     if done.label == "Activity" {
-                        let requested_after = self.activity_after;
-                        let cursor = value["cursor"].as_i64().unwrap_or(requested_after);
-                        let oldest = value["oldest"].as_i64().unwrap_or(cursor);
-                        if cursor < requested_after {
-                            self.activity_reset_from = Some(requested_after);
-                            self.activity_gap = None;
-                            self.activity_events.clear();
-                        } else if let Some(gap) = records::live_event_gap(
-                            requested_after,
-                            oldest,
-                            value["events"][0]["seq"].as_i64(),
-                        ) {
-                            self.activity_gap = Some(gap);
+                        if self.activity_older_request_id == Some(done.request_id) {
+                            self.activity_older_request_id = None;
+                            let requested_before = self.activity_older_before.take();
+                            if value["success"] != false {
+                                if let Some(events) = value["events"].as_array() {
+                                    let previous_oldest = self
+                                        .activity_events
+                                        .iter()
+                                        .filter_map(|event| event["seq"].as_i64())
+                                        .min();
+                                    let page_state = older_activity_page_state(
+                                        events,
+                                        value["oldest"].as_i64(),
+                                        requested_before,
+                                    );
+                                    records::merge_events(&mut self.activity_events, events, 500);
+                                    self.activity_gap = records::remaining_activity_gap(
+                                        self.activity_gap,
+                                        &self.activity_events,
+                                    );
+                                    let retained_oldest = self
+                                        .activity_events
+                                        .iter()
+                                        .filter_map(|event| event["seq"].as_i64())
+                                        .min();
+                                    let page_state = older_activity_merged_page_state(
+                                        page_state,
+                                        previous_oldest,
+                                        retained_oldest,
+                                    );
+                                    match page_state {
+                                        OlderActivityPageState::More => {
+                                            self.activity_older_exhausted = false;
+                                            self.activity_older_stalled = false;
+                                            self.activity_older_locally_limited = false;
+                                        }
+                                        OlderActivityPageState::Exhausted => {
+                                            self.activity_older_exhausted = true;
+                                            self.activity_older_stalled = false;
+                                            self.activity_older_locally_limited = false;
+                                        }
+                                        OlderActivityPageState::Stalled => {
+                                            self.activity_older_exhausted = false;
+                                            self.activity_older_stalled = true;
+                                            self.activity_older_locally_limited = false;
+                                        }
+                                        OlderActivityPageState::LocallyLimited => {
+                                            self.activity_older_exhausted = false;
+                                            self.activity_older_stalled = false;
+                                            self.activity_older_locally_limited = true;
+                                        }
+                                    }
+                                }
+                            }
+                            value["events"] = Value::Array(self.activity_events.clone());
+                            value["desktop_event_buffer_limit"] = json!(500);
+                            value["activity_older_exhausted"] = json!(self.activity_older_exhausted);
+                        } else {
+                            let requested_after = self.activity_after;
+                            let cursor = value["cursor"].as_i64().unwrap_or(requested_after);
+                            let oldest = value["oldest"].as_i64().unwrap_or(cursor);
+                            if cursor < requested_after {
+                                self.activity_reset_from = Some(requested_after);
+                                self.activity_gap = None;
+                                self.activity_events.clear();
+                                self.activity_older_exhausted = false;
+                                self.activity_older_stalled = false;
+                                self.activity_older_locally_limited = false;
+                            } else if let Some(gap) = records::live_event_gap(
+                                requested_after,
+                                oldest,
+                                value["events"][0]["seq"].as_i64(),
+                            ) {
+                                self.activity_gap = Some(gap);
+                            }
+                            if let Some(events) = value["events"].as_array() {
+                                records::merge_events(&mut self.activity_events, events, 500);
+                                if requested_after == 0 {
+                                    self.activity_older_exhausted = older_activity_page_state(
+                                        events,
+                                        value["oldest"].as_i64(),
+                                        None,
+                                    ) == OlderActivityPageState::Exhausted;
+                                    self.activity_older_stalled = false;
+                                    self.activity_older_locally_limited = false;
+                                }
+                            }
+                            self.activity_after = cursor;
+                            value["events"] = Value::Array(self.activity_events.clone());
+                            value["desktop_event_buffer_limit"] = json!(500);
+                            value["activity_older_exhausted"] = json!(self.activity_older_exhausted);
                         }
-                        if let Some(events) = value["events"].as_array() {
-                            records::merge_events(&mut self.activity_events, events, 500);
-                        }
-                        self.activity_after = cursor;
-                        value["events"] = Value::Array(self.activity_events.clone());
-                        value["desktop_event_buffer_limit"] = json!(500);
                     } else {
                         if value["controls"].as_array().is_some_and(|controls| {
                             controls.iter().any(|c| {
@@ -1947,7 +2410,9 @@ impl Desktop {
                 self.rows.clear();
                 self.reveal_trace = false;
                 self.detail = None;
-                self.record_detail = None;
+                if !keep_live_record_detail {
+                    self.record_detail = None;
+                }
                 if done.label == "Instruction review" {
                     let valid = value["success"] == true
                         && value["action"] == "inspect"
@@ -1969,17 +2434,7 @@ impl Desktop {
                     self.revision.clear();
                 }
                 if done.label == "Plan detail" {
-                    self.plan_draft = PlanDraft::merge_observed(
-                        self.plan_draft.take(),
-                        PlanDraft::from_response(&value, &self.entity, &self.plan_task),
-                    );
-                    self.revision = if value["plan"]["id"].as_str() == Some(self.entity.as_str())
-                        && value["success"] == true
-                    {
-                        value["file_revision"].as_str().unwrap_or("").to_owned()
-                    } else {
-                        String::new()
-                    };
+                    self.observe_plan_detail(&value);
                 }
                 if matches!(
                     done.label.as_str(),
@@ -2054,40 +2509,49 @@ impl Desktop {
                 if done.label == "Project and diagnostics archives" {
                     self.archive_index_observation = Some((Instant::now(), value.clone()));
                 }
+                let auto_open_project_export = views::should_auto_open_project_export_receipt(
+                    &done.label,
+                    self.current(),
+                    done.scope_id == self.scope_id,
+                    done.view_id == self.view_id,
+                    !self.raw_view,
+                    &value,
+                );
                 self.snapshot = Some(value);
                 self.snapshot_view = views::execution::result_view(&done.label).to_owned();
+                if auto_open_project_export {
+                    self.pending_archive_result_auto_open = Some((
+                        done.scope_id,
+                        done.view_id,
+                        done.request_id,
+                    ));
+                }
                 self.inventory_loaded_at = self.snapshot.as_ref().and_then(|value| {
                     inventory_prefetch::valid_inventory(&self.snapshot_view, value)
                         .then(Instant::now)
                 });
                 self.refilter();
-                self.status = format!(
-                    "{}: {}{}",
-                    operation_result_label(self.locale, None, done.label.clone()),
-                    if matches!(done.label.as_str(), "Overview" | "Runtime health")
-                        && self
-                            .snapshot
-                            .as_ref()
-                            .is_some_and(|v| v["hub_online"] == true && v["degraded"] == true)
-                    {
-                        translations::text(
-                            self.locale,
-                            "degraded Hub state received — review the reported dependencies",
-                        )
-                    } else if self
+                let status_kind = if matches!(done.label.as_str(), "Overview" | "Runtime health")
+                    && self
                         .snapshot
                         .as_ref()
-                        .is_some_and(|v| v["success"] == false)
-                    {
-                        translations::text(self.locale, "operation failed — inspect details")
-                    } else {
-                        translations::text(self.locale, "response received")
-                    },
-                    if self.rows.len() >= MAX_ROWS {
-                        translations::text(self.locale, " (display capped)")
-                    } else {
-                        ""
-                    }
+                        .is_some_and(|v| v["hub_online"] == true && v["degraded"] == true)
+                {
+                    GeneratedResponseStatus::DegradedHub
+                } else if self
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|v| v["success"] == false)
+                {
+                    GeneratedResponseStatus::Failed
+                } else {
+                    GeneratedResponseStatus::Received
+                };
+                self.status = generated_response_status(
+                    self.locale,
+                    &done.label,
+                    status_kind,
+                    self.rows.len() >= MAX_ROWS,
                 );
                 if done.label == "Inspect task contract"
                     && self
@@ -2207,6 +2671,11 @@ impl Desktop {
         self.activity_after = 0;
         self.activity_events.clear();
         self.activity_follow = false;
+        self.activity_older_exhausted = false;
+        self.activity_older_stalled = false;
+        self.activity_older_locally_limited = false;
+        self.activity_older_request_id = None;
+        self.activity_older_before = None;
         self.activity_gap = None;
         self.activity_reset_from = None;
         self.live_events.clear();
@@ -2216,9 +2685,12 @@ impl Desktop {
     // A root or installation switch invalidates all scope-bound selection and
     // continuation state, not just the visible rows.
     fn reset_scope(&mut self) {
+        self.reset_request_filters();
         self.scope_id = self.scope_id.wrapping_add(1);
+        self.plan_observed_draft = None;
         self.active_requests_offset = 0;
         self.view_id = self.view_id.wrapping_add(1);
+        self.probe_failed = false;
         self.history = history::History::default();
         self.shell.expanded_actions = false;
         self.shell.open_plan_editor = false;
@@ -2264,6 +2736,9 @@ impl Desktop {
         self.memory_record_id.clear();
         self.memory_key.clear();
         self.memory_value.clear();
+        self.memory_scope = "repository".into();
+        self.memory_kind = "fact".into();
+        self.memory_limit = 100;
         self.memory_query.clear();
         self.memory_search_key.clear();
         self.memory_status.clear();
@@ -2285,6 +2760,8 @@ impl Desktop {
         self.prompt.clear();
         self.benchmark_model.clear();
         self.benchmark_prompt.clear();
+        self.benchmark_template.clear();
+        self.benchmark_compare_prompt.clear();
         self.benchmark_num_tokens = 40;
         self.benchmark_context_tokens = 8192;
         self.benchmark_suite_name = "default".into();
@@ -2298,13 +2775,16 @@ impl Desktop {
         self.incident_status.clear();
         self.incident_query.clear();
         self.incident_operation_class = "command".into();
-        self.incident_error_class = "RuntimeError".into();
+        self.incident_error_class.clear();
         self.incident_message.clear();
         self.incident_root_cause.clear();
         self.incident_verified_fix.clear();
         self.incident_resolved = false;
         self.incident_confidence = 1.0;
         self.vision_path.clear();
+        self.vision_local = false;
+        self.vision_pixels = None;
+        self.vision_texture = None;
         self.vision_selected_bundle = None;
         self.vision_page_cursor = None;
         self.vision_cursor_back.clear();
@@ -2357,7 +2837,42 @@ impl Desktop {
     }
     // Switching selected records must not silently throw away an edited plan.
     // Park bounded drafts in memory only, fenced by the repository scope.
+    fn observe_plan_detail(&mut self, value: &Value) {
+        let current = value["success"] == true
+            && value["plan"]["id"].as_str() == Some(self.entity.as_str())
+            && value["stale"] != true
+            && value["outcome_unknown"] != true
+            && value["snapshot_stale"] != true
+            && value["degraded"] != true
+            && value["in_progress"] != true
+            && value["terminal"] != false;
+        self.revision = if current {
+            value["file_revision"].as_str().unwrap_or_default().into()
+        } else {
+            String::new()
+        };
+        let observed = current
+            .then(|| PlanDraft::from_response(value, &self.entity, &self.plan_task))
+            .flatten();
+        self.plan_observed_draft = observed
+            .as_ref()
+            .filter(|next| {
+                self.plan_draft.as_ref().is_some_and(|draft| {
+                    draft.plan_id == next.plan_id
+                        && draft.task_id == next.task_id
+                        && draft.revision != next.revision
+                        && !draft.patch().is_empty()
+                })
+            })
+            .cloned();
+        self.plan_draft = PlanDraft::merge_observed(self.plan_draft.take(), observed);
+    }
+
     fn select_plan_target(&mut self, plan_id: &str, task_id: &str, revision: &str) -> bool {
+        if self.entity != plan_id || self.plan_task != task_id {
+            self.plan_observed_draft = None;
+            self.plan_status.clear();
+        }
         let same = self
             .plan_draft
             .as_ref()
@@ -2419,8 +2934,22 @@ impl Desktop {
         if self.page == page && self.view == view {
             return true;
         }
+        let source_view = self.current().to_owned();
+        let clear_request_detail_on_return = matches!(source_view.as_str(), "Requests" | "Active requests")
+            && PAGES.get(page)
+                .and_then(|(_, views)| views.get(view))
+                .is_some_and(|target| matches!(*target, "Trace index" | "Service health"));
         if !self.cache_current_view() {
             return false;
+        }
+        if clear_request_detail_on_return {
+            if let Some((_, _, cached)) = self.view_cache.iter_mut().rev().find(|(scope_id, name, _)| {
+                *scope_id == self.scope_id && name == &source_view
+            }) {
+                // Linked traces/logs should return to the exact request row,
+                // not reopen the cached request detail and bypass row focus.
+                cached.record_detail = None;
+            }
         }
         if record_history {
             self.history.record((self.page, self.view), (page, view));
@@ -2543,6 +3072,7 @@ impl Desktop {
         true
     }
     fn select_failed_request_history(&mut self) {
+        self.request_fields = records::RequestFields::default();
         self.filter.clear();
         self.request_status = "failed".into();
         self.request_action.clear();
@@ -2567,6 +3097,7 @@ impl Desktop {
         true
     }
     fn reset_request_filters(&mut self) {
+        self.request_fields = records::RequestFields::default();
         self.filter.clear();
         self.request_status = "all".into();
         self.request_action.clear();
@@ -2771,6 +3302,10 @@ impl Desktop {
             "Projects" | "Search workspaces" | "Tasks" | "Run history" | "Updates" => {
                 self.inventory_request(view, false).payload
             }
+            "Service health" if self.logs.choosing_source() => {
+                self.submit(ctx, "Log sources".into(), log_workspace::State::sources_request());
+                return;
+            }
             "Service health" => {
                 if !self.logs.sources_loaded() {
                     self.submit(
@@ -2835,6 +3370,7 @@ impl Desktop {
             "Client integrations"
             | "Agent setup"
             | "Agent storage"
+            | "Approved actions"
             | "Maintenance"
             | "Knowledge" => {
                 self.submit(
@@ -2870,12 +3406,20 @@ impl Desktop {
                 json!({"root": self.repo, "stream": self.stream_id, "after": self.event_cursor}),
             ),
             "Activity" => self.current_read_request(),
+            "Vision review" if self.vision_local => {
+                if !self.vision_path.trim().is_empty() {
+                    self.inspect_vision_file(ctx);
+                }
+                return;
+            }
             "Vision review" => {
                 let mut args = json!({});
                 if let Some(cursor) = &self.vision_page_cursor {
                     args["cursor"] = cursor.clone();
                 }
-                request("vision_artifact_list", args)
+                self.vision_selected_bundle = None;
+                self.submit(ctx, "Vision captures".into(), request("vision_artifact_list", args));
+                return;
             }
             _ => self.current_read_request(),
         };
@@ -3018,6 +3562,40 @@ mod tray_startup_tests {
     use std::ffi::OsString;
 
     #[test]
+    fn creation_opens_overview_without_starting_a_service_or_duplicate_probe() {
+        let mut desktop = Desktop::new();
+        desktop.prepare_creation_start();
+
+        assert_eq!(desktop.current(), "Overview");
+        assert!(desktop.last_probe.elapsed() < std::time::Duration::from_secs(30));
+        assert!(desktop.operations.is_empty());
+        assert!(desktop.pending.is_none());
+        assert_eq!(desktop.service, None);
+    }
+
+    #[test]
+    fn confirmed_overview_preserves_explicit_offline_and_clears_probe_failure() {
+        let mut desktop = Desktop::new();
+        desktop.service = Some(true);
+        desktop.probe_failed = true;
+
+        desktop.confirm_overview_connection(&serde_json::json!({"hub_online":false}));
+
+        assert_eq!(desktop.service, Some(false));
+        assert!(!desktop.probe_failed);
+    }
+
+    #[test]
+    fn scope_reset_clears_failed_probe_state_for_installation_change() {
+        let mut desktop = Desktop::new();
+        desktop.probe_failed = true;
+
+        desktop.reset_scope();
+
+        assert!(!desktop.probe_failed);
+    }
+
+    #[test]
     fn autostart_tray_argument_keeps_the_initial_window_hidden() {
         assert!(!initial_window_visible([OsString::from("--tray")]));
         assert!(initial_window_visible([OsString::from("--window")]));
@@ -3046,6 +3624,34 @@ mod tray_tests;
 #[cfg(test)]
 mod bounded_adapter_tests {
     use super::*;
+
+    #[test]
+    fn plan_detail_keeps_edits_and_only_offers_a_verified_matching_revision() {
+        let mut app = Desktop::new();
+        app.entity = "p".into();
+        app.plan_task = "t".into();
+        let mut detail = json!({"success":true,"file_revision":"r1",
+            "plan":{"id":"p","tasks":{"t":{"title":"First","description":"Example"}}}});
+        app.observe_plan_detail(&detail);
+        app.plan_draft.as_mut().unwrap().edited.insert("title".into(), json!("Mine"));
+        app.observe_plan_detail(&detail);
+        assert!(app.plan_observed_draft.is_none());
+        detail["file_revision"] = json!("r2");
+        detail["plan"]["tasks"]["t"]["title"] = json!("Theirs");
+        for key in ["stale", "snapshot_stale", "outcome_unknown", "degraded", "in_progress"] {
+            app.observe_plan_detail(&detail);
+            assert_eq!(app.plan_observed_draft.as_ref().unwrap().edited["title"], "Theirs");
+            let mut invalid = detail.clone();
+            invalid[key] = json!(true);
+            app.observe_plan_detail(&invalid);
+            assert!(app.plan_observed_draft.is_none());
+            assert_eq!(app.plan_draft.as_ref().unwrap().edited["title"], "Mine");
+        }
+        detail["plan"]["tasks"] = json!({});
+        app.observe_plan_detail(&detail);
+        assert!(app.plan_observed_draft.is_none());
+        assert_eq!(app.plan_draft.as_ref().unwrap().revision, "r1");
+    }
 
     #[test]
     fn adapter_deadlines_cover_longest_allowed_operations_without_unbounded_probes() {
@@ -3187,6 +3793,70 @@ mod async_status_tests {
     use super::*;
 
     #[test]
+    fn restored_trace_index_relocalizes_only_exact_cached_trace_detail_status() {
+        let english_detail = generated_response_status(
+            settings::Locale::English,
+            "Trace detail",
+            GeneratedResponseStatus::Received,
+            false,
+        );
+        let expected_detail = generated_response_status(
+            settings::Locale::Czech,
+            "Trace detail",
+            GeneratedResponseStatus::Received,
+            false,
+        );
+        assert_eq!(
+            relocalize_cached_response_status(
+                &english_detail,
+                settings::Locale::English,
+                settings::Locale::Czech,
+                "Trace index",
+            ),
+            Some(expected_detail),
+        );
+
+        let english_index = generated_response_status(
+            settings::Locale::English,
+            "Trace index",
+            GeneratedResponseStatus::Received,
+            false,
+        );
+        assert_eq!(
+            relocalize_cached_response_status(
+                &english_index,
+                settings::Locale::English,
+                settings::Locale::Czech,
+                "Trace index",
+            ),
+            Some(generated_response_status(
+                settings::Locale::Czech,
+                "Trace index",
+                GeneratedResponseStatus::Received,
+                false,
+            )),
+        );
+        assert_eq!(
+            relocalize_cached_response_status(
+                &english_detail,
+                settings::Locale::English,
+                settings::Locale::Czech,
+                "Projects",
+            ),
+            None,
+        );
+        assert_eq!(
+            relocalize_cached_response_status(
+                "Arbitrary cached English status",
+                settings::Locale::English,
+                settings::Locale::Czech,
+                "Trace index",
+            ),
+            None,
+        );
+    }
+
+    #[test]
     fn localized_archive_dispatch_keeps_password_only_in_current_receipt() {
         let locale = settings::Locale::Czech;
         assert_eq!(
@@ -3262,6 +3932,22 @@ mod async_status_tests {
 
     #[test]
     fn user_status_uses_operation_labels_without_request_ids() {
+        assert_eq!(
+            operation_result_label(
+                settings::Locale::Czech,
+                None,
+                "Model inventory".into(),
+            ),
+            "Nainstalované modely"
+        );
+        assert_eq!(
+            operation_result_label(
+                settings::Locale::Czech,
+                None,
+                "Unlisted operation".into(),
+            ),
+            "Unlisted operation"
+        );
         let mismatch = identity_mismatch_status(settings::Locale::English, "Plan board");
         let previous_view = retained_result_status(
             settings::Locale::English,

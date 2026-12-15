@@ -664,12 +664,13 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value, locale: Locale) -> Option<Exe
         ));
         return None;
     }
-    ui.heading(translations::text(locale, "Verified execution"));
-    ui.label(format!(
-        "{}: {}",
-        translations::text(locale, "Profile"),
-        label(execution, "profile")
-    ));
+    if execution["profile"].as_str().is_some_and(|s| !s.trim().is_empty()) {
+        ui.small(format!(
+            "{}: {}",
+            translations::text(locale, "Profile"),
+            label(execution, "profile")
+        ));
+    }
     let ready = completion["complete"].as_bool() == Some(true)
         && execution["ready_for_completion_attempt"].as_bool() == Some(true);
     ui.label(if ready {
@@ -972,17 +973,18 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value, locale: Locale) -> Option<Exe
     if receipt_history["success"].as_bool() == Some(true) {
         if let Some(page) = receipt_history.as_object() {
             let offset = page.get("offset").and_then(Value::as_u64).unwrap_or(0);
-            let limit = page.get("limit").and_then(Value::as_u64).unwrap_or(12);
-            let total = page.get("total").and_then(Value::as_u64).unwrap_or(0);
-            ui.heading(localized(
-                locale,
-                "Receipt history ({}–{} of {})",
-                &[
-                    if total == 0 { 0 } else { offset + 1 }.to_string(),
-                    (offset + limit).min(total).to_string(),
-                    total.to_string(),
-                ],
-            ));
+            let total = page.get("total").and_then(Value::as_u64);
+            let shown = receipt_history["receipts"].as_array().map(|rows| rows.len().min(12) as u64);
+            let title = match (total, shown) {
+                (Some(0), Some(0)) => translations::text(locale, "No receipts recorded").to_string(),
+                (Some(n), Some(k)) if k > 0 && offset.saturating_add(k) <= n => localized(
+                    locale,
+                    "Receipt history ({}–{} of {})",
+                    &[offset.saturating_add(1).to_string(), offset.saturating_add(k).to_string(), n.to_string()],
+                ),
+                _ => translations::text(locale, "Receipt count unavailable").to_string(),
+            };
+            ui.strong(title);
             for receipt in receipt_history["receipts"]
                 .as_array()
                 .into_iter()
@@ -1013,7 +1015,10 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value, locale: Locale) -> Option<Exe
                     }
                 });
             }
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                if offset == 0 && page.get("has_more").and_then(Value::as_bool) != Some(true) {
+                    return;
+                }
                 if ui
                     .add_enabled(
                         offset > 0,
@@ -1063,7 +1068,8 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value, locale: Locale) -> Option<Exe
             }
         }
     }
-    ui.heading(translations::text(locale, "Independent critic"));
+    ui.add_space(8.0);
+    ui.strong(translations::text(locale, "Independent critic"));
     for line in critic_review_lines(execution) {
         ui.label(translated_line(locale, line));
     }
@@ -1074,7 +1080,8 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value, locale: Locale) -> Option<Exe
         requested_page.critic_review_requested = true;
     }
     let problems = &execution["problems"];
-    ui.heading(translations::text(locale, "Problem reports"));
+    ui.add_space(8.0);
+    ui.strong(translations::text(locale, "Problem reports"));
     ui.label(localized(
         locale,
         "Open: {} · blocking: {} · resolved: {}",

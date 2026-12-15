@@ -14,6 +14,7 @@ pub(super) enum Direction {
 pub(super) struct History {
     back: VecDeque<Destination>,
     forward: VecDeque<Destination>,
+    pub(super) project_list_filter: Option<String>,
 }
 
 impl History {
@@ -67,6 +68,24 @@ impl Desktop {
 
     pub(super) fn open_history(&mut self, ctx: &egui::Context, direction: Direction) {
         if self.navigate_history(direction) {
+            let restore_project_row =
+                egui::Id::unique(("restore_project_row", self.scope_id));
+            let restore_overview_row =
+                egui::Id::unique(("restore_overview_row", self.scope_id));
+            let restore_overview_row_input_grace =
+                egui::Id::unique(("restore_overview_row_input_grace", self.scope_id));
+            if matches!(direction, Direction::Back) && self.current() == "Projects" {
+                ctx.data_mut(|data| data.insert_temp(restore_project_row, true));
+            } else {
+                ctx.data_mut(|data| data.remove::<bool>(restore_project_row));
+            }
+            if matches!(direction, Direction::Back) && self.current() == "Overview" {
+                ctx.data_mut(|data| data.insert_temp(restore_overview_row, true));
+                ctx.data_mut(|data| data.insert_temp(restore_overview_row_input_grace, true));
+            } else {
+                ctx.data_mut(|data| data.remove::<bool>(restore_overview_row));
+                ctx.data_mut(|data| data.remove::<bool>(restore_overview_row_input_grace));
+            }
             self.read_after_navigation(ctx);
         }
     }
@@ -103,6 +122,105 @@ mod tests {
         assert_eq!(app.current(), "Trace index");
         assert_eq!(app.entity, "trace_exact");
         assert_eq!(app.filter, "failed route");
+    }
+
+    #[test]
+    fn project_row_restore_signal_only_applies_to_back_navigation_into_projects() {
+        let ctx = egui::Context::default();
+        let mut app = Desktop::new();
+        app.inventory_loaded_at = Some(std::time::Instant::now());
+        visit(&mut app, "Projects");
+        visit(&mut app, "Tasks");
+        let restore = egui::Id::unique(("restore_project_row", app.scope_id));
+
+        app.open_history(&ctx, Direction::Back);
+        assert_eq!(app.current(), "Projects");
+        assert_eq!(ctx.data_mut(|data| data.get_temp::<bool>(restore)), Some(true));
+
+        app.pending = Some(Pending {
+            label: "Save".into(),
+            payload: json!({}),
+        });
+        app.open_history(&ctx, Direction::Forward);
+        assert_eq!(app.current(), "Projects");
+        assert_eq!(ctx.data_mut(|data| data.get_temp::<bool>(restore)), Some(true));
+
+        app.pending = None;
+        app.open_history(&ctx, Direction::Forward);
+        assert_eq!(app.current(), "Tasks");
+        assert_eq!(ctx.data_mut(|data| data.get_temp::<bool>(restore)), None);
+
+        app.open_history(&ctx, Direction::Back);
+        assert_eq!(app.current(), "Projects");
+        app.open_history(&ctx, Direction::Back);
+        assert_eq!(ctx.data_mut(|data| data.get_temp::<bool>(restore)), None);
+        ctx.data_mut(|data| data.insert_temp(restore, true));
+        app.open_history(&ctx, Direction::Forward);
+        assert_eq!(app.current(), "Projects");
+        assert_eq!(ctx.data_mut(|data| data.get_temp::<bool>(restore)), None);
+    }
+
+    #[test]
+    fn overview_row_restore_signal_is_one_shot_scoped_and_requires_a_successful_back() {
+        let ctx = egui::Context::default();
+        let mut app = Desktop::new();
+        visit(&mut app, "Overview");
+        app.snapshot = Some(json!({"success":true,"hub_online":true}));
+        app.snapshot_view = "Overview".into();
+        app.inventory_loaded_at = Some(std::time::Instant::now());
+        visit(&mut app, "Tasks");
+        let restore = egui::Id::unique(("restore_overview_row", app.scope_id));
+
+        app.open_history(&ctx, Direction::Back);
+        assert_eq!(app.current(), "Overview");
+        assert_eq!(ctx.data_mut(|data| data.get_temp::<bool>(restore)), Some(true));
+
+        app.pending = Some(Pending {
+            label: "Save".into(),
+            payload: json!({}),
+        });
+        app.open_history(&ctx, Direction::Back);
+        assert_eq!(app.current(), "Overview");
+        assert_eq!(ctx.data_mut(|data| data.get_temp::<bool>(restore)), Some(true));
+
+        app.pending = None;
+        app.open_history(&ctx, Direction::Forward);
+        assert_eq!(app.current(), "Tasks");
+        assert_eq!(ctx.data_mut(|data| data.get_temp::<bool>(restore)), None);
+
+        app.open_history(&ctx, Direction::Back);
+        assert_eq!(app.current(), "Overview");
+        assert_eq!(ctx.data_mut(|data| data.get_temp::<bool>(restore)), Some(true));
+        app.reset_scope();
+        let next_scope_restore =
+            egui::Id::unique(("restore_overview_row", app.scope_id));
+        assert_eq!(
+            ctx.data_mut(|data| data.get_temp::<bool>(next_scope_restore)),
+            None
+        );
+    }
+
+    #[test]
+    fn returning_from_plans_reopens_only_an_open_dirty_task_editor() {
+        for editing in [true, false] {
+            let mut app = Desktop::new();
+            app.repo = "/workspace/beta".into();
+            visit(&mut app, "Tasks");
+            app.entity = "task_b".into();
+            app.task_query = "import".into();
+            app.goal = "Keep draft 42".into();
+            app.shell.expanded_actions = editing;
+            visit(&mut app, "Plans");
+            assert!(!app.shell.expanded_actions);
+            assert!(app.navigate_history(Direction::Back));
+            assert_eq!(app.current(), "Tasks");
+            assert_eq!(app.repo, "/workspace/beta");
+            assert_eq!(app.entity, "task_b");
+            assert_eq!(app.task_query, "import");
+            assert_eq!(app.goal, "Keep draft 42");
+            assert_eq!(app.shell.open_plan_editor, editing);
+            assert_eq!(app.shell.expanded_actions, editing);
+        }
     }
 
     #[test]

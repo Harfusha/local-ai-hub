@@ -3,6 +3,23 @@ use crate::settings::Locale;
 const CATALOG: &[(&str, &str)] = &[
     ("Outcome needs checking", "Je třeba ověřit výsledek"),
     ("Request failed", "Požadavek selhal"),
+    ("Plan changed", "Plán se změnil"),
+    (
+        "This plan changed. Read the latest version, reapply your edits, then save again.",
+        "Plán se změnil. Načtěte aktuální verzi, znovu proveďte úpravy a uložte je.",
+    ),
+    ("ZIP download incomplete", "Stažení souboru ZIP je neúplné"),
+    (
+        "Check the selected target, then confirm Export project again.",
+        "Zkontrolujte cílové umístění a znovu potvrďte Exportovat projekt.",
+    ),
+    ("Access denied", "Přístup odepřen"),
+    ("The Hub denied this request. Check the selected project and your permissions before trying again.", "Hub požadavek odmítl. Zkontrolujte vybraný projekt a svoje oprávnění."),
+    ("Telemetry disabled", "Telemetrie je vypnutá"),
+    (
+        "Detailed telemetry is off. Select Telemetry > Detailed telemetry in Settings to enable this view. Detailed telemetry may retain sensitive request content.",
+        "Toto zobrazení zapnete v Nastavení výběrem Telemetrie > Podrobná telemetrie. Podrobná telemetrie může uchovávat citlivý obsah požadavků.",
+    ),
     ("Selected project unavailable", "Vybraný projekt není dostupný"),
     (
         "Choose another project, or restore this folder and reload.",
@@ -24,6 +41,14 @@ const CATALOG: &[(&str, &str)] = &[
         "Aktuální stav vybraného projektu se nepodařilo ověřit.",
     ),
     ("Reload current view", "Obnovit aktuální zobrazení"),
+    (
+        "Review Knowledge for this project, then return to the incident draft. This error does not mean initialization is always required.",
+        "Zkontrolujte Knowledge tohoto projektu a vraťte se ke konceptu incidentu. Tato chyba neznamená, že je vždy nutná inicializace.",
+    ),
+    (
+        "Open this project's Knowledge",
+        "Otevřít Knowledge tohoto projektu",
+    ),
     (
         "Read current state. This does not repeat the failed operation.",
         "Načte aktuální stav. Selhanou operaci znovu nespustí.",

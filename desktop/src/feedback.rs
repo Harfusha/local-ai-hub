@@ -4,12 +4,40 @@ use super::*;
 #[path = "i18n/feedback.rs"]
 mod translations;
 
+fn is_plan_revision_conflict(label: &str, error: &str) -> bool {
+    if !matches!(
+        label,
+        "Update plan"
+            | "Edit plan task"
+            | "Aktualizovat plán"
+            | "Upravit úkol plánu"
+    ) {
+        return false;
+    }
+    let Some(conflict) = error
+        .trim()
+        .strip_prefix("Revision conflict on plan '")
+    else {
+        return false;
+    };
+    let Some((plan_id, revisions)) = conflict.split_once("': expected ") else {
+        return false;
+    };
+    let Some((expected, current)) = revisions.split_once(", current ") else {
+        return false;
+    };
+    !plan_id.trim().is_empty() && !expected.trim().is_empty() && !current.trim().is_empty()
+}
+
 #[derive(Clone)]
 pub(super) struct Failure {
     label: String,
     detail: String,
     unknown: bool,
+    plan_revision_conflict: bool,
     selected_project_unavailable: bool,
+    detailed_telemetry_disabled: bool,
+    incident_knowledge_unavailable: bool,
 }
 
 impl Failure {
@@ -24,13 +52,51 @@ impl Failure {
             }
             result
         };
+        let unknown = error.to_ascii_lowercase().contains("outcome unknown");
         Self {
             label: safe(label, 160),
             detail: safe(error, 4_000),
-            unknown: error.to_ascii_lowercase().contains("outcome unknown"),
+            unknown,
+            plan_revision_conflict: !unknown && is_plan_revision_conflict(label, error),
             selected_project_unavailable: label == "Knowledge catalog"
                 && error.contains("[WinError 3] The system cannot find the path specified"),
+            detailed_telemetry_disabled: error.contains("Telemetry > Detailed telemetry."),
+            incident_knowledge_unavailable: label == "Incident preview"
+                && error.trim() == "Knowledge project is uninitialized or unavailable",
         }
+    }
+
+    pub(super) fn render_incident_knowledge_recovery(
+        &self,
+        locale: crate::settings::Locale,
+        ui: &mut egui::Ui,
+        enabled: bool,
+    ) -> bool {
+        if !self.incident_knowledge_unavailable {
+            return false;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label(translations::text(
+                locale,
+                "Review Knowledge for this project, then return to the incident draft. This error does not mean initialization is always required.",
+            ));
+            let label = translations::text(locale, "Open this project's Knowledge");
+            let button = ui
+                .add_enabled(enabled, egui::Button::new(label))
+                .on_disabled_hover_text(translations::text(
+                    locale,
+                    "Resolve the current prompt first.",
+                ));
+            button.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, enabled, label)
+            });
+            button.clicked()
+        })
+        .inner
+    }
+
+    pub(super) fn detailed_telemetry_disabled(&self) -> bool {
+        self.detailed_telemetry_disabled && !self.unknown
     }
 
     pub(super) fn selected_project_unavailable_for(&self, root: &str) -> bool {
@@ -88,19 +154,56 @@ impl Failure {
             Some(message) => message,
             None => self.detail.as_str(),
         };
-        format!(
-            "{}: {} — {}",
-            self.label,
-            detail,
-            translations::text(locale, "reload to obtain fresh state")
+        if self.incomplete_export_download() {
+            format!("{}: {}", self.display_label(locale), detail)
+        } else if self.plan_revision_conflict {
+            format!(
+                "{}: {}",
+                self.display_label(locale),
+                translations::text(locale, "Plan changed")
+            )
+        } else {
+            format!(
+                "{}: {} — {}",
+                self.display_label(locale),
+                detail,
+                translations::text(locale, "reload to obtain fresh state")
+            )
+        }
+    }
+
+    fn display_label(&self, locale: crate::settings::Locale) -> String {
+        crate::navigation::view_destination(&self.label)
+            .map(|(page, view)| crate::navigation::localized_view_label(locale, PAGES[page].1[view]).to_owned())
+            .unwrap_or_else(|| self.label.clone())
+    }
+
+    fn access_denied(&self) -> bool {
+        !self.unknown && matches!(
+            self.detail.split(':').next().unwrap_or_default().trim(),
+            "forbidden" | "permission_denied" | "access_denied"
         )
+    }
+
+    fn incomplete_export_download(&self) -> bool {
+        !self.unknown
+            && self.label == "Export project"
+            && self.detail.trim().eq_ignore_ascii_case("Incomplete archive.")
     }
 
     fn explanation(&self, locale: crate::settings::Locale) -> Option<&'static str> {
         if self.unknown {
             return None;
         }
-        let message = if self.detail.starts_with("Hub is not reachable") {
+        let message = if self.detailed_telemetry_disabled {
+            "Detailed telemetry is off. Select Telemetry > Detailed telemetry in Settings to enable this view. Detailed telemetry may retain sensitive request content."
+        } else if self.incomplete_export_download() {
+            "Check the selected target, then confirm Export project again."
+        } else if self.plan_revision_conflict {
+            "This plan changed. Read the latest version, reapply your edits, then save again."
+        } else if self.access_denied() {
+            "The Hub denied this request. Check the selected project and your permissions before trying again."
+        } else if self.detail.starts_with("Hub is not reachable") {
             "Local AI Hub isn't responding."
         } else if self.selected_project_unavailable {
             "The requested project path could not be found."
@@ -128,22 +231,30 @@ impl Failure {
     ) -> bool {
         let mut reload = false;
         theme::card(ui).inner_margin(12).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
+            ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
+                let heading = if self.unknown {
+                    "Outcome needs checking"
+                } else if self.incomplete_export_download() {
+                    "ZIP download incomplete"
+                } else if self.plan_revision_conflict {
+                    "Plan changed"
+                } else if self.detailed_telemetry_disabled {
+                    "Telemetry disabled"
+                } else if self.access_denied() {
+                    "Access denied"
+                } else {
+                    "Request failed"
+                };
                 ui.colored_label(
-                    if self.unknown {
+                    if self.unknown || self.detailed_telemetry_disabled {
                         ui.visuals().warn_fg_color
                     } else {
                         ui.visuals().error_fg_color
                     },
-                    egui::RichText::new(if self.unknown {
-                        translations::text(locale, "Outcome needs checking")
-                    } else {
-                        translations::text(locale, "Request failed")
-                    })
-                    .strong(),
+                    egui::RichText::new(translations::text(locale, heading)).strong(),
                 );
-                ui.label(&self.label);
+                ui.label(self.display_label(locale));
             });
             let explanation = self.explanation(locale);
             let summary = explanation.map_or_else(
@@ -159,27 +270,29 @@ impl Failure {
                 str::to_owned,
             );
             ui.add(egui::Label::new(summary).wrap());
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .add_enabled(
-                        enabled,
-                        egui::Button::new(translations::text(locale, "Reload current view")),
-                    )
-                    .on_hover_text(translations::text(
-                        locale,
-                        "Read current state. This does not repeat the failed operation.",
-                    ))
-                    .clicked()
-                {
-                    reload = true;
-                }
-                if self.unknown {
-                    ui.small(translations::text(
-                        locale,
-                        "Check what happened before repeating this operation.",
-                    ));
-                }
-            });
+            if !self.incomplete_export_download() && !self.plan_revision_conflict {
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(
+                            enabled,
+                            egui::Button::new(translations::text(locale, "Reload current view")),
+                        )
+                        .on_hover_text(translations::text(
+                            locale,
+                            "Read current state. This does not repeat the failed operation.",
+                        ))
+                        .clicked()
+                    {
+                        reload = true;
+                    }
+                    if self.unknown {
+                        ui.small(translations::text(
+                            locale,
+                            "Check what happened before repeating this operation.",
+                        ));
+                    }
+                });
+            }
             if explanation.is_some()
                 || self.detail.chars().count() > 220
                 || self.detail.contains('\n')
@@ -297,6 +410,125 @@ mod tests {
     }
 
     #[test]
+    fn plan_revision_conflicts_are_concise_localized_and_keep_raw_details_collapsed() {
+        let expected_revision = "a".repeat(64);
+        let current_revision = "b".repeat(64);
+        let technical = format!(
+            "Revision conflict on plan 'plan_demo': expected {expected_revision}, current {current_revision}"
+        );
+        for (locale, label, heading, explanation, status, details) in [
+            (
+                crate::settings::Locale::English,
+                "Update plan",
+                "Plan changed",
+                "This plan changed. Read the latest version, reapply your edits, then save again.",
+                "Update plan: Plan changed",
+                "Error details",
+            ),
+            (
+                crate::settings::Locale::Czech,
+                "Aktualizovat plán",
+                "Plán se změnil",
+                "Plán se změnil. Načtěte aktuální verzi, znovu proveďte úpravy a uložte je.",
+                "Aktualizovat plán: Plán se změnil",
+                "Podrobnosti chyby",
+            ),
+        ] {
+            let failure = Failure::new(label, &technical);
+            assert!(failure.plan_revision_conflict);
+            assert!(!failure.unknown);
+            assert_eq!(failure.status_for(locale), status);
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let output = crate::run_ui_frame(&ctx, compact_input(vec![]), |ui| {
+                assert!(!failure.render(locale, ui, true));
+            });
+            let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+            let labels: Vec<_> = nodes
+                .iter()
+                .flat_map(|(_, node)| [node.label(), node.value()])
+                .flatten()
+                .collect();
+            assert!(labels.contains(&heading));
+            assert!(labels.contains(&explanation));
+            assert!(labels.contains(&details));
+            assert!(!labels.contains(&"Reload current view"));
+            assert!(!labels.iter().any(|label| {
+                label.contains(expected_revision.as_str())
+                    || label.contains(current_revision.as_str())
+            }));
+        }
+
+        assert!(Failure::new("Edit plan task", &technical).plan_revision_conflict);
+        assert!(Failure::new("Upravit úkol plánu", &technical).plan_revision_conflict);
+        let unknown = Failure::new("Update plan", &format!("Outcome unknown: {technical}"));
+        assert!(unknown.unknown);
+        assert!(!unknown.plan_revision_conflict);
+        let ordinary = Failure::new("Update plan", "revision conflict");
+        assert!(!ordinary.plan_revision_conflict);
+    }
+
+    #[test]
+    fn disabled_detailed_telemetry_is_an_actionable_warning_not_a_request_failure() {
+        let detail = "In Local AI Hub Desktop Settings, select Telemetry > Detailed telemetry.";
+        let failure = Failure::new("Requests", detail);
+        assert!(failure.detailed_telemetry_disabled);
+
+        for (locale, title, explanation, operation_label) in [
+            (
+                crate::settings::Locale::English,
+                "Telemetry disabled",
+                "Detailed telemetry is off. Select Telemetry > Detailed telemetry in Settings to enable this view. Detailed telemetry may retain sensitive request content.",
+                "Request history",
+            ),
+            (
+                crate::settings::Locale::Czech,
+                "Telemetrie je vypnutá",
+                "Toto zobrazení zapnete v Nastavení výběrem Telemetrie > Podrobná telemetrie. Podrobná telemetrie může uchovávat citlivý obsah požadavků.",
+                "Historie požadavků",
+            ),
+        ] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let output = crate::run_ui_frame(&ctx, compact_input(vec![]), |ui| {
+                assert!(!failure.render(locale, ui, true));
+            });
+            let explanation_shape = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == explanation => {
+                        Some((shape.clip_rect, text))
+                    }
+                    _ => None,
+                })
+                .expect("Localized telemetry explanation is rendered");
+            assert!(
+                explanation_shape.0.contains_rect(egui::Rect::from_min_size(
+                    explanation_shape.1.pos,
+                    explanation_shape.1.galley.size(),
+                )),
+                "Localized telemetry explanation must not be clipped at 800 px"
+            );
+            let update = output.platform_output.accesskit_update.unwrap();
+            let labels: Vec<_> = update
+                .nodes
+                .iter()
+                .flat_map(|(_, node)| [node.label(), node.value()])
+                .flatten()
+                .collect();
+            assert!(labels.contains(&title));
+            assert!(labels.contains(&explanation));
+            assert!(labels.contains(&operation_label));
+            assert!(!labels.contains(&"Request failed"));
+        }
+        assert!(!Failure::new("Save", "Request failed").detailed_telemetry_disabled);
+        assert!(failure
+            .status_for(crate::settings::Locale::Czech)
+            .starts_with("Historie požadavků:"));
+    }
+
+    #[test]
     fn selected_project_missing_error_is_localized_and_matches_its_exact_root() {
         let detail =
             "[WinError 3] The system cannot find the path specified: 'C:\\staging\\project'";
@@ -353,16 +585,75 @@ mod tests {
             .expect("The recovery action remains accessible");
         assert!(select.is_disabled());
 
+        let denied = Failure::new("Agent swarms", "forbidden: Permission denied");
+        let cs = crate::settings::Locale::Czech;
+        assert!(denied.access_denied());
+        assert_eq!(denied.display_label(cs), "Skupiny agentů");
+        assert!(denied.status_for(cs).contains("oprávnění"));
+        assert_eq!(denied.detail, "forbidden: Permission denied");
+        assert!(!Failure::new("Write", "forbidden: outcome unknown").access_denied());
         let permission_error = Failure::new(
             "Knowledge catalog",
             "[WinError 5] Access is denied: 'C:\\staging\\project'",
         );
         assert!(!permission_error.selected_project_unavailable_for("C:\\staging\\project"));
+        assert!(!permission_error.access_denied());
         let unrelated_missing_path = Failure::new(
             "Open source",
             "[WinError 3] The system cannot find the path specified: 'C:\\staging\\project'",
         );
         assert!(!unrelated_missing_path.selected_project_unavailable_for("C:\\staging\\project"));
+    }
+
+    #[test]
+    fn incident_preview_knowledge_unavailable_offers_localized_project_recovery() {
+        let failure = Failure::new(
+            "Incident preview",
+            "Knowledge project is uninitialized or unavailable",
+        );
+        assert!(failure.incident_knowledge_unavailable);
+        assert!(!Failure::new(
+            "Incident list",
+            "Knowledge project is uninitialized or unavailable",
+        )
+        .incident_knowledge_unavailable);
+        assert!(!Failure::new(
+            "Incident preview",
+            "Knowledge project is unavailable",
+        )
+        .incident_knowledge_unavailable);
+
+        for (locale, explanation, action) in [
+            (
+                crate::settings::Locale::English,
+                "Review Knowledge for this project, then return to the incident draft. This error does not mean initialization is always required.",
+                "Open this project's Knowledge",
+            ),
+            (
+                crate::settings::Locale::Czech,
+                "Zkontrolujte Knowledge tohoto projektu a vraťte se ke konceptu incidentu. Tato chyba neznamená, že je vždy nutná inicializace.",
+                "Otevřít Knowledge tohoto projektu",
+            ),
+        ] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let output = crate::run_ui_frame(&ctx, compact_input(vec![]), |ui| {
+                assert!(!failure.render(locale, ui, true));
+                assert!(!failure.render_incident_knowledge_recovery(locale, ui, true));
+            });
+            let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+            assert!(nodes.iter().any(|(_, node)| {
+                node.label().or_else(|| node.value()) == Some(explanation)
+            }));
+            let button = nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.role() == egui::accesskit::Role::Button
+                        && node.label() == Some(action)
+                })
+                .expect("Project Knowledge recovery action should be accessible");
+            assert!(!button.1.is_disabled());
+        }
     }
 
     #[test]

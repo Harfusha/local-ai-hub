@@ -158,7 +158,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Review recorded audit events and their outcomes.", "Prohlédněte si zaznamenané události auditu a jejich výsledky."),
     ("Inspect persisted agent records and storage usage.", "Prohlédněte si uložené záznamy agentů a využití úložiště."),
     ("Review and run supported maintenance operations.", "Prohlédněte si a spusťte podporované operace údržby."),
-    ("Check the current activity mode and review a change before applying it.", "Zkontrolujte aktuální režim aktivity a před použitím zkontrolujte jeho změnu."),
+    ("Check the current activity mode and review a change before applying it.", "Zkontrolujte aktuální režim aktivity a před použitím si změnu projděte."),
     ("Prepare, review, apply or restore compressed agent instructions.", "Připravte, zkontrolujte, použijte nebo obnovte zkrácené instrukce agentů."),
     ("Export a portable archive or review an archive before restoring it.", "Exportujte přenosný archiv nebo jej před obnovou zkontrolujte."),
     ("Check whether your coding tools are connected to the Hub.", "Zkontrolujte, zda jsou vaše vývojářské nástroje připojené k Hubu."),
