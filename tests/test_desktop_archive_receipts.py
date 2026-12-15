@@ -2,6 +2,7 @@
 import io
 import json
 import zipfile
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -170,6 +171,19 @@ def test_diagnostics_export_stream_limit_matches_config_without_buffering_large_
 
     monkeypatch.setattr(desktop.os, "fdopen", fdopen)
     monkeypatch.setattr(desktop.zipfile, "is_zipfile", lambda _path: True)
+    actual_stat = desktop.Path.stat
+
+    def stat_with_streamed_length(path, *args, **kwargs):
+        stat_result = actual_stat(path, *args, **kwargs)
+        if (
+            path.parent == tmp_path
+            and path.name.startswith(".local-ai-export-")
+            and path.suffix == ".partial"
+        ):
+            return SimpleNamespace(st_size=stream.written)
+        return stat_result
+
+    monkeypatch.setattr(desktop.Path, "stat", stat_with_streamed_length)
     destination = tmp_path / "large-diagnostics.zip"
     with patch.object(desktop.http.client, "HTTPConnection", return_value=connection):
         result = desktop.transfer(control, "diagnostics_export", {
