@@ -797,6 +797,26 @@ impl Desktop {
         let follow_activity = self.current() == "Activity" && self.activity_follow && !detail_snapshot_open;
         let follow_agent_events = self.current() == "Agent event stream" && self.auto_live && !detail_snapshot_open;
         self.follow_selected_trace(ctx);
+        if self.window_wake_health_check_due {
+            if !self.auto_probe || self.service != Some(false) {
+                self.window_wake_health_check_due = false;
+            } else if self.busy.is_none()
+                && self.pending.is_none()
+                && !self.installation_open
+            {
+                self.window_wake_health_check_due = false;
+                self.last_probe = Instant::now();
+                if matches!(self.current(), "Overview" | "Runtime health") {
+                    self.refresh(ctx);
+                } else {
+                    self.submit(
+                        ctx,
+                        "Check service".into(),
+                        request("probe", json!({"inventory_watch":true})),
+                    );
+                }
+            }
+        }
         if (follow_activity || follow_agent_events)
             && focused
             && self.busy.is_none()
@@ -4190,8 +4210,7 @@ impl Desktop {
 impl eframe::App for Desktop {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if single_instance::take_restore_request(ctx) {
-            self.hide_on_first_paint = false;
-            tray::show_main_window(ctx);
+            self.restore_main_window(ctx);
         }
         self.handle_tray_commands(ctx);
     }
@@ -9599,5 +9618,39 @@ mod event_follow_tests {
         assert_eq!(request["args"]["period"], "process");
         assert_eq!(request["args"]["offset"], app.active_requests_offset);
         assert_eq!(request["args"]["limit"], 24);
+    }
+
+    #[test]
+    fn restoring_stale_offline_overview_dispatches_one_read_without_focus_race() {
+        let mut app = Desktop::new();
+        app.install.root = PathBuf::from("/nonexistent-window-wake-probe-test-installation");
+        app.service = Some(false);
+        app.last_probe = Instant::now() - Duration::from_secs(2);
+        let (page, view) = view_destination("Overview").unwrap();
+        assert!(app.navigate(page, view));
+
+        let ctx = egui::Context::default();
+        app.restore_main_window(&ctx);
+        crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                focused: false,
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        );
+
+        assert_eq!(app.operations.len(), 1, "restore should schedule one read");
+        assert_eq!(app.operations[0].label, "Overview");
+        assert!(!app.operations[0].mutating, "restore must remain read-only");
+        let request = app.current_read_request();
+        assert_eq!(request["op"], "read");
+        assert_eq!(request["args"]["view"], "Overview");
+        assert!(!app.window_wake_health_check_due);
+        assert!(app.last_probe.elapsed() < Duration::from_secs(30));
     }
 }

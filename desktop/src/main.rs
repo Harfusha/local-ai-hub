@@ -1029,6 +1029,7 @@ struct Desktop {
     probe_failed: bool,
     last_probe: Instant,
     auto_probe: bool,
+    window_wake_health_check_due: bool,
     installation_open: bool,
     installation_prompted: bool,
     installation_error: Option<String>,
@@ -1320,6 +1321,7 @@ impl Desktop {
             probe_failed: false,
             last_probe: Instant::now() - Duration::from_secs(30),
             auto_probe: true,
+            window_wake_health_check_due: false,
             installation_open,
             installation_prompted: installation_open,
             installation_error,
@@ -1376,6 +1378,14 @@ impl Desktop {
         // The initial Overview read is itself the first liveness check.
         // Delay the periodic Overview refresh so it cannot duplicate startup.
         self.last_probe = Instant::now();
+    }
+
+    fn restore_main_window(&mut self, ctx: &egui::Context) {
+        self.hide_on_first_paint = false;
+        tray::show_main_window(ctx);
+        if self.auto_probe && self.service == Some(false) {
+            self.window_wake_health_check_due = true;
+        }
     }
 
     fn confirm_overview_connection(&mut self, value: &Value) {
