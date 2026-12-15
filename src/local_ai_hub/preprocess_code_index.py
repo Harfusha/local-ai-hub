@@ -101,7 +101,12 @@ class PreprocessCodeIndexMixin:
             seeds = list(dict.fromkeys(str(item.get("path", "")).replace("\\", "/")
                                         for item in demand if isinstance(item, dict)))
             seeds = [path for path in seeds if path in allowed]
-            if not seeds:
+            if str(row.get("registration_source", "")) == "bundle-import":
+                # Symbol rows are derived state and are not portable in a bundle.
+                # Rebuild all imported refs in bounded batches even when the new
+                # checkout has no recent evidence or Git history to seed demand.
+                seeds = list(allowed)
+            elif not seeds:
                 seeds.extend(self._proactive_git_seeds(root, allowed))
             from .code_index_demand import one_hop_related_files, two_hop_related_files
             demand_hops = max(1, int(self.cfg.get("demand_hops", 1)))
