@@ -2,8 +2,7 @@ from __future__ import annotations
 
 from .monotonic_deadline import current_deadline
 from .scheduler import SchedulerCancelledError
-from .execution_admission import (admit_generation, generation_boundary, installed_policy,
-                                 measured_usage, model_input_tokens, request_budgeted)
+from .execution_admission import generation_boundary, measured_usage, model_input_tokens, request_budgeted
 from .request_budget import BudgetExceededError, current_execution_budget
 
 from .json_utils import dumps as json_dumps
@@ -19,6 +18,7 @@ from .cache import stable_hash
 from .model_policy import ModelExecutionPolicy
 from .ollama_subagents import OllamaSubagentCatalog, OllamaSubagentProfile
 from .prompt_contracts import build_prompt
+from .telemetry_attempts import inference_attempt_callback
 from .trace_context import observer
 
 
@@ -505,17 +505,6 @@ class ToolAwareLocalAgent:
             return {"timeout": deadline.remaining_seconds, "deadline": deadline.deadline}
 
         def request_model(payload: dict[str, Any], trace_observer: Any) -> dict[str, Any]:
-            system_text = "\n".join(str(message.get("content", "")) for message in payload.get("messages", ())
-                                    if isinstance(message, dict) and message.get("role") == "system")
-            if installed_policy(self.config):
-                allowed = admit_generation(
-                    self.config, self.services.runtime, model=model, prompt=task, system=system_text,
-                    max_tokens=int(payload.get("options", {}).get("num_predict", max_tokens)),
-                    source=f"pipeline:{role}", payload=payload, check_backend=True,
-                    route={"preference": preference, "recipe_version": "bounded-tool-loop-v1"},
-                )
-                if not allowed.get("success"):
-                    return allowed
             budget = current_execution_budget()
             ticket = None
             if budget is not None:
@@ -526,19 +515,28 @@ class ToolAwareLocalAgent:
                     return error.result()
             with generation_boundary(self.config, f"pipeline:{role}",
                                      {"preference": preference, "recipe_version": "bounded-tool-loop-v1"}):
+                runtime = self.services.runtime
+                attempt_callback = inference_attempt_callback(
+                    runtime, getattr(self.services, "telemetry", None),
+                    action=f"pipeline:{role}", model=model,
+                )
+                attempt_kwargs = {"on_request_attempt": attempt_callback} if attempt_callback is not None else {}
                 if trace_observer is not None:
                     trace_observer.model_request(payload)
-                    result = self.services.runtime.request_stream(
+                    result = runtime.request_stream(
                         "/api/chat", payload, trace_observer.output_delta,
                         on_thinking=getattr(trace_observer, "thinking_delta", None),
+                        **attempt_kwargs,
                         **({"should_stop": cancel_event.is_set} if cancel_event is not None else {}),
                         **deadline_kwargs(),
                     )
                 elif cancel_event is not None:
-                    result = self.services.runtime.request_interruptible(
-                        "/api/chat", payload, should_stop=cancel_event.is_set, **deadline_kwargs())
+                    result = runtime.request_interruptible(
+                        "/api/chat", payload, should_stop=cancel_event.is_set,
+                        **attempt_kwargs, **deadline_kwargs())
                 else:
-                    result = self.services.runtime.request("/api/chat", payload, **deadline_kwargs())
+                    result = runtime.request(
+                        "/api/chat", payload, **attempt_kwargs, **deadline_kwargs())
             if ticket is not None:
                 ticket.complete(
                     input_tokens=measured_usage(result, "prompt_eval_count"),

@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 QUALIFIED_WORK_CONFIG = qualified_work_config()
 
 
-def test_install_update_prompts_link_qualified_bounded_work_guidance():
+def test_install_update_prompts_link_current_bounded_work_guidance():
     for name in ("INSTALL_PROMPT.md", "UPDATE_PROMPT.md"):
         prompt = (ROOT / "docs" / name).read_text(encoding="utf-8")
         assert "(MODEL_CAPABILITIES.md)" in prompt
@@ -19,27 +19,25 @@ def test_install_update_prompts_link_qualified_bounded_work_guidance():
     assert defaults["work_orchestrator"]["tool_exploration"]["enabled"] is False
     workflow = generate_skill_references(QUALIFIED_WORK_CONFIG)["workflows.md"]
     for required in (
-        "the user explicitly requests closed delegation",
-        "profile `high` or `max`",
-        "a current qualified bounded-work route exists",
-        "`allowed_paths`",
-        "`approved_commands`",
-        "the primary agent checks the diff, actual test results and integration",
-        "`local_exploration_status`",
-        "It is not task completion or model qualification",
+        '`local_ai_work(action="submit", mode="bounded")`',
+        "absolute root and task",
+        "`allowed_paths` is optional and can narrow work further",
+        "Provide `approved_commands` only when the worker needs to run commands",
+        "Routine local work does not need a model benchmark",
     ):
         assert required in workflow
+    assert "high` or `max" not in workflow
+    assert "qualified bounded-work route" not in workflow
 
 
-def test_generated_bounded_workflow_requires_review_before_receipt_acceptance():
+def test_generated_bounded_workflow_keeps_real_scope_and_publication_limits():
     workflow = generate_skill_references(QUALIFIED_WORK_CONFIG)["workflows.md"]
     for required in (
-        '`receipt_status="recorded_unmapped"`',
-        "awaiting primary-agent review and mapping",
-        "not task completion",
-        "older mutation generations stale",
-        "`uncertain_verification_receipts` require reconciliation, not acceptance",
-        "Independently inspect the workspace and actual tests",
+        "absolute root and task",
+        "`allowed_paths` is optional",
+        "`approved_commands`",
+        "command results",
+        "Network access and Git publication stay disabled",
     ):
         assert required in workflow
 

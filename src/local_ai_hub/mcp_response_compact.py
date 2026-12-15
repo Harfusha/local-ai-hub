@@ -60,6 +60,14 @@ def _compact(
         services_module._restore_checkpoint_projection_fields(value, projected_memory)
         return services_module._normalize_task_memory_response(projected_memory)
     raw_value = value
+    # Some successful HTTP handlers encode an empty optional error field as
+    # JSON null. The public MCP envelope makes `error` optional and string-only;
+    # omit that empty success field instead of rejecting an otherwise valid
+    # result. Malformed non-null errors and all failure envelopes remain
+    # subject to strict output validation.
+    if isinstance(raw_value, dict) and raw_value.get("success") is True and raw_value.get("error") is None:
+        raw_value = {key: item for key, item in raw_value.items() if key != "error"}
+        value = raw_value
     # Reject malformed envelopes before compaction can discard correlation data.
     tool, action = options.get("tool"), options.get("action")
     if tool == "local_ai_repo" and action == "code_index" and isinstance(raw_value, dict):
@@ -271,6 +279,9 @@ def _compact(
                 compacted["checkpoint_sync"] = raw_value["checkpoint_sync"]
         protected_keys = tuple(dict.fromkeys((
             *services_module._RELIABILITY_PROTECTED_KEYS,
+            "cursor", "next_cursor", "continuation_token", "continuation_state",
+            "has_more", "next_offset", "partial", "truncated", "complete",
+            "budget_limited", "next_action",
             *(services_module._COORD_PROTECTED_KEYS if task_kind in {"task_memory", "coord", "verify"} else ()),
             *(
                 ("truncated", "next_action")
@@ -301,11 +312,22 @@ def _compact(
             if pubsub_messages is not None and isinstance(compacted, dict)
             else None
         )
+        has_continuation = isinstance(compacted, dict) and (
+            any(
+                key in compacted and compacted[key] is not None and compacted[key] != ""
+                for key in (
+                    "cursor", "next_cursor", "continuation_token", "continuation_state", "next_offset",
+                )
+            )
+            or compacted.get("has_more") is True
+        )
         compacted = services_module.budget_response(
             compacted,
             max_tokens=requested,
             profile=profile,
-            reuse_key=reuse_key,
+            # The caller already supplied this key. Avoid duplicating it in a
+            # tight continuation envelope; preserve the opaque cursor instead.
+            reuse_key="" if has_continuation else reuse_key,
             reuse_only=repeated and services_module.json_tokens(compacted) > requested // 2,
             protected_keys=protected_keys,
             token_metadata=services_module.efficiency_metadata(),

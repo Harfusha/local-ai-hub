@@ -77,8 +77,8 @@ class PreprocessControlsMixin:
         if fallback_enabled:
             # Only explicitly configured preprocessing variants may be
             # proposed. A tiny card failure must never pull in the foreground
-            # fast/heavy role graph. Shared admission still qualifies every
-            # proposed variant immediately before its actual inference.
+            # fast/heavy role graph. Runtime availability, task budget,
+            # foreground priority and current resource admission decide use.
             if cascade_enabled:
                 for c in (refiner_model, draft_model):
                     if c and c not in fallback_models:
@@ -105,17 +105,6 @@ class PreprocessControlsMixin:
         model = self._configured_preprocessing_model()
         if not model:
             return False
-        from .execution_admission import installed_policy, qualified_generation_routes
-        if installed_policy(self.config):
-            from .preprocess_contract import FILE_CARD_SYSTEM
-            qualified_models = {
-                str(route.get("model") or "")
-                for route in qualified_generation_routes(
-                    self.config, system=FILE_CARD_SYSTEM, source="preprocess:file-card",
-                )
-            }
-            if not qualified_models.intersection({model, *self._file_card_fallbacks(model)}):
-                return False
         exclusive = self.cfg.get("exclusive", {})
         if (self._exclusive_mode_active() and isinstance(exclusive, dict)
                 and exclusive.get("enrich_stub_cards", True) is False):

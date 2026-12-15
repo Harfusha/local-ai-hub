@@ -28,6 +28,7 @@ from .trace_context import observer
 _INVALID_EXTERNAL_RESERVATION = "invalid"
 _MAX_GPU_CAPACITY_SAMPLE_AGE_SECONDS = 5.0
 _MAX_HOST_RESOURCE_SAMPLE_AGE_SECONDS = 8.0
+_FOREGROUND_GPU_SAMPLE_WAIT_SECONDS = 1.5
 _EXTERNAL_GPU_RESERVATION_FILENAME = "external-gpu-reservation"
 
 
@@ -910,6 +911,25 @@ class AffinityScheduler:
 
     def _admission(self, *, background: bool, model: str | None = None) -> dict[str, Any]:
         resource = self._resource_status()
+        if not background and resource.get("telemetry_error") == "sample_pending":
+            # A foreground request may arrive while the one existing startup
+            # probe is still running. Join that probe for a short bounded
+            # interval instead of rejecting an otherwise valid GPU route on
+            # the transient pending marker. No second probe is started, and a
+            # missing/stale result remains unavailable below.
+            balancer_status = getattr(
+                getattr(self.runtime, "vram_balancer", None), "status", None,
+            )
+            if callable(balancer_status):
+                try:
+                    refreshed = balancer_status(
+                        force=True,
+                        max_wait_seconds=_FOREGROUND_GPU_SAMPLE_WAIT_SECONDS,
+                    )
+                except Exception:
+                    refreshed = None
+                if isinstance(refreshed, dict):
+                    resource = refreshed
         pressure = str(resource.get("pressure_level", "nominal") or "nominal").lower()
         host_pressure = _host_resource_pressure_level(resource)
         pressure_order = {"unknown": -1, "nominal": 0, "moderate": 1, "high": 2, "critical": 3}

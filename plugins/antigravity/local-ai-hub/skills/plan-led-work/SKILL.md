@@ -12,6 +12,14 @@ existing state and stop mutations that depend on it. Do not edit plan JSON or
 invent successful synchronization. Follow the repository's contributor workflow
 for authorized work outside a connected Hub.
 
+## Quick start
+
+- Trigger: Track requested multi-step work, handoffs or formal acceptance.
+- Skip: Routine solo edits.
+- Example: `local_ai_coord(action="plan_list", root="/repo")`
+- Expected: Existing plan IDs and task summaries, or an explicit empty result.
+- On failure: Preserve current state; report unavailable plan capability and do not edit plan storage.
+
 ## Start and resume
 
 - Resolve the absolute repository root and inspect `plan_list`, or

@@ -350,6 +350,46 @@ def test_normal_admission_rejects_unavailable_capacity_even_with_retained_stale_
     assert "vram_available_bytes" not in result
 
 
+def test_foreground_admission_coalesces_with_pending_gpu_sample_once():
+    class Balancer:
+        def __init__(self):
+            self.calls = []
+
+        def status(self, force=False, *, max_wait_seconds=None):
+            self.calls.append((force, max_wait_seconds))
+            if not force:
+                return {
+                    "available": True,
+                    "pressure_level": "unknown",
+                    "context_budget_factor": 0.25,
+                    "throttle_background": True,
+                    "vram_total_mb": 8192.0,
+                    "vram_available_mb": 4096.0,
+                    "telemetry_stale": True,
+                    "telemetry_error": "sample_pending",
+                    "sample_age_seconds": 0.1,
+                }
+            return {
+                "available": True,
+                "pressure_level": "nominal",
+                "context_budget_factor": 1.0,
+                "throttle_background": False,
+                "vram_total_mb": 8192.0,
+                "vram_available_mb": 4096.0,
+                "telemetry_stale": False,
+                "sample_age_seconds": 0.1,
+            }
+
+    balancer = Balancer()
+    scheduler = scheduler_with_balancer(balancer)
+
+    result = scheduler._admission(background=False, model="target-model")
+
+    assert result["state"] == "accepted"
+    assert result["vram_admission"] == "admitted"
+    assert balancer.calls == [(False, None), (True, 1.5)]
+
+
 @pytest.mark.parametrize(
     ("telemetry", "expected_reason"),
     [

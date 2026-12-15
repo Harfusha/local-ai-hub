@@ -3,6 +3,7 @@ from __future__ import annotations
 from contextlib import closing
 import hashlib
 import json
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -14,8 +15,7 @@ from local_ai_hub.preprocess import ProjectPreprocessor
 from local_ai_hub.repo_tools import RepositoryTools
 
 
-@pytest.mark.parametrize("qualified", [False, True])
-def test_preprocess_cards_runs_only_qualified_post_claim_draft(tmp_path: Path, monkeypatch, qualified: bool) -> None:
+def test_preprocess_cards_retries_legacy_unqualified_row_without_quality_gate(tmp_path: Path, monkeypatch) -> None:
     set_operational_mode(tmp_path / "state", "active")
     root = tmp_path / "project"
     root.mkdir()
@@ -74,11 +74,11 @@ def test_preprocess_cards_runs_only_qualified_post_claim_draft(tmp_path: Path, m
         _generate=lambda model, prompt, system, max_tokens, temp, **kwargs: fake_generate(
             prompt, system, None, max_tokens, kwargs.get("source", "service")
         ),
-        _fallback_models=lambda model: ("qwen2.5-coder-prep-v3:0.5b",) if qualified else (),
+        _fallback_models=lambda model: ("qwen2.5-coder-prep-v3:0.5b",),
     )
 
     rag = SimpleNamespace(workspace_id=lambda _root: "default_workspace")
-    scheduler = SimpleNamespace(background_allowed=lambda: False, foreground_busy=lambda: False)
+    scheduler = SimpleNamespace(background_allowed=lambda: True, foreground_busy=lambda: False)
     prep = ProjectPreprocessor(
         cfg, services, rag, scheduler, None, RepositoryTools(cfg), background_gpu=gpu
     )
@@ -95,24 +95,6 @@ def test_preprocess_cards_runs_only_qualified_post_claim_draft(tmp_path: Path, m
         return claim
 
     monkeypatch.setattr(prep, "_claim_file_card_enrichment", tracked_claim)
-    qualification_calls = []
-    from local_ai_hub import execution_admission
-
-    monkeypatch.setattr(execution_admission, "installed_policy", lambda _config: True)
-
-    def qualified_routes(_config, *, system, source, route=None):
-        qualification_calls.append({"source": source, "system": system})
-        if not qualified:
-            return []
-        if source == "preprocess:file-card":
-            return [
-                {"model": "qwen2.5-coder-prep-v4:3b"},
-                {"model": "qwen2.5-coder-prep-v3:0.5b"},
-            ]
-        return [{"model": "qwen2.5-coder-prep-v3:0.5b"}]
-
-    monkeypatch.setattr(execution_admission, "qualified_generation_routes", qualified_routes)
-
     resolved_root = prep._root(str(root))
     # Seed file_refs
     digest = hashlib.sha256(source).hexdigest()
@@ -121,46 +103,40 @@ def test_preprocess_cards_runs_only_qualified_post_claim_draft(tmp_path: Path, m
             "INSERT INTO file_refs(root,path,content_hash,size,generation,card_key,updated_at) VALUES(?,?,?,?,?,?,?)",
             (resolved_root, "example.py", digest, len(source), 1, None, 0),
         )
-        if qualified:
-            con.execute(
-                """INSERT INTO file_card_enrichment(
-                       content_hash,model,pipeline_version,status,attempts,retry_after,lease_until,claim_id,last_error,updated_at
-                   ) VALUES(?,?,?,'failed',3,0,0,NULL,?,0)""",
-                (digest, "qwen2.5-coder-prep-v4:3b", prep._file_card_pipeline_version(),
-                 "no_qualified_route_within_envelope"),
-            )
+        con.execute(
+            """INSERT INTO file_card_enrichment(
+                   content_hash,model,pipeline_version,status,attempts,retry_after,lease_until,claim_id,last_error,updated_at
+               ) VALUES(?,?,?,'failed',3,?,0,NULL,?,0)""",
+            (digest, "qwen2.5-coder-prep-v4:3b", prep._file_card_pipeline_version(),
+             time.time() + 3600, "no_qualified_route_within_envelope"),
+        )
     prep._step_file_card({"root": resolved_root, "phase": "files"})
 
-    # The configured draft is used only after fallback and task qualification.
+    # A previous qualification-only result was not an inference attempt. The
+    # configured local runtime should retry it without rebuilding model scores.
     draft_calls = [t for t in generated_tasks if t["source"] == "preprocess:draft-card"]
-    assert bool(draft_calls) is qualified, (qualification_calls, events, generated_tasks, final_tasks)
-    assert bool(final_tasks) is qualified
-    if qualified:
-        assert any(call["source"] == "preprocess:file-card" for call in qualification_calls)
-        assert qualification_calls[-1]["source"] == "preprocess:draft-card"
-        assert events.index("claim") < events.index("draft")
-        assert "UNVERIFIED DRAFT HINT" in final_tasks[0]["prompt"]
-        assert "CUSTOM_DATA = 123" in final_tasks[0]["prompt"]
-        assert "FABRICATED_SYMBOL" not in final_tasks[0]["prompt"]
-        with closing(prep._connect()) as con:
-            row = con.execute(
-                "SELECT status,last_error FROM file_card_enrichment WHERE content_hash=? AND model=?",
-                (digest, "qwen2.5-coder-prep-v4:3b"),
-            ).fetchone()
-            assert tuple(row) == ("complete", None)
+    assert len(draft_calls) == 1, (events, generated_tasks, final_tasks)
+    assert len(final_tasks) == 1
+    assert events.index("claim") < events.index("draft")
+    assert "UNVERIFIED DRAFT HINT" in final_tasks[0]["prompt"]
+    assert "CUSTOM_DATA = 123" in final_tasks[0]["prompt"]
+    assert "FABRICATED_SYMBOL" not in final_tasks[0]["prompt"]
+    with closing(prep._connect()) as con:
+        row = con.execute(
+            "SELECT status,last_error FROM file_card_enrichment WHERE content_hash=? AND model=?",
+            (digest, "qwen2.5-coder-prep-v4:3b"),
+        ).fetchone()
+        assert tuple(row) == ("complete", None)
 
     # Verify that content_cards now holds the stored card
     with closing(prep._connect()) as con:
         cards = con.execute("SELECT * FROM content_cards").fetchall()
         assert len(cards) >= 1
         draft_rows = [row for row in cards if row["model"] == "qwen2.5-coder-prep-v3:0.5b"]
-        if qualified:
-            assert len(draft_rows) == 1
-            draft = json.loads(draft_rows[0]["card_json"])
-            assert draft["epistemic_class"] == "llm_draft"
-            assert draft["symbols"] == ["CUSTOM_DATA"]
-        else:
-            assert draft_rows == []
+        assert len(draft_rows) == 1
+        draft = json.loads(draft_rows[0]["card_json"])
+        assert draft["epistemic_class"] == "llm_draft"
+        assert draft["symbols"] == ["CUSTOM_DATA"]
 
 
 def test_preprocess_cascade_disabled_toggle(tmp_path: Path) -> None:

@@ -4,6 +4,7 @@ from typing import Any
 
 from .preprocess_card_store import ENRICHABLE_DETERMINISTIC_MODELS
 from .preprocess_contract import FILE_CARD_SYSTEM
+from .telemetry_attempts import inference_attempt_callback
 
 
 def _is_safe_vram_budget_admission_rejection(result: dict[str, Any]) -> bool:
@@ -204,9 +205,14 @@ class PreprocessCardsMixin:
                     }
             if self.is_paused():
                 return {"success": False, "preempted": True, "error": "preprocessing paused"}
+            attempt_callback = inference_attempt_callback(
+                self.runtime, getattr(self, "telemetry", None), action=source, model=model,
+            )
+            attempt_kwargs = {"on_request_attempt": attempt_callback} if attempt_callback is not None else {}
             response = self.runtime.request_interruptible(
                 "/api/generate", payload, self.scheduler.foreground_busy,
                 timeout=float(self.cfg.get("background_request_timeout_seconds", 300)),
+                **attempt_kwargs,
             )
             if any(response.get(key) for key in ("preempted", "outcome_unknown", "cleanup_unconfirmed", "in_progress", "cancelled")):
                 return {**response, "success": False}
@@ -294,22 +300,8 @@ class PreprocessCardsMixin:
 
         configured_model = self._configured_preprocessing_model()
         configured_candidates = self._file_card_fallbacks(configured_model) if configured_model else ()
-        from .execution_admission import installed_policy, qualified_generation_routes
-        policy_installed = installed_policy(self.config)
-        qualified_models = {
-            str(route.get("model") or "")
-            for route in qualified_generation_routes(
-                self.config, system=FILE_CARD_SYSTEM, source="preprocess:file-card",
-            )
-        } if policy_installed else set()
-        eligible_models = [
-            model for model in (configured_model, *configured_candidates)
-            if not policy_installed or model in qualified_models
-        ]
-        background_model = eligible_models[0] if eligible_models else ""
-        candidates = tuple(eligible_models[1:])
-        if not background_model:
-            enrich_cards = False
+        background_model = configured_model
+        candidates = tuple(configured_candidates)
         draft_model = self._configured_preprocessing_draft_model()
         resilience_cfg = self.config.get("resilience", {})
         max_configured_fallbacks = max(0, services_module._safe_int(resilience_cfg.get("max_model_fallbacks"), 2))
@@ -320,13 +312,6 @@ class PreprocessCardsMixin:
         )
         if draft_model not in eligible_candidates:
             draft_model = ""
-        elif draft_model:
-            if draft_model not in {
-                str(route.get("model") or "") for route in qualified_generation_routes(
-                    self.config, system=draft_system, source="preprocess:draft-card",
-                )
-            }:
-                draft_model = ""
         accepted_models = {background_model, *candidates} if background_model else set()
         pending_tasks: list[dict[str, services_module.Any]] = []
         pending_meta: list[tuple[services_module.sqlite3.Row, str, str, dict[str, services_module.Any] | None]] = []
@@ -928,15 +913,11 @@ class PreprocessCardsMixin:
             "Keep useful draft claims, never promote them to verified facts. This model-generated card remains llm_draft. "
             "Do not invent code."
         )
-        from .execution_admission import installed_policy, qualified_generation_routes
-        module_route_available = not installed_policy(self.config) or bool(qualified_generation_routes(
-            self.config, system=module_system, source="preprocess:module",
-        ))
         pending_tasks: list[dict[str, services_module.Any]] = []
         pending_meta: list[tuple[str, str]] = []
         progressed = False
 
-        bg_ready = bool(module_route_available and self.background_gpu and self.background_gpu.ready())
+        bg_ready = bool(self.background_gpu and self.background_gpu.ready())
         for module, revision, cards in needed[:batch_size]:
             compact_cards = [{"path": x["path"], "card": x["card"]} for x in cards[: int(self.cfg.get("module_max_files", 80))]]
             input_epistemic = self._derived_epistemic_class(compact_cards)
@@ -953,15 +934,6 @@ class PreprocessCardsMixin:
                     with self._stats_lock:
                         self._stats["deterministic_module_hits"] += 1
             if module_data is not None:
-                self._store_module_card(root, module, revision, module_data)
-                progressed = True
-                continue
-
-            if not module_route_available:
-                from .module_card_summary import build_module_card_summary
-                paths = [str(item.get("path") or "") for item in compact_cards if item.get("path")]
-                module_data = build_module_card_summary(module, compact_cards, paths, []).get("card", {})
-                module_data["epistemic_class"] = input_epistemic
                 self._store_module_card(root, module, revision, module_data)
                 progressed = True
                 continue

@@ -233,7 +233,7 @@ def test_setup_generated_work_surface_tracks_effective_capability_profile(tmp_pa
                         lambda cfg: cfg.get("_execution_manifest") or load_manifest(cfg))
     profile_configs = [
         (profile, {**base, "_hardware": {"profile": profile}, "_execution_manifest": manifest})
-        for profile in ("high", "max")
+        for profile in ("cpu", "balanced", "medium", "high", "max")
     ]
 
     generated = {}
@@ -249,14 +249,14 @@ def test_setup_generated_work_surface_tracks_effective_capability_profile(tmp_pa
             (install_dir / "generated" / "agent-policy.md").read_text(encoding="utf-8"),
         )
 
-    assert "submit" not in generated["base"][0]
+    assert "submit" in generated["base"][0]
     assert generated["base"][0] == generated["base"][1]
-    for profile in ("high", "max"):
+    for profile in ("cpu", "balanced", "medium", "high", "max"):
         assert "submit" in generated[profile][0]
         assert generated[profile][0] == generated[profile][1]
-        assert 'local_ai_work(action="submit")' in generated[profile][2]
-    assert generated["high"][0] == generated["max"][0]
-    assert "submission requires a current qualified bounded-work route" in generated["base"][2]
+        assert 'local_ai_work(action="submit", mode="bounded")' in generated[profile][2]
+    assert all(generated[profile][0] == generated["cpu"][0] for profile in ("balanced", "medium", "high", "max"))
+    assert "new submissions require the bounded-work feature to be enabled" not in generated["base"][2]
 
 
 def test_install_update_security_prompts_match_current_http_contract() -> None:

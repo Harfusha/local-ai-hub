@@ -938,7 +938,10 @@ def test_vision_uses_canonical_image_artifact_id():
         patch.object(FEATURES, "has_any_model", return_value=True),
         patch("local_ai_hub.mcp_server.CLIENT") as mc,
     ):
-        mc.post.return_value = {"success": True, "text": "looks good"}
+        # Vision success may carry a null error field from the HTTP service.
+        # MCP must omit that empty field instead of turning a valid answer into
+        # an output-contract failure.
+        mc.post.return_value = {"success": True, "summary": "a red circle", "error": None}
         res = local_ai_task(
             action="vision",
             prompt="What is in this image?",
@@ -1618,8 +1621,8 @@ def test_status_rejects_action_aliases():
 # 3. local_ai_work uses canonical work_id and task inputs
 # ---------------------------------------------------------------------------
 
-def test_work_uses_canonical_work_id_and_task():
-    with patch("local_ai_hub.mcp_server.CLIENT") as mc, patch.object(FEATURES, "work_orchestrator", True), patch.object(FEATURES, "bounded_work_enabled", True):
+def test_work_uses_canonical_work_id_and_task_on_cpu_without_qualification():
+    with patch("local_ai_hub.mcp_server.CLIENT") as mc, patch.object(FEATURES, "work_orchestrator", True), patch.object(FEATURES, "bounded_work_enabled", True), patch.object(FEATURES, "hardware_profile", "cpu"), patch.object(FEATURES, "bounded_work_tier", False, create=True), patch.object(FEATURES, "bounded_work_qualified", False, create=True):
         mc.post.return_value = {"success": True, "work_id": "W-123", "status": "running"}
         res_get = local_ai_work(action="get", work_id="W-123")
         assert res_get.get("success") is True, f"work get with work_id= failed: {res_get}"

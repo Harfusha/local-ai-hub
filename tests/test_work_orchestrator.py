@@ -159,7 +159,6 @@ def test_bounded_submit_validates_task_without_holding_work_order_write_lock(tmp
         "work_id": "bounded-lock-test",
         "task_id": "task-1",
         "mode": "bounded",
-        "allowed_paths": ["a.py"],
         "approved_commands": ["python -m pytest -q"],
         "acceptance_criteria": ["The bounded task is accepted."],
         "permissions": {"edit": True, "tests": True, "build": True},
@@ -510,7 +509,6 @@ def test_work_id_is_bounded_before_persistence(tmp_path):
 
 
 @pytest.mark.parametrize("extra", [
-    {},
     {"acceptance_criteria": ["done"], "budget": {"max_steps": 17}},
     {"acceptance_criteria": ["done"], "budget": {"max_steps": True}},
     {"acceptance_criteria": ["done"], "budget": []},
@@ -646,8 +644,7 @@ def test_mcp_work_preserves_explicit_null_budget_for_server_validation(monkeypat
     client = mcp_server.HubClient(auto_start=False)
     monkeypatch.setattr(mcp_server.FEATURES, 'work_orchestrator', True)
     monkeypatch.setattr(mcp_server.FEATURES, 'hardware_profile', 'high')
-    monkeypatch.setattr(mcp_server.FEATURES, 'bounded_work_tier', True)
-    monkeypatch.setattr(mcp_server.FEATURES, 'bounded_work_qualified', True)
+    monkeypatch.setattr(mcp_server.FEATURES, 'bounded_work_enabled', True)
     monkeypatch.setattr(mcp_server, 'CLIENT', client)
     monkeypatch.setattr(client, 'post', lambda endpoint, payload, **kwargs: calls.append(payload) or {'success':False, 'error':'invalid budget'})
     monkeypatch.setattr(mcp_server._ACCOUNTING_REPORTER, 'record', lambda event: None)
@@ -754,6 +751,14 @@ def test_response_projection_is_field_selectable_and_bounded():
     explicit = project_response(value, profile="compact", return_fields=["plan"], max_output_tokens=100)
     assert explicit["plan"]["summary"] == "requested detail"
     assert "summary" not in explicit
+
+
+def test_validation_summary_distinguishes_not_run_from_passed_and_failed():
+    from local_ai_hub.work_executor import _work_validation_summary
+
+    assert _work_validation_summary([]) == {"passed": None, "state": "not_run", "commands": 0}
+    assert _work_validation_summary([{"success": True}]) == {"passed": True, "state": "passed", "commands": 1}
+    assert _work_validation_summary([{"success": False}]) == {"passed": False, "state": "failed", "commands": 1}
 
 
 def test_work_order_executes_patch_validates_and_handoffs(tmp_path):
@@ -2027,6 +2032,9 @@ enabled = false
 
 [work_orchestrator]
 enabled = true
+
+[features]
+bounded_local_work = true
 ''',
         encoding="utf-8",
     )
@@ -2052,16 +2060,16 @@ enabled = true
         assert "not found" in payload["error"]
         submit = urllib.request.Request(
             f"http://127.0.0.1:{server.server_address[1]}/api/work-orders",
-            data=json.dumps({"action": "submit", "mode": "bounded", "root": str(tmp_path), "task": "bounded task"}).encode("utf-8"),
+            data=json.dumps({"action": "submit", "mode": "bounded", "root": str(tmp_path), "task": "bounded task", "allowed_paths": ["../outside"]}).encode("utf-8"),
             headers={"Content-Type": "application/json"},
             method="POST",
         )
         with pytest.raises(urllib.error.HTTPError) as rejected:
             urllib.request.urlopen(submit, timeout=3)
         rejection = json.loads(rejected.value.read().decode("utf-8"))
-        assert rejected.value.code == 403
-        assert rejection["error_code"] == "hardware_profile_too_low"
-        assert rejection["minimum_profile"] == "high"
+        assert rejected.value.code == 400, rejection
+        assert rejection["error"] == "invalid bounded work path"
+        assert rejection.get("error_code") != "hardware_profile_too_low"
     finally:
         server.shutdown()
         server.server_close()
@@ -2077,33 +2085,25 @@ def test_work_order_http_schema_rejects_oversized_identifier():
         Handler._validate_payload("/api/work-orders", {"action": "status", "work_id": "x" * 129})
 
 
-def test_direct_http_model_routes_share_capability_tier_registry(monkeypatch):
-    from capability_evidence_support import execution_manifest_for_operations
-    from local_ai_hub import model_capability_matrix
+def test_direct_http_model_routes_do_not_require_a_qualified_hardware_tier():
     from local_ai_hub.http_server import _http_hardware_capability_error
 
-    manifest = execution_manifest_for_operations((
-        ("local_ai_task", "reason"), ("local_ai_repo", "delegate"),
-        ("local_ai_repo", "solve"), ("local_ai_repo", "review_diff"),
-    ))
-    monkeypatch.setattr(model_capability_matrix, "load_execution_manifest", lambda _config: manifest)
     low = {"hardware": {"profile": "low"}}
     balanced = {"features": {"local_semantic_analysis": True}, "hardware": {"profile": "balanced"}}
 
-    assert _http_hardware_capability_error("/api/reason", {}, low)["minimum_profile"] == "balanced"
+    assert _http_hardware_capability_error("/api/reason", {}, low) is None
     assert _http_hardware_capability_error("/api/reason", {}, balanced) is None
     assert _http_hardware_capability_error("/api/second-opinion", {}, balanced) is None
     assert _http_hardware_capability_error("/api/delegate/repo", {}, balanced) is None
-    assert _http_hardware_capability_error("/api/delegate/repo", {}, low)["minimum_profile"] == "balanced"
+    assert _http_hardware_capability_error("/api/delegate/repo", {}, low) is None
     high = {"features": {"local_semantic_analysis": True}, "hardware": {"profile": "high"}}
-    assert _http_hardware_capability_error("/api/solve/repo", {}, balanced)["minimum_profile"] == "medium"
+    assert _http_hardware_capability_error("/api/solve/repo", {}, balanced) is None
     assert _http_hardware_capability_error("/api/solve/repo", {}, high) is None
-    assert _http_hardware_capability_error("/api/reason", {}, {"hardware": {"profile": "high"}})["error_code"] == "capability_feature_disabled"
     assert _http_hardware_capability_error("/api/async-jobs", {"action": "submit", "job_action": "review_diff"}, balanced) is None
-    assert _http_hardware_capability_error("/api/async-jobs", {"action": "submit", "job_action": "review_diff"}, low)["minimum_profile"] == "balanced"
+    assert _http_hardware_capability_error("/api/async-jobs", {"action": "submit", "job_action": "review_diff"}, low) is None
     assert _http_hardware_capability_error("/api/async-jobs", {"action": "status"}, low) is None
-    assert _http_hardware_capability_error("/api/task/automation", {}, high)["error_code"] == "capability_feature_disabled"
-    automation = {"features": {"local_automation": True}, "hardware": {"profile": "high"}}
+    assert _http_hardware_capability_error("/api/task/automation", {}, high) is None
+    automation = {"automation": {"enabled": True}, "hardware": {"profile": "cpu"}}
     assert _http_hardware_capability_error("/api/task/automation", {}, automation) is None
     assert _http_hardware_capability_error("/api/work-orders", {"action": "status"}, low) is None
     mode_error = _http_hardware_capability_error(

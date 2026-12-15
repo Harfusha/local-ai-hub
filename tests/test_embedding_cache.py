@@ -344,6 +344,9 @@ def test_concurrent_distinct_provider_dimensions_do_not_cross_contaminate_cache_
     model.backend = "auto"
     model._active_cache_identity = None
     model._active_embedding_dimension = None
+    # This fixture checks cache isolation across provider identities; leave the
+    # model dimension unconfigured so each provider's output remains valid.
+    model.config["models"].pop("embedding_dimension", None)
     first_at_store = threading.Event()
     release_first = threading.Event()
     original_key = model._embedding_cache_key
@@ -662,7 +665,7 @@ def test_embedding_trust_remote_code_fails_closed_without_pinned_review():
     assert model.trust_remote_code is False
 
 
-def test_embedding_trust_remote_code_enabled_with_pinned_hash():
+def test_embedding_trust_remote_code_stays_disabled_with_pinned_hash_only():
     cfg = {
         "cpu_retrieval": {"embedding_trust_remote_code": True},
         "models": {
@@ -671,7 +674,7 @@ def test_embedding_trust_remote_code_enabled_with_pinned_hash():
         },
     }
     model = EmbeddingModel(cfg)
-    assert model.trust_remote_code is True
+    assert model.trust_remote_code is False
 
 
 def test_embedding_trust_remote_code_enabled_with_operator_override():

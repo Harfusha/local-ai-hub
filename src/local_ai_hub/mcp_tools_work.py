@@ -36,14 +36,9 @@ def local_ai_work(
         return {"success": False, "unsupported": True, "terminal": True, "retryable": False, "error": "local_ai_work is disabled in configuration"}
     if action == "submit" and mode != "bounded":
         return {"success": False, "unsupported": True, "terminal": True, "retryable": False, "error": "local_ai_work submit requires mode='bounded'"}
-    if action == "submit" and not getattr(services_module.FEATURES, "bounded_work_tier", False):
-        return {"success": False, "unsupported": True, "terminal": True, "retryable": False, "error": "local_ai_work submit requires the high or max hardware profile"}
-    if action == "submit" and not getattr(services_module.FEATURES, "bounded_work_qualified", False):
-        return {
-            "success": False, "unsupported": True, "terminal": True, "retryable": False,
-            "error_code": "work_submission_not_qualified",
-            "error": "local_ai_work submit requires a current qualified bounded-work route; profile and feature flags are insufficient",
-        }
+    if action == "submit" and not getattr(services_module.FEATURES, "bounded_work_enabled", False):
+        return {"success": False, "unsupported": True, "terminal": True, "retryable": False,
+                "error_code": "bounded_work_disabled", "error": "bounded local work is disabled in configuration"}
     valid_actions = tuple(services_module.WorkAction.__args__)
     if not isinstance(action, str) or action not in valid_actions:
         action_label = action if isinstance(action, str) else f"<{type(action).__name__}>"

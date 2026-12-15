@@ -5,20 +5,29 @@ description: Reduce repetitive agent context and tool output while preserving ve
 
 # Token Economizer
 
-Use when starting any coding or repository task. Load and follow this skill before any coding or repository task, including multi-step work under deadline pressure. It is a workflow discipline, not a promise to suppress necessary evidence.
+## Quick start
+
+- Trigger: Reduce repeated context for a large evidence request.
+- Skip: Self-contained questions.
+- Example: `local_ai_repo(action="search", root="/repo", query="parse_config", limit=1)`
+- Expected: At most one matching result with its evidence identity.
+- On failure: Fetch a missing bounded slice; if search is unavailable, use an authorized bounded read.
 
 ## Procedure
 
-1. Define the exact task, current repository revision, acceptance criteria and
-   last verified checkpoint before retrieving more context.
+1. State the concrete task and current constraints. For already tracked work,
+   check its repository revision, acceptance criteria and last checkpoint; do
+   not create formal tracking for routine solo work.
 2. Use a targeted search for file names and symbols before opening entire files.
    Prefer a bounded source slice with a line range and stable root identity to
    dumping a whole repository or huge command logs.
 3. Reuse fresh, commit-matched RAG evidence. If its revision, file hash,
    provenance or freshness is unknown, inspect the actual source rather than
    silently trusting a summary.
-4. Extract and retain decisions, errors, failing tests, tool arguments and exact
-   next steps into a durable task checkpoint. Avoid repeating unaffected
+4. For work already tracked in an Agent OS task, retain decisions, errors,
+   failing tests, tool arguments and exact next steps in its checkpoint. For
+   routine solo work, keep a concise local note only when useful; do not create
+   a task or checkpoint just to save context. Avoid repeating unaffected
    diagnostics in each subsequent conversation.
 5. For code edits, quote only minimal source context needed to apply a precise
    patch. Always inspect dependent APIs and run focused tests before broader
@@ -40,11 +49,10 @@ constraint to manage, not a task outcome to optimize.
 
 ## Integration with Local AI Hub
 
-- `local_ai_repo`: locate files, topology, symbols and diff context.
-- `local_ai_artifact`: obtain bounded source with provenance.
-- `local_ai_rag`: retrieve cross-file semantic context when lexical navigation is
-  insufficient, while checking document freshness.
-- `local_ai_coord`: record checkpoints and verification receipts; do not write
+Use only actions exposed by the live schema.
+- Locate paths first, then request exact source with provenance.
+- Check freshness before using semantic results.
+- For tracked work, record checkpoints and verification receipts; do not write
   canonical Git task/receipt records or disposable database projections directly.
 
 Do not claim that a task or test passed based on cached narrative alone.
