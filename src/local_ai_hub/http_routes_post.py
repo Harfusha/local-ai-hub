@@ -405,7 +405,10 @@ class HTTPPostRoutesMixin:
             return
         if self._handle_telemetry_post(path, payload):
             return
-        if not self._claim_recovery(path, payload):
+        # Bundle exports are read-only binary responses. The recovery journal
+        # stores JSON results, so claiming this route would turn an exact
+        # request replay into JSON metadata instead of the ZIP body.
+        if path != "/api/bundle/export" and not self._claim_recovery(path, payload):
             return
         self._request_evaluation = payload.get("evaluation")
         trace_store = getattr(services_module.APP, "debug_traces", None)
@@ -825,13 +828,21 @@ class HTTPPostRoutesMixin:
                 root = str(payload.get("root", "."))
                 try:
                     data = services_module.APP.export_bundle(root)
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/zip")
-                    self._common_headers()
-                    self.send_header("Content-Disposition", 'attachment; filename="local-ai-hub-project.bundle.zip"')
-                    self.send_header("Content-Length", str(len(data)))
-                    self.end_headers()
-                    self.wfile.write(data)
+                    self._send(
+                        200,
+                        {
+                            "success": True,
+                            "response_bytes": len(data),
+                            "content_type": "application/zip",
+                            "response_kind": "binary_export",
+                            "client_delivery": "unconfirmed",
+                        },
+                        raw_body=data,
+                        content_type="application/zip",
+                        headers={
+                            "Content-Disposition": 'attachment; filename="local-ai-hub-project.bundle.zip"',
+                        },
+                    )
                 except Exception as exc:
                     if not services_module._is_client_disconnect(exc):
                         self._send(500, {
