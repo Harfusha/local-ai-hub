@@ -1,4 +1,4 @@
-"""Qualified bounded Whisper transcription and a portable CLI fixture adapter."""
+"""Bounded local Whisper transcription and a portable CLI fixture adapter."""
 
 from __future__ import annotations
 

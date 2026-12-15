@@ -138,8 +138,8 @@ class ModelRouter:
         if c_type == "heavy":
             score = max(score, heavy_threshold)
         # fast is a latency preference, never an exemption from detected
-        # reasoning depth, connected evidence or risk. The score remains
-        # authoritative for the choice of a qualified model role.
+        # reasoning depth, connected evidence or risk. The score chooses the
+        # default role; an explicit configured model can still override it.
         heavy = score >= heavy_threshold
         if t_type in {"code", "review"}:
             model = self.models.get("heavy_code") if heavy else self.models.get("fast_code")
@@ -172,14 +172,7 @@ class ModelRouter:
             for role in ("background_code", "fast_code", "heavy_code", "reasoning", "general")
             if self.models.get(role)
         }
-        foreground = {
-            configured[role]
-            for role in ("fast_code", "heavy_code", "reasoning", "general")
-            if role in configured
-        }
-        if requested not in foreground:
-            if requested in configured.values():
-                raise ValueError("model override is below the foreground quality floor")
+        if requested not in configured.values():
             raise ValueError("model override must match a configured model tier")
 
         result = dict(route_dict)

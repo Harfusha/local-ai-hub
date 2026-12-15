@@ -405,9 +405,9 @@ def _prewarm_route_is_eligible(runtime: Any, model: str) -> bool:
     return True
 
 
-def _prewarm_scheduler_route_is_qualified(scheduler: Any, model: str) -> bool:
-    """Avoid retrying startup prewarm when the scheduler has no qualified route."""
-    check = getattr(scheduler, "_qualified_prewarm", None)
+def _prewarm_scheduler_model_available(scheduler: Any, model: str) -> bool:
+    """Skip startup prewarm only when the configured model is not installed."""
+    check = getattr(scheduler, "_prewarm_model_available", None)
     if not callable(check):
         return True
     try:
@@ -715,7 +715,7 @@ __all__ = [
     '_online_probe_status',
     '_prewarm_admission_state',
     '_prewarm_route_is_eligible',
-    '_prewarm_scheduler_route_is_qualified',
+    '_prewarm_scheduler_model_available',
     '_prewarm_should_retry',
     '_record_startup_prewarm_failure',
     '_redact_laya_training_text',

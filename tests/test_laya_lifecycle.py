@@ -41,7 +41,7 @@ _PINNED_RUNTIME = tomllib.loads(
             {
                 "checkpoint_path": _LOCAL_CHECKPOINT,
                 "revision": "revision-1",
-                "expected_sha256": {"weights.safetensors": "a" * 64},
+                "expected_sha256": {"model.safetensors": "a" * 64, "tokenizer/tokenizer.json": "b" * 64},
             },
             "configured_unverified",
             [],
@@ -455,6 +455,15 @@ def test_config_allows_service_without_a_checkpoint():
     validate_config(_canonical_config({"laya": {"idle_unload_seconds": 600, "runtime": {
         "checkpoint_path": "", "revision": "", "expected_sha256": {},
     }}}))
+
+
+def test_local_revision_must_match_directory_before_loading(tmp_path):
+    runtime = {"checkpoint_path": str(tmp_path / "revision-1"), "revision": "revision-2"}
+    config = _canonical_config({"laya": {"idle_unload_seconds": 600, "runtime": runtime}})
+    with pytest.raises(ConfigError, match="laya.runtime requires revision"):
+        validate_config(config)
+    runtime["revision"] = "revision-1"
+    validate_config(config)
 
 
 def test_partial_laya_checkpoint_is_rejected_without_legacy_enabled_gate(tmp_path):

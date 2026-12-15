@@ -147,13 +147,121 @@ def test_preparation_result_preserves_gpu_certainty(failure_kind):
 
 
 def scheduler_with_balancer(balancer):
+    import threading
+
     scheduler = object.__new__(AffinityScheduler)
+    scheduler._cond = threading.Condition()
+    scheduler._vram_context_gaps = {}
     scheduler.runtime = SimpleNamespace(vram_balancer=balancer)
     scheduler.config = {
         "scheduler": {"model_vram_estimates_bytes": {"target-model": 1024**3}},
     }
     scheduler._model_vram_bytes = {}
     return scheduler
+
+
+def test_vram_measurement_must_cover_requested_context_and_all_runners():
+    scheduler = scheduler_with_balancer(None)
+    scheduler.model_policy = SimpleNamespace(profile=lambda _: SimpleNamespace(num_ctx=32768))
+    rows = [{"name": "target-model", "vram_bytes": 1000, "context_length": 8192}]
+    scheduler.runtime.loaded_model_details = lambda **_: rows
+    assert scheduler._observe_model_vram_bytes("target-model") == 1000
+    assert scheduler._admission_estimates("target-model") == (None, None, True)
+    rows.append({"name": "target-model", "vram_bytes": 2000, "context_length": 32768})
+    assert scheduler._observe_model_vram_bytes("target-model") == 3000
+    assert scheduler._admission_estimates("target-model") == (None, None, True)
+    rows.pop(0)
+    assert scheduler._observe_model_vram_bytes("target-model") == 2000
+    assert scheduler._model_vram_bytes == {"target-model": 2000}
+
+
+def test_post_unload_rejects_unscoped_estimate_after_small_context_sample():
+    class Balancer:
+        def status(self, **kwargs):
+            return {
+                "available": True,
+                "vram_total_mb": 8192,
+                "vram_available_mb": 4096,
+                "telemetry_stale": False,
+                "sample_age_seconds": 0.1,
+            }
+
+    scheduler = scheduler_with_balancer(Balancer())
+    scheduler.model_policy = SimpleNamespace(
+        profile=lambda _: SimpleNamespace(num_ctx=32768),
+    )
+    scheduler.runtime.loaded_model_details = lambda **_: [
+        {"name": "target-model", "vram_bytes": 1000, "context_length": 8192},
+    ]
+
+    scheduler._model_vram_bytes["target-model"] = 1024**3
+    scheduler.config["scheduler"]["model_vram_estimates_bytes"]["other"] = 1024**3
+    assert scheduler._observe_model_vram_bytes("target-model") == 1000
+    assert scheduler._post_unload_vram_admission("other")["state"] == "admitted"
+    scheduler.runtime.loaded_model_details = lambda **_: []
+    assert scheduler._observe_model_vram_bytes("target-model") is None
+    for result in (
+        scheduler._admission(background=False, model="TARGET-MODEL"),
+        scheduler._post_unload_vram_admission("target-model"),
+    ):
+        assert result["vram_admission"] == "rejected"
+        assert result["reason"] == "target_vram_estimate_unavailable"
+        assert result["vram_estimate_source"] == "unknown"
+        assert "vram_incremental_required_bytes" not in result
+
+    scheduler.runtime.loaded_model_details = lambda **_: [
+        {"name": "target-model", "vram_bytes": 2 * 1024**3, "context_length": 32768},
+    ]
+    assert scheduler._observe_model_vram_bytes("target-model") == 2 * 1024**3
+    result = scheduler._post_unload_vram_admission("target-model")
+    assert result["state"] == "admitted"
+    assert result["vram_incremental_required_bytes"] == 2 * 1024**3
+
+
+@pytest.mark.parametrize(("name", "expected"), [
+    ("qwen2.5-coder:1.5b", None),
+    ("qwen2.5-coder:3b", 3075452435),
+    ("QWEN2.5-CODER:7b-instruct-q4_k_m", None),
+    ("qwen2.5-coder:3b-instruct-q4_K_M", 3075452435),
+    ("qwen3.5:9b", 6096900060),
+])
+def test_configured_context_coverage_for_cold_start(name, expected):
+    import tomllib
+    from pathlib import Path
+
+    class Balancer:
+        def status(self, **kwargs):
+            return {"available": True, "vram_total_mb": 12288, "vram_available_mb": 8192,
+                    "telemetry_stale": False, "sample_age_seconds": 0.1}
+
+    scheduler = scheduler_with_balancer(Balancer())
+    scheduler.config = tomllib.loads((Path(__file__).parents[1] / "defaults.toml").read_text(encoding="utf8"))
+    scheduler.model_policy = SimpleNamespace(profile=lambda _: SimpleNamespace(num_ctx=32768))
+    for result in (scheduler._admission(background=False, model=name),
+                   scheduler._post_unload_vram_admission(name)):
+        if expected is None:
+            assert result["vram_admission"] == "rejected"
+            assert result["reason"] == "target_vram_estimate_unavailable"
+        else:
+            assert result["vram_admission"] == "admitted"
+            assert result["vram_incremental_required_bytes"] == expected
+
+
+def test_smaller_resident_measurement_cannot_override_configured_budget():
+    class Balancer:
+        def status(self, **kwargs):
+            return {"available": True, "vram_total_mb": 8192, "vram_available_mb": 640,
+                    "telemetry_stale": False, "sample_age_seconds": 0.1}
+
+    scheduler = scheduler_with_balancer(Balancer())
+    scheduler._model_vram_bytes["target-model"] = 512 * 1024**2
+    scheduler._active_model = None
+    for result in (
+        scheduler._admission(background=False, model="target-model"),
+        scheduler._post_unload_vram_admission("target-model"),
+    ):
+        assert result["vram_admission"] == "rejected"
+        assert result["vram_incremental_required_bytes"] == 1024**3
 
 
 def test_post_unload_waits_for_actual_balancer_sample(monkeypatch):

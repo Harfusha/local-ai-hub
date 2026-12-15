@@ -367,10 +367,6 @@ class AppLayaRuntimeMixin:
             }
 
         checkpoint_path, revision, expected_sha256 = self._resolve_laya_request_checkpoint(runtime_cfg)
-        if not isinstance(revision, str) or not revision:
-            raise RuntimeError("Laya checkpoint revision is not configured")
-        if not isinstance(expected_sha256, dict) or not expected_sha256:
-            raise RuntimeError("Laya checkpoint hashes are not configured")
         adapter = self._get_laya_runtime_adapter(
             runtime_cfg,
             checkpoint_path=checkpoint_path,

@@ -25,7 +25,8 @@ def installed(tmp_path, monkeypatch, qualified_tokens=224):
     payload = whisper_execution.whisper_payload("en", qualified_tokens)
     execution = {"model_digest": whisper_policy.MODEL_SHA256["base"], "provider": "whisper",
         "device": "cpu", "runtime_version": "fixture.1", "quantization": "fp32", "tokenizer_digest": "b" * 64,
-        "template_digest": "c" * 64, "prompt_contract": "whisper-transcribe-v1", "recipe_version": "whisper-bounded-v1",
+        "template_digest": hashlib.sha256(b"auto-or-explicit-language/transcribe/no-timestamps").hexdigest(),
+        "prompt_contract": "whisper-transcribe-v2", "recipe_version": "whisper-bounded-v2",
         "stop_contract": "greedy-eot-or-sample-limit-v1", "execution_settings_hash": execution_settings_identity(payload)}
     source = evidence()
     for row in (source["installed"][0], source["qualifications"][0], source["host_results"][0]):
@@ -54,19 +55,41 @@ def audio(tmp_path, seconds=1):
     return path
 
 
-def test_unqualified_installed_transcription_never_uses_cli_or_worker(tmp_path, monkeypatch):
+def test_missing_evaluation_receipt_does_not_block_installed_local_transcription(tmp_path, monkeypatch, _verified_whisper_cache):
     service, receipt, leases, _, _ = installed(tmp_path, monkeypatch)
     receipt.write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(process_utils, "run_hidden", lambda *_args, **_kwargs: pytest.fail("unqualified inference"))
+    service.config["transcription"]["cache_dir"] = str(_verified_whisper_cache)
+
+    def run(argv, **_kwargs):
+        spec = json.loads(Path(argv[-1]).read_text())
+        Path(spec["output"]).write_text(json.dumps({
+            "success": True, "text": "local result", "eval_count": 4, "output_truncated": False,
+        }))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(process_utils, "run_hidden", run)
     result = transcribe(service, {"audio": str(audio(tmp_path)), "language": "en"})
-    assert result["error_code"] == "model_task_not_qualified" and leases == []
+    assert result["success"] is True and result["text"] == "local result"
+    assert len(leases) == 1 and "qualification_id" not in result
 
 
-def test_installed_transcription_requires_explicit_language_without_detection_pass(tmp_path, monkeypatch):
+def test_installed_transcription_supports_automatic_language_detection(tmp_path, monkeypatch, _verified_whisper_cache):
     service, _, leases, _, _ = installed(tmp_path, monkeypatch)
-    monkeypatch.setattr(process_utils, "run_hidden", lambda *_args, **_kwargs: pytest.fail("implicit language detection"))
+    service.config["transcription"]["cache_dir"] = str(_verified_whisper_cache)
+
+    def run(argv, **_kwargs):
+        spec = json.loads(Path(argv[-1]).read_text())
+        assert spec["payload"]["options"]["language"] is None
+        Path(spec["output"]).write_text(json.dumps({
+            "success": True, "text": "detected speech", "eval_count": 4,
+            "output_truncated": False, "language": "cs",
+        }))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(process_utils, "run_hidden", run)
     result = transcribe(service, {"audio": str(audio(tmp_path)), "language": "auto"})
-    assert result["error_code"] == "transcription_language_required" and leases == []
+    assert result["success"] is True and result["language"] == "cs"
+    assert len(leases) == 1
 
 
 def test_bounded_transcription_divides_total_tokens_and_shares_deadline_across_chunks(tmp_path, monkeypatch):
@@ -98,15 +121,25 @@ def test_long_audio_cannot_start_more_chunks_than_request_call_allowance(tmp_pat
     assert result["budget_reason"] == "model_calls" and leases == []
 
 
-def test_whisper_admits_total_cold_cost_before_starting_first_chunk(tmp_path, monkeypatch):
+def test_whisper_runtime_deadline_replaces_evaluation_latency_gate(tmp_path, monkeypatch, _verified_whisper_cache):
     service, receipt, leases, _, _ = installed(tmp_path, monkeypatch, qualified_tokens=128)
+    service.config["transcription"]["cache_dir"] = str(_verified_whisper_cache)
     source = json.loads(receipt.read_text())
     source["host_results"][0]["p95_total_ms"] = 10000
     receipt.write_text(json.dumps(source))
-    monkeypatch.setattr(process_utils, "run_hidden", lambda *_args, **_kwargs: pytest.fail("unfunded cold decode plan"))
+
+    def run(argv, **_kwargs):
+        spec = json.loads(Path(argv[-1]).read_text())
+        Path(spec["output"]).write_text(json.dumps({
+            "success": True, "text": "chunk", "eval_count": 3, "output_truncated": False,
+        }))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(process_utils, "run_hidden", run)
     result = transcribe(service, {"audio": str(audio(tmp_path, 31)), "language": "en",
-        "execution_budget": {"max_model_calls": 2}})
-    assert result["error_code"] == "model_task_not_qualified" and leases == []
+        "execution_budget": {"max_model_calls": 2, "max_output_tokens": 256}})
+    assert result["success"] is True, result
+    assert result["text"] == "chunk chunk" and len(leases) == 1
 
 
 def test_sample_limit_is_incomplete_and_does_not_claim_full_transcript(tmp_path, monkeypatch):

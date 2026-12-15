@@ -208,17 +208,26 @@ def test_unsupported_laya_decision_category_has_no_server_baseline():
     assert app._derive_laya_decision_baseline(request, "task-1") is None
 
 
-def test_typed_laya_decision_rejects_missing_server_baseline_before_inference(tmp_path, monkeypatch):
+@pytest.fixture
+def pinned_test_checkpoint(tmp_path):
+    checkpoint = tmp_path / "revision-1"
+    manifest = {}
+    for relative in ("model.safetensors", "tokenizer/tokenizer.json"):
+        path = checkpoint / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = b"fixture only" if relative.endswith(".safetensors") else b"{}"
+        path.write_bytes(payload)
+        manifest[relative] = hashlib.sha256(payload).hexdigest()
+    return {"checkpoint_path": str(checkpoint), "revision": checkpoint.name, "expected_sha256": manifest}
+
+
+def test_typed_laya_decision_rejects_missing_server_baseline_before_inference(tmp_path, monkeypatch, pinned_test_checkpoint):
     app = LocalAIApp.__new__(LocalAIApp)
     task = SimpleNamespace(task_id="task-1")
     app._laya_inference_enabled = lambda: True
     app.config = {
         "laya": {
-            "runtime": {
-                "checkpoint_path": str(tmp_path / "revision-1"),
-                "revision": "revision-1",
-                "expected_sha256": {"model.safetensors": "a" * 64},
-            }
+            "runtime": pinned_test_checkpoint,
         },
         "server": {"state_dir": str(tmp_path / "state")},
     }
@@ -254,22 +263,16 @@ def test_typed_laya_decision_rejects_missing_server_baseline_before_inference(tm
         app.evaluate_laya_decision(operation, root=str(tmp_path))
 
 
-def test_typed_retrieval_advisory_accepts_pipeline_hybrid_baseline(tmp_path, monkeypatch):
+def test_typed_retrieval_advisory_accepts_pipeline_hybrid_baseline(tmp_path, monkeypatch, pinned_test_checkpoint):
     from local_ai_hub.laya_decisions import DecisionCategory
 
-    checkpoint = tmp_path / "revision-1"
-    checkpoint.mkdir()
     evidence_id = "E" + "a" * 20
     app = LocalAIApp.__new__(LocalAIApp)
     app._laya_inference_enabled = lambda: True
     app.config = {
         "laya": {
             "enabled": True,
-            "runtime": {
-                "checkpoint_path": str(checkpoint),
-                "revision": "revision-1",
-                "expected_sha256": {"model.safetensors": "a" * 64},
-            },
+            "runtime": pinned_test_checkpoint,
         },
         "models": {},
         "server": {"state_dir": str(tmp_path / "state")},
@@ -339,15 +342,12 @@ def test_typed_retrieval_advisory_accepts_pipeline_hybrid_baseline(tmp_path, mon
     assert "candidate_id" not in result["candidate"]
 
 
-def test_taskless_context_source_uses_repository_scope_and_skips_supervised_capture(tmp_path, monkeypatch):
-    checkpoint = tmp_path / "revision-1"
-    checkpoint.mkdir()
+def test_taskless_context_source_uses_repository_scope_and_skips_supervised_capture(tmp_path, monkeypatch, pinned_test_checkpoint):
     evidence_ids = ("E" + "a" * 20, "F" + "b" * 20)
     app = LocalAIApp.__new__(LocalAIApp)
     app._laya_inference_enabled = lambda: True
     app.config = {
-        "laya": {"runtime": {"checkpoint_path": str(checkpoint), "revision": "revision-1",
-                               "expected_sha256": {"model.safetensors": "a" * 64}}},
+        "laya": {"runtime": pinned_test_checkpoint},
         "models": {}, "server": {"state_dir": str(tmp_path / "state")},
     }
     app.agent_tasks = SimpleNamespace()
@@ -386,10 +386,6 @@ def test_taskless_context_source_uses_repository_scope_and_skips_supervised_capt
             return outcome
 
     app._get_laya_runtime_adapter = lambda *_args, **_kwargs: Adapter()
-    monkeypatch.setattr(
-        "local_ai_hub.trained_models.resolve_laya_checkpoint",
-        lambda *_args, **_kwargs: (checkpoint, "revision-1", {"model.safetensors": "a" * 64}),
-    )
     monkeypatch.setattr(
         "local_ai_hub.project_config.resolve_project_context",
         lambda *_args, **_kwargs: SimpleNamespace(coordination_id="repo-request"),
@@ -491,20 +487,16 @@ def test_repo_search_and_evidence_get_bind_routes_in_real_evidence_store(tmp_pat
 
 @pytest.mark.parametrize("capture_fails", [True, False])
 @pytest.mark.parametrize("session_id", ["session-1", None])
-def test_typed_laya_decision_reports_and_records_capture_status(monkeypatch, tmp_path, capture_fails, session_id):
+def test_typed_laya_decision_reports_and_records_capture_status(
+    monkeypatch, tmp_path, capture_fails, session_id, pinned_test_checkpoint,
+):
     app = LocalAIApp.__new__(LocalAIApp)
     observations = []
     eligibility = []
     decisions = []
     app.config = {
         "server": {"state_dir": str(tmp_path)},
-        "laya": {
-            "runtime": {
-                "checkpoint_path": str(tmp_path / "revision-1"),
-                "revision": "revision-1",
-                "expected_sha256": {"model.safetensors": "a" * 64},
-            }
-        },
+        "laya": {"runtime": pinned_test_checkpoint},
     }
     app.telemetry = SimpleNamespace(
         record_laya_eligibility=lambda **event: eligibility.append(event) or True,

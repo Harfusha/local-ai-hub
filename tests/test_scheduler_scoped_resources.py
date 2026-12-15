@@ -116,6 +116,30 @@ def test_native_cpu_sampling_needs_two_samples_without_frequent_calls_resetting_
     assert scheduler._cpu_resource_status() == {}
 
 
+def test_cpu_resource_prime_takes_one_delayed_second_sample_only_when_needed(monkeypatch):
+    scheduler = _scheduler()
+    samples = [{}, _resource()]
+    waits = []
+    scheduler._cpu_resource_status = lambda: samples.pop(0)
+    monkeypatch.setattr(scheduler_module.time, "sleep", waits.append)
+
+    result = scheduler.prime_cpu_resource_status()
+
+    assert result["available"] is True
+    assert waits == [0.15]
+
+
+def test_cpu_resource_prime_keeps_unavailable_telemetry_unavailable(monkeypatch):
+    scheduler = _scheduler()
+    samples = [{}, {}]
+    waits = []
+    scheduler._cpu_resource_status = lambda: samples.pop(0)
+    monkeypatch.setattr(scheduler_module.time, "sleep", waits.append)
+
+    assert scheduler.prime_cpu_resource_status() == {}
+    assert waits == [0.15]
+
+
 def _fair_scheduler():
     scheduler = _scheduler()
     scheduler._active_model = "resident"

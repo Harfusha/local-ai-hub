@@ -2,7 +2,7 @@
 
 LocalAIApp keeps the Laya service available for its lifetime and schedules
 eligible advisory evaluation during ordinary context retrieval. The provider is
-loaded on demand from the pinned local checkpoint, then retained for the
+loaded on demand from the selected local checkpoint, then retained for the
 configured idle window after the latest completed Laya request. Decisions use
 typed signals and authorized evidence IDs, with separately bounded and redacted
 task/context text when useful for `context_source`. Actual outcomes are captured
@@ -12,6 +12,7 @@ downloads, or executes tools.
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import importlib.metadata
 import inspect
@@ -28,12 +29,11 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from .process_utils import hidden_run_kwargs, popen_managed, terminate_tree
-from .execution_admission import installed_policy
 from .request_budget import BudgetExceededError, ExecutionBudget, current_execution_budget, execution_budget_scope
 from .auxiliary_execution import (
-    AuxiliaryAdmissionError, admit_auxiliary, auxiliary_call, auxiliary_identity,
-    auxiliary_preflight, auxiliary_timeout, auxiliary_tokens, canonical_json, check_auxiliary_budget,
+    auxiliary_call, auxiliary_timeout, auxiliary_tokens, canonical_json, check_auxiliary_budget,
 )
+from .trained_models import _valid_hash_manifest, verify_hash_manifest
 
 from .laya_decisions import (
     ContextSourceEvidence,
@@ -299,7 +299,7 @@ class _LayaWorkerSession:
 
 
 def select_laya_device(candidates: Sequence[DeviceCandidate]) -> DeviceCandidate:
-    """Choose the best compatible device; production selection requires quality pass."""
+    """Choose the best currently available device compatible with Laya."""
     if isinstance(candidates, (str, bytes)):
         raise ValueError("device candidates must be a sequence of candidates")
     usable = [
@@ -308,10 +308,9 @@ def select_laya_device(candidates: Sequence[DeviceCandidate]) -> DeviceCandidate
         if isinstance(candidate, DeviceCandidate)
         and candidate.available
         and candidate.supports_laya
-        and candidate.quality_passed is True
     ]
     if not usable:
-        raise RuntimeError("no Laya device has passed its quality gate")
+        raise RuntimeError("no available device supports Laya")
     return min(usable, key=lambda item: (_DEVICE_PRIORITY[item.device_class], item.provider, item.device))
 
 
@@ -417,7 +416,7 @@ def managed_laya_adapter(
     return LayaRuntimeAdapter(
         checkpoint_path=checkpoint_path, revision=revision, expected_sha256=expected_sha256,
         device_candidates=devices, runtime_python=python, capacity_manager=capacity_manager,
-        qualify_devices=True, config=config,
+        config=config,
     )
 
 
@@ -466,8 +465,7 @@ class LayaRuntimeAdapter:
 
     Callers supply validated requests and inputs. There is no import-time or
     startup model load; the shared session lifecycle loads on first inference.
-    ``device_candidates`` must be derived from installed providers and include a
-    true quality gate; provider presence alone is never enough to select a device.
+    ``device_candidates`` come from installed providers and include quality evidence.
     """
 
     def __init__(
@@ -482,7 +480,6 @@ class LayaRuntimeAdapter:
         runtime_python: str | Path | None = None,
         capacity_manager: Any | None = None,
         capacity_request_bytes: int | None = None,
-        qualify_devices: bool = False,
         config: Mapping[str, Any] | None = None,
         clock: Callable[[], float] = time.perf_counter,
     ) -> None:
@@ -492,31 +489,36 @@ class LayaRuntimeAdapter:
         if not isinstance(revision, str) or not revision or len(revision) > 128:
             raise ValueError("invalid Laya revision")
         if self.checkpoint_path.name != revision:
-            raise ValueError("local checkpoint directory must match the pinned revision")
-        if not isinstance(expected_sha256, Mapping) or not expected_sha256:
-            raise ValueError("pinned checkpoint hashes are required")
+            raise ValueError("local checkpoint directory must match its installed revision")
+        if (
+            not isinstance(expected_sha256, Mapping)
+            or not _valid_hash_manifest(expected_sha256)
+            or not {"model.safetensors", "tokenizer/tokenizer.json"}.issubset(expected_sha256)
+        ):
+            raise ValueError("installed model and tokenizer hashes are required")
         hashes: dict[str, str] = {}
         for name, digest in expected_sha256.items():
             if (
                 not isinstance(name, str)
+                or not name
                 or Path(name).is_absolute()
                 or ".." in Path(name).parts
                 or not isinstance(digest, str)
                 or len(digest) != 64
                 or any(char not in "0123456789abcdef" for char in digest.lower())
             ):
-                raise ValueError("invalid pinned checkpoint hash")
+                raise ValueError("invalid installed checkpoint hash")
             hashes[name] = digest.lower()
         self.revision = revision
         self.expected_sha256 = hashes
+        self._model_digest: str | None = None
+        self._tokenizer_digest: str | None = None
         self.device_candidates = tuple(device_candidates)
         if type(enabled) is not bool:
             raise ValueError("enabled must be a boolean")
         self.enabled = enabled
         self._loader = loader
-        self._qualify_devices = qualify_devices
         self.config = dict(config or {})
-        self._admission_request: tuple[DecisionRequest, Any] | None = None
         self._runtime_python = Path(runtime_python) if runtime_python is not None else None
         if self._runtime_python is not None and not self._runtime_python.is_absolute():
             raise ValueError("isolated Laya Python path must be absolute")
@@ -553,17 +555,18 @@ class LayaRuntimeAdapter:
         path = self.checkpoint_path.resolve(strict=True)
         required = ("rl_agent_config.json", "model.safetensors", "tokenizer/tokenizer.json")
         if not path.is_dir() or any(not (path / item).is_file() for item in required):
-            raise FileNotFoundError("pinned local Laya checkpoint is incomplete")
-        for filename in self.expected_sha256:
-            if not (path / filename).is_file():
-                raise FileNotFoundError("pinned Laya checkpoint hash target is missing")
+            raise FileNotFoundError("installed Laya checkpoint is incomplete")
+        verified_hashes = verify_hash_manifest(path, self.expected_sha256)
+        model_files = {name: digest for name, digest in verified_hashes.items() if not name.startswith("tokenizer/")}
+        tokenizer_files = {name: digest for name, digest in verified_hashes.items() if name.startswith("tokenizer/")}
+        self._model_digest = hashlib.sha256(canonical_json({"revision": self.revision, "files": model_files}).encode("utf-8")).hexdigest()
+        self._tokenizer_digest = hashlib.sha256(canonical_json({"revision": self.revision, "files": tokenizer_files}).encode("utf-8")).hexdigest()
         candidates = sorted(
             (
                 candidate
                 for candidate in self.device_candidates
                 if candidate.available
                 and candidate.supports_laya
-                and (candidate.quality_passed is True or (self._qualify_devices and candidate.quality_passed is None))
                 and (candidate.provider, candidate.device) not in self._failed_devices
             ),
             key=lambda item: (_DEVICE_PRIORITY[item.device_class], item.provider, item.device),
@@ -585,13 +588,6 @@ class LayaRuntimeAdapter:
             model = None
             capacity_lease = None
             try:
-                if installed_policy(self.config):
-                    if self._admission_request is None:
-                        raise AuxiliaryAdmissionError({"success": False, "error": "Laya qualification requires an explicit evaluation request",
-                            "error_code": "model_task_not_qualified", "terminal": True, "retryable": False})
-                    active_request, active_input = self._admission_request
-                    state, questions = self._decision_input(active_request, active_input)
-                    self._admit_prediction(selected, active_request, state, questions)
                 if selected.device_class == "dgpu" and self._capacity_manager is not None:
                     if self._capacity_lease is not None:
                         if not self._release_capacity_lease(self._capacity_lease):
@@ -647,9 +643,7 @@ class LayaRuntimeAdapter:
                     actual_device = self._parameter_device(model)
                 if actual_device != selected.device:
                     raise RuntimeError("device mismatch")
-                if selected.quality_passed is None and not installed_policy(self.config):
-                    self._qualify_prediction(model)
-            except (AuxiliaryAdmissionError, BudgetExceededError):
+            except BudgetExceededError:
                 raise
             except _LayaCleanupUnconfirmed:
                 if capacity_lease is not None:
@@ -693,7 +687,7 @@ class LayaRuntimeAdapter:
                 runtime_version=selected.runtime_version or runtime_version,
                 available=selected.available,
                 supports_laya=selected.supports_laya,
-                quality_passed=True,
+                quality_passed=None,
             )
             return model
         raise LayaRuntimeUnavailable("all eligible Laya devices failed: " + ",".join(errors)) from last_error
@@ -762,7 +756,9 @@ class LayaRuntimeAdapter:
                 "expected_sha256": dict(self.expected_sha256)
             }
         else:
-            raise LayaRuntimeUnavailable("installed Laya Router cannot receive pinned checkpoint hashes")
+            raise LayaRuntimeUnavailable(
+                "installed Laya Router cannot receive installed checkpoint hashes"
+            )
         if accepts("vega"):
             # Keep this integration scoped to the one approved multilingual checkpoint.
             router_options["vega"] = False
@@ -879,34 +875,19 @@ class LayaRuntimeAdapter:
             return None
         return value
 
-    def _admit_prediction(self, selected: DeviceCandidate, request: DecisionRequest, state: Any, questions: Any) -> dict[str, Any]:
-        payload = {"state": state, "questions": questions, "options": {"advisory": True}}
-        execution = auxiliary_identity(
-            model_digest=self.expected_sha256.get("model.safetensors"), provider=selected.provider,
-            device=selected.device, runtime_version=selected.runtime_version,
-            tokenizer_digest=self.expected_sha256.get("tokenizer/tokenizer.json"),
-            payload=payload, contract="laya-advice-v1", prompt=canonical_json(questions),
-        )
-        return admit_auxiliary(self.config, kind="laya_advice", model="convaiinnovations/laya-multilingual",
-            purpose=request.category.value, domain="coordination", payload=payload, execution=execution,
-            input_tokens=auxiliary_tokens(payload), resource_counts={"payload_bytes": len(canonical_json(payload).encode("utf-8"))})
-
     def evaluate_decision(
         self, request: DecisionRequest, decision_input: ContextSourceEvidence | DecisionInput,
         *, session_lifecycle: Any, outcome_recorder: Any = None,
     ) -> LayaRuntimeOutcome:
-        if not installed_policy(self.config) and current_execution_budget() is None:
-            return self._evaluate_decision(request, decision_input, session_lifecycle=session_lifecycle, outcome_recorder=outcome_recorder)
         try:
             budget = current_execution_budget() or ExecutionBudget.from_request(self.config)
             with execution_budget_scope(budget):
-                auxiliary_preflight(self.config, kind="laya_advice", model="convaiinnovations/laya-multilingual", purpose=request.category.value)
+                budget.check("Laya advisory")
                 return self._evaluate_decision(request, decision_input, session_lifecycle=session_lifecycle, outcome_recorder=outcome_recorder)
-        except (AuxiliaryAdmissionError, BudgetExceededError) as error:
+        except BudgetExceededError as error:
             result = error.result()
-            reason = "MODEL_NOT_QUALIFIED" if isinstance(error, AuxiliaryAdmissionError) else "BUDGET_EXHAUSTED"
             return LayaRuntimeOutcome(decision=DecisionResult(request=request, success=False,
-                status=DecisionStatus.SKIPPED, suggestion=None, reason_codes=(reason,)),
+                status=DecisionStatus.SKIPPED, suggestion=None, reason_codes=("BUDGET_EXHAUSTED",)),
                 runtime=None, execution_error=result)
 
     def _evaluate_decision(
@@ -952,7 +933,6 @@ class LayaRuntimeAdapter:
         try:
             acquired = self._clock()
             check_auxiliary_budget("Laya session admission")
-            self._admission_request = (request, decision_input)
             queue_wait = max(0.0, (acquired - started) * 1000.0)
             if not math.isfinite(queue_wait):
                 queue_wait = 0.0
@@ -974,11 +954,10 @@ class LayaRuntimeAdapter:
                     selected = self._selected_device
                     if selected is None:
                         raise LayaRuntimeUnavailable("selected Laya device metadata is unavailable")
-                    self._admit_prediction(selected, request, state, questions)
                     with auxiliary_call(model="convaiinnovations/laya-multilingual", kind="laya",
                             input_tokens=auxiliary_tokens({"state": state, "questions": questions, "options": {"advisory": True}})):
                         result = model.predict(state, questions)
-                except (AuxiliaryAdmissionError, BudgetExceededError):
+                except BudgetExceededError:
                     raise
                 except _LayaCleanupUnconfirmed:
                     self._capacity_provider_cleanup_unconfirmed = True
@@ -1078,7 +1057,7 @@ class LayaRuntimeAdapter:
                             decision=decision, runtime=runtime, capture_status="failed"
                         )
                 return outcome
-        except (AuxiliaryAdmissionError, BudgetExceededError):
+        except BudgetExceededError:
             raise
         except _LayaCleanupUnconfirmed as error:
             failed = DecisionResult(request=request, success=False, status=DecisionStatus.ERROR,
@@ -1097,7 +1076,6 @@ class LayaRuntimeAdapter:
             )
             return LayaRuntimeOutcome(decision=failed, runtime=None)
         finally:
-            self._admission_request = None
             self._call_lock.release()
 
     @staticmethod

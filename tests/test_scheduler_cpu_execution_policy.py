@@ -41,6 +41,7 @@ def _fixture(tmp_path, *, prepare=None):
 
     runtime = SimpleNamespace(
         loaded_models=lambda: [], loaded_model_details=lambda: [], prepare_model=prepare_model,
+        installed_models=lambda: ["small:1.5b"],
         resource_status=lambda: pytest.fail("explicit CPU work queried GPU memory"),
         cpu_resource_status=lambda: {"available": True, "sample_age_seconds": 0.1, "cpu_usage_percent": 5,
                                      "logical_cores": 8, "memory_total_bytes": 16 * 1024**3,
@@ -167,27 +168,19 @@ def test_preparation_failure_after_cpu_load_retains_lease_and_unknown_result(tmp
         scheduler.close()
 
 
-def test_prewarm_requires_live_exact_qualification_and_mode_on_installed_scheduler(tmp_path):
-    scheduler, _resource, prepared, source, path = _fixture(tmp_path)
+def test_prewarm_uses_installed_model_and_live_gpu_capacity_without_evaluation_receipt(tmp_path):
+    scheduler, _resource, prepared, _source, _path = _fixture(tmp_path)
     try:
-        assert not scheduler.prewarm("configured-but-unqualified")
-        assert not scheduler.prewarm("small:1.5b"), "a bare model name cannot select CPU execution settings"
-        for group in ("installed", "host_results"):
-            source[group][0].update(device="gpu:test-device", device_kind="gpu")
-        path.write_text(json.dumps(source))
-        route = load_execution_manifest(scheduler.config)["tasks"]["classify"]["routes"][0]
-        scheduler.runtime.execution_identity = lambda _model, **_kwargs: dict(route)
+        scheduler.runtime.installed_models = lambda: []
+        assert not scheduler.prewarm("small:1.5b")
+        scheduler.runtime.installed_models = lambda: ["small:1.5b"]
         scheduler.runtime.prepare_model = lambda model, **_kwargs: prepared.append(model) or []
         scheduler.runtime.resource_status = lambda: {"available": True, "vram_total_mb": 8192,
             "vram_available_mb": 7168, "sample_age_seconds": 0.1, "telemetry_stale": False}
         scheduler.config["scheduler"]["model_vram_estimates_bytes"] = {"small:1.5b": 1024**3}
         assert scheduler.prewarm("small:1.5b")
         assert len(prepared) == 1
-        source["qualifications"][0]["revoked"] = True
-        path.write_text(json.dumps(source))
-        assert not scheduler.prewarm("small:1.5b"), "already resident does not bypass live revocation"
-        source["qualifications"][0]["revoked"] = False
-        path.write_text(json.dumps(source))
+        assert scheduler.prewarm("small:1.5b"), "already resident model does not require an evaluation receipt"
         set_operational_mode(tmp_path, "gaming")
         assert not scheduler.prewarm("small:1.5b") and len(prepared) == 1
     finally:

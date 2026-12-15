@@ -455,6 +455,7 @@ class AffinityScheduler:
         self._model_blocked_until: dict[str, float] = {}
         self._model_last_error: dict[str, str] = {}
         self._model_vram_bytes: dict[str, int] = {}
+        self._vram_context_gaps: dict[str, str] = {}
         self._background_cpu_leases: dict[str, dict[str, Any]] = {}
         self._cpu_model_leases: dict[str, dict[str, Any]] = {}
         self._active_execution_resource: dict[str, Any] | None = None
@@ -535,22 +536,7 @@ class AffinityScheduler:
             # with a tiny default context must pass through prepare_model() before it
             # becomes the scheduler's active profile.
             details = runtime.loaded_model_details() if hasattr(runtime, "loaded_model_details") else []
-            for row in details:
-                if not isinstance(row, dict):
-                    continue
-                name = str(row.get("name", row.get("model", "")) or "").strip()
-                vram_bytes = row.get("vram_bytes")
-                if (
-                    name
-                    and isinstance(vram_bytes, (int, float))
-                    and not isinstance(vram_bytes, bool)
-                    and math.isfinite(vram_bytes)
-                    and vram_bytes > 0
-                ):
-                    model_key = name.casefold()
-                    self._model_vram_bytes[model_key] = self._model_vram_bytes.get(model_key, 0) + int(
-                        round(float(vram_bytes))
-                    )
+            self._record_profile_vram(details)
             for row in details:
                 name = str(row.get("name", "")) if isinstance(row, dict) else ""
                 ctx = int(row.get("context_length", 0) or 0) if isinstance(row, dict) else 0
@@ -698,6 +684,42 @@ class AffinityScheduler:
         configured = self.config.get("resource_pressure", self.config.get("scheduler", {}).get("resource_pressure", {}))
         return dict(configured) if isinstance(configured, dict) else {}
 
+    def _record_profile_vram(self, rows: list[dict[str, Any]]) -> dict[str, int]:
+        """Keep raw totals for receipts, but never extrapolate a smaller KV cache."""
+        sizes: dict[str, int] = {}
+        unsuitable: set[str] = set()
+        short: set[str] = set()
+        profile = getattr(getattr(self, "model_policy", None), "profile", None)
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            name = str(row.get("name", row.get("model", "")) or "").strip()
+            key = name.casefold()
+            size = row.get("vram_bytes")
+            if (not key or isinstance(size, bool) or not isinstance(size, (int, float))
+                    or not math.isfinite(size) or size <= 0):
+                continue
+            sizes[key] = sizes.get(key, 0) + int(round(size))
+            if callable(profile):
+                context = row.get("context_length")
+                if type(context) is not int or context < profile(name).num_ctx:
+                    unsuitable.add(key)
+                    if type(context) is int and context > 0:
+                        short.add(key)
+        # A partial sum across multiple runners would underestimate capacity.
+        # Missing telemetry cannot undo a proven context mismatch.
+        if callable(profile) and sizes:
+            with self._cond:
+                for key, size in sizes.items():
+                    if key in short:
+                        self._vram_context_gaps[key] = "short"
+                    elif key in unsuitable:
+                        self._vram_context_gaps.setdefault(key, "unknown")
+                    self._model_vram_bytes[key] = size
+                    if key not in unsuitable and size > 0:
+                        self._vram_context_gaps.pop(key, None)
+        return sizes
+
     def _observe_model_vram_bytes(
         self,
         model: str,
@@ -725,17 +747,7 @@ class AffinityScheduler:
             return None
         if not isinstance(rows, list):
             return None
-        matching_sizes = [
-            int(round(float(row["vram_bytes"])))
-            for row in rows
-            if isinstance(row, dict)
-            and str(row.get("name", row.get("model", ""))).strip().casefold() == model_key
-            and isinstance(row.get("vram_bytes"), (int, float))
-            and not isinstance(row.get("vram_bytes"), bool)
-            and math.isfinite(row["vram_bytes"])
-            and row["vram_bytes"] > 0
-        ]
-        return sum(matching_sizes) if matching_sizes else None
+        return self._record_profile_vram(rows).get(model_key) or None
 
     def _configured_model_vram_estimate(self, model_key: str) -> int | None:
         config = getattr(self, "config", {})
@@ -752,6 +764,32 @@ class AffinityScheduler:
             ):
                 return value
         return None
+
+    def _admission_estimates(self, model_key: str) -> tuple[int | None, int | None, bool]:
+        """Keep observed bytes for diagnostics even when the profile cannot use them."""
+        measured = getattr(self, "_model_vram_bytes", {}).get(model_key)
+        gap = getattr(self, "_vram_context_gaps", {}).get(model_key)
+        if gap or type(measured) is not int or measured <= 0:
+            measured = None
+        configured = self._configured_model_vram_estimate(model_key)
+        config = getattr(self, "config", {})
+        scheduler = config.get("scheduler", {}) if isinstance(config, dict) else {}
+        table = scheduler.get("model_vram_estimate_calibrations") if isinstance(scheduler, dict) else None
+        entry = next((value for name, value in table.items()
+                      if str(name).strip().casefold() == model_key), None) if isinstance(table, dict) else None
+        profile = getattr(getattr(self, "model_policy", None), "profile", None)
+        if (configured is not None and isinstance(entry, dict)
+                and type(entry.get("bytes")) is int and entry["bytes"] == configured
+                and type(entry.get("context_tokens")) is int and entry["context_tokens"] > 0
+                and callable(profile)):
+            required = profile(model_key).num_ctx
+            if type(required) is int and required > 0:
+                if entry["context_tokens"] < required:
+                    return measured, None, measured is None
+                return measured, configured, False
+        if gap == "short":
+            return None, None, True
+        return measured, configured, False
 
     def _supports_post_unload_admission(self, model: str) -> bool:
         runtime = getattr(self, "runtime", None)
@@ -836,11 +874,7 @@ class AffinityScheduler:
             and math.isfinite(available_mb) and available_mb >= 0
         )
         model_key = str(model or "").strip().casefold()
-        estimate_map = getattr(self, "_model_vram_bytes", {})
-        measured = estimate_map.get(model_key) if isinstance(estimate_map, dict) else None
-        if not isinstance(measured, int) or isinstance(measured, bool) or measured <= 0:
-            measured = None
-        configured = self._configured_model_vram_estimate(model_key)
+        measured, configured, _ = self._admission_estimates(model_key)
         required_values = [value for value in (measured, configured) if value is not None]
         required = max(required_values) if required_values else None
         estimate_source = (
@@ -999,16 +1033,14 @@ class AffinityScheduler:
                 vram_fields.get("vram_admission_budget_bytes", vram_fields["vram_budget_bytes"]),
                 vram_fields["vram_available_bytes"] + reclaimable,
             )
-            if isinstance(estimates, dict):
-                estimate = estimates.get(model_key)
-                if isinstance(estimate, int) and not isinstance(estimate, bool) and estimate > 0:
-                    incremental_required = estimate
-                    vram_estimate_source = "measured"
-            if incremental_required is None:
-                configured_estimate = self._configured_model_vram_estimate(model_key)
-                if configured_estimate is not None:
-                    incremental_required = configured_estimate
-                    vram_estimate_source = "configured"
+            incremental_required, configured_estimate, short_context = self._admission_estimates(model_key)
+            if incremental_required is not None:
+                vram_estimate_source = "measured"
+            if configured_estimate is not None and (
+                incremental_required is None or configured_estimate > incremental_required
+            ):
+                incremental_required = configured_estimate
+                vram_estimate_source = "configured"
             if (
                 not shared_capacity_enforced
                 and (incremental_required is None or incremental_required > admission_budget)
@@ -1017,6 +1049,12 @@ class AffinityScheduler:
                 incremental_required = 0
                 vram_estimate_source = "resident"
             vram_fields["vram_admission_budget_bytes"] = admission_budget
+            if incremental_required is None and short_context:
+                return {
+                    "state": "rejected", "reason": "target_vram_estimate_unavailable",
+                    "queue_age_ms": 0, "retryable": True, **vram_fields,
+                    "vram_admission": "rejected", "vram_estimate_source": "unknown",
+                }
             if incremental_required is None:
                 vram_admission_state = "deferred" if can_defer_switch else "unknown"
             else:
@@ -1148,9 +1186,33 @@ class AffinityScheduler:
             message = admission_rejection_message(reason, background=background)
             raise QueueFullError(message, reason=reason, admission=admission)
         if len(self._pending) >= self.max_queue:
-            self._stats["queue_rejections"] += 1
-            admission = {"state": "rejected", "reason": "queue_limit", "queue_age_ms": 0, "retryable": True}
-            raise QueueFullError("scheduler queue limit reached", admission=admission)
+            background_jobs = sorted(
+                (job for job in self._pending if job.background and job.execution_resource is None),
+                key=lambda job: (job.priority, -job.created_at, -job.id),
+            ) if not background else []
+            displaced = None
+            for candidate in background_jobs:
+                lease = candidate.gpu_capacity_lease
+                if lease is not None:
+                    if not self.release_gpu_capacity_lease(lease["lease_id"], lease["owner"], lease["generation"]):
+                        continue
+                    candidate.gpu_capacity_lease = None
+                displaced = candidate
+                break
+            if displaced is not None:
+                # Preserve the global queue bound while allowing interactive work to
+                # displace work that has not started yet and can still be cancelled.
+                self._pending.remove(displaced)
+                if displaced.cancel_event is not None:
+                    displaced.cancel_event.set()
+                displaced.error = "cancelled before dispatch to admit foreground work"
+                displaced.finished_at = now
+                displaced.done.set()
+                self._stats["cancelled_pending"] += 1
+            else:
+                self._stats["queue_rejections"] += 1
+                admission = {"state": "rejected", "reason": "queue_limit", "queue_age_ms": 0, "retryable": True}
+                raise QueueFullError("scheduler queue limit reached", admission=admission)
         self._job_id += 1
         trace_observer = observer()
         trace_id = str(getattr(trace_observer, "trace_id", "") or "")
@@ -2134,13 +2196,24 @@ class AffinityScheduler:
             "memory_available_bytes": available_memory,
         }
 
+    def prime_cpu_resource_status(self) -> dict[str, Any]:
+        """Collect a second real CPU sample on cold start before one-shot admission."""
+        first = self._cpu_resource_status()
+        if first.get("available") is True:
+            return first
+        # Native CPU utilization is a delta. A brief wait outside scheduler locks
+        # lets a fresh process obtain that delta instead of rejecting its first
+        # legitimate CPU operation as if telemetry were permanently unavailable.
+        time.sleep(0.15)
+        return self._cpu_resource_status()
+
     @staticmethod
     def _cpu_execution_key(resource: Mapping[str, Any] | None) -> str:
         if resource is None:
             return ""
-        identity = {key: resource[key] for key in (
+        identity = {key: resource.get(key) for key in (
             "model", "provider", "qualification_id", "model_digest", "device", "runtime_version",
-            "execution_settings_hash", "required_memory_bytes", "cpu_threads",
+            "route_kind", "execution_settings_hash", "required_memory_bytes", "cpu_threads",
         )}
         identity["context_tokens"] = resource["payload"]["options"]["num_ctx"]
         return hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -2150,6 +2223,31 @@ class AffinityScheduler:
         if value is None:
             return None
         from .model_capability_matrix import execution_settings_identity, load_execution_manifest
+
+        if isinstance(value, Mapping) and value.get("route_kind") == "runtime_cpu":
+            payload = value.get("payload")
+            options = payload.get("options") if isinstance(payload, Mapping) else None
+            digest = value.get("model_digest")
+            if (value.get("device_kind") != "cpu" or value.get("provider") != "ollama"
+                    or value.get("model") != model
+                    or not self._cpu_request_valid(value.get("required_memory_bytes"), value.get("cpu_threads"), True)
+                    or not isinstance(value.get("model_size_bytes"), int)
+                    or isinstance(value.get("model_size_bytes"), bool) or value["model_size_bytes"] <= 0
+                    or value["required_memory_bytes"] < value["model_size_bytes"]
+                    or (digest is not None and (not isinstance(digest, str)
+                        or not re.fullmatch(r"(?:sha256:)?[0-9a-f]{64}", digest, re.IGNORECASE)))
+                    or not isinstance(options, Mapping) or type(options.get("num_gpu")) is not int
+                    or options["num_gpu"] != 0 or type(options.get("num_thread")) is not int
+                    or options["num_thread"] != value["cpu_threads"]
+                    or type(options.get("num_ctx")) is not int or options["num_ctx"] <= 0
+                    or execution_settings_identity(payload) != value.get("execution_settings_hash")):
+                raise ValueError("invalid configured CPU execution resource")
+            return {"route_kind": "runtime_cpu", "model": model, "provider": "ollama",
+                    "device_kind": "cpu", "model_digest": digest.lower().removeprefix("sha256:") if digest else None,
+                    "model_size_bytes": value["model_size_bytes"],
+                    "required_memory_bytes": value["required_memory_bytes"], "cpu_threads": value["cpu_threads"],
+                    "execution_settings_hash": value["execution_settings_hash"],
+                    "payload": copy.deepcopy(dict(payload))}
 
         required = ("model", "provider", "qualification_id", "model_digest", "device", "runtime_version",
                     "execution_settings_hash")
@@ -2197,6 +2295,14 @@ class AffinityScheduler:
         records = getattr(self, "_cpu_model_leases", {})
         if any(record.get("outcome_unknown") and record.get("provider") == resource["provider"] for record in records.values()):
             return {"state": "rejected", "reason": "cpu_outcome_unknown", "retryable": False, "device": "cpu"}
+        if resource.get("route_kind") == "runtime_cpu":
+            existing = records.get(key)
+            return self._background_cpu_admission_locked(
+                self._cpu_resource_status(),
+                required_memory_bytes=0 if existing else resource["required_memory_bytes"],
+                cpu_threads=resource["cpu_threads"], allow_during_foreground=True,
+                exclude_owner=existing["owner"] if existing else None,
+            )
         existing = records.get(key)
         return self._background_cpu_admission_locked(
             self._cpu_resource_status(), required_memory_bytes=0 if existing else resource["required_memory_bytes"],
@@ -3033,8 +3139,6 @@ class AffinityScheduler:
         with self._cond:
             for model in confirmed_cpu_evictions:
                 self._release_cpu_model_leases_locked(model)
-            if observed_vram_bytes is not None:
-                self._model_vram_bytes[target.strip().casefold()] = observed_vram_bytes
             self._stats["switch_time_ms"] = round(float(self._stats.get("switch_time_ms", 0.0)) + elapsed_ms, 1)
             self._stats["evictions"] += len(evicted)
             self._switch_sequence = max(0, int(getattr(self, "_switch_sequence", 0))) + 1
@@ -3143,48 +3247,32 @@ class AffinityScheduler:
             self._cond.notify_all()
         return not error and not cancelled and not admission_rejected
 
-    def _qualified_prewarm(self, model: str) -> bool:
-        """Installed prewarm is an optional load of a currently observed GPU route.
-
-        CPU loading needs the explicit final payload and RAM lease supplied by
-        submit(); a role name alone cannot select its CPU execution parameters.
-        """
+    def _prewarm_model_available(self, model: str) -> bool:
+        """Allow prewarm for an installed model; runtime admission checks capacity."""
+        if not isinstance(model, str) or not model.strip():
+            return False
+        installed = getattr(self.runtime, "installed_models", None)
+        if callable(installed):
+            try:
+                models = installed()
+            except Exception:
+                return False
+            if not isinstance(models, list) or model not in models:
+                return False
         from .execution_admission import installed_policy
-        from .model_capability_matrix import load_execution_manifest
-        from .operational_mode import load_operational_mode, operational_mode_gate_error
-
-        if not installed_policy(self.config):
-            return True
-        if operational_mode_gate_error(load_operational_mode(configured_state_dir(self.config)), "prewarm") is not None:
-            return False
-        reader = getattr(self.runtime, "execution_identity", None)
-        if not callable(reader):
-            return False
-        fields = ("model_digest", "provider", "quantization", "tokenizer_digest", "template_digest",
-                  "runtime_version", "device", "device_kind")
-        try:
-            manifest = load_execution_manifest(self.config)
-            routes = [route for cell in manifest.get("tasks", {}).values() if cell.get("state") == "green"
-                      for route in cell.get("routes", ()) if route.get("model") == model and route.get("device_kind") == "gpu"
-                      and self.model_policy.profile(model).num_ctx <= route.get("limits", {}).get("max_context_tokens", 0)]
-            observed: dict[str, Any] = {}
-            for route in routes:
-                provider = route["provider"]
-                if provider not in observed:
-                    observed[provider] = reader(model, provider=provider)
-                identity = observed[provider]
-                if isinstance(identity, Mapping) and all(identity.get(key) == route.get(key) for key in fields):
-                    with self._cond:
-                        admission = self._admission(background=True, model=model)
-                        return (admission.get("state") in {"accepted", "degraded"}
-                                and admission.get("vram_admission") == "admitted")
-        except (OSError, RuntimeError, TypeError, ValueError):
-            return False
-        return False
+        if installed_policy(self.config):
+            from .operational_mode import load_operational_mode, operational_mode_gate_error
+            try:
+                return operational_mode_gate_error(
+                    load_operational_mode(configured_state_dir(self.config)), "prewarm",
+                ) is None
+            except (OSError, RuntimeError, TypeError, ValueError):
+                return False
+        return True
 
     def prewarm(self, model: str) -> bool:
         """Warm one model only while completely idle; never delays queued user work."""
-        if not self._qualified_prewarm(model):
+        if not self._prewarm_model_available(model):
             return False
         with self._cond:
             if (self._pending or self._inflight or self._switching or self._background_gpu_lease

@@ -16,7 +16,7 @@ def _check(deadline: float) -> None:
 
 
 def decode_bounded(spec: dict[str, Any]) -> dict[str, Any]:
-    from local_ai_hub.whisper_execution import _pcm, admit_whisper, whisper_identity
+    from local_ai_hub.whisper_execution import _pcm, validate_whisper_execution, whisper_identity
     from local_ai_hub.whisper_policy import MODEL_SHA256, _file_signature
 
     deadline = spec["deadline"]
@@ -28,7 +28,8 @@ def decode_bounded(spec: dict[str, Any]) -> dict[str, Any]:
     options = payload["options"]
     sample_len = options["num_predict"]
     language = options["language"]
-    if type(sample_len) is not int or not 1 <= sample_len <= 444 or not isinstance(language, str) or not language:
+    if (type(sample_len) is not int or not 1 <= sample_len <= 444
+            or (language is not None and (not isinstance(language, str) or not language))):
         raise ValueError("invalid bounded Whisper decode options")
     if options != {"language": language, "task": "transcribe", "temperature": 0.0,
         "num_predict": sample_len, "fp16": False, "without_timestamps": True, "cpu_threads": 1,
@@ -45,7 +46,7 @@ def decode_bounded(spec: dict[str, Any]) -> dict[str, Any]:
     actual = whisper_identity(model_name, payload)
     if actual != spec["execution"]:
         raise ValueError("Whisper provider or tokenizer changed before worker handoff")
-    admit_whisper(spec["config"], model_name, language, payload, actual, audio_seconds=spec["audio_seconds"])
+    validate_whisper_execution(payload, actual)
     import numpy as np
     import torch
     import whisper
@@ -88,8 +89,7 @@ def decode_bounded(spec: dict[str, Any]) -> dict[str, Any]:
     actual = whisper_identity(model_name, payload)
     if actual != spec["execution"]:
         raise ValueError("Whisper execution identity changed during setup")
-    admit_whisper(spec["config"], model_name, language, payload, actual,
-        audio_seconds=spec["audio_seconds"], input_tokens=4)
+    validate_whisper_execution(payload, actual)
     audio = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
     audio = whisper.pad_or_trim(audio)
     mel = whisper.log_mel_spectrogram(audio, n_mels=model.dims.n_mels)
@@ -102,7 +102,7 @@ def decode_bounded(spec: dict[str, Any]) -> dict[str, Any]:
     # EOT is omitted from DecodingResult.tokens but consumes one sampled step.
     count = min(sample_len, len(tokens) + 1)
     return {"success": True, "text": str(result.text).strip(), "eval_count": count,
-        "output_truncated": len(tokens) >= sample_len, "language": language}
+        "output_truncated": len(tokens) >= sample_len, "language": getattr(result, "language", None) or language}
 
 
 def main() -> int:

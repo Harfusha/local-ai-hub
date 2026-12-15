@@ -136,6 +136,24 @@ def test_heavy_review_allows_explicit_configured_model_override():
     assert overridden["model_override"] is True
 
 
+def test_explicit_configured_background_model_is_allowed_as_foreground_override():
+    from local_ai_hub.router import ModelRouter
+
+    router = ModelRouter({"models": {
+        "fast_code": "qwen2.5-coder:3b-instruct-q4_K_M",
+        "heavy_code": "mimo-v2.6:9b-q4_K_M",
+        "general": "qwen2.5-coder:3b-instruct-q4_K_M",
+        "background_code": "qwen2.5-coder:1.5b-instruct-q4_K_M",
+    }})
+    route = router.classify("review the change", task_type="review")
+
+    selected = router.apply_model_override(route, "qwen2.5-coder:1.5b-instruct-q4_K_M")
+
+    assert selected["model"] == "qwen2.5-coder:1.5b-instruct-q4_K_M"
+    assert selected["original_model"] == route["model"]
+    assert selected["model_override"] is True
+
+
 @pytest.mark.parametrize("profile", ["integrated", "balanced", "high", "max"])
 def test_hardware_profiles_allow_explicit_fast_model_for_heavy_review(profile):
     from local_ai_hub.hardware import PROFILE_OVERRIDES
@@ -222,7 +240,7 @@ def test_second_opinion_uses_basic_qwen_by_default():
     assert result["model"] == "qwen2.5-coder:3b"
 
 
-def test_second_opinion_enforces_foreground_quality_floor_and_rejects_unknown_model():
+def test_second_opinion_allows_configured_model_and_rejects_unknown_model():
     from local_ai_hub.router import ModelRouter
     from local_ai_hub.services import LocalAIServices
 
@@ -240,11 +258,11 @@ def test_second_opinion_enforces_foreground_quality_floor_and_rejects_unknown_mo
     result = service.second_opinion({**args, "model": "qwen2.5-coder:7b"})
     assert result["model"] == "qwen2.5-coder:7b" and calls == ["qwen2.5-coder:7b"]
     result = service.second_opinion({**args, "model": "qwen2.5-coder:1.5b"})
-    assert result["success"] is False and "second-opinion quality floor" in result["error"]
-    assert calls == ["qwen2.5-coder:7b"]
+    assert result["success"] is True and result["model"] == "qwen2.5-coder:1.5b"
+    assert calls == ["qwen2.5-coder:7b", "qwen2.5-coder:1.5b"]
     result = service.second_opinion({**args, "model": "unconfigured:latest"})
     assert result["success"] is False and "configured model tier" in result["error"]
-    assert calls == ["qwen2.5-coder:7b"]
+    assert calls == ["qwen2.5-coder:7b", "qwen2.5-coder:1.5b"]
 
 
 def test_semantic_language_marks_local_inference_as_required():
@@ -278,7 +296,7 @@ def test_low_and_cpu_profiles_keep_foreground_quality_targets():
 
 
 @pytest.mark.parametrize("profile", ["cpu", "low", "integrated", "balanced", "medium", "high", "max"])
-def test_fast_route_rejects_explicit_background_model_below_quality_floor(profile):
+def test_fast_route_allows_explicit_configured_background_model(profile):
     from local_ai_hub.hardware import PROFILE_OVERRIDES
     from local_ai_hub.router import ModelRouter
 
@@ -288,8 +306,9 @@ def test_fast_route_rejects_explicit_background_model_below_quality_floor(profil
     route = router.classify("write a small helper", task_type="code", complexity="fast")
 
     assert route["model"] == models["fast_code"]
-    with pytest.raises(ValueError, match="model override is below the foreground quality floor"):
-        router.apply_model_override(route, models["background_code"])
+    overridden = router.apply_model_override(route, models["background_code"])
     assert route["model"] == models["fast_code"]
     assert "original_model" not in route
-    assert route.get("model_override") is not True
+    assert overridden["model"] == models["background_code"]
+    assert overridden["original_model"] == route["model"]
+    assert overridden["model_override"] is True

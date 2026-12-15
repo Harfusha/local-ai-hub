@@ -62,7 +62,7 @@ from .app import (
     _new_status_dependency_executor as _new_status_dependency_executor,
     _prewarm_admission_state as _prewarm_admission_state,
     _prewarm_route_is_eligible as _prewarm_route_is_eligible,
-    _prewarm_scheduler_route_is_qualified as _prewarm_scheduler_route_is_qualified,
+    _prewarm_scheduler_model_available as _prewarm_scheduler_model_available,
     _record_startup_prewarm_failure as _record_startup_prewarm_failure,
     _wait_for_prewarm_backend as _wait_for_prewarm_backend,
     configure_logging as configure_logging,
@@ -76,6 +76,16 @@ from .app import (
 
 
 LocalAIApp = None
+
+
+def _create_laya_lifecycle(laya_cfg: Any, close_session: Any) -> LayaSessionLifecycle:
+    settings = laya_cfg if isinstance(laya_cfg, dict) else {}
+    runtime = settings.get("runtime", {})
+    return LayaSessionLifecycle(
+        settings.get("idle_unload_seconds", DEFAULT_IDLE_UNLOAD_SECONDS),
+        runtime_configuration=runtime if isinstance(runtime, dict) else {},
+        close_session=close_session,
+    )
 
 
 class AppRuntimeMixin:
@@ -183,6 +193,7 @@ class AppRuntimeMixin:
             queue_size=int(obs.get("queue_size", 10000)),
             live_buffer_size=int(self.config.get("monitoring", {}).get("live_event_buffer", 2500)),
         )
+        self.background_gpu.telemetry = self.telemetry
         self.endpoint_stats = EndpointStatsStore(state_dir, enabled=endpoint_stats_enabled)
         self.debug_traces = DebugTraceStore(self.config)
         self.debug_traces.recover_incomplete(reason="hub restarted")
@@ -204,6 +215,7 @@ class AppRuntimeMixin:
         )
         self.agent_tasks = TaskStore(self.agent_state)
         self.agent_tasks.code_index = self.code_index
+        self.agent_tasks.repo_state = self.repo_state
         laya_cfg = self.config.get("laya", {})
         self.agent_tasks.problem_reviewer_public_keys = dict(
             agent_state_cfg.get("problem_reviewers", {})
@@ -222,12 +234,7 @@ class AppRuntimeMixin:
             model_roles=self.config.get("models"),
             training_capture_enabled=training_capture_enabled,
         )
-        runtime_cfg = laya_cfg.get("runtime", {}) if isinstance(laya_cfg, dict) else {}
-        self.laya_lifecycle = LayaSessionLifecycle(
-            DEFAULT_IDLE_UNLOAD_SECONDS,
-            runtime_configuration=runtime_cfg if isinstance(runtime_cfg, dict) else {},
-            close_session=self._close_laya_runtime_session,
-        )
+        self.laya_lifecycle = _create_laya_lifecycle(laya_cfg, self._close_laya_runtime_session)
         self._laya_runtime_adapter_lock = threading.Lock()
         self._laya_runtime_adapter = None
         self.scheduler.add_idle_maintenance_callback(self.laya_lifecycle.poll_idle_unload)
@@ -373,9 +380,9 @@ class AppRuntimeMixin:
                     self.logger.warning("prewarm skipped: model route unavailable on this host: %s", model)
                     self.telemetry.record_system("prewarm_skipped_route_unavailable", model=str(model))
                     return
-                if model and not _prewarm_scheduler_route_is_qualified(self.scheduler, str(model)):
-                    self.logger.info("prewarm skipped: model route is unqualified or unavailable: %s", model)
-                    self.telemetry.record_system("prewarm_skipped_unqualified_route", model=str(model))
+                if model and not _prewarm_scheduler_model_available(self.scheduler, str(model)):
+                    self.logger.info("prewarm skipped: configured model is not installed: %s", model)
+                    self.telemetry.record_system("prewarm_skipped_model_unavailable", model=str(model))
                     return
                 # Prewarm is opportunistic but persistent: if startup is busy, retry
                 # during later idle windows instead of silently giving up forever.
@@ -950,33 +957,18 @@ class AppRuntimeMixin:
         manifest = load_execution_manifest(self.config)
         fs = FeatureSet.from_config({**self.config, "_execution_manifest": manifest})
         reranking = fs.capability_status().get("reranking", {})
-        qualification = fs.reranker_qualification
         reranker = getattr(getattr(self, "rag", None), "reranker", None)
-        active_digest = getattr(reranker, "active_model_digest", None)
-        active_digest = active_digest() if callable(active_digest) else None
-        active_runtime = getattr(reranker, "active_runtime_fingerprint", None)
-        active_runtime = active_runtime() if callable(active_runtime) else None
-        runtime_ready = bool(
-            fs.local_reranking_qualified and isinstance(qualification, dict)
-            and active_digest == qualification.get("model_digest")
-            and active_runtime == qualification.get("runtime_fingerprint")
-            and getattr(reranker, "active_backend", None) == qualification.get("backend")
-            and str(getattr(reranker, "active_device", "") or "").casefold()
-            == str(qualification.get("device") or "").casefold()
+        is_enabled = getattr(reranker, "is_enabled", None)
+        reranker_enabled = callable(is_enabled) and is_enabled()
+        reranking_available = bool(reranking.get("available")) and reranker_enabled
+        is_loaded = getattr(reranker, "is_loaded", None)
+        reranking.update(
+            available=reranking_available,
+            operational_state="available" if reranking_available else "feature_disabled",
+            reason=None if reranking_available else reranking.get("reason") or "reranker_disabled",
+            provider_readiness=("loaded" if callable(is_loaded) and is_loaded() else "not_checked")
+            if reranker_enabled else "disabled",
         )
-        if runtime_ready:
-            reranking.update(available=True, operational_state="available", reason=None,
-                             provider_readiness="verified_loaded")
-        elif fs.local_reranking_qualified:
-            prewarm_status = getattr(reranker, "qualified_prewarm_status", None)
-            prewarm_status = prewarm_status() if callable(prewarm_status) else {}
-            prewarm_state = prewarm_status.get("state") if isinstance(prewarm_status, dict) else None
-            readiness = "warming" if prewarm_state in {"queued", "loading"} else "not_ready"
-            reason = ("qualified_route_prewarming" if readiness == "warming" else
-                      "qualified_route_prewarm_failed" if prewarm_state == "failed" else
-                      "qualified_route_not_preloaded_or_digest_mismatch")
-            reranking.update(available=False, operational_state="runtime_not_ready",
-                             reason=reason, provider_readiness=readiness)
         assist_capabilities = fs.assist_manifest.get("capabilities", {})
         reranker_cell = assist_capabilities.get("reranking", {}) if isinstance(assist_capabilities, dict) else {}
         reranker_routes = reranker_cell.get("routes", []) if isinstance(reranker_cell, dict) else []

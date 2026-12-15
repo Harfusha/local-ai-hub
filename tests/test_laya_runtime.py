@@ -1,5 +1,6 @@
 import importlib
 import importlib.util
+import hashlib
 import io
 import json
 import os
@@ -7,6 +8,8 @@ import sys
 import threading
 from dataclasses import replace
 from pathlib import Path
+
+import pytest
 
 from local_ai_hub.laya_decisions import (
     ContextSourceCoverage,
@@ -32,21 +35,6 @@ def test_context_source_evaluation_has_only_canonical_decision_entrypoint():
     assert not hasattr(LayaRuntimeAdapter, "evaluate_context_source")
 
 
-def test_unqualified_laya_reports_admission_without_loading_model(tmp_path):
-    def unexpected_load(*_args, **_kwargs):
-        raise AssertionError("missing qualification must prevent model startup")
-
-    model = adapter(tmp_path, unexpected_load)
-    model.config = {"_capability_evidence_path": "", "server": {"state_dir": str(tmp_path)}}
-    request, evidence = request_and_evidence()
-    result = model.evaluate_decision(request, evidence, session_lifecycle=lifecycle())
-    assert result.decision.status is DecisionStatus.SKIPPED
-    assert result.decision.reason_codes == ("MODEL_NOT_QUALIFIED",)
-    assert result.runtime is None
-    assert result.execution_error["error_code"] == "model_task_not_qualified"
-    assert result.execution_error["operation_not_started"] is True
-
-
 def _patch_laya_runtime_imports(monkeypatch, fake_laya):
     runtime_module = importlib.import_module("local_ai_hub.laya_runtime")
     monkeypatch.setattr(runtime_module.importlib, "import_module", lambda _name: fake_laya)
@@ -54,7 +42,12 @@ def _patch_laya_runtime_imports(monkeypatch, fake_laya):
 
 
 REVISION = "1720e3e3357cfe1e281542e223f8273b0890ca34"
-HASHES = {"model.safetensors": "a" * 64}
+FIXTURE_DIGEST = hashlib.sha256(b"fixture").hexdigest()
+HASHES = {
+    "model.safetensors": FIXTURE_DIGEST,
+    "rl_agent_config.json": FIXTURE_DIGEST,
+    "tokenizer/tokenizer.json": FIXTURE_DIGEST,
+}
 
 
 class FakeParameter:
@@ -159,7 +152,7 @@ def make_checkpoint(tmp_path: Path) -> Path:
     return checkpoint
 
 
-def candidate(device, device_class="dgpu", *, quality_passed=None):
+def candidate(device, device_class="dgpu", *, quality_passed=True):
     return DeviceCandidate(
         provider="torch",
         device=device,
@@ -175,19 +168,75 @@ def candidate(device, device_class="dgpu", *, quality_passed=None):
 def adapter(
     tmp_path, loader, *, devices=None, enabled=True,
     capacity_manager=None, capacity_request_bytes=None,
-    qualify_devices=False,
 ):
     return LayaRuntimeAdapter(
         checkpoint_path=make_checkpoint(tmp_path),
         revision=REVISION,
         expected_sha256=HASHES,
-        device_candidates=devices or [candidate("cuda:0", quality_passed=True)],
+        device_candidates=devices or [candidate("cuda:0")],
         enabled=enabled,
         loader=loader,
         capacity_manager=capacity_manager,
         capacity_request_bytes=capacity_request_bytes,
-        qualify_devices=qualify_devices,
     )
+
+
+def test_laya_runs_on_available_device_without_quality_receipt(tmp_path):
+    loads = []
+    model = adapter(tmp_path, lambda path, *, device, expected_sha256: (
+        loads.append((path, expected_sha256)) or FakeAgent(device)
+    ), devices=[candidate("cuda:0", quality_passed=None)])
+    model.config = {"_capability_evidence_path": "", "server": {"state_dir": str(tmp_path)}}
+    request, evidence = request_and_evidence()
+    result = model.evaluate_decision(request, evidence, session_lifecycle=lifecycle())
+    assert result.decision.success is True
+    assert len(loads) == 1
+    assert result.runtime.quality_status == "NOT_EVALUATED"
+
+
+@pytest.mark.parametrize(
+    "hashes",
+    [
+        {},
+        {"model.safetensors": FIXTURE_DIGEST},
+        {"tokenizer/tokenizer.json": FIXTURE_DIGEST},
+    ],
+)
+def test_adapter_requires_installed_model_and_tokenizer_identity_without_quality_preflight(tmp_path, hashes):
+    checkpoint = make_checkpoint(tmp_path)
+    with pytest.raises(ValueError, match="installed model and tokenizer hashes are required"):
+        LayaRuntimeAdapter(
+            checkpoint_path=checkpoint,
+            revision=REVISION,
+            expected_sha256=hashes,
+            device_candidates=[candidate("cuda:0")],
+        )
+
+
+def test_adapter_verifies_artifacts_before_load_and_binds_identity(tmp_path):
+    loads = []
+    model = adapter(
+        tmp_path,
+        lambda path, *, device, expected_sha256: (
+            loads.append((path, expected_sha256)) or FakeAgent(device)
+        ),
+    )
+    checkpoint = model.checkpoint_path
+    checkpoint.joinpath("model.safetensors").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="SHA-256 mismatch: model.safetensors"):
+        model._load()
+    assert loads == []
+
+    checkpoint.joinpath("model.safetensors").write_bytes(b"fixture")
+    loaded = model._load()
+    assert loaded is not None
+    with pytest.raises(ValueError, match="match its installed revision"):
+        LayaRuntimeAdapter(
+            checkpoint_path=checkpoint,
+            revision="different-revision",
+            expected_sha256=HASHES,
+            device_candidates=[candidate("cuda:0")],
+        )
 
 
 def lifecycle():
@@ -379,41 +428,12 @@ def test_adapter_preserves_preconfigured_provider_close_callback(tmp_path):
     assert holder["agent"].model.parameter.device == "cuda:0"
 
 
-def test_device_selection_requires_quality_passed_device():
-    gpu = candidate("cuda:0", quality_passed=None)
-    npu = candidate("npu:0", "npu", quality_passed=True)
-    assert select_laya_device([gpu, npu]).device == "npu:0"
-    try:
-        select_laya_device([gpu])
-    except RuntimeError as exc:
-        assert "quality gate" in str(exc)
-    else:
-        raise AssertionError("unknown quality must not qualify a production device")
-    assert select_laya_device([gpu, npu]).device == "npu:0"
+def test_device_selection_uses_compatibility_and_availability_only():
+    unreviewed_gpu = candidate("cuda:0", quality_passed=None)
+    rejected_gpu = candidate("cuda:1", quality_passed=False)
+    assert select_laya_device([unreviewed_gpu, rejected_gpu]).device == "cuda:0"
 
 
-def test_managed_device_must_pass_a_prediction_before_use(tmp_path):
-    calls = []
-
-    class ProbeAgent(FakeAgent):
-        def predict(self, state, questions):
-            calls.append(self.model.parameter.device)
-            answer = super().predict(state, questions)
-            if "model_route" in questions:
-                complexity = json.loads(state)["complexity"]
-                choice = "smart" if self.model.parameter.device == "cuda:0" or complexity == "heavy" else "fast"
-                return {"answers": {"model_route": {"choice": choice}}}
-            return answer
-
-    model = adapter(
-        tmp_path, lambda _path, *, device, expected_sha256: ProbeAgent(device),
-        devices=[candidate("cuda:0"), candidate("cpu", "cpu")], qualify_devices=True,
-    )
-    request, evidence = request_and_evidence()
-    result = model.evaluate_decision(request, evidence, session_lifecycle=lifecycle())
-    assert result.decision.suggestion == "artifact"
-    assert result.runtime.device == "cpu"
-    assert calls == ["cuda:0", "cpu", "cpu", "cpu"]
 def test_disabled_adapter_does_not_load_or_infer(tmp_path):
     calls = []
     model = adapter(tmp_path, lambda *args, **kwargs: calls.append((args, kwargs)), enabled=False)
@@ -424,11 +444,20 @@ def test_disabled_adapter_does_not_load_or_infer(tmp_path):
     assert calls == []
 
 
-def test_production_adapter_runs_advisory_only_on_quality_passed_device(tmp_path):
+def test_production_adapter_runs_one_advisory_on_available_device(tmp_path):
     calls = []
+    inference_calls = []
+
+    class SpyAgent(FakeAgent):
+        def predict(self, state, questions):
+            inference_calls.append((state, questions))
+            return super().predict(state, questions)
+
     model = adapter(
         tmp_path,
-        lambda _path, *, device, expected_sha256: (calls.append((device, expected_sha256)) or FakeAgent(device)),
+        lambda _path, *, device, expected_sha256: (
+            calls.append((device, expected_sha256)) or SpyAgent(device)
+        ),
         devices=[candidate("cuda:0", quality_passed=True)],
     )
     request, evidence = request_and_evidence()
@@ -440,6 +469,7 @@ def test_production_adapter_runs_advisory_only_on_quality_passed_device(tmp_path
 
     assert result.decision.suggestion == "artifact"
     assert calls == [("cuda:0", HASHES)]
+    assert len(inference_calls) == 1
 
 
 def test_context_source_uses_redacted_training_content_and_returns_unverified_runtime(tmp_path):
@@ -576,7 +606,7 @@ def test_provider_failure_falls_back_once_to_next_eligible_device(tmp_path):
             raise RuntimeError("private provider failure")
         return FakeAgent(device)
 
-    devices = [candidate("cuda:0", quality_passed=True), candidate("cpu", "cpu", quality_passed=True)]
+    devices = [candidate("cuda:0"), candidate("cpu", "cpu")]
     model = adapter(tmp_path, load, devices=devices)
     request, evidence = request_and_evidence()
     result = model.evaluate_decision(request, evidence, session_lifecycle=lifecycle())
@@ -653,7 +683,7 @@ def test_unconfirmed_provider_cleanup_stops_device_fallback(tmp_path):
     model = adapter(
         tmp_path,
         load,
-        devices=[candidate("cuda:0", quality_passed=True), candidate("cpu", "cpu", quality_passed=True)],
+        devices=[candidate("cuda:0"), candidate("cpu", "cpu")],
     )
     try:
         model._load()
@@ -685,7 +715,7 @@ def test_preloaded_router_cleanup_failure_stops_device_fallback(tmp_path, monkey
     model = adapter(
         tmp_path,
         None,
-        devices=[candidate("cuda:0", quality_passed=True), candidate("cpu", "cpu", quality_passed=True)],
+        devices=[candidate("cuda:0"), candidate("cpu", "cpu")],
     )
 
     try:

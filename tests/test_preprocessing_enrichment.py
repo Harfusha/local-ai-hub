@@ -470,6 +470,9 @@ def test_disabled_background_gpu_uses_scheduler_for_stub_enrichment(tmp_path, sc
     )
     prep = ProjectPreprocessor(cfg, _Noop(), SimpleNamespace(index_reset=False), _Noop(), _Noop(),
                                RepositoryTools(cfg), background_gpu=gpu)
+    # Keep configured draft model in the fallback graph but isolate this test to
+    # the scheduled enrichment attempt and its explicit fallback behavior.
+    prep._configured_preprocessing_draft_model = lambda: ""
     try:
         with closing(prep._connect()) as con:
             con.execute(
@@ -733,9 +736,7 @@ def test_disabled_background_gpu_can_still_use_ready_cpu_fallback():
     assert calls[0]["preprocessing"] is True
 
 
-def test_module_preprocessing_uses_deterministic_card_without_qualified_model(monkeypatch):
-    from local_ai_hub import execution_admission
-
+def test_module_preprocessing_uses_deterministic_card_without_model_qualification():
     calls = []
     stored = []
     prep = object.__new__(ProjectPreprocessor)
@@ -745,16 +746,18 @@ def test_module_preprocessing_uses_deterministic_card_without_qualified_model(mo
         ready=lambda: True,
         generate_many=lambda *_args, **_kwargs: calls.append("generate_many"),
     )
-    prep.deterministic = None
+    prep.deterministic = SimpleNamespace(module_card=lambda *_args: {
+        "success": True,
+        "confidence": 1,
+        "card": {"purpose": "module docs; 1 files"},
+    })
     prep._stats_lock = threading.Lock()
-    prep._stats = {}
+    prep._stats = {"deterministic_module_hits": 0}
     prep._modules_needing_card = lambda _root: [("docs", "revision", [{
         "path": "README.md", "card": {"purpose": "project overview", "epistemic_class": "deterministic_fact"},
     }])]
     prep._derived_epistemic_class = lambda _cards: "deterministic_fact"
     prep._store_module_card = lambda *args: stored.append(args)
-    monkeypatch.setattr(execution_admission, "qualified_generation_routes", lambda *_args, **_kwargs: [])
-
     assert prep._step_module({"root": "project", "phase": "modules"}) is True
 
     assert calls == []
@@ -1588,6 +1591,7 @@ def test_tiny_card_failure_never_uses_foreground_model_fallbacks(tmp_path):
 
     prep._run_background_generate = generate
     try:
+        assert prep._file_card_enrichment_enabled()
         assert prep._role_graph().fallback_models == ()
         prep._step_file_card({"root": str(root), "phase": "files"})
         assert calls == ["configured-model"]
@@ -1651,37 +1655,22 @@ def test_foreground_arrival_yields_remaining_cards_and_resumes_without_repeating
         prep.close()
 
 
-def test_semantic_card_cache_tracks_exact_qualification_but_not_unrelated_tasks(tmp_path, monkeypatch):
-    import local_ai_hub.model_capability_matrix as capability
+def test_semantic_card_cache_ignores_evaluation_receipts_but_tracks_pipeline_config(tmp_path):
     prep, _root, digest, _provisional_key = _provisional_enrichment_fixture(tmp_path, None)
-    prep.config["_execution_manifest"] = {}
-    route = {"model": "configured-model", "model_digest": "a" * 64, "purpose": "file_card",
-             "language": "en", "domain": "code", "modality": "text", "receipt_id": "receipt-1"}
-    manifest = {"schema_version": 1, "tasks": {"preprocess": {"state": "green", "routes": [route]}}}
-    monkeypatch.setattr(capability, "load_execution_manifest", lambda _: manifest)
     try:
         before = prep._content_card_key(digest)
-        manifest["tasks"]["classify"] = {"state": "green", "routes": [{"model": "unrelated"}]}
+        prep.config["_execution_manifest"] = {
+            "schema_version": 1,
+            "tasks": {"preprocess": {"state": "red", "routes": []}},
+        }
         assert prep._content_card_key(digest) == before
-        route["model_digest"] = "b" * 64
+        prep.cfg["file_card_output_tokens"] = 3073
         assert prep._content_card_key(digest) != before
     finally:
         prep.close()
 
 
-def test_unqualified_background_card_does_not_load_or_reserve_gpu(tmp_path):
-    worker = object.__new__(IdleGPUWorker)
-    worker.config = {"server": {"state_dir": str(tmp_path)}, "_execution_manifest": {}}
-    worker.model = "unknown-small-model"
-    worker.runtime = SimpleNamespace()
-    worker._acquire_session = lambda: (_ for _ in ()).throw(AssertionError("unqualified model loaded"))
-    result = worker.generate_many([{"prompt": "source", "system": "card contract", "max_tokens": 32}], preprocessing=True)
-    assert result[0]["error_code"] == "model_task_not_qualified"
-
-
-def test_file_card_enrichment_is_disabled_when_installed_policy_has_no_qualified_route(monkeypatch):
-    import local_ai_hub.execution_admission as admission
-
+def test_file_card_enrichment_does_not_require_installed_evaluation_receipt():
     prep = object.__new__(ProjectPreprocessor)
     prep.config = {"_execution_manifest": {}}
     prep.cfg = {}
@@ -1689,17 +1678,15 @@ def test_file_card_enrichment_is_disabled_when_installed_policy_has_no_qualified
     prep._file_card_fallbacks = lambda _model: ()
     prep._exclusive_mode_active = lambda: False
     prep._background_work_allowed = lambda: True
-    monkeypatch.setattr(admission, "installed_policy", lambda _config: True)
-    monkeypatch.setattr(admission, "qualified_generation_routes", lambda *_args, **_kwargs: [])
 
-    assert not prep._file_card_enrichment_enabled()
+    assert prep._file_card_enrichment_enabled()
 
 
-def _cpu_capacity_worker(tmp_path, monkeypatch, *, admitted=True):
-    import local_ai_hub.execution_admission as admission
+def _cpu_capacity_worker(tmp_path, *, admitted=True, model_present=True):
     worker = object.__new__(IdleGPUWorker)
-    worker.config = {"server": {"state_dir": str(tmp_path)}, "_execution_manifest": {}}
-    worker.model = "qualified-cpu-model"
+    worker.config = {"server": {"state_dir": str(tmp_path)}, "preprocessing": {}}
+    worker._cpu_config = {"model_execution": {"background": {"context_tokens": 8192}}}
+    worker.model = "configured-cpu-model"
     worker._closed = False
     worker.cpu_fallback_enabled = True
     worker.cpu_endpoint = "http://127.0.0.1:11438"
@@ -1710,17 +1697,34 @@ def _cpu_capacity_worker(tmp_path, monkeypatch, *, admitted=True):
     worker._cpu_threads = 2
     worker._cpu_retry_after, worker._cpu_retry_interval = 0.0, 60.0
     worker._cpu_pending_task = {"prompt": "source", "system": "qualified card contract", "max_tokens": 32}
-    loaded, released, reservations = [], [], []
+    loaded, released, reservations, events = [], [], [], []
     stopped = [False]
+
+    def request(endpoint, _payload=None, **_kwargs):
+        events.append(endpoint)
+        if endpoint == "/api/tags":
+            return {"models": ([{"name": worker.model, "size": 4000}] if model_present else [])}
+        if endpoint == "/api/show":
+            return {"model_info": {
+                "general.architecture": "qwen2", "qwen2.block_count": 2,
+                "qwen2.embedding_length": 4, "qwen2.attention.head_count": 2,
+                "qwen2.attention.head_count_kv": 1,
+            }}
+        if endpoint == "/api/ps":
+            return {"models": []}
+        return {"error": "unexpected endpoint"}
+
     worker.cpu_runtime = SimpleNamespace(
         is_online=lambda: False, ensure_running=lambda: loaded.append("start") or True,
         managed_profile_status=lambda: {"managed": True},
-        prepare_model=lambda *args, **kwargs: loaded.append("load"),
+        request=request,
+        prepare_model=lambda *args, **kwargs: (events.append("load"), loaded.append("load")),
         loaded_model_details=lambda: [{"name": worker.model, "vram_bytes": 0}],
-        stop_managed_server=lambda: stopped[0],
+        stop_managed_server=lambda: events.append("stop") or stopped[0],
     )
 
     def acquire(owner, required_memory_bytes, **kwargs):
+        events.append("reserve")
         reservations.append((owner, required_memory_bytes, kwargs))
         return {"state": "accepted", "lease_id": "cpu-lease-1"} if admitted else {"state": "rejected", "reason": "memory_pressure"}
 
@@ -1729,19 +1733,19 @@ def _cpu_capacity_worker(tmp_path, monkeypatch, *, admitted=True):
         release_background_cpu=lambda lease, owner: released.append((lease, owner)) or True,
     )
 
-    def qualified(*args, **kwargs):
-        assert kwargs["route"]["device_kind"] == "cpu"
-        return {"success": True, "qualification": {"performance": {"peak_memory_bytes": 4000}}}
-
-    monkeypatch.setattr(admission, "admit_generation", qualified)
-    return worker, loaded, released, reservations, stopped
+    return worker, loaded, released, reservations, stopped, events
 
 
-def test_cpu_background_session_reserves_qualified_ram_and_retains_it_until_confirmed_stop(tmp_path, monkeypatch):
-    worker, loaded, released, reservations, stopped = _cpu_capacity_worker(tmp_path, monkeypatch)
+def test_cpu_background_session_reserves_measured_ram_without_qualification_and_retains_until_stop(tmp_path):
+    worker, loaded, released, reservations, stopped, events = _cpu_capacity_worker(tmp_path)
     assert worker._acquire_cpu_session() is True
     assert loaded == ["start", "load"]
-    assert reservations == [("cpu-test-owner", 4000, {"cpu_threads": 2, "allow_during_foreground": False})]
+    expected_memory = 4000 * 1.25 + 8192 * 2 * 4 * 4 * 0.5 + 256 * 1024**2
+    assert reservations == [("cpu-test-owner", int(expected_memory), {
+        "cpu_threads": 2, "allow_during_foreground": False,
+    })]
+    assert events.index("reserve") < events.index("load")
+    assert "load" in loaded
     worker._defer_cpu_session("known failure")
     assert worker._cpu_capacity_lease == "cpu-lease-1"
     assert worker._cpu_stop_unconfirmed is True
@@ -1753,12 +1757,28 @@ def test_cpu_background_session_reserves_qualified_ram_and_retains_it_until_conf
     assert worker._cpu_lease is False
 
 
-def test_cpu_capacity_denial_prevents_backend_start_or_model_load(tmp_path, monkeypatch):
-    worker, loaded, released, reservations, _stopped = _cpu_capacity_worker(tmp_path, monkeypatch, admitted=False)
+def test_cpu_capacity_denial_prevents_model_load(tmp_path):
+    worker, loaded, released, reservations, stopped, events = _cpu_capacity_worker(tmp_path, admitted=False)
+    stopped[0] = True
     assert worker._acquire_cpu_session() is False
-    assert loaded == released == []
+    assert loaded == ["start"]
+    assert "load" not in loaded
     assert len(reservations) == 1
     assert "memory_pressure" in worker._last_error
+    assert events[-1] == "stop"
+    assert released == []
+
+
+def test_cpu_background_missing_local_model_metadata_never_loads_model(tmp_path):
+    worker, loaded, released, reservations, stopped, events = _cpu_capacity_worker(
+        tmp_path, model_present=False,
+    )
+    stopped[0] = True
+    assert worker._acquire_cpu_session() is False
+    assert loaded == ["start"]
+    assert reservations == released == []
+    assert "not present in the local Ollama inventory" in worker._last_error
+    assert events[-1] == "stop"
 
 
 @pytest.mark.parametrize("extra", [{}, {"preempted": True, "outcome_unknown": True}])

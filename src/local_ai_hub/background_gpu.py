@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import contextvars
 import json
+import math
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -13,6 +14,7 @@ from .budget import estimate_tokens, fit_text
 from .json_utils import loads_generated_json
 from .model_policy import ModelExecutionPolicy
 from .ollama import OllamaRuntime
+from .telemetry_attempts import inference_attempt_callback
 
 
 def _host_memory_admission() -> str | None:
@@ -378,14 +380,74 @@ class IdleGPUWorker:
                 return cpu_available and time.monotonic() >= getattr(self, "_cpu_retry_after", 0.0)
         return self.scheduler.foreground_idle_seconds() >= self._idle_grace()
 
-    def _defer_cpu_session(self, reason: str) -> None:
+    def _defer_cpu_session(self, reason: str, *, stop_unleased: bool = False) -> None:
         if getattr(self, "_cpu_capacity_lease", None):
             self._stop_and_release_cpu()
+        elif stop_unleased:
+            try:
+                stopped = self.cpu_runtime.stop_managed_server() is True
+            except Exception:
+                stopped = False
+            if not stopped:
+                self._cpu_stop_unconfirmed = True
         with self._lock:
             self._last_error = reason
             if not getattr(self, "_cpu_capacity_lease", None):
                 self._cpu_lease = False
             self._cpu_retry_after = time.monotonic() + self._cpu_retry_interval
+
+    def _cpu_memory_requirement(self) -> tuple[int | None, str | None]:
+        """Estimate actual configured CPU model memory from local Ollama metadata."""
+        try:
+            tags = self.cpu_runtime.request("/api/tags", timeout=1.5)
+            rows = tags.get("models") if isinstance(tags, dict) else None
+            model_row = next((row for row in rows if isinstance(row, dict)
+                              and row.get("name", row.get("model")) == self.model), None) \
+                if isinstance(rows, list) else None
+            size = model_row.get("size") if isinstance(model_row, dict) else None
+            if type(size) is not int or size <= 0:
+                return None, "configured CPU model is not present in the local Ollama inventory"
+
+            show = self.cpu_runtime.request("/api/show", {"name": self.model}, timeout=1.5)
+            info = show.get("model_info") if isinstance(show, dict) else None
+            architecture = info.get("general.architecture") if isinstance(info, dict) else None
+            if not isinstance(info, dict) or not isinstance(architecture, str) or not architecture.strip():
+                return None, "Ollama model architecture is unavailable for CPU admission"
+
+            prefix = architecture.strip() + "."
+
+            def positive_int(key: str) -> int | None:
+                value = info.get(prefix + key)
+                return value if type(value) is int and value > 0 else None
+
+            layers = positive_int("block_count")
+            width = positive_int("embedding_length")
+            heads = positive_int("attention.head_count")
+            kv_heads = positive_int("attention.head_count_kv") or heads
+            background = self._cpu_config.get("model_execution", {}).get("background", {})
+            context = background.get("context_tokens") if isinstance(background, dict) else None
+            if (layers is None or width is None or heads is None or kv_heads is None or kv_heads > heads
+                    or type(context) is not int or context <= 0):
+                return None, "Ollama model metadata is incomplete for CPU memory admission"
+
+            # Use on-disk weight size plus conservative fp16 K/V cache and runtime headroom.
+            kv_bytes = math.ceil(context * layers * width * 4 * (kv_heads / heads))
+            required = math.ceil(size * 1.25) + kv_bytes + 256 * 1024**2
+
+            ps = self.cpu_runtime.request("/api/ps", timeout=1.5)
+            loaded = ps.get("models") if isinstance(ps, dict) else None
+            if not isinstance(loaded, list):
+                return None, "Ollama loaded-model memory is unavailable for CPU admission"
+            resident_bytes = 0
+            for row in loaded:
+                if not isinstance(row, dict):
+                    continue
+                resident_size, resident_vram = row.get("size"), row.get("size_vram", 0)
+                if type(resident_size) is int and resident_size >= 0 and type(resident_vram) is int:
+                    resident_bytes += max(0, resident_size - resident_vram)
+            return max(256 * 1024**2, required - resident_bytes), None
+        except Exception as exc:
+            return None, f"CPU model resource metadata unavailable: {type(exc).__name__}"
 
     def _stop_and_release_cpu(self) -> bool:
         """Keep the scheduler's RAM/thread reservation until stop is confirmed."""
@@ -419,55 +481,58 @@ class IdleGPUWorker:
             if getattr(self, "_cpu_stop_unconfirmed", False) and not self._stop_and_release_cpu():
                 self._cpu_retry_after = time.monotonic() + self._cpu_retry_interval
                 return False
-            from .execution_admission import admit_generation, installed_policy
-            installation = getattr(self, "config", {})
-            if installed_policy(installation):
-                task = getattr(self, "_cpu_pending_task", None)
-                if not isinstance(task, dict):
-                    self._defer_cpu_session("qualified CPU workload is unavailable")
-                    return False
-                admission = admit_generation(
-                    installation, self.cpu_runtime, model=self.model,
-                    prompt=str(task.get("prompt", "")), system=str(task.get("system", "")),
-                    max_tokens=max(32, int(task.get("max_tokens", 320))),
-                    source=str(task.get("source", "preprocess:file-card")),
-                    route={"task_kind": "preprocess", "purpose": "file_card", "language": "en",
-                           "domain": "code", "modality": "text", "device_kind": "cpu"},
-                )
-                qualification = admission.get("qualification", {})
-                peak = qualification.get("performance", {}).get("peak_memory_bytes")
-                acquire = getattr(self.scheduler, "acquire_background_cpu", None)
-                if admission.get("success") is not True or type(peak) is not int or peak <= 0 or not callable(acquire):
-                    self._defer_cpu_session("qualified CPU memory envelope is unavailable")
-                    return False
-                reservation = acquire(
-                    self._cpu_capacity_owner, peak, cpu_threads=self._cpu_threads,
-                    allow_during_foreground=self.config.get("preprocessing", {}).get("cpu_runs_during_foreground") is True,
-                )
-                if reservation.get("state") != "accepted":
-                    self._defer_cpu_session(f"CPU capacity unavailable: {reservation.get('reason', 'unknown')}")
-                    return False
-                self._cpu_capacity_lease = reservation["lease_id"]
+            started_here = False
             try:
                 online = self.cpu_runtime.is_online()
                 if online and not self.cpu_runtime.managed_profile_status().get("managed"):
                     self._defer_cpu_session(f"background CPU endpoint is unmanaged: {self.cpu_endpoint}")
                     return False
-                if not online and not self.cpu_runtime.ensure_running():
-                    self._defer_cpu_session("background CPU server failed to start")
-                    return False
+                if not online:
+                    if not self.cpu_runtime.ensure_running():
+                        self._defer_cpu_session("background CPU server failed to start")
+                        return False
+                    started_here = True
             except Exception as exc:
-                self._defer_cpu_session(f"background CPU server unavailable: {type(exc).__name__}")
+                self._defer_cpu_session(f"background CPU server unavailable: {type(exc).__name__}",
+                                        stop_unleased=started_here)
                 return False
             # Startup may have borrowed an endpoint that appeared concurrently.
             try:
                 managed = self.cpu_runtime.managed_profile_status().get("managed") is True
             except Exception as exc:
-                self._defer_cpu_session(f"background CPU profile unavailable: {type(exc).__name__}")
+                self._defer_cpu_session(f"background CPU profile unavailable: {type(exc).__name__}",
+                                        stop_unleased=started_here)
                 return False
             if not managed:
                 self._defer_cpu_session(f"background CPU endpoint is unmanaged: {self.cpu_endpoint}")
                 return False
+
+            required_memory, metadata_error = self._cpu_memory_requirement()
+            acquire = getattr(self.scheduler, "acquire_background_cpu", None)
+            if required_memory is None or not callable(acquire):
+                self._defer_cpu_session(metadata_error or "CPU scheduler is unavailable", stop_unleased=started_here)
+                return False
+            preprocessing = self.config.get("preprocessing", {})
+            allow_during_foreground = (isinstance(preprocessing, dict)
+                                       and preprocessing.get("cpu_runs_during_foreground") is True)
+            try:
+                reservation = acquire(
+                    self._cpu_capacity_owner, required_memory, cpu_threads=self._cpu_threads,
+                    allow_during_foreground=allow_during_foreground,
+                )
+            except Exception as exc:
+                self._defer_cpu_session(f"CPU capacity unavailable: {type(exc).__name__}",
+                                        stop_unleased=started_here)
+                return False
+            if not isinstance(reservation, dict) or reservation.get("state") != "accepted":
+                reason = reservation.get("reason", "unknown") if isinstance(reservation, dict) else "invalid response"
+                self._defer_cpu_session(f"CPU capacity unavailable: {reason}", stop_unleased=started_here)
+                return False
+            lease_id = reservation.get("lease_id")
+            if not isinstance(lease_id, str) or not lease_id:
+                self._defer_cpu_session("CPU scheduler accepted capacity without a lease", stop_unleased=started_here)
+                return False
+            self._cpu_capacity_lease = lease_id
             try:
                 self.cpu_runtime.prepare_model(self.model, unload_others=True, cpu_only=True)
                 details = self.cpu_runtime.loaded_model_details()
@@ -650,19 +715,10 @@ class IdleGPUWorker:
                 return {"success": False, "preempted": True, "error_code": "operational_mode_paused", "error": "background inference start blocked by operational mode"}
         except Exception:
             return {"success": False, "preempted": True, "error_code": "operational_mode_unavailable", "error": "background inference start blocked because operational mode is unavailable"}
-        from .execution_admission import admit_generation, generation_boundary, installed_policy, measured_usage
+        from .execution_admission import generation_boundary, measured_usage
         generation_route = {"task_kind": "preprocess", "purpose": "file_card", "language": "en",
                             "domain": "code", "modality": "text", "device_kind": "gpu" if preemptible else "cpu"}
         generation_source = str(task.get("source", "preprocess:file-card"))
-        if installed_policy(self.config):
-            admission = admit_generation(
-                self.config, runtime, model=self.model, prompt=prepared.text, system=system,
-                max_tokens=max_tokens, source=generation_source,
-                route=generation_route,
-                payload=payload, check_backend=True,
-            )
-            if admission.get("success") is not True:
-                return admission
         from .monotonic_deadline import current_deadline
         deadline = current_deadline()
         if deadline is not None:
@@ -682,11 +738,15 @@ class IdleGPUWorker:
         from .request_budget import current_execution_budget
         budget = current_execution_budget()
         ticket = budget.reserve(self.model, prepared.estimated_tokens + fixed_input_tokens + 32, max_tokens) if budget is not None else None
+        attempt_callback = inference_attempt_callback(
+            runtime, getattr(self, "telemetry", None), action=generation_source, model=self.model,
+        )
+        attempt_kwargs = {"on_request_attempt": attempt_callback} if attempt_callback is not None else {}
         with generation_boundary(self.config, generation_source, generation_route):
             response = runtime.request_interruptible(
                 "/api/generate", payload,
                 stop, timeout=min(self.request_timeout, deadline.remaining_seconds) if deadline is not None else self.request_timeout,
-                **({"deadline": deadline.deadline} if deadline is not None else {}),
+                **({"deadline": deadline.deadline} if deadline is not None else {}), **attempt_kwargs,
             )
         if ticket is not None:
             uncertain = any(response.get(key) for key in (
@@ -769,24 +829,6 @@ class IdleGPUWorker:
                                     "error": "background inference deferred: " + reason}
                                    for _ in tasks[batch_start:])
                 break
-            from .execution_admission import admit_generation, installed_policy
-            if installed_policy(getattr(self, "config", {})):
-                # Qualify the queued product before starting a sidecar or
-                # acquiring its GPU lease. Final packed settings and the live
-                # model digest are checked again at the actual handoff.
-                task = tasks[batch_start]
-                admission = admit_generation(
-                    self.config, self.runtime, model=self.model,
-                    prompt=str(task.get("prompt", "")), system=str(task.get("system", "")),
-                    max_tokens=max(32, int(task.get("max_tokens", 320))),
-                    source=str(task.get("source", "preprocess:file-card")),
-                    route={"task_kind": "preprocess", "purpose": "file_card", "language": "en",
-                           "domain": "code", "modality": "text"},
-                )
-                if admission.get("success") is not True:
-                    all_results.append(admission)
-                    batch_start += 1
-                    continue
             # Fence profile replacement against session acquisition and batch
             # accounting. The active count includes queued executor work.
             with self._setup_lock:

@@ -18,17 +18,17 @@ import wave
 from . import process_utils
 from .auxiliary_execution import AuxiliaryAdmissionError, auxiliary_timeout, check_auxiliary_budget
 from .execution_admission import capability_rejection
-from .model_capability_matrix import execution_settings_identity, load_execution_manifest, select_task_route
+from .model_capability_matrix import execution_settings_identity
 from .request_budget import BudgetExceededError, current_execution_budget
 from .whisper_policy import MODEL_SHA256, prepare_whisper_model
 
-RECIPE = "whisper-bounded-v1"
+RECIPE = "whisper-bounded-v2"
 SAMPLE_RATE = 16000
 CHUNK_SECONDS = 30
 MAX_AUDIO_SECONDS = 300
 
 
-def whisper_payload(language: str, max_tokens: int) -> dict[str, Any]:
+def whisper_payload(language: str | None, max_tokens: int) -> dict[str, Any]:
     return {"options": {"language": language, "task": "transcribe", "temperature": 0.0,
         "num_predict": max_tokens, "fp16": False, "without_timestamps": True,
         "cpu_threads": 1, "sample_rate": SAMPLE_RATE, "chunk_seconds": CHUNK_SECONDS,
@@ -47,32 +47,29 @@ def whisper_identity(model: str, payload: Mapping[str, Any]) -> dict[str, Any]:
     return {"model_digest": MODEL_SHA256.get(model), "provider": "whisper", "device": "cpu",
         "runtime_version": importlib.metadata.version("openai-whisper"), "quantization": "fp32",
         "tokenizer_digest": hashlib.sha256(tokenizer.read_bytes()).hexdigest(),
-        "template_digest": hashlib.sha256(b"explicit-language/transcribe/no-timestamps").hexdigest(),
-        "prompt_contract": "whisper-transcribe-v1", "recipe_version": RECIPE,
+        "template_digest": hashlib.sha256(b"auto-or-explicit-language/transcribe/no-timestamps").hexdigest(),
+        "prompt_contract": "whisper-transcribe-v2", "recipe_version": RECIPE,
         "stop_contract": "greedy-eot-or-sample-limit-v1",
         "execution_settings_hash": execution_settings_identity(payload)}
 
 
-def admit_whisper(config: Mapping[str, Any], model: str, language: str, payload: Mapping[str, Any],
-                  execution: Mapping[str, Any], *, audio_seconds: int, input_tokens: int = 4) -> dict[str, Any]:
+def validate_whisper_execution(payload: Mapping[str, Any], execution: Mapping[str, Any]) -> None:
+    """Keep the isolated worker bound to the exact decode settings."""
     if execution.get("execution_settings_hash") != execution_settings_identity(payload):
         raise AuxiliaryAdmissionError(capability_rejection("The actual Whisper decoding options differ from their execution identity."))
-    manifest = load_execution_manifest(config)
-    tasks = dict(manifest.get("tasks", {}))
-    cell = dict(tasks.get("transcription", {}))
-    cell["routes"] = [route for route in cell.get("routes", ())
-        if route.get("device") == "cpu" and route.get("device_kind") == "cpu"
-        and route.get("runtime_version") == execution.get("runtime_version")]
-    tasks["transcription"] = cell
-    budget = current_execution_budget()
-    selected = select_task_route({**manifest, "tasks": tasks}, "transcription", purpose="transcribe",
-        language=language, modality="audio", domain="general", input_tokens=input_tokens,
-        output_tokens=payload["options"]["num_predict"], audio_seconds=audio_seconds,
-        variant="whisper:" + model, execution=execution,
-        max_total_ms=budget.deadline.remaining_seconds * 1000 if budget else None)
-    if selected is None:
-        raise AuxiliaryAdmissionError(capability_rejection("No current qualification covers this Whisper checkpoint, language, CPU recipe and audio envelope."))
-    return selected
+
+
+def whisper_cpu_reservation_bytes(model_path: str | Path) -> int:
+    """Reserve a bounded local estimate from verified checkpoint size.
+
+    Evaluation latency and host benchmarks do not decide whether a local
+    transcription can run. Scheduler still reserves RAM using the verified
+    checkpoint size plus model workspace headroom.
+    """
+    size = Path(model_path).stat().st_size
+    if type(size) is not int or size <= 0:
+        raise ValueError("Verified Whisper model size is unavailable")
+    return size * 3 + 512 * 1024 * 1024
 
 
 def _pcm(path: Path, maximum_seconds: int) -> tuple[int, bytes]:
@@ -98,25 +95,13 @@ def _write_pcm(path: Path, data: bytes) -> None:
 
 def transcribe_bounded(services: Any, args: dict[str, Any], path: Path, model: str, language: str,
                        cancel_event: Any = None) -> dict[str, Any]:
-    """One qualified greedy decode per bounded audio chunk, never an implicit sweep."""
+    """One bounded greedy decode per audio chunk, never an implicit sweep."""
     config = services.config
     budget = current_execution_budget()
     if budget is None:
         return capability_rejection("Whisper requires a server-owned execution budget.")
     cfg = config.get("transcription", {})
-    if not language:
-        return {**capability_rejection("Bounded transcription requires an explicit qualified language."),
-                "error_code": "transcription_language_required", "reason": "language_required"}
-    model_id = "whisper:" + model
-    # Reject absent receipts before verification, audio conversion or worker setup.
-    candidates = load_execution_manifest(config).get("tasks", {}).get("transcription", {}).get("routes", ())
-    candidates = [route for route in candidates if route.get("model") == model_id and route.get("language") == language
-                  and route.get("purpose") == "transcribe" and route.get("recipe_version") == RECIPE]
-    if not candidates:
-        return capability_rejection("The requested bounded Whisper recipe has no current qualification.")
-    maximum_seconds = min(MAX_AUDIO_SECONDS, max(int(route.get("limits", {}).get("max_audio_seconds", 0)) for route in candidates))
-    if maximum_seconds < 1:
-        return capability_rejection("Whisper audio-duration qualification is unavailable.")
+    maximum_seconds = MAX_AUDIO_SECONDS
     requested = args.get("max_tokens", 224)
     if type(requested) is not int or not 1 <= requested <= 444:
         return {"success": False, "error_code": "invalid_request", "error": "max_tokens must be an integer in [1,444]",
@@ -169,18 +154,21 @@ def transcribe_bounded(services: Any, args: dict[str, Any], path: Path, model: s
             allocation = min(requested, remaining_output // len(chunks))
             if allocation < 1:
                 raise BudgetExceededError("output_tokens", budget)
-            payload = whisper_payload(language, allocation)
+            payload = whisper_payload(language or None, allocation)
             execution = whisper_identity(model, payload)
-            selected = admit_whisper(config, model, language, payload, execution, audio_seconds=math.ceil(frames / SAMPLE_RATE))
-            if selected["p95_total_ms"] * len(chunks) > budget.deadline.remaining_seconds * 1000:
-                return capability_rejection("The measured cold decoding cost of all audio chunks does not fit the remaining deadline.")
+            validate_whisper_execution(payload, execution)
             scheduler = services.scheduler
             acquire = getattr(scheduler, "acquire_background_cpu", None)
             release = getattr(scheduler, "release_background_cpu", None)
             if not callable(acquire) or not callable(release):
                 return capability_rejection("Whisper CPU/RAM admission is unavailable.")
+            prime_cpu_status = getattr(scheduler, "prime_cpu_resource_status", None)
+            if callable(prime_cpu_status):
+                check_auxiliary_budget("Whisper CPU capacity sampling")
+                prime_cpu_status()
+                check_auxiliary_budget("Whisper CPU capacity sampling")
             owner = "whisper:" + budget.budget_id
-            lease = acquire(owner, int(selected["performance"]["peak_memory_bytes"]), cpu_threads=1, allow_during_foreground=True)
+            lease = acquire(owner, whisper_cpu_reservation_bytes(policy.cached_model), cpu_threads=1, allow_during_foreground=True)
             if lease.get("state") != "accepted":
                 return {"success": False, "error_code": "cpu_capacity_unavailable", "error": lease.get("reason", "CPU capacity unavailable"),
                         "operation_not_started": True, "terminal": False, "retryable": True}
@@ -190,14 +178,11 @@ def transcribe_bounded(services: Any, args: dict[str, Any], path: Path, model: s
                 for index, chunk in enumerate(chunks):
                     check_auxiliary_budget("Whisper decode handoff")
                     seconds = math.ceil(len(chunk) / (2 * SAMPLE_RATE))
-                    admit_whisper(config, model, language, payload, whisper_identity(model, payload), audio_seconds=seconds)
+                    validate_whisper_execution(payload, whisper_identity(model, payload))
                     chunk_path = root / f"chunk-{index}.wav"
                     _write_pcm(chunk_path, chunk)
                     output = root / f"result-{index}.json"
-                    worker_spec = {"config": {"server": {"state_dir": config["server"]["state_dir"]},
-                        "_execution_manifest": {}, "_capability_host_id": config.get("_capability_host_id"),
-                        "_hardware": config.get("_hardware", config.get("hardware", {}))},
-                        "model": model, "weights": policy.cached_model, "audio": str(chunk_path),
+                    worker_spec = {"model": model, "weights": policy.cached_model, "audio": str(chunk_path),
                         "audio_sha256": hashlib.sha256(chunk_path.read_bytes()).hexdigest(),
                         "audio_seconds": seconds, "payload": payload, "execution": execution,
                         "deadline": budget.deadline.deadline, "output": str(output)}
@@ -205,7 +190,7 @@ def transcribe_bounded(services: Any, args: dict[str, Any], path: Path, model: s
                     spec_path.write_text(
                         json.dumps(worker_spec, allow_nan=False, separators=(",", ":")), encoding="utf-8",
                     )
-                    ticket = budget.reserve(model_id, 4, allocation, kind="audio")
+                    ticket = budget.reserve("whisper:" + model, 4, allocation, kind="audio")
                     worker = Path(__file__).with_name("whisper_worker.py")
                     proc = process_utils.run_hidden([sys.executable, "-I", str(worker), str(spec_path)],
                         capture_output=True, text=True, timeout=auxiliary_timeout(), check=False,
@@ -223,7 +208,8 @@ def transcribe_bounded(services: Any, args: dict[str, Any], path: Path, model: s
                         raise ValueError("Whisper worker usage or output contract is invalid")
                     ticket.complete(input_tokens=4, output_tokens=count, confirmed=True)
                     check_auxiliary_budget("Whisper decode completion")
-                    segments.append({"start_seconds": index * CHUNK_SECONDS, "text": result["text"]})
+                    segments.append({"start_seconds": index * CHUNK_SECONDS, "text": result["text"],
+                                     "language": result.get("language") or language})
                     if result.get("output_truncated") is True:
                         return {"success": False, "text": " ".join(item["text"] for item in segments),
                             "incomplete": True, "output_truncated": True, "error_code": "transcription_output_limit",
@@ -248,7 +234,10 @@ def transcribe_bounded(services: Any, args: dict[str, Any], path: Path, model: s
                     release(lease["lease_id"], owner)
             return {"success": True, "complete": True, "text": " ".join(item["text"] for item in segments),
                 "segments": segments, "audio_path": str(path), "audio_seconds": frames / SAMPLE_RATE,
-                "model": model, "engine": RECIPE, "qualification_id": selected["qualification_id"]}
+                "model": model, "engine": RECIPE,
+                "language": segments[0]["language"] if segments and all(
+                    segment["language"] == segments[0]["language"] for segment in segments
+                ) else None}
     except (AuxiliaryAdmissionError, BudgetExceededError) as error:
         return error.result()
     except process_utils.ProcessCleanupUnverifiedError:
