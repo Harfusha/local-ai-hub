@@ -1,16 +1,15 @@
 from __future__ import annotations
 
-from .trace_context import observer
+from .trace_context import current as current_trace_context, observer
 from .monotonic_deadline import DeadlineExceededError, current_deadline
 from .prompt_contracts import MODEL_SUBSTITUTION_CONTRACT_VERSION, can_substitute_model
-from .execution_admission import (admit_generation, advisory_text_generation, generation_boundary, installed_policy,
-                                 measured_usage, model_input_tokens, qualified_generation_routes, request_budgeted)
+from .execution_admission import (advisory_text_generation, generation_boundary, installed_policy,
+                                 measured_usage, model_input_tokens, request_budgeted)
 from .request_budget import BudgetExceededError, ExecutionBudget, current_execution_budget, execution_budget_scope
 from .monotonic_deadline import MonotonicDeadline
 from .scheduler import current_execution_timing
-from .planner import rank_qualified_routes
 from .execution_observations import (admit_execution_estimate, begin_execution_recovery,
-                                     execution_context, finish_execution_observation, prefer_scoped_resident)
+                                     execution_context, finish_execution_observation)
 import uuid
 
 from .services import (
@@ -112,6 +111,7 @@ class ServiceGenerationMixin:
         from .request_budget import current_request_budget, remaining_request_seconds, reserve_request_call
         mode_pause_result: dict[str, Any] | None = None
         effective_route = dict(route) if isinstance(route, Mapping) else {}
+        advisory_text = advisory_text_generation(source, effective_route)
         if cancel_event is None:
             from .client import CURRENT_REQUEST_CANCEL_EVENT
             cancel_event = CURRENT_REQUEST_CANCEL_EVENT.get()
@@ -224,115 +224,16 @@ class ServiceGenerationMixin:
                 candidate_payload["format"] = format
             return candidate_prepared, candidate_payload, candidate_profile
 
-        qualification: dict[str, Any] | None = None
-        preferred_model = model
-        installed = installed_policy(self.config)
-        # A caller-selected model narrows selection; it does not waive the
-        # exact-model quality floor. Explicit choices still need qualification.
         explicit_model = effective_route.get("model_override") is True
-        advisory_text = advisory_text_generation(source, effective_route)
-        requires_qualification = installed and not advisory_text
-        if requires_qualification:
-            qualified_routes = qualified_generation_routes(self.config, system=system, source=source, route=effective_route)
-            candidates = [model]
-            if (allow_model_fallback and effective_route.get("model_override") is not True
-                    and not effective_route.get("qualification") and project_settings is None):
-                candidates = list(dict.fromkeys([model, *(item["model"] for item in qualified_routes)]))[:8]
-            candidate_variants = []
-            for candidate in candidates:
-                variants = [{}]
-                for item in qualified_routes:
-                    if item["model"] != candidate:
-                        continue
-                    parameters = item.get("execution_parameters", {})
-                    recorded = parameters.get("options", {}) if isinstance(parameters, Mapping) else {}
-                    resources = {}
-                    if item.get("device_kind") == "cpu":
-                        threads = recorded.get("num_thread", 1)
-                        if type(threads) is not int or not 1 <= threads <= 128:
-                            continue
-                        resources.update(num_gpu=0, num_thread=threads)
-                    if recorded.get("native_backend_settings_hash"):
-                        resources["native_backend_settings_hash"] = recorded["native_backend_settings_hash"]
-                    if resources and resources not in variants:
-                        variants.append(resources)
-                candidate_variants.extend((candidate, options) for options in variants[:4])
-            eligible = []
-            rejection = None
-            for candidate, resource_options in candidate_variants:
-                try:
-                    candidate_prepared, candidate_payload, candidate_profile = prepare_candidate(candidate, resource_options)
-                except ValueError as error:
-                    rejection = {"success": False, "complete": False, "error_code": "context_budget_exceeded",
-                                 "error": str(error), "operation_not_started": True, "terminal": True, "retryable": False}
-                    continue
-                if candidate_prepared.truncated:
-                    rejection = {"success": False, "complete": False, "error_code": "qualified_input_truncated",
-                                 "error": "The complete input does not fit the active context; narrow the evidence.",
-                                 "terminal": True, "retryable": False, "operation_not_started": True}
-                    continue
-                candidate_admission = admit_generation(
-                    self.config, self.runtime, model=candidate, prompt=candidate_prepared.text, system=system,
-                    max_tokens=max_tokens, source=source, route=effective_route, payload=candidate_payload,
-                )
-                if candidate_admission.get("success"):
-                    if (candidate_admission["qualification"].get("device_kind") == "cpu"
-                            and (candidate_payload.get("options", {}).get("num_gpu") != 0
-                                 or type(candidate_payload.get("options", {}).get("num_thread")) is not int)):
-                        rejection = {"success": False, "complete": False, "error_code": "model_task_not_qualified",
-                                     "error": "The CPU execution needs separately qualified explicit device and thread controls.",
-                                     "operation_not_started": True, "terminal": True, "retryable": False}
-                        continue
-                    eligible.append((candidate, candidate_prepared, candidate_payload, candidate_profile, candidate_admission))
-                else:
-                    rejection = candidate_admission
-            if not eligible:
-                return rejection or {"success": False, "error_code": "model_task_not_qualified", "complete": False,
-                                     "error": "No qualified candidate fits the complete input.", "operation_not_started": True,
-                                     "terminal": True, "retryable": False}
-            # All candidates have passed the same task and final-payload gates.
-            # A role name never competes with a reviewed quality floor.
-            preference = str(effective_route.get("preference") or effective_route.get("mode") or "adaptive")
-            ranked = rank_qualified_routes([item[4]["qualification"] for item in eligible], preference)
-            selected = next(item for item in eligible if item[4]["qualification"] is ranked[0])
-            cheapest = min(eligible, key=lambda item: (item[4]["qualification"]["p95_total_ms"], item[0]))
-            selection_reason = "demonstrated_quality_advantage" if selected is not cheapest else "qualified_measured_cost"
-            try:
-                active = self.scheduler.status().get("active_model")
-            except Exception:
-                active = None
-            resident = next((item for item in eligible if item[0] == active and
-                             any(item[4]["qualification"] is row for row in ranked)), None)
-            if resident is not None and resident is not selected:
-                desired_context = execution_context(
-                    self.config, self.runtime, selected[4]["qualification"], selected[2],
-                    input_tokens=model_input_tokens(selected[2]), output_tokens=max_tokens, load_state="cold",
-                )
-                resident_context = execution_context(
-                    self.config, self.runtime, resident[4]["qualification"], resident[2],
-                    input_tokens=model_input_tokens(resident[2]), output_tokens=max_tokens, load_state="warm",
-                )
-                if prefer_scoped_resident(getattr(self, "tuner", None), desired_context, resident_context):
-                    selected = resident
-                    selection_reason = "qualified_scoped_residency"
-            model, prepared, base_payload, execution_profile, admitted = selected
-            qualification = admitted["qualification"]
-            admitted["strategy"]["eligible_candidates"] = list(dict.fromkeys(item[0] for item in eligible))
-            admitted["strategy"]["selection_reason"] = selection_reason
-            admitted["strategy"]["preference"] = preference
-            admitted["strategy"]["quality_comparison"] = "same_corpus_95_percent_intervals_no_regressions"
-        else:
-            try:
-                prepared, base_payload, execution_profile = prepare_candidate(model)
-            except ValueError as error:
-                if not installed:
-                    raise
-                return {"success": False, "error_code": "context_budget_exceeded", "error": str(error),
-                        "operation_not_started": True, "terminal": True, "retryable": False}
-            if installed and prepared.truncated:
-                return {"success": False, "error_code": "context_budget_exceeded",
-                        "error": "The complete input does not fit the active context; narrow the evidence.",
-                        "operation_not_started": True, "terminal": True, "retryable": False}
+        try:
+            prepared, base_payload, execution_profile = prepare_candidate(model)
+        except ValueError as error:
+            return {"success": False, "error_code": "context_budget_exceeded", "error": str(error),
+                    "operation_not_started": True, "terminal": True, "retryable": False}
+        if prepared.truncated:
+            return {"success": False, "error_code": "context_budget_exceeded",
+                    "error": "The complete input does not fit the active context; narrow the evidence.",
+                    "operation_not_started": True, "terminal": True, "retryable": False}
         options = dict(base_payload.get("options", {}))
         if not semantic_query and prompt:
             clean_first = re.sub(r"^(TASK|QUESTION|INSTRUCTION|PROMPT|Problem|PROBLEM):\s*", "", prompt.strip(), flags=re.I)
@@ -346,10 +247,6 @@ class ServiceGenerationMixin:
             **execution_profile.cache_scope(), "stream_completion_contract": 3, "raw": raw_mode,
             **({"raw_prompt_identity": stable_hash({"prompt": prompt, "system": system})} if raw_mode else {}),
             "model_substitution_contract": MODEL_SUBSTITUTION_CONTRACT_VERSION,
-            **({"qualification_id": qualification["qualification_id"],
-                "model_digest": qualification["model_digest"],
-                "provider": qualification["provider"], "device": qualification["device"]}
-               if qualification is not None else {}),
             "independent_assessment": source.replace("-", "_").split(":", 1)[0] == "second_opinion" or source.endswith(":critic"),
         }
         norm_context_fp = stable_hash(normalize_context_for_hash(semantic_context_fingerprint)) if semantic_context_fingerprint else "no-context"
@@ -497,10 +394,9 @@ class ServiceGenerationMixin:
                     "explorer", "explorer_fallback", "worker", "worker_refine", "critic",
                 }:
                     fallback_operation = "review" if source_detail == "critic" else "solve"
-            # Configured role rank and declared task scope are independent.
-            # Neither a heavy label nor fast timing establishes qualification.
+            # Fallback stays within explicitly configured, compatible model roles.
             candidates = [requested_model]
-            if allow_model_fallback and not sharing_active:
+            if allow_model_fallback and not sharing_active and not explicit_model:
                 candidates.extend(
                     candidate for candidate in self._fallback_models(requested_model)
                     if model_tier_rank(candidate) >= requested_rank
@@ -584,8 +480,8 @@ class ServiceGenerationMixin:
                             "error_code": "context_budget_exceeded", "terminal": True, "retryable": False,
                         }
                     candidate_prepared = fit_text(prepared.text, candidate_prompt_budget)
-                    if installed_policy(self.config) and candidate_prepared.truncated:
-                        return {"success": False, "complete": False, "error_code": "model_task_not_qualified",
+                    if candidate_prepared.truncated:
+                        return {"success": False, "complete": False, "error_code": "context_budget_exceeded",
                                 "error": "The complete evidence does not fit the candidate context.",
                                 "terminal": True, "retryable": False, "operation_not_started": True}
                     budget_call = reserve_request_call(
@@ -623,6 +519,44 @@ class ServiceGenerationMixin:
                     trace_payload = dict(payload)
                     if project_settings is not None or trace_system_override is not None:
                         trace_payload["system"] = trace_system
+
+                    reports_http_attempts = getattr(
+                        self.runtime, "_supports_http_attempt_telemetry", False,
+                    ) is True
+                    single_direct_handoff = getattr(
+                        self.runtime, "_single_direct_inference_handoff", False,
+                    ) is True
+
+                    def record_http_attempt(started_at: float, success: bool, error_type: str) -> None:
+                        self.telemetry.record_stage(
+                            action=source, model=candidate_model, stage="inference_attempt",
+                            created_at=started_at, success=success, error_type=error_type,
+                        )
+
+                    def invoke_backend(call: Any, *, record_handoff: bool = False) -> dict[str, Any]:
+                        attempt_started_at = time.time() if record_handoff else None
+                        try:
+                            response = call()
+                        except Exception:
+                            if attempt_started_at is not None:
+                                record_http_attempt(attempt_started_at, False, "backend_attempt_failed")
+                            raise
+                        if attempt_started_at is not None:
+                            success = (
+                                isinstance(response, dict)
+                                and bool(response.get("success", "error" not in response))
+                                and response.get("done_reason") != "length"
+                            )
+                            record_http_attempt(
+                                attempt_started_at, success,
+                                "" if success else (
+                                    "model_output_truncated"
+                                    if isinstance(response, dict) and response.get("done_reason") == "length"
+                                    else "backend_attempt_failed"
+                                ),
+                            )
+                        return response
+
                     def request_candidate_backend() -> dict[str, Any]:
                         if time.monotonic() >= request_deadline:
                             return {"error": "model request deadline exceeded before backend handoff", "timed_out": True}
@@ -630,53 +564,50 @@ class ServiceGenerationMixin:
                         if callable(stream):
                             if trace_observer is not None:
                                 trace_observer.model_request(trace_payload)
-                            return stream(
+                            stream_kwargs = {
+                                "on_thinking": getattr(trace_observer, "thinking_delta", None) if trace_observer is not None else None,
+                                "timeout": max(0.05, request_deadline - time.monotonic()),
+                                "deadline": request_deadline,
+                                "should_stop": cancel_event.is_set,
+                            }
+                            if reports_http_attempts:
+                                stream_kwargs["on_request_attempt"] = record_http_attempt
+                            return invoke_backend(lambda: stream(
                                 "/api/generate", payload,
                                 trace_observer.output_delta if trace_observer is not None else (lambda _chunk: None),
-                                on_thinking=getattr(trace_observer, "thinking_delta", None) if trace_observer is not None else None,
-                                timeout=max(0.05, request_deadline - time.monotonic()),
-                                deadline=request_deadline,
-                                should_stop=cancel_event.is_set,
-                            )
+                                **stream_kwargs,
+                            ), record_handoff=single_direct_handoff and not reports_http_attempts)
                         interruptible = getattr(self.runtime, "request_interruptible", None)
                         if cancel_event is not None and callable(interruptible):
                             if trace_observer is not None:
                                 trace_observer.model_request(trace_payload)
-                            result = interruptible(
+                            attempt_kwargs = {"on_request_attempt": record_http_attempt} if reports_http_attempts else {}
+                            result = invoke_backend(lambda: interruptible(
                                 "/api/generate", payload, should_stop=cancel_event.is_set,
                                 timeout=max(0.05, request_deadline - time.monotonic()),
-                                deadline=request_deadline,
-                            )
+                                deadline=request_deadline, **attempt_kwargs,
+                            ), record_handoff=single_direct_handoff and not reports_http_attempts)
                             if trace_observer is not None and result.get("response"):
                                 trace_observer.output_delta(str(result["response"]))
                             return result
                         if trace_observer is not None:
                             trace_observer.model_request(trace_payload)
-                            return self.runtime.request_stream(
+                            return invoke_backend(lambda: self.runtime.request_stream(
                                 "/api/generate", payload, trace_observer.output_delta,
                                 on_thinking=getattr(trace_observer, "thinking_delta", None),
                                 timeout=max(0.05, request_deadline - time.monotonic()),
                                 deadline=request_deadline,
                                 should_stop=cancel_event.is_set,
-                            )
-                        return self.runtime.request(
+                            ), record_handoff=single_direct_handoff)
+                        return invoke_backend(lambda: self.runtime.request(
                             "/api/generate", payload,
+                            **({"on_request_attempt": record_http_attempt} if reports_http_attempts else {}),
                             **({"timeout": max(0.001, request_deadline - time.monotonic()),
                                 "deadline": request_deadline} if parent_deadline is not None else {}),
-                        )
+                        ), record_handoff=single_direct_handoff and not reports_http_attempts)
 
                     def request_candidate() -> dict[str, Any]:
-                        current_qualification = qualification
-                        if requires_qualification:
-                            current_admission = admit_generation(
-                                self.config, self.runtime, model=candidate_model,
-                                prompt=candidate_prepared.text, system=system,
-                                max_tokens=max_tokens, source=source, route=effective_route,
-                                payload=payload, check_backend=True,
-                            )
-                            if not current_admission.get("success"):
-                                return current_admission
-                            current_qualification = current_admission["qualification"]
+                        current_qualification = None
                         timing = current_execution_timing()
                         observed_context = execution_context(
                             self.config, self.runtime, current_qualification, payload,
@@ -829,7 +760,11 @@ class ServiceGenerationMixin:
                                 "output_truncated": True, "stop_reason": "length",
                                 "final_response_produced": bool(clean_text.strip()), "final_response_status": "truncated",
                                 "terminal": True, "retryable": False, "_cacheable": False,
-                                **({"_lah_backend_completed": True} if response.get("done") is True else {})}
+                                **({"_lah_backend_completed": True} if response.get("done") is True else {}),
+                                **{key: response[key] for key in (
+                                    "outcome_unknown", "cleanup_unconfirmed", "in_progress", "cancelled",
+                                    "preempted", "_lah_partial_response",
+                                ) if type(response.get(key)) is bool}}
                     if not clean_text or (not raw_mode and not clean_text.strip()):
                         return {
                             "success": False, "error": "local model returned empty response",
@@ -862,7 +797,7 @@ class ServiceGenerationMixin:
                 try:
                     scheduler_options = {"background": True} if source.startswith("preprocess:") else {}
                     scheduled_context = execution_context(
-                        self.config, self.runtime, qualification if candidate == requested_model else None,
+                        self.config, self.runtime, None,
                         base_payload, input_tokens=model_input_tokens(base_payload), output_tokens=max_tokens,
                         load_state="cold",
                     )
@@ -873,15 +808,6 @@ class ServiceGenerationMixin:
                     if not estimate["success"]:
                         return estimate
                     scheduler_options.update(estimate["scheduler_options"])
-                    if candidate == requested_model and qualification is not None and qualification.get("device_kind") == "cpu":
-                        performance = qualification.get("performance", {})
-                        scheduler_options["execution_resource"] = {
-                            **{key: qualification[key] for key in ("device_kind", "provider", "model", "qualification_id",
-                                                                  "model_digest", "device", "runtime_version", "execution_settings_hash")},
-                            "required_memory_bytes": performance.get("peak_ram_bytes") or performance.get("peak_memory_bytes"),
-                            "cpu_threads": base_payload.get("options", {}).get("num_thread"),
-                            "payload": base_payload,
-                        }
                     result = self.scheduler.submit(
                         candidate, source=source if index == 0 else f"{source}:fallback", execute=run, priority=priority,
                         wait_timeout=max(0.05, request_deadline - time.monotonic()),
@@ -981,7 +907,18 @@ class ServiceGenerationMixin:
                         and not result.get("cancelled")
                         and index + 1 < len(candidates)
                     )
-                    if safe_completed_preprocess:
+                    safe_completed_reasoning = (
+                        source == "delegate:reasoning"
+                        and result.get("_lah_backend_completed") is True
+                        and not result.get("outcome_unknown")
+                        and not result.get("cleanup_unconfirmed")
+                        and not result.get("in_progress")
+                        and not result.get("cancelled")
+                        and not result.get("preempted")
+                        and not result.get("_lah_partial_response")
+                        and index + 1 < len(candidates)
+                    )
+                    if safe_completed_preprocess or safe_completed_reasoning:
                         attempt_failures.append({
                             "model": candidate,
                             "error": str(result.get("error") or "preprocessing model output was truncated"),
@@ -1184,6 +1121,7 @@ class ServiceGenerationMixin:
                         model, model_input_tokens(base_payload), max_tokens,
                         physical=False, shared_work_id=work.work_id,
                     )
+                work.capture_trace_identity(current_trace_context())
 
             def compute_shared(work: Any) -> dict[str, Any]:
                 nonlocal cancel_event, request_deadline, execution_deadline, shared_work, sharing_active
@@ -1282,11 +1220,6 @@ class ServiceGenerationMixin:
         result["cache_layer"] = cache_layer
         result["semantic_similarity"] = round(float(semantic_score), 5) if cache_layer == "semantic" else None
         result["coalesced"] = coalesced
-        if qualification is not None:
-            if preferred_model != model:
-                result["preferred_model"] = preferred_model
-            result["qualification_id"] = qualification["qualification_id"]
-            result["strategy"] = admitted["strategy"]
         result["prompt_budget"] = {
             "estimated_tokens": prepared.estimated_tokens, "original_estimated_tokens": prepared.original_tokens,
             "truncated": prepared.truncated,
@@ -1438,6 +1371,7 @@ class ServiceGenerationMixin:
         result["route"] = dict(route)
         return result
 
+    @request_budgeted
     def continue_conversation(
         self, args: dict[str, Any], *, cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:

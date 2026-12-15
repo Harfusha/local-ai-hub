@@ -22,11 +22,16 @@ def test_hardware_benchmark_records_backend_prompt_count_and_prefill_rate(tmp_pa
     benchmarks_path = tmp_path / "benchmarks.json"
     runner = HardwareBenchmarkRunner(benchmarks_path=benchmarks_path, runtime=Runtime())
 
-    result = runner.run(model="qwen3.5:9b-nvfp4", prompt="long prompt", num_tokens=8)
+    result = runner.run(
+        model="qwen3.5:9b-nvfp4", prompt="long prompt", num_tokens=8,
+        execution_budget={"timeout_seconds": 30},
+    )
 
     assert result["prompt_eval_count"] == 8192
     assert result["prompt_eval_duration_ms"] == 250.0
     assert result["prefill_tokens_per_second"] == 32768.0
+    assert result["success"] is True
+    assert result["execution_budget"]["limits"]["timeout_seconds"] == 30
     assert json.loads(benchmarks_path.read_text(encoding="utf-8"))[0]["prompt_eval_count"] == 8192
 
 

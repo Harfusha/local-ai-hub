@@ -1,14 +1,8 @@
-"""Real generation/cache policy with synthetic schema2 qualification evidence.
-
-No fixture performs model inference or supplies production qualification. The
-controlled backend exposes physical starts, ownership and eventual drain so the
-service's actual admission, budgets and sharing lifecycle remain under test.
-"""
+"""Generation/cache policy with a controlled local backend and no eval receipts."""
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import copy
-import hashlib
 import json
 import threading
 import time
@@ -17,12 +11,11 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from capability_evidence_support import config, evidence
+from capability_evidence_support import config
 from local_ai_hub.artifacts import ArtifactStore
 from local_ai_hub.autotune import RuntimeTuner
 from local_ai_hub.budget import estimate_tokens
 from local_ai_hub.cache import MemoryLRUCache, SingleFlightCache
-from local_ai_hub.model_capability_matrix import execution_settings_identity
 from local_ai_hub.model_policy import ModelExecutionPolicy
 from local_ai_hub.monotonic_deadline import current_deadline
 from local_ai_hub.operational_mode import set_operational_mode
@@ -30,6 +23,8 @@ from local_ai_hub.repo_tools import RepositoryTools
 from local_ai_hub.request_budget import ExecutionBudget, current_execution_budget, execution_budget_scope
 from local_ai_hub.scheduler import Job, SchedulerTimeoutError
 from local_ai_hub.services import LocalAIServices
+from local_ai_hub.telemetry import TelemetryStore
+from local_ai_hub.trace_context import scoped_context
 
 
 MODEL = "small:1.5b"
@@ -40,6 +35,8 @@ ROUTE = {"task_kind": "classify", "purpose": "log_level", "domain": "general", "
 
 class ControlledRuntime:
     base_url = "http://127.0.0.1:11434"
+    # This fixture makes exactly one direct backend handoff per call.
+    _single_direct_inference_handoff = True
 
     def __init__(self):
         self.calls = []
@@ -97,18 +94,8 @@ def _service(tmp_path, *, scheduler=None):
         role="worker", input_tokens=estimate_tokens(PROMPT) + estimate_tokens(SYSTEM),
         output_tokens=64, background=False, preserve_explicit_think=False,
     )
-    records = evidence()
-    for section in ("installed", "qualifications", "host_results"):
-        records[section][0].update(
-            execution_settings_hash=execution_settings_identity(payload),
-            prompt_contract=hashlib.sha256(SYSTEM.encode()).hexdigest(),
-        )
-    # This is only a synthetic admission fixture, never a real latency claim.
-    records["host_results"][0]["p95_total_ms"] = 1
-    (tmp_path / "model-capability-evidence.json").write_text(json.dumps(records), encoding="utf-8")
     set_operational_mode(tmp_path, "active")
     runtime = ControlledRuntime()
-    runtime.identity = records["installed"][0]
     scheduler = scheduler or InlineScheduler()
     service = LocalAIServices(
         cfg, runtime, scheduler, MagicMock(), ArtifactStore(tmp_path), MagicMock(),
@@ -131,6 +118,17 @@ def _wait_for(predicate, seconds=3):
         if time.monotonic() >= deadline:
             pytest.fail("generation did not reach the expected concurrent state")
         time.sleep(0.002)
+
+
+def test_configured_generation_does_not_require_a_task_qualification_route(tmp_path):
+    service, runtime, _scheduler = _service(tmp_path)
+    service.config["_execution_manifest"] = {"schema_version": 1, "tasks": {}}
+
+    result = _generate(service)
+
+    assert result["success"] is True, result
+    assert result["model"] == MODEL
+    assert len(runtime.calls) == 1
 
 
 @pytest.mark.parametrize("first_stop", ["cancelled", "expired"])
@@ -179,8 +177,7 @@ def test_ten_qualified_subscribers_keep_one_physical_owner_after_first_caller_le
     assert owned["budget"].snapshot()["usage"]["physical_calls"] == 1
     assert owned["budget"].snapshot()["usage"]["output_tokens"] == 8
     profiles = list(service.tuner._executions.values())
-    assert len(profiles) == 1 and len(profiles[0]["observations"]) == 1
-    assert profiles[0]["observations"][0]["completed"], "a detached original caller cannot lose the physical sample"
+    assert profiles == [], "runtime learning must not invent a qualified measurement from an unqualified route"
 
 
 @pytest.mark.parametrize("source", ["second_opinion", "second-opinion", "pipeline:critic"])
@@ -222,7 +219,137 @@ def test_exact_reuse_does_not_consume_request_allowance_or_add_physical_observat
     assert all(value == 0 for value in fresh_request["execution_budget"]["usage"].values())
     assert fresh_request["shared_work"]["role"] == "cache" and not fresh_request["shared_work"]["physical_execution"]
     assert len(runtime.calls) == 1
-    assert sum(len(profile["observations"]) for profile in service.tuner._executions.values()) == 1
+    attempt_events = [
+        call for call in service.telemetry.record_stage.call_args_list
+        if call.kwargs.get("stage") == "inference_attempt"
+    ]
+    assert len(attempt_events) == 1
+    assert attempt_events[0].kwargs["model"] == MODEL
+    assert attempt_events[0].kwargs["success"] is True
+    assert service.tuner._executions == {}
+
+
+def test_http_attempt_telemetry_uses_runtime_callback_without_outer_duplicate(tmp_path):
+    service, runtime, _ = _service(tmp_path)
+    runtime._single_direct_inference_handoff = False
+    runtime._supports_http_attempt_telemetry = True
+
+    def request_stream(_endpoint, _payload, _on_chunk, *, on_request_attempt, **_kwargs):
+        on_request_attempt(time.time(), True, "")
+        return runtime.completed()
+
+    runtime.request_stream = request_stream
+
+    result = _generate(service)
+
+    assert result["success"] is True
+    attempt_events = [
+        call for call in service.telemetry.record_stage.call_args_list
+        if call.kwargs.get("stage") == "inference_attempt"
+    ]
+    assert len(attempt_events) == 1
+    assert attempt_events[0].kwargs["model"] == MODEL
+    assert attempt_events[0].kwargs["success"] is True
+
+
+def test_http_attempt_telemetry_uses_interruptible_runtime_callback_without_duplicate(tmp_path):
+    service, runtime, _ = _service(tmp_path)
+    runtime._single_direct_inference_handoff = True
+    runtime._supports_http_attempt_telemetry = True
+
+    def request_interruptible(_endpoint, _payload, *, should_stop, timeout, deadline, on_request_attempt):
+        on_request_attempt(time.time(), True, "")
+        return runtime.completed()
+
+    runtime.request_interruptible = request_interruptible
+    result = _generate(service, cancel_event=threading.Event())
+
+    assert result["success"] is True
+    attempt_events = [
+        call for call in service.telemetry.record_stage.call_args_list
+        if call.kwargs.get("stage") == "inference_attempt"
+    ]
+    assert len(attempt_events) == 1
+    assert attempt_events[0].kwargs["model"] == MODEL
+    assert attempt_events[0].kwargs["success"] is True
+
+
+def test_logical_model_failure_preserves_safe_http_attempt_reason(tmp_path):
+    service, runtime, _ = _service(tmp_path)
+    runtime._supports_http_attempt_telemetry = True
+    telemetry = TelemetryStore(tmp_path / "telemetry", enabled=True)
+    service.telemetry = telemetry
+
+    def request_interruptible(
+        _endpoint, _payload, *, should_stop, timeout, deadline, on_request_attempt,
+    ):
+        on_request_attempt(time.time(), False, "http_503")
+        return {
+            "success": False,
+            "error": "synthetic backend failure",
+            "error_type": "HTTPError",
+            "error_code": "local_backend_transport",
+            "retryable": False,
+            "terminal": True,
+            "model": MODEL,
+        }
+
+    runtime.request_interruptible = request_interruptible
+    try:
+        result = _generate(service, source="reason", cancel_event=threading.Event())
+        assert result["success"] is False
+
+        row = next(item for item in telemetry.report(scope="process")["by_model"] if item["model"] == MODEL)
+        assert row["calls"] == 1
+        assert row["failures"] == 1
+        assert row["inference_attempts"] == 1
+        assert row["last_attempt_status"] == "failure"
+        assert row["last_attempt_error_type"] == "http_503"
+        assert row["last_attempt_success"] is False
+
+        logical = telemetry.get_timeline_page(limit=20, event_type="inference")["timeline"]
+        logical_event = next(event for event in logical if event["model"] == MODEL)
+        assert logical_event["success"] is False
+        assert logical_event["error_type"] == "model_request_failed"
+
+        attempts = [
+            event for event in telemetry.get_timeline_page(limit=20, event_type="stage")["timeline"]
+            if event["stage"] == "inference_attempt"
+        ]
+        assert len(attempts) == 1
+        assert attempts[0]["attempt_error_type"] == "http_503"
+        assert "synthetic backend failure" not in json.dumps(attempts)
+    finally:
+        telemetry.close()
+
+
+def test_http_attempt_telemetry_inherits_exact_request_and_trace_identity(tmp_path):
+    service, runtime, _ = _service(tmp_path)
+    runtime._single_direct_inference_handoff = False
+    runtime._supports_http_attempt_telemetry = True
+    runtime.request_stream = lambda _endpoint, _payload, _on_chunk, *, on_request_attempt, **_kwargs: (
+        on_request_attempt(time.time(), True, "") or runtime.completed()
+    )
+    telemetry = TelemetryStore(tmp_path, enabled=True)
+    service.telemetry = telemetry
+
+    try:
+        with scoped_context(request_id="req-reason-exact-01", trace_id="trace-reason-exact-01", agent="test-agent"):
+            result = _generate(service, source="reason")
+        assert result["success"] is True
+    finally:
+        telemetry.close()
+
+    page = telemetry.get_timeline_page(limit=20, event_type="stage")
+    attempts = [row for row in page["timeline"] if row["stage"] == "inference_attempt"]
+    assert len(attempts) == 1
+    attempt = attempts[0]
+    assert attempt["request_id"] == "req-reason-exact-01"
+    assert attempt["trace_id"] == "trace-reason-exact-01"
+    assert attempt["action"] == "reason"
+    assert attempt["model"] == MODEL
+    assert attempt["success"] is True
+    assert attempt["attempt_status"] == "success"
 
 
 def test_scheduler_timeout_keeps_unknown_backend_key_until_the_actual_worker_drains(tmp_path):
@@ -275,42 +402,30 @@ def test_scheduler_timeout_keeps_unknown_backend_key_until_the_actual_worker_dra
 
 
 @pytest.mark.parametrize("explicit_override", [False, True])
-def test_only_automatic_default_can_select_a_qualified_alternative(tmp_path, explicit_override):
+def test_configured_model_runs_without_evaluation_receipt(tmp_path, explicit_override):
     service, runtime, scheduler = _service(tmp_path)
     preferred = "unqualified-default:1.5b"
     service.config["models"]["fast_code"] = preferred
     service.model_policy = ModelExecutionPolicy(service.config)
     result = _generate(service, model=preferred, route={"model_override": explicit_override})
-    if explicit_override:
-        assert not result["success"] and result["error_code"] == "model_task_not_qualified"
-        assert result["operation_not_started"] and not result["retryable"]
-        assert runtime.calls == scheduler.calls == []
-    else:
-        assert result["success"], result
-        assert result["model"] == MODEL and result["preferred_model"] == preferred
-        assert result["strategy"]["eligible_candidates"] == [MODEL]
-        assert result["strategy"]["selection_reason"] == "qualified_measured_cost"
-        assert len(runtime.calls) == len(scheduler.calls) == 1
-        assert runtime.calls[0]["payload"]["model"] == MODEL
+    assert result["success"], result
+    assert result["model"] == preferred
+    assert len(runtime.calls) == len(scheduler.calls) == 1
+    assert runtime.calls[0]["payload"]["model"] == preferred
 
 
-def test_reason_automatic_route_and_explicit_same_model_override_require_qualification(tmp_path):
+def test_automatic_and_explicit_configured_routes_run_without_evaluation_receipt(tmp_path):
     service, runtime, scheduler = _service(tmp_path)
     automatic = service._generate(
         MODEL, PROMPT, SYSTEM, 64, 0.0, source="delegate:worker", priority=5, route={},
     )
 
-    assert not automatic["success"]
-    assert automatic["error_code"] == "model_task_not_qualified"
-    assert automatic["operation_not_started"] and not automatic["retryable"]
-    assert runtime.calls == scheduler.calls == []
+    assert automatic["success"], automatic
 
     explicit = service._generate(
         MODEL, PROMPT, SYSTEM, 64, 0.0, source="delegate:worker", priority=5,
         route={"model": MODEL, "model_override": True},
     )
 
-    assert not explicit["success"]
-    assert explicit["error_code"] == "model_task_not_qualified"
-    assert explicit["operation_not_started"] and not explicit["retryable"]
-    assert runtime.calls == scheduler.calls == []
+    assert explicit["success"], explicit
+    assert len(runtime.calls) == len(scheduler.calls) == 1

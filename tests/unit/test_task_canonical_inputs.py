@@ -39,7 +39,8 @@ def _active_task_mode(monkeypatch, tmp_path):
     monkeypatch.setattr(mcp_server.FEATURES, "local_semantic_analysis", True)
     monkeypatch.setattr(mcp_server.FEATURES, "local_code_generation_qualified", True)
     monkeypatch.setattr(mcp_server.FEATURES, "vision", True)
-    monkeypatch.setattr(mcp_server.FEATURES, "local_vision_qualified", True)
+    monkeypatch.setattr(mcp_server.FEATURES, "transcription_task_enabled", True, raising=False)
+    monkeypatch.setattr(mcp_server.FEATURES, "transcription_enabled", True, raising=False)
     monkeypatch.setattr(mcp_server.FEATURES, "execution_manifest", execution_manifest_for_task_actions((
         "speculative_draft", "vision", "complete_code", "scaffold", "transcribe",
     )))
@@ -99,7 +100,6 @@ def test_registered_task_handler_rejects_retired_aliases_before_dispatch(
     monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "high")
     monkeypatch.setattr(mcp_server.FEATURES, "local_semantic_analysis", True)
     monkeypatch.setattr(mcp_server.FEATURES, "local_code_generation_qualified", True)
-    monkeypatch.setattr(mcp_server.FEATURES, "local_vision_qualified", True)
     monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
 
     result = asyncio.run(mcp_server.mcp.call_tool(
@@ -267,6 +267,7 @@ def test_hardware_benchmark_projection_keeps_measurements_inside_response_budget
         def post(self, path, payload, **kwargs):
             assert path == "/api/benchmark/run"
             assert payload["context_tokens"] == 16384
+            assert payload["execution_budget"] == {"timeout_seconds": 30}
             return {
                 "success": True,
                 "model": "qwen3.5:4b-nvfp4",
@@ -305,6 +306,7 @@ def test_hardware_benchmark_projection_keeps_measurements_inside_response_budget
     result = mcp_server.local_ai_task(
         action="hardware_benchmark", model="qwen3.5:4b-nvfp4", prompt="measure",
         max_tokens=8, context_tokens=16384,
+        execution_budget={"timeout_seconds": 30},
         max_response_tokens=512, response_profile="compact",
     )
 

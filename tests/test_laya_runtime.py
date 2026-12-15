@@ -181,6 +181,50 @@ def adapter(
     )
 
 
+def test_managed_adapter_uses_worker_from_install_root_for_probe_and_inference(tmp_path, monkeypatch):
+    runtime_module = importlib.import_module("local_ai_hub.laya_runtime")
+    install_dir = tmp_path / "install"
+    tools_dir = install_dir / "tools"
+    tools_dir.mkdir(parents=True)
+    worker = tools_dir / "laya_runtime_worker.py"
+    worker.write_text("# fixture worker\n", encoding="utf-8")
+    python = install_dir / "tool-envs" / "laya" / "Scripts" / "python.exe"
+    python.parent.mkdir(parents=True)
+    python.write_bytes(b"fixture python path")
+    checkpoint = make_checkpoint(tmp_path / "data")
+    devices = [{
+        "provider": "torch", "device": "cpu", "device_class": "cpu",
+        "device_name": "fixture CPU", "runtime_version": "2.11.0",
+        "available": True, "supports_laya": True, "quality_passed": None,
+    }]
+    probe_calls = []
+
+    def run(command, **_kwargs):
+        probe_calls.append(command)
+        return type("Completed", (), {"stdout": json.dumps(devices)})()
+
+    session_calls = []
+
+    def session(**kwargs):
+        session_calls.append(kwargs)
+        return type("Session", (), {
+            "device": kwargs["device"], "runtime_version": "2.11.0",
+        })()
+
+    monkeypatch.setattr(runtime_module.subprocess, "run", run)
+    monkeypatch.setattr(runtime_module, "_LayaWorkerSession", session)
+
+    managed = runtime_module.managed_laya_adapter(
+        install_dir, checkpoint_path=str(checkpoint), revision=REVISION,
+        expected_sha256=HASHES, allow_cpu=True, cpu_only=True,
+    )
+    assert Path(probe_calls[0][2]) == worker
+    assert managed._runtime_worker == worker
+
+    managed._load()
+    assert session_calls[0]["worker"] == worker
+
+
 def test_laya_runs_on_available_device_without_quality_receipt(tmp_path):
     loads = []
     model = adapter(tmp_path, lambda path, *, device, expected_sha256: (

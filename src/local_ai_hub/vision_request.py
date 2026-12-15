@@ -25,20 +25,6 @@ class VisionRequestPlan:
     payload: dict[str, Any]
 
 
-def vision_feature_error(config: dict[str, Any]) -> dict[str, Any] | None:
-    features = config.get("features", {})
-    if isinstance(features, dict) and not bool(features.get("vision", True)):
-        return {
-            "success": False,
-            "unsupported": True,
-            "terminal": True,
-            "retryable": False,
-            "error_code": "vision_disabled",
-            "error": "Vision capability is disabled. Enable features.vision explicitly.",
-        }
-    return None
-
-
 def select_vision_model(args: dict[str, Any] | None, config: dict[str, Any] | None) -> tuple[str, dict[str, Any] | None]:
     args = args if isinstance(args, dict) else {}
     config = config if isinstance(config, dict) else {}
@@ -76,6 +62,18 @@ def select_vision_model(args: dict[str, Any] | None, config: dict[str, Any] | No
             "error": "Vision model is not configured; set models.vision to qwen3-vl:4b or another Ollama vision model.",
         }
     return model, None
+
+
+def vision_feature_error(config: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Return the configured feature switch result for the vision operation."""
+    features = config.get("features", {}) if isinstance(config, dict) else {}
+    if isinstance(features, dict) and features.get("vision", True) is False:
+        return {
+            "success": False, "unsupported": True, "terminal": True, "retryable": False,
+            "error_code": "vision_disabled",
+            "error": "Vision capability is disabled. Enable features.vision explicitly.",
+        }
+    return None
 
 
 def build_vision_request(
@@ -175,6 +173,16 @@ def build_vision_request(
         output_tokens=max_tokens,
         context_budget_factor=context_budget_factor,
     )
+    vision_tier = model_policy._tier_cfg("vision") if callable(getattr(model_policy, "_tier_cfg", None)) else {}
+    if isinstance(vision_tier, dict) and str(vision_tier.get("device", "")).strip().casefold() == "cpu":
+        # A configured CPU route is a primary placement choice. The scheduler
+        # will reserve measured RAM/CPU capacity before loading it.
+        options = dict(payload.get("options", {})) if isinstance(payload.get("options"), dict) else {}
+        options["num_gpu"] = 0
+        cpu_threads = vision_tier.get("cpu_threads")
+        if type(cpu_threads) is int and 1 <= cpu_threads <= 256:
+            options["num_thread"] = cpu_threads
+        payload["options"] = options
     return VisionRequestPlan(model=model, schema=schema if isinstance(schema, dict) else None, prompt_context=prompt_context, payload=payload)
 
 

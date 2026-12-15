@@ -92,12 +92,17 @@ def local_ai_task(
     returned session_id and session_key, and a unique request_id for each act.
     Backends are installed explicitly. Unknown outcomes must never be replayed.
 
+    Code generation actions return proposals. Missing or failed quality scores
+    do not hide them; speculative_draft never applies code and never claims tests
+    verified the proposed draft. Speculative lint remains an opt-in submit job
+    because it executes a local command.
+
     Use deterministic/indexed tools for exact facts, symbols, diffs and tests;
     use this worker for semantic generation, exploration, reasoning, review, independent
     second opinions and semantic compression. Explicit model overrides must
-    match a configured model role. If automatic routing has no qualified route,
-    select an explicitly configured model for the action; without one, the
-    action fails closed. Named advisory profiles use read-only
+    match a configured model role. Semantic actions use configured local models
+    without a model-quality receipt; the serving runtime checks actual model
+    availability, request limits and hardware resources. Named advisory profiles use read-only
     repository tooling. Command-failure diagnosis remains opt-in and accepts
     only a narrow artifact-backed preview, never raw logs. This tool is not the
     orchestrator for native Codex subagents. The public action enum is
@@ -338,7 +343,7 @@ def local_ai_task(
             return services_module.contract_error(error)
         return services_module._compact(
             _post("/api/assist", payload, timeout=services_module._timeout("model")),
-            "delegate", extra_fields=["complete", "task_kind", "purpose", "result", "receipt_id", "model_digest", "qualification_scope"],
+            "delegate", extra_fields=["complete", "task_kind", "purpose", "result", "model", "advisory_only", "executed_tools"],
         )
     # Async task context must be compiled by the server worker after it binds
     # the durable request budget. Do not spend untracked preprocessing time in

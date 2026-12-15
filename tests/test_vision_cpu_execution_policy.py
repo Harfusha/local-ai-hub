@@ -1,18 +1,15 @@
-"""Vision's real CPU resource boundary with synthetic qualification evidence."""
+"""Vision's configured CPU route with actual resource reservation checks."""
 from __future__ import annotations
 
 import base64
 import copy
-import hashlib
 import io
 import json
 
 from PIL import Image
 import pytest
 
-from capability_evidence_support import config as evidence_config, evidence, sync_host_result_task_identity
 from local_ai_hub.artifacts import ArtifactStore
-from local_ai_hub.model_capability_matrix import execution_settings_identity, load_execution_manifest
 from local_ai_hub.model_policy import ModelExecutionPolicy
 from local_ai_hub.ollama_models import ModelPreparationAdmissionRejected
 from local_ai_hub.repo_tools import RepositoryTools
@@ -31,33 +28,39 @@ class ControlledVisionRuntime:
         self.generated = []
         self.before_show = None
         self.unknown_preparation = False
+        self.active_model = MODEL
 
     def loaded_models(self):
-        return [MODEL] if self.prepared else []
+        return [self.active_model] if self.prepared else []
 
     def loaded_model_details(self):
         return []
 
     def model_digest(self, model):
-        assert model == MODEL
         return self.identity["model_digest"]
 
     def execution_identity(self, model, *, provider, payload):
-        assert model == MODEL and provider == "ollama"
+        assert provider == "ollama"
         assert payload["options"]["num_gpu"] == 0 and payload["options"]["num_thread"] == 2
         return dict(self.identity)
 
     def resource_status(self):
-        pytest.fail("explicit CPU vision queried GPU capacity")
+        return {"available": False, "sample_age_seconds": None, "vram_available_mb": None}
+
+    def cpu_route_device_for_model(self, _model):
+        return "none"
 
     def cpu_resource_status(self):
         return {"available": True, "sample_age_seconds": 0.1, "cpu_usage_percent": 5,
                 "logical_cores": 8, "memory_total_bytes": 16 * 1024**3, "memory_available_bytes": 12 * 1024**3}
 
-    def prepare_model(self, model, *, execution_admission, unload_others, **_kwargs):
-        assert model == MODEL and unload_others is False
-        assert execution_admission["state"] == "accepted"
-        assert execution_admission["lease_id"] and execution_admission["owner"]
+    def prepare_model(self, model, *, unload_others, execution_admission=None, **_kwargs):
+        if execution_admission is not None:
+            assert model == execution_admission["model"]
+            self.active_model = model
+            assert unload_others is False
+            assert execution_admission["state"] == "accepted"
+            assert execution_admission["lease_id"] and execution_admission["owner"]
         self.prepared.append(copy.deepcopy(execution_admission))
         if self.unknown_preparation:
             error = ModelPreparationAdmissionRejected({"state": "rejected", "reason": "qualified_cpu_residency_unverified"})
@@ -67,9 +70,16 @@ class ControlledVisionRuntime:
 
     def request(self, endpoint, payload, **_kwargs):
         if endpoint == "/api/show":
+            self.active_model = payload.get("name", MODEL)
             if self.before_show:
                 self.before_show()
-            return {"capabilities": ["vision", "completion"]}
+            return {"capabilities": ["vision", "completion"], "model_info": {
+                "general.architecture": "fixture", "fixture.block_count": 24,
+                "fixture.embedding_length": 2048, "fixture.attention.head_count": 16,
+                "fixture.attention.head_count_kv": 2,
+            }}
+        if endpoint == "/api/tags":
+            return {"models": [{"name": self.active_model, "size": 1024**3, "digest": "a" * 64}]}
         assert endpoint == "/api/generate"
         self.generated.append(copy.deepcopy(payload))
         return {"response": json.dumps({"summary": "The supplied image is bounded.", "findings": [],
@@ -77,10 +87,11 @@ class ControlledVisionRuntime:
                 "done": True, "prompt_eval_count": 200, "eval_count": 20, "_lah_provider": "ollama"}
 
 
-def _fixture(tmp_path, *, controls=True):
-    config = {**evidence_config(), "_execution_manifest": {},
+def _fixture(tmp_path):
+    config = {"_execution_manifest": {},
               "server": {"state_dir": str(tmp_path)}, "models": {"vision": MODEL}, "ollama": {"enabled": True},
-              "model_execution": {"vision": {"context_tokens": 4096, "max_context_tokens": 4096}},
+              "model_execution": {"vision": {"context_tokens": 4096, "max_context_tokens": 4096,
+                                               "device": "cpu", "cpu_threads": 2}},
               "resilience": {"vision_timeout_seconds": 3}}
     stream = io.BytesIO()
     Image.new("RGB", (2, 1), (10, 20, 30)).save(stream, format="PNG")
@@ -95,28 +106,15 @@ def _fixture(tmp_path, *, controls=True):
                                 bundle_context="", model_context=None, model_policy=policy,
                                 max_output_tokens=128, default_schema=VisionService.default_schema(), image_size=(2, 1))
     payload = copy.deepcopy(plan.payload)
-    if controls:
-        payload["options"].update(num_gpu=0, num_thread=2)
-    source = evidence()
-    for group in ("installed", "qualifications", "host_results"):
-        source[group][0].update(model=MODEL, prompt_contract=hashlib.sha256(b"").hexdigest(),
-                                execution_settings_hash=execution_settings_identity(payload))
-    source["qualifications"][0].update(task_kind="vision", purpose="local_ai_task.vision", modality="vision", max_images=1,
-                                       role="vision", execution_parameters=copy.deepcopy(payload))
-    sync_host_result_task_identity(source)
-    source["host_results"][0]["p95_total_ms"] = 5
-    path = tmp_path / "model-capability-evidence.json"
-    path.write_text(json.dumps(source))
-    route = load_execution_manifest(config)["tasks"]["vision"]["routes"][0]
-    runtime = ControlledVisionRuntime({**source["installed"][0], "device_kind": "cpu"})
+    runtime = ControlledVisionRuntime({"model_digest": "a" * 64})
     scheduler = AffinityScheduler(runtime, config)
     service = VisionService(config=config, runtime=runtime, scheduler=scheduler, model_policy=policy,
                             artifacts=ArtifactStore(tmp_path / "artifacts"), repo_tools=RepositoryTools({}), max_output_tokens=128)
-    return service, scheduler, runtime, args, payload, source, path, route
+    return service, scheduler, runtime, args, payload
 
 
-def test_qualified_cpu_vision_preserves_full_payload_and_owns_real_ram_without_gpu(tmp_path):
-    service, scheduler, runtime, args, expected, _source, _path, route = _fixture(tmp_path)
+def test_configured_cpu_vision_preserves_payload_and_reserves_real_ram_without_gpu(tmp_path):
+    service, scheduler, runtime, args, expected = _fixture(tmp_path)
     scheduler._claim_internal_gpu = lambda: pytest.fail("CPU vision claimed GPU ownership")
     scheduler._external_gpu_blocks_scheduler = lambda: True
     try:
@@ -125,22 +123,23 @@ def test_qualified_cpu_vision_preserves_full_payload_and_owns_real_ram_without_g
         assert runtime.generated == [expected]
         assert runtime.prepared[0]["payload"] == expected
         assert runtime.prepared[0]["cpu_threads"] == 2
-        assert runtime.prepared[0]["required_memory_bytes"] == route["performance"]["peak_memory_bytes"]
-        assert runtime.prepared[0]["qualification_id"] == route["qualification_id"]
+        assert runtime.prepared[0]["required_memory_bytes"] > runtime.prepared[0]["model_size_bytes"]
+        assert runtime.prepared[0]["route_kind"] == "runtime_cpu"
+        assert runtime.prepared[0]["required_memory_bytes"] > 1024**3
         assert len(scheduler._background_cpu_leases) == 1 and scheduler._internal_gpu_digest is None
     finally:
         scheduler.close()
 
 
-@pytest.mark.parametrize("reason", ["missing_controls", "changed_schema", "revoked", "too_many_images", "full_input_too_large", "explicit_model"])
-def test_vision_cpu_denies_unqualified_or_out_of_scope_payload_before_loading(tmp_path, reason):
-    service, scheduler, runtime, args, _expected, source, path, _route = _fixture(tmp_path, controls=reason != "missing_controls")
-    if reason == "changed_schema":
+@pytest.mark.parametrize("reason", ["missing_controls", "changed_schema", "two_bounded_images", "full_input_too_large", "explicit_model"])
+def test_vision_cpu_runs_without_quality_receipt_and_keeps_real_input_limits(tmp_path, reason):
+    service, scheduler, runtime, args, _expected = _fixture(tmp_path)
+    if reason == "missing_controls":
+        service.config["model_execution"]["vision"].pop("device", None)
+        service.config["model_execution"]["vision"].pop("cpu_threads", None)
+    elif reason == "changed_schema":
         args["json_schema"]["description"] = "A different output contract"
-    elif reason == "revoked":
-        source["qualifications"][0]["revoked"] = True
-        path.write_text(json.dumps(source))
-    elif reason == "too_many_images":
+    elif reason == "two_bounded_images":
         args["comparison_image"] = args["image"]
     elif reason == "full_input_too_large":
         args["prompt"] = "preserve all supplied evidence " * 800
@@ -148,26 +147,43 @@ def test_vision_cpu_denies_unqualified_or_out_of_scope_payload_before_loading(tm
         args["model"] = "explicit-unqualified-vision"
     try:
         result = service.run(args)
-        assert result["success"] is False, result
-        assert runtime.prepared == [] and runtime.generated == []
-        assert not scheduler._background_cpu_leases
+        if reason == "full_input_too_large":
+            assert result["success"] is False, result
+            assert runtime.prepared == [] and runtime.generated == []
+        else:
+            assert result["success"] is True, result
+            assert len(runtime.generated) == 1
+        if reason in {"changed_schema", "explicit_model"}:
+            assert len(scheduler._background_cpu_leases) == 1
     finally:
         scheduler.close()
 
 
-def test_cpu_vision_rechecks_revocation_between_planning_and_scheduler_prepare(tmp_path):
-    service, scheduler, runtime, args, _expected, _source, path, _route = _fixture(tmp_path)
-    runtime.before_show = lambda: path.write_text("{}")
+def test_configured_cpu_route_does_not_depend_on_qualification_manifest(tmp_path):
+    service, scheduler, runtime, args, _expected = _fixture(tmp_path)
+    service.config["_capability_evidence_path"] = str(tmp_path / "missing-evidence.json")
     try:
         result = service.run(args)
-        assert not result["success"] and result["error_code"] == "cpu_execution_unqualified"
-        assert result["operation_not_started"] and runtime.prepared == runtime.generated == []
+        assert result["success"] is True, result
+        assert len(runtime.prepared) == len(runtime.generated) == 1
+    finally:
+        scheduler.close()
+
+
+def test_installed_vision_requires_shared_resource_scheduler(tmp_path):
+    service, scheduler, runtime, args, _expected = _fixture(tmp_path)
+    service.scheduler = None
+    try:
+        result = service.run(args)
+        assert result["error_code"] == "vision_resource_admission_unavailable"
+        assert result["operation_not_started"] is True
+        assert runtime.prepared == runtime.generated == []
     finally:
         scheduler.close()
 
 
 def test_cpu_vision_preserves_uncertain_preparation_and_does_not_duplicate(tmp_path):
-    service, scheduler, runtime, args, _expected, _source, _path, _route = _fixture(tmp_path)
+    service, scheduler, runtime, args, _expected = _fixture(tmp_path)
     runtime.unknown_preparation = True
     try:
         result = service.run(args)

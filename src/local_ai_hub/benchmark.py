@@ -6,11 +6,18 @@ from .file_locks import exclusive_file_update, replace_with_windows_retry
 import json
 import math
 import os
+import platform
 import secrets
+import statistics
+import sys
 import threading
 import time
+import tracemalloc
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Mapping
+
+import psutil
 
 from . import model_quality
 from .execution_admission import explicit_evaluation_request, installed_policy, request_budgeted
@@ -27,6 +34,105 @@ _T12_TASK_MODEL_KEYS = {
     "scaffold": "heavy_code",
 }
 _T12_SCENARIO_NAMES = frozenset({"scheduler", "batch", "deadline", "overload", "cancel", "fallback"})
+
+
+def run_isolated_measurements(
+    operation: Callable[[], Any],
+    *,
+    workload_id: str,
+    environment_id: str,
+    warmups: int = 1,
+    repeats: int = 5,
+) -> dict[str, Any]:
+    """Measure first invocation and warm repeats, without persisting payloads.
+
+    The operation owns its isolation boundary (for example, a temporary database
+    and fixed fixture). Records include Python allocation peak, process RSS before
+    and after calls, invocation counts, and reported token counts when available.
+    """
+    if not callable(operation):
+        raise TypeError("operation must be callable")
+    if not isinstance(workload_id, str) or not workload_id.strip():
+        raise ValueError("workload_id is required")
+    if not isinstance(environment_id, str) or not environment_id.strip():
+        raise ValueError("environment_id is required")
+    if isinstance(warmups, bool) or not isinstance(warmups, int) or warmups < 0:
+        raise ValueError("warmups must be a non-negative integer")
+    if isinstance(repeats, bool) or not isinstance(repeats, int) or repeats < 1:
+        raise ValueError("repeats must be a positive integer")
+    if tracemalloc.is_tracing():
+        raise RuntimeError("isolated benchmark requires tracemalloc to be stopped")
+
+    def measure(phase: str) -> dict[str, Any]:
+        process = psutil.Process(os.getpid())
+        rss_before = process.memory_info().rss
+        tracemalloc.start()
+        started = time.perf_counter_ns()
+        try:
+            result = operation()
+            elapsed_ns = time.perf_counter_ns() - started
+            _, peak_bytes = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        rss_after = process.memory_info().rss
+        token_count = None
+        if isinstance(result, Mapping):
+            candidate = result.get("tokens_generated")
+            if isinstance(candidate, int) and not isinstance(candidate, bool) and candidate >= 0:
+                token_count = candidate
+        return {
+            "phase": phase,
+            "latency_ns": elapsed_ns,
+            "python_peak_bytes": peak_bytes,
+            "process_rss_before_bytes": rss_before,
+            "process_rss_after_bytes": rss_after,
+            "process_rss_delta_bytes": rss_after - rss_before,
+            "tokens": token_count,
+        }
+
+    # First invocation is cold. Warmups prime the same isolated callable state;
+    # they count as calls but stay outside reported warm latency samples.
+    cold = measure("cold")
+    for _ in range(warmups):
+        operation()
+    warm = [measure("warm") for _ in range(repeats)]
+    latencies = sorted(sample["latency_ns"] for sample in warm)
+    p95_index = max(0, math.ceil(0.95 * len(latencies)) - 1)
+    token_samples = [
+        sample["tokens"] for sample in [cold, *warm] if sample["tokens"] is not None
+    ]
+    return {
+        "workload_id": workload_id,
+        "environment_id": environment_id,
+        "environment": {
+            "python_version": platform.python_version(),
+            "python_implementation": platform.python_implementation(),
+            "os": platform.system(),
+            "os_release": platform.release(),
+            "machine": platform.machine(),
+            "cpu_count": os.cpu_count(),
+            "python_executable_basename": Path(sys.executable).name,
+        },
+        "cold_basis": "first_invocation_of_supplied_callable",
+        "cold": cold,
+        "sample_records": [cold, *warm],
+        "warm": {
+            "samples": repeats,
+            "call_count": repeats,
+            "p50_latency_ns": int(statistics.median(latencies)),
+            "p95_latency_ns": latencies[p95_index],
+            "peak_python_bytes": max(sample["python_peak_bytes"] for sample in warm),
+            "max_process_rss_after_bytes": max(
+                sample["process_rss_after_bytes"] for sample in warm
+            ),
+        },
+        "call_count": 1 + warmups + repeats,
+        "measured_call_count": 1 + repeats,
+        "warmup_call_count": warmups,
+        "tokens_total": sum(token_samples) if token_samples else None,
+        "token_samples": len(token_samples),
+        "memory_scope": ["python_tracemalloc_peak", "process_rss_before_after"],
+    }
 
 
 class HardwareBenchmarkRunner:
@@ -199,13 +305,13 @@ class HardwareBenchmarkRunner:
                         options=options,
                     ):
                         if isinstance(chunk, Mapping):
-                            if chunk.get("error"):
-                                return {"success": False, "error": str(chunk["error"])}
+                            if chunk.get("error") or chunk.get("success") is False:
+                                return {"success": False, "transport_success": False, "error": str(chunk.get("error") or "Runtime request failed")}
                             record_backend_metrics(chunk)
                             append_visible(chunk.get("response", chunk.get("text", "")))
                         else:
                             append_visible(chunk)
-                    return {"success": bool(response_parts)}
+                    return {"success": bool(response_parts), "transport_success": True, "response_received": bool(response_parts)}
 
                 request_stream = getattr(self.runtime, "request_stream", None)
                 if callable(request_stream):
@@ -226,11 +332,11 @@ class HardwareBenchmarkRunner:
                         timeout=wait_timeout,
                     )
                     if not isinstance(response, Mapping):
-                        return {"success": False, "error": "Runtime returned a non-object response"}
+                        return {"success": False, "transport_success": False, "error": "Runtime returned a non-object response"}
                     if response.get("error") or response.get("success") is False:
                         # The scheduler needs transport evidence to decide whether GPU work ended.
                         return {
-                            "success": False, "error": str(response.get("error") or "Runtime request failed"),
+                            "success": False, "transport_success": False, "error": str(response.get("error") or "Runtime request failed"),
                             **{key: response[key] for key in (
                                 "_lah_backend_completed", "outcome_unknown", "timed_out", "cleanup_unconfirmed",
                                 "_lah_partial_response", "in_progress", "preempted", "cancelled",
@@ -241,23 +347,23 @@ class HardwareBenchmarkRunner:
                     record_backend_metrics(response)
                     if not response_parts:
                         append_visible(response.get("response", response.get("text", "")), streamed=False)
-                    return {"success": bool(response_parts)}
+                    return {"success": bool(response_parts), "transport_success": True, "response_received": bool(response_parts)}
 
                 generate = getattr(self.runtime, "generate", None)
                 if not callable(generate):
-                    return {"success": False, "error": "Runtime does not support generation"}
+                    return {"success": False, "transport_success": False, "error": "Runtime does not support generation"}
                 response = generate(
                     target_model,
                     prompt,
                     options=options,
                 )
                 if not isinstance(response, Mapping):
-                    return {"success": False, "error": "Runtime returned a non-object response"}
-                if response.get("error"):
-                    return {"success": False, "error": str(response["error"])}
+                    return {"success": False, "transport_success": False, "error": "Runtime returned a non-object response"}
+                if response.get("error") or response.get("success") is False:
+                    return {"success": False, "transport_success": False, "error": str(response.get("error") or "Runtime request failed")}
                 record_backend_metrics(response)
                 append_visible(response.get("response", response.get("text", "")), streamed=False)
-                return {"success": bool(response_parts)}
+                return {"success": bool(response_parts), "transport_success": True, "response_received": bool(response_parts)}
             finally:
                 sampler_stop.set()
                 if sampler_thread is not None:
@@ -516,19 +622,25 @@ class HardwareBenchmarkRunner:
         else:
             measurements["deadline_stage"] = "generation"
 
+        transport_success = (
+            scheduler_result.get("transport_success", scheduler_result.get("success")) is True
+            and not submit_error and not timeout_details and not scheduler_result.get("error")
+        )
         response_text = "".join(response_parts)
         structured_json_valid = False
         try:
             structured_output = json.loads(response_text) if response_text else {}
             structured_json_valid = bool(response_text)
         except (TypeError, ValueError):
-            structured_output = {}
+            structured_output = response_text
+        evaluation = {}
         try:
             evaluation = model_quality.evaluate_case(
                 str(task),
                 evidence_paths if isinstance(evidence_paths, list) else [],
                 structured_output,
                 expected if isinstance(expected, Mapping) else {},
+                transport_success=transport_success,
             )
             quality_score_pct = round(float(evaluation.get("grounded_relevance", 0.0)) * 100, 2)
             quality_schema_pass = bool(evaluation.get("schema_pass"))
@@ -581,6 +693,11 @@ class HardwareBenchmarkRunner:
                 failure_code = "runtime_request_failed"
             else:
                 failure_code = "inference_failed"
+        measurements["transport_success"] = transport_success
+        measurements["response_received"] = bool(response_text)
+        if evaluation and not timeout_details:
+            measurements["response_valid"] = evaluation["response_valid"]
+            measurements["response_issue"] = evaluation["response_issue"]
         case_result: dict[str, Any] = {
             "success": success,
             "model": target_model,
@@ -734,6 +851,7 @@ class HardwareBenchmarkRunner:
         prompt: str = "def fibonacci(n: int) -> int:\n    \"\"\"Compute fibonacci recursively.\"\"\"\n",
         num_tokens: int = 40,
         context_tokens: int | None = None,
+        execution_budget: Mapping[str, int | float] | None = None,
     ) -> dict[str, Any]:
         target_model = model.strip() or self._default_model()
         if not self.runtime:

@@ -930,6 +930,22 @@ def test_t12_quality_diagnostics_distinguish_structured_failure_modes(tmp_path: 
         assert result["quality_paths_grounded"] is paths_grounded
         assert result["quality_score_pct"] == score
 
+    for text, issue in (
+        ("", "empty_output"),
+        ('{"answer":', "malformed_format"),
+        ('{"weather":"sunny"}', "unrelated_output"),
+    ):
+        runtime.response_text = text
+        result = runner.run_t12_case(
+            task="review", model="test-model", prompt="Return JSON.", num_tokens=32,
+            expected=expected, evidence_paths=["benchmarks/t12/proof.json"],
+        )
+        assert result["transport_success"] is True
+        assert result["response_received"] is bool(text)
+        assert result["response_valid"] is False
+        assert result["response_issue"] == issue
+        assert result["quality_score_pct"] == 0.0
+
     class MissingDiagnosticsRunner:
         config = {
             "models": {
