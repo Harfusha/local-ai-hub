@@ -89,7 +89,9 @@ def describe_task(
     )
     benchmark_hints = []
     if "benchmark" in supported_actions:
-        benchmark_hints.append("`benchmark` reads stored results only")
+        benchmark_hints.append(
+            "`benchmark` runs the configured model suite with a fixed prompt; it does not accept per-input `model`, `prompt`, `timeout_seconds`, or `execution_budget`"
+        )
     if "hardware_benchmark" in supported_actions:
         benchmark_hints.append(
             "`hardware_benchmark` accepts `model`, `prompt`, `max_tokens`, and `context_tokens` (4096–32768), but no `timeout_seconds`"
@@ -175,33 +177,35 @@ def describe_work(
     bounded = ""
     if submit_enabled:
         bounded = (
-            " For bounded mode, use only for explicit closed delegation when profile high is active and task-specific model quality is evaluated."
-            " Supply exact allowed files, approved commands, permissions, finite time and acceptance criteria."
+            " Use for scoped implementation when useful; model benchmark and task qualification are not required."
+            " Task text is the default acceptance criterion unless the user supplies explicit criteria."
+            " Supply the repository root and task; exact allowed files are optional and approved commands are needed only to execute commands."
+            " Network and Git publication remain disabled unless separately permitted."
             " The primary agent must review the diff, actual tests and integration; a handoff is not task completion."
             " For work owned by the responding process, timed_out=true with in_progress=true is not a terminal result or permission to retry; cancellation is cooperative."
         )
     action_note = f" Actions: {', '.join(actions)}." if actions else " No actions are enabled."
     intro = (
-        "Delegate one closed, low-risk work item to Local AI Hub and return a compact handoff."
+        "Run bounded repository implementation and return a compact handoff."
         if submit_enabled
-        else "Manage existing Local AI Hub work; new submissions are unavailable under the active profile or quality gates."
+        else "Manage existing Local AI Hub work; new submissions require the bounded-work feature to be enabled."
     )
     if lean_schemas:
-        suitability = " Use only for self-contained repository outcomes; skip micro-edits and live discussion." if submit_enabled else ""
+        suitability = " Use scoped paths when needed; skip tasks that require unavailable credentials or network access." if submit_enabled else ""
         use_when = (
-            " Use when: submitting a qualified closed work item or checking its existing handoff."
+            " Use when: bounded implementation is useful or checking its existing handoff."
             if submit_enabled
             else " Use when: checking, waiting on, retrieving, or cancelling existing work."
         )
-        skip_when = " Skip when: the task is micro-edits/live discussion, requires an unresolved decision, or submission gates are unmet."
+        skip_when = " Skip when: the feature is disabled, task needs an unresolved design decision, or exact repository evidence answers it."
         return intro + bounded + suitability + use_when + skip_when + f"{specialized_note('local_ai_work')}" + " Common controls: max_response_tokens, response_profile (minimal, compact, delta), reuse_key, extra_fields for additional safe response fields. Work projection controls: return_fields selects top-level fields; max_output_tokens bounds handoff text; work profiles are minimal, compact, standard, debug." + action_note
     return (
         intro
         + bounded
         + action_note
         + " Common response controls: max_response_tokens, response_profile=minimal|compact|delta, reuse_key, extra_fields; work projection profile=minimal|compact|standard|debug; return_fields selects only needed top-level fields; "
-        + "max_output_tokens bounds the handoff while full details remain artifact-backed. Use when: the task can be delegated as a self-contained repository outcome. "
-        + "Skip when: the agent must make an unresolved product decision, credentials/network are required, only one tiny lookup is needed, or work is micro-edits/live discussion."
+        + "max_output_tokens bounds the handoff while full details remain artifact-backed. Use when: bounded repository implementation is useful. "
+        + "Skip when: the feature is disabled, the agent must make an unresolved product decision, credentials/network are required, or exact evidence already answers the task."
         + specialized_note("local_ai_work")
     )
 
@@ -216,12 +220,14 @@ def describe_artifact(
         return (
             f"Fetch an exact source or log slice or bounded binary artifact metadata; binary retrieval never inlines payloads; optional max_response_tokens, response_profile, reuse_key. Actions: {actions}."
             " Source: action=source requires explicit absolute root and path plus optional line_start/line_end; root-confined, file/range/output bounded with SHA-256 provenance."
+            " For a partial source slice, continue at returned `next_offset` and pass returned `file_sha256` as `expected_file_sha256`, keeping the same root, path, and range; if the hash changes, start a fresh slice."
             " Use when: exact source or evidence text is required after indexed discovery."
             " Skip when: no source slice is needed or the existing compact result is sufficient."
             f"{specialized_note('local_ai_artifact')}"
         )
     return (
         "Fetch one exact source or log slice or bounded binary artifact metadata. Source reads require an explicit absolute root and path. Binary payloads are never inlined in MCP responses. Evidence IDs start with E."
+        " For a partial source slice, continue at returned `next_offset` and pass returned `file_sha256` as `expected_file_sha256`, keeping the same root, path, and range; if the hash changes, start a fresh slice."
         " Use when: exact source or evidence text is required after indexed discovery."
         " Skip when: no source slice is needed or the existing compact result is sufficient."
         f"{specialized_note('local_ai_artifact')}"
@@ -237,10 +243,11 @@ def describe_coord(
 ) -> str:
     supported = set(features.supported_coord_actions())
     argument_note = (
+        " Root-scoped plan/task operations require the absolute repository `root`, even when plan or task IDs are supplied. For large plans, use `plan_board_view` with `root`, `plan_id`, and the exact task ID in `query`."
         " Action arguments are strict despite the shared schema: `plan_list` requires `root` and defaults to 50 results; use `offset` or its returned cursor to page and narrow with `query` for a bounded lookup; `plan_get` requires `root` and `plan_id`; oversized reads may return an incomplete error or useful partial content with `file_revision`; for large plans prefer `plan_board_view` with the exact task ID and fetch only needed omitted fields with bounded artifact slices; never replay an unchanged oversized request, repeat a rejected cap, or raise its cap;"
         " `task_checkpoint` requires `root`, `task_id`, and `checkpoint`; use the Agent OS `task_id` returned by `task_create` for the same root, never a plan task ID. Intermediate checkpoints may omit memory_audit. Before completion, when supplied memory has items or warnings, `checkpoint.state_data.memory_audit.used_ids` must list IDs actually used; if none were used, `checkpoint.state_data.memory_audit.not_used_reason` must be nonempty. A reason elsewhere fails validation. Omit `max_response_tokens` unless the complete memory receipt is known to fit. A budget rejection means persistence did not start; do not replay the same capped request."
         " For an existing session-bound task, call `task_claim` with its `root`, `task_id`, exact `session_id`, and stable `client_instance_id`. Forward the returned `attempt_fence` and `session_id` with each mutation, retain renewed fences, and use a stable `idempotency_key`. Read `task_get`: send its task's `binding_revision` as `expected_binding_revision` for checkpoint, resume, completion, or cancellation; `task_checkpoint` also requires its `checkpoint_revision` as `expected_revision`. The Hub derives the reviewed binding only after these digests match; explicit binding fields must agree. Do not invent session IDs. OpenCode metadata manages its credentials privately. Completion remains receipt-gated."
-        " `task_create` requires the canonical nested `contract.goal`, nonempty `contract.acceptance_criteria`, and an explicit `contract.slo_profile.verified_execution` version1 graph with an evidence_type for each criterion; scope belongs inside `contract`. `in_progress` is not a task status. `plan_task_edit.task_id` must be the exact ID from `plan_board_view`, never a title or slug. `plan_bind_task` requires an execution task with a persisted real `session_id`; do not invent one or bind before persistence."
+        " `task_create` requires the canonical nested `contract.goal` and nonempty `contract.acceptance_criteria`; scope belongs inside `contract`. `contract.slo_profile.verified_execution` is optional when creating an ordinary task. If supplied, use a version1 graph whose `units` map has one entry for every exact acceptance criterion; each entry needs `evidence_type` set to `test`, `benchmark`, or `source_review`. Invalid graphs are rejected. Keep completion evidence gates intact. `in_progress` is not a task status. `plan_task_edit.task_id` must be the exact ID from `plan_board_view`, never a title or slug. `plan_bind_task` requires an execution task with a persisted real `session_id`; do not invent one or bind before persistence."
         " `plan_task_edit` requires `root`, `plan_id`, `task_id`, `task_data`, and `expected_revision`;"
         " `task_data` accepts only title, description, kind, work_status, depends_on, clarifications, acceptance_criteria, verified_execution, next_action, blocker, order, accountable_role, work_phase, spec_refs, scope, results, and deliveries; it has no free-form `notes` field."
         " On a revision conflict, reload with `plan_get`, reapply the intended changes, and use its current revision; never resend the stale payload. If a `plan_task_edit` response has `mutation_applied=true` with `projection_incomplete` or a response-budget error, the edit already happened: do not retry it; read the current plan and verify its `file_revision` matches before another edit. Omit `blocker` when there is no blocker, and `clarifications` entries must be objects, not strings."
@@ -334,14 +341,22 @@ def describe_repo(
         " Use `solve` only for a requested bounded semantic outcome that exact evidence does not already satisfy and whose measured benefit fits the remaining budget."
         if local_enabled and "solve" in features.supported_repo_actions() else ""
     )
+    find_files_note = (
+        " `find_files` takes `pattern` (plus optional `limit` and `offset`); `query` is not a valid argument."
+        if local_enabled and "find_files" in features.supported_repo_actions() else ""
+    )
     argument_note = (
         " Action arguments are strict despite the shared schema: `solve` takes `task`, `context` takes `query`,"
         " `declaration` takes a symbol `query` with an optional path; `git_diff` takes `path` or revision fields;"
+        " For `search`, optional `search_mode` accepts `lexical`, `rag`, or `hybrid`; `mode` is not valid for that action. When omitted, it selects lexical for code symbols/API endpoints and hybrid for natural-language queries."
+        " `search` paging uses optional `limit` and `offset`; `top_k` is not a valid argument. Lower `limit` if a response-budget rejection occurs."
+        " For `review_diff`, pass a bounded `diff` when the working-tree review exceeds the context budget; do not retry the same oversized input."
         " `solve` accepts `root`, `task`, `workspace`, `mode`, `max_tokens`, `base`, `staged`, optional real Agent OS `task_id`/`session_id`, and execution_budget. Do not pass `phase`, `focus`, `evidence`, or `context` to `solve`; put the complete semantic request in `task`."
         " execution_budget bounds one cost-bearing server request. Client-side pipeline steps are independent requests with their own allowances; no aggregate pipeline execution_budget is accepted. Search plus summarize_results likewise uses separate requests and cannot claim one aggregate allowance."
         " do not pass `focus` or `changed_paths` unless that action allows them."
         " Optional Laya advice requires its own qualified scope, remaining auxiliary allowance, current repository evidence and a deterministic typed baseline. Request decisions need no Agent OS task_id; explicit models, latency, quality floors, and deterministic/permission/mutation paths remain authoritative. Request-only decisions are telemetry-only and never become supervised task candidates."
         " Each `path_hints` item requires non-empty `path`, `purpose`, and `scope`; provide only verified values, otherwise omit hints."
+        f"{find_files_note}"
     )
     if not local_enabled:
         return tier_repo_description(
