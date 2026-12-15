@@ -199,6 +199,7 @@ fn request_action_label(locale: crate::settings::Locale, action: &str) -> String
 }
 
 const TRACE_SEARCH_SCOPE_NOTICE: &str = "Filters, including the selected request ID, apply before paging.";
+const TRACE_ACCESS_POLICY: &str = "Full inputs and outputs are captured only when detailed telemetry is enabled. Stored details appear as recorded; local access only; separate local retention policy.";
 
 fn trace_content_label(field: &str, locale: crate::settings::Locale) -> &'static str {
     match field {
@@ -2436,6 +2437,7 @@ impl Desktop {
                 });
             }
             if self.shell.expanded_actions {
+            ui.small(translations::text(self.locale, TRACE_ACCESS_POLICY));
             ui.horizontal_wrapped(|ui| {
                 let label = ui.label(translations::text(self.locale, "Trace ID"));
                 ui.add(
@@ -3249,6 +3251,48 @@ mod endpoint_filter_label_tests {
             super::translations::trace_kind_label(Locale::Czech, "future_kind"),
             "Neznámý typ stopy · future_kind"
         );
+    }
+}
+
+#[cfg(test)]
+mod trace_policy_disclosure_tests {
+    use crate::{settings::Locale, Desktop};
+    use eframe::egui;
+
+    #[test]
+    fn trace_policy_is_visible_in_english_and_czech_when_tools_are_expanded() {
+        for locale in [Locale::English, Locale::Czech] {
+            let mut app = Desktop::new();
+            app.auto_probe = false;
+            app.locale = locale;
+            let (page, view) = crate::view_destination("Trace index").unwrap();
+            assert!(app.navigate(page, view));
+            app.shell.expanded_actions = true;
+
+            let context = egui::Context::default();
+            context.enable_accesskit();
+            let output = crate::run_ui_frame(
+                &context,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(530.0, 400.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.requests(ui, &context),
+            );
+            let labels = output
+                .platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes
+                .into_iter()
+                .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+                .collect::<Vec<_>>();
+            let expected_policy = super::translations::text(locale, super::TRACE_ACCESS_POLICY);
+            assert!(labels.iter().any(|label| label == expected_policy));
+        }
     }
 }
 

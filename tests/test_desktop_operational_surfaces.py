@@ -1,10 +1,24 @@
 def test_native_desktop_discloses_trace_access_and_retention_policy():
     from pathlib import Path
-    source = (Path(__file__).resolve().parents[1] / "desktop/src/views/requests.rs").read_text(encoding="utf-8")
-    assert "Full inputs and outputs are captured only when detailed telemetry is enabled" in source
-    assert "Stored details appear as recorded" in source
-    assert "local access only" in source
-    assert "separate local retention policy" in source
+    import re
+
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "desktop/src/views/requests.rs").read_text(encoding="utf-8")
+    catalog = (root / "desktop/src/views/i18n/requests.rs").read_text(encoding="utf-8")
+    key = re.search(r'const TRACE_ACCESS_POLICY: &str = "([^"]+)";', source)
+    assert key, "Trace policy must have a single localized message key"
+    assert re.search(
+        r'ui\.small\(translations::text\(\s*self\.locale,\s*TRACE_ACCESS_POLICY\s*\)\);',
+        source,
+    ), "Trace tools must display the localized access and retention policy"
+    assert f'("{key.group(1)}",' in catalog
+    assert "Full inputs and outputs are captured only when detailed telemetry is enabled" in key.group(1)
+    assert "Stored details appear as recorded" in key.group(1)
+    assert "local access only" in key.group(1)
+    assert "separate local retention policy" in key.group(1)
+    assert "pouze při zapnuté podrobné telemetrii" in catalog
+    assert "přístup je pouze místní" in catalog
+    assert "samostatnými zásadami" in catalog
 
 
 def test_retired_web_routes_return_json_not_found(monkeypatch) -> None:

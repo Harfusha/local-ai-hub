@@ -157,7 +157,6 @@ const CATALOG: &[(&str, &str)] = &[
     ("Filters", "Filtry"),
     ("Filter endpoint type and list order", "Filtrovat typ koncového bodu a řazení seznamu"),
     ("All traces", "Všechny stopy"),
-    ("Input, output and thinking depend on telemetry recording.", "Vstup, výstup a uvažování závisí na zaznamenávání telemetrie."),
     ("Full inputs and outputs are captured only when detailed telemetry is enabled. Stored details appear as recorded; local access only; separate local retention policy.", "Úplné vstupy a výstupy se zaznamenávají pouze při zapnuté podrobné telemetrii. Uložené podrobnosti se zobrazují tak, jak byly zaznamenány; přístup je pouze místní a uchovávání se řídí samostatnými zásadami."),
     ("Telemetry settings", "Nastavení telemetrie"),
     ("Telemetry", "Telemetrie"),
