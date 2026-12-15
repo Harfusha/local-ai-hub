@@ -140,7 +140,7 @@ _TRACE_DETAIL_MAX_BYTES = 128 * 1024 * 1024
 class DebugTraceStore:
     """Bounded desktop/operator traces kept apart from aggregate telemetry."""
 
-    TERMINAL_STATES = {"done", "failed", "cancelled", "expired"}
+    TERMINAL_STATES = {"done", "failed", "cancelled", "expired", "outcome_unknown"}
     JSON_FIELDS = {"request", "effective_payload", "response"}
     CONTENT_CHUNK_CHARS = 8192
     CONTENT_PREVIEW_CHARS = 8192
