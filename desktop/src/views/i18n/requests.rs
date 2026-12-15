@@ -24,7 +24,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Current repository", "Aktuální repozitář"),
     ("Stored since reset", "Od vynulování statistik"),
     ("Count window unavailable", "Období počtu není k dispozici"),
-    ("Includes Hub monitoring reads.", "Zahrnuje monitorovací čtení Hubu."),
+    ("Counts include manual reads.", "Počty zahrnují i ruční čtení."),
     ("Active", "Aktivní"),
     ("Unused", "Nepoužívané"),
     ("Slow", "Pomalé"),

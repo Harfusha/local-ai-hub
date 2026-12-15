@@ -251,20 +251,11 @@ fn czech_column_label(field: &str) -> Option<&'static str> {
     })
 }
 
-pub fn full_localized_column_label(locale: crate::settings::Locale, field: &str) -> String {
+pub fn localized_column_label(locale: crate::settings::Locale, field: &str) -> String {
     if locale == crate::settings::Locale::Czech {
         czech_column_label(field).map_or_else(|| column_label(field), str::to_owned)
     } else {
         column_label(field)
-    }
-}
-
-pub fn localized_column_label(locale: crate::settings::Locale, field: &str) -> String {
-    let full_label = full_localized_column_label(locale, field);
-    if field == "p95_ms" {
-        format!("p95 (ms) · {full_label}")
-    } else {
-        full_label
     }
 }
 

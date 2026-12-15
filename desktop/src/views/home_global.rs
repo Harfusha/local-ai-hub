@@ -870,7 +870,7 @@ pub(super) fn endpoint_metrics(
         ui.horizontal_wrapped(|ui| {
             ui.small(format!("{scope} · {period}"));
             ui.small("·");
-            ui.small(t("Includes Hub monitoring reads."));
+            ui.small(t("Counts include manual reads."));
         });
     });
     action

@@ -8,6 +8,62 @@ fn localized(locale: crate::settings::Locale, english: &'static str) -> &'static
     translations::text(locale, english)
 }
 
+fn localized_footer_status(locale: crate::settings::Locale, status: &str) -> String {
+    const GENERATED_MESSAGES: &[&str] = &[
+        "response received",
+        "operation failed — inspect details",
+        "degraded Hub state received — review the reported dependencies",
+    ];
+    const SOURCE_LOCALES: &[crate::settings::Locale] = &[
+        crate::settings::Locale::English,
+        crate::settings::Locale::Czech,
+    ];
+
+    if status == "Hub connection checked." || status == "Připojení k Hubu ověřeno." {
+        return localized(locale, "Hub connection checked.").to_owned();
+    }
+
+    let Some((source_label, message)) = status.split_once(": ") else {
+        return status.to_owned();
+    };
+    let mut recognized = None;
+    'message: for &source_locale in SOURCE_LOCALES {
+        for &generated_message in GENERATED_MESSAGES {
+            let source_message = localized(source_locale, generated_message);
+            if message == source_message {
+                recognized = Some((source_locale, generated_message, false));
+                break 'message;
+            }
+            let capped_suffix = localized(source_locale, " (display capped)");
+            if message
+                .strip_suffix(capped_suffix)
+                .is_some_and(|uncapped| uncapped == source_message)
+            {
+                recognized = Some((source_locale, generated_message, true));
+                break 'message;
+            }
+        }
+    }
+    let Some((source_locale, generated_message, display_capped)) = recognized else {
+        return status.to_owned();
+    };
+    for &view in PAGES.iter().flat_map(|(_, views)| views.iter()) {
+        if localized_view_label(source_locale, view) == source_label {
+            return format!(
+                "{}: {}{}",
+                localized_view_label(locale, view),
+                localized(locale, generated_message),
+                if display_capped {
+                    localized(locale, " (display capped)")
+                } else {
+                    ""
+                }
+            );
+        }
+    }
+    status.to_owned()
+}
+
 const STORAGE_KEY: &str = "desktop_workspace_preferences_v1";
 const EXPANDED_NAV_WIDTH: f32 = 220.0;
 
@@ -523,6 +579,10 @@ impl Desktop {
         self.shell.command_query.clear();
         self.shell.command_focus = true;
         self.shell.command_index = 0;
+    }
+
+    pub(super) fn localized_footer_status(&self) -> String {
+        localized_footer_status(self.locale, &self.status)
     }
 
     pub(crate) fn overview_toolbar_controls(&self, ctx: &egui::Context) -> bool {
@@ -2142,6 +2202,38 @@ mod tests {
     use super::*;
     use eframe::Storage;
     use std::collections::HashMap;
+
+    #[test]
+    fn footer_localizes_only_recognized_generated_statuses() {
+        use crate::settings::Locale::{Czech, English};
+
+        assert_eq!(
+            localized_footer_status(Czech, "Hub connection checked."),
+            "Připojení k Hubu ověřeno."
+        );
+        assert_eq!(
+            localized_footer_status(English, "Připojení k Hubu ověřeno."),
+            "Hub connection checked."
+        );
+        assert_eq!(
+            localized_footer_status(English, "Preferences: response received"),
+            "Preferences: response received"
+        );
+        assert_eq!(
+            localized_footer_status(Czech, "Preferences: response received"),
+            "Předvolby: odpověď přijata"
+        );
+        assert_eq!(
+            localized_footer_status(English, "Předvolby: odpověď přijata"),
+            "Preferences: response received"
+        );
+        assert_eq!(
+            localized_footer_status(Czech, "Preferences: response received (display capped)"),
+            "Předvolby: odpověď přijata (zobrazení je omezené)"
+        );
+        let evidence = "Preferences: backend reported response received";
+        assert_eq!(localized_footer_status(Czech, evidence), evidence);
+    }
 
     #[derive(Default)]
     struct MemoryStorage(HashMap<String, String>);

@@ -270,7 +270,7 @@ fn endpoint_sort_label(locale: crate::settings::Locale, key: &str) -> String {
         key,
         "name" | "type" | "calls" | "success_rate" | "p50_ms" | "p95_ms" | "p99_ms"
     ) {
-        records::full_localized_column_label(locale, key)
+        records::localized_column_label(locale, key)
     } else {
         translations::text(locale, "Unknown").into()
     }
@@ -344,7 +344,7 @@ fn render_endpoint_summary(
             "Count window unavailable"
         },
     );
-    let monitoring_note = translations::text(locale, "Includes Hub monitoring reads.");
+    let monitoring_note = translations::text(locale, "Counts include manual reads.");
     let scope_period = ui.horizontal_wrapped(|ui| {
         ui.strong(scope_label);
         ui.weak("·");
@@ -1986,13 +1986,53 @@ impl Desktop {
                     });
                 }
             }
-            let compact_endpoint_filters = ui.available_width() < 500.0;
-            let short_sort_label = ui.available_width() < 850.0;
+            let endpoint_content_width = ui.available_width();
+            let compact_endpoint_filters = endpoint_content_width < 500.0;
+            let narrow_endpoint_sort = endpoint_content_width < 850.0;
+            let short_sort_label = narrow_endpoint_sort;
+            let ranking_id = Self::endpoint_rankings_id(self.scope_id, &self.endpoint_scope);
+            let show_rankings = self.endpoint_scope != "unused"
+                && ui.data_mut(|data| data.get_temp::<bool>(ranking_id).unwrap_or(false));
+            let sort_locale = self.locale;
+            let sort_scope = self.scope_id;
+            let draw_sort = |ui: &mut egui::Ui, sort: &mut String, descending: &mut bool| {
+                ui.horizontal(|ui| {
+                    let label = ui.label(translations::text(sort_locale, "Order by"));
+                    let selected = match sort.as_str() {
+                        _ if !short_sort_label => endpoint_sort_label(sort_locale, sort),
+                        "p50_ms" => "p50 (ms)".to_owned(),
+                        "p95_ms" => "p95 (ms)".to_owned(),
+                        "p99_ms" => "p99 (ms)".to_owned(),
+                        "success_rate" => translations::text(sort_locale, "Success").to_owned(),
+                        _ => endpoint_sort_label(sort_locale, sort),
+                    };
+                    egui::ComboBox::from_id_salt(("endpoint_sort", sort_scope))
+                        .selected_text(selected)
+                        .show_ui(ui, |ui| {
+                            for key in [
+                                "name",
+                                "type",
+                                "calls",
+                                "success_rate",
+                                "p50_ms",
+                                "p95_ms",
+                                "p99_ms",
+                            ] {
+                                ui.selectable_value(
+                                    sort,
+                                    key.into(),
+                                    endpoint_sort_label(sort_locale, key),
+                                );
+                            }
+                        })
+                        .response
+                        .labelled_by(label.id)
+                        .on_hover_text(endpoint_sort_label(sort_locale, sort));
+                    ui.checkbox(descending, translations::text(sort_locale, "Descending"));
+                });
+            };
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                let ranking_id = Self::endpoint_rankings_id(self.scope_id, &self.endpoint_scope);
-                let show_rankings = self.endpoint_scope != "unused"
-                    && ui.data_mut(|data| data.get_temp::<bool>(ranking_id).unwrap_or(false));
                 if theme::tab(
                     ui,
                     translations::text(self.locale, "List"),
@@ -2052,42 +2092,6 @@ impl Desktop {
                         .response
                         .labelled_by(label.id);
                 };
-                let draw_sort = |ui: &mut egui::Ui, sort: &mut String, descending: &mut bool| {
-                    ui.horizontal(|ui| {
-                        let label = ui.label(translations::text(self.locale, "Order by"));
-                        let selected = match sort.as_str() {
-                            _ if !short_sort_label => endpoint_sort_label(self.locale, sort),
-                            "p50_ms" => "p50 (ms)".to_owned(),
-                            "p95_ms" => "p95 (ms)".to_owned(),
-                            "p99_ms" => "p99 (ms)".to_owned(),
-                            "success_rate" => translations::text(self.locale, "Success").to_owned(),
-                            _ => endpoint_sort_label(self.locale, sort),
-                        };
-                        egui::ComboBox::from_id_salt(("endpoint_sort", self.scope_id))
-                            .selected_text(selected)
-                            .show_ui(ui, |ui| {
-                                for key in [
-                                    "name",
-                                    "type",
-                                    "calls",
-                                    "success_rate",
-                                    "p50_ms",
-                                    "p95_ms",
-                                    "p99_ms",
-                                ] {
-                                    ui.selectable_value(
-                                        sort,
-                                        key.into(),
-                                        endpoint_sort_label(self.locale, key),
-                                    );
-                                }
-                            })
-                            .response
-                            .labelled_by(label.id)
-                            .on_hover_text(endpoint_sort_label(self.locale, sort));
-                        ui.checkbox(descending, translations::text(self.locale, "Descending"));
-                    });
-                };
                 if compact_endpoint_filters {
                     let type_label = match self.endpoint_type.as_str() {
                         "endpoint" => translations::text(self.locale, "HTTP endpoints"),
@@ -2122,11 +2126,16 @@ impl Desktop {
                     .on_hover_text(translations::text(self.locale, "Filter endpoint type and list order"));
                 } else {
                     draw_type(ui, &mut self.endpoint_type);
-                    if !show_rankings {
+                    if !show_rankings && !narrow_endpoint_sort {
                         draw_sort(ui, &mut self.endpoint_sort, &mut self.endpoint_desc);
                     }
                 }
             });
+            if !compact_endpoint_filters && !show_rankings && narrow_endpoint_sort {
+                ui.horizontal_wrapped(|ui| {
+                    draw_sort(ui, &mut self.endpoint_sort, &mut self.endpoint_desc)
+                });
+            }
             if ui.data_mut(|d| d.get_temp::<bool>(egui::Id::unique(("endpoint_options", self.scope_id))).unwrap_or(false)) {
                 ui.horizontal_wrapped(|ui| {
                     if ui
@@ -2795,7 +2804,7 @@ mod endpoint_filter_label_tests {
                     "Endpoint totals",
                     "All projects",
                     "Stored since reset",
-                    "Includes Hub monitoring reads.",
+                    "Counts include manual reads.",
                     "All · 12",
                     "Active · 8",
                     "Failing · 2",
@@ -2809,7 +2818,7 @@ mod endpoint_filter_label_tests {
                     "Souhrn endpointů",
                     "Všechny projekty",
                     "Od vynulování statistik",
-                    "Zahrnuje monitorovací čtení Hubu.",
+                    "Počty zahrnují i ruční čtení.",
                     "Vše · 12",
                     "Aktivní · 8",
                     "Chybující · 2",
@@ -3229,7 +3238,7 @@ mod endpoint_filter_label_tests {
 
 #[cfg(test)]
 mod endpoint_filter_combo_accessibility_tests {
-    use crate::{records, settings::Locale, Desktop};
+    use crate::{settings::Locale, Desktop};
     use eframe::egui;
     use super::translations;
 
@@ -3415,7 +3424,7 @@ mod endpoint_filter_combo_accessibility_tests {
     }
 
     #[test]
-    fn constrained_endpoint_sort_keeps_order_by_with_choice_and_names_p95_units() {
+    fn constrained_endpoint_sort_keeps_controls_inside_530_px_content() {
         for (locale, full_p95_label) in [
             (Locale::English, "95th percentile (ms)"),
             (Locale::Czech, "95. percentil (ms)"),
@@ -3434,7 +3443,7 @@ mod endpoint_filter_combo_accessibility_tests {
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
-                        egui::vec2(800.0, 760.0),
+                        egui::vec2(530.0, 760.0),
                     )),
                     ..Default::default()
                 },
@@ -3453,19 +3462,24 @@ mod endpoint_filter_combo_accessibility_tests {
             let sort_choice = bounds(&|node| {
                 node.role() == egui::Role::ComboBox && node.value() == Some("p95 (ms)")
             });
+            let descending = bounds(&|node| {
+                node.label().or_else(|| node.value())
+                    == Some(translations::text(locale, "Descending"))
+            });
             assert!(
                 (((order_label.y0 + order_label.y1) / 2.0)
                     - ((sort_choice.y0 + sort_choice.y1) / 2.0))
                     .abs()
                     <= 1.0,
-                "Order by should stay beside its choice at 800 px: {order_label:?} {sort_choice:?}"
+                "Order by should stay beside its choice at 530 px: {order_label:?} {sort_choice:?}"
             );
-            let compact_p95_label = records::localized_column_label(locale, "p95_ms");
-            assert!(compact_p95_label.starts_with("p95 (ms) · "));
-            assert!(compact_p95_label.ends_with(full_p95_label));
             assert_eq!(
-                records::full_localized_column_label(locale, "p95_ms"),
+                super::endpoint_sort_label(locale, "p95_ms"),
                 full_p95_label
+            );
+            assert!(
+                descending.x0 >= 0.0 && descending.x1 <= 530.0,
+                "Descending must stay within the 530 px content: {descending:?}"
             );
         }
     }

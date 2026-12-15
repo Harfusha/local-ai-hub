@@ -920,15 +920,16 @@ impl Desktop {
                                 self.installation_open = true;
                             }
                         } else {
+                            let footer_status = self.localized_footer_status();
                             ui.add(
                                 egui::Label::new(
-                                    egui::RichText::new(&self.status)
+                                    egui::RichText::new(&footer_status)
                                         .size(11.5)
                                         .color(theme::muted(ui)),
                                 )
                                 .truncate(),
                             )
-                            .on_hover_text(&self.status);
+                            .on_hover_text(footer_status);
                         }
                     }
                 });
@@ -2882,6 +2883,8 @@ impl Desktop {
                         let compact_trace_index_columns = compact_trace_index_table;
                         let compact_endpoint_table = self.current() == "Endpoint analytics"
                             && ui.available_width() < 500.0;
+                        let compact_endpoint_p95_header = self.current() == "Endpoint analytics"
+                            && ui.available_width() < 850.0;
                         let columns: &[&str] = match self.current() {
                             "Endpoint analytics" if ui.available_width() < 500.0 => &["name", "calls", "success_rate"],
                             "Endpoint analytics" if ui.available_width() < 850.0 => &["name", "type", "calls", "success_rate", "p95_ms"],
@@ -2974,6 +2977,8 @@ impl Desktop {
                                     let full_label = records::localized_column_label(self.locale, column);
                                     let label = if compact_endpoint_table && *column == "success_rate" {
                                         translations::text(self.locale, "Success")
+                                    } else if compact_endpoint_p95_header && *column == "p95_ms" {
+                                        "p95 (ms)"
                                     } else if compact_request_history_table && *column == "duration_ms" {
                                         compact_duration_header(self.locale)
                                     } else if compact_trace_index_table && *column == "duration_ms" {
