@@ -30,6 +30,50 @@ fn request_duration_labels(value: &Value) -> (String, String) {
     (visible, full_milliseconds)
 }
 
+const TASK_IDENTITY_BOOTSTRAP_ERROR: &str =
+    "A stable project identity must be bootstrapped before project task operations";
+
+fn render_task_identity_recovery(
+    ui: &mut egui::Ui,
+    locale: settings::Locale,
+    root: &str,
+    enabled: bool,
+) -> bool {
+    theme::card(ui).inner_margin(12).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(theme::title(
+            translations::text(locale, "Project setup needed"),
+            17.0,
+        ));
+        ui.add(egui::Label::new(translations::text(
+            locale,
+            "Tasks need project setup first. Open Knowledge initialization for this root, then return to your saved task draft.",
+        )).wrap());
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(translations::text(locale, "Project folder"));
+            ui.add(egui::Label::new(egui::RichText::new(root).monospace()).wrap());
+        });
+        ui.small(translations::text(
+            locale,
+            "Opening the form makes no changes. Initialization runs only after you review and confirm it.",
+        ));
+        let label = translations::text(locale, "Open Knowledge initialization form");
+        let button = ui
+            .add_enabled_ui(enabled, |ui| theme::primary_button(ui, label))
+            .inner
+            .on_disabled_hover_text(translations::text(
+                locale,
+                "Resolve the current prompt first.",
+            ));
+        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+        let open_initialization = button.clicked();
+        ui.collapsing(translations::text(locale, "Error details"), |ui| {
+            ui.add(egui::Label::new(TASK_IDENTITY_BOOTSTRAP_ERROR).wrap());
+        });
+        open_initialization
+    }).inner
+}
+
 fn trace_index_state_label(locale: settings::Locale, state: &str) -> String {
     let label = match state {
         "running" => "Running",
@@ -1298,7 +1342,42 @@ impl Desktop {
                     && matches!(self.current(), "Projects" | "Knowledge")
                     && !std::path::Path::new(&self.repo).is_dir()
                     && error.selected_project_unavailable_for(&self.repo);
-                if !project_recovery_visible {
+                let task_identity_recovery = !self.raw_view
+                    && self.current() == "Tasks"
+                    && error.status().contains(TASK_IDENTITY_BOOTSTRAP_ERROR);
+                if task_identity_recovery {
+                    self.status = translations::text(
+                        self.locale,
+                        "Draft preserved. Review project initialization before proceeding.",
+                    )
+                    .into();
+                    if render_task_identity_recovery(
+                        ui,
+                        self.locale,
+                        &self.repo,
+                        can_navigate,
+                    ) {
+                        // Clear old error before navigation so the cached task draft is clean.
+                        // Navigation preserves the draft; initialization remains explicit.
+                        self.response_error = None;
+                        let (page, view) =
+                            view_destination("Knowledge").expect("Knowledge view exists");
+                        if self.navigate(page, view) {
+                            self.knowledge_workflow
+                                .ensure_scope(self.scope_id, &self.repo);
+                            self.knowledge_workflow.section = knowledge_workflow::Section::Advanced;
+                            let initialization_panel = egui::Id::unique((
+                                "knowledge_advanced_panel",
+                                self.scope_id,
+                            ));
+                            ctx.data_mut(|data| data.insert_temp(initialization_panel, 1usize));
+                            if self.operator_catalog.is_empty() {
+                                self.refresh(ctx);
+                            }
+                        }
+                    }
+                    ui.add_space(8.0);
+                } else if !project_recovery_visible {
                     let history_disabled = !self.raw_view
                         && self.current() == "Requests"
                         && error.detailed_telemetry_disabled();
@@ -1742,19 +1821,7 @@ impl Desktop {
                 ui.add_space(16.0);
                 if self.current_read_is_pending() {
                     ui.horizontal(|ui| { ui.spinner(); ui.label(translations::text(self.locale, "Loading current state…")); });
-                } else if self.current() == "Agent event stream" && self.repo.trim().is_empty() {
-                    theme::empty_state(
-                        ui,
-                        translations::text(self.locale, "Select a repository and enter a stream ID"),
-                        translations::text(self.locale, "Choose a repository and enter its scoped event stream ID to load events."),
-                    );
-                } else if self.current() == "Agent event stream" && self.stream_id.trim().is_empty() {
-                    theme::empty_state(
-                        ui,
-                        translations::text(self.locale, "Enter a stream ID to load events"),
-                        translations::text(self.locale, "Enter the scoped event stream ID above to read or collect events."),
-                    );
-                } else {
+                } else if self.current() != "Agent event stream" {
                     theme::empty_state(ui, translations::text(self.locale, "No data loaded"), translations::text(self.locale, "Use Refresh to load data for this view."));
                 }
             }
@@ -2065,8 +2132,12 @@ impl Desktop {
                         let compact_request_summary = self.current() == "Requests"
                             && ui.available_width() < 420.0;
                         let mut compact_reset_clicked = false;
+                        let show_empty_record_count = !records_available
+                            || !filtered.is_empty()
+                            || loaded_count > 0
+                            || self.current() == "Requests";
                         ui.horizontal_wrapped(|ui| {
-                            if self.current() != "Requests" {
+                            if self.current() != "Requests" && show_empty_record_count {
                                 let heading = match self.current() {
                                     "Tasks" => "Tasks",
                                     "Session briefing" => "Active task preview",
@@ -2074,7 +2145,9 @@ impl Desktop {
                                 };
                                 ui.label(egui::RichText::new(translations::text(self.locale, heading)).size(13.0).strong());
                             }
-                            let summary = if !records_available {
+                            let summary = if !show_empty_record_count {
+                                String::new()
+                            } else if !records_available {
                                 translations::text(self.locale, "Records unavailable").to_owned()
                             } else if compact_request_summary && compact_active_filter_count > 0 {
                                 format!("{}/{}", filtered.len(), loaded_count)
@@ -2085,7 +2158,7 @@ impl Desktop {
                                     .replace("{shown}", &filtered.len().to_string())
                                     .replace("{loaded}", &loaded_count.to_string())
                             };
-                            let summary = if self.current() == "Requests" {
+                            let summary = if !summary.is_empty() && self.current() == "Requests" {
                                 format!(
                                     "{summary} · {}",
                                     translations::text(self.locale, "Across all projects")
@@ -2093,24 +2166,26 @@ impl Desktop {
                             } else {
                                 summary
                             };
-                            let summary = ui.small(summary);
-                            if self.current() == "Requests" {
-                                let page_scope = translations::text(
-                                    self.locale,
-                                    "Search and filters apply to this page.",
-                                );
-                                let tooltip = if compact_request_summary
-                                    && compact_active_filter_count > 0
-                                {
-                                    format!(
-                                        "{page_scope} · {}: {}",
-                                        translations::text(self.locale, "Active filters"),
-                                        compact_active_filter_count,
-                                    )
-                                } else {
-                                    page_scope.to_owned()
-                                };
-                                summary.on_hover_text(tooltip);
+                            if !summary.is_empty() {
+                                let summary = ui.small(summary);
+                                if self.current() == "Requests" {
+                                    let page_scope = translations::text(
+                                        self.locale,
+                                        "Search and filters apply to this page.",
+                                    );
+                                    let tooltip = if compact_request_summary
+                                        && compact_active_filter_count > 0
+                                    {
+                                        format!(
+                                            "{page_scope} · {}: {}",
+                                            translations::text(self.locale, "Active filters"),
+                                            compact_active_filter_count,
+                                        )
+                                    } else {
+                                        page_scope.to_owned()
+                                    };
+                                    summary.on_hover_text(tooltip);
+                                }
                             }
                             let compact_reset_available = compact_active_filter_count > 0
                                 || self.telemetry_before != 0
@@ -2175,9 +2250,9 @@ impl Desktop {
                             let trace_query_active = self.current() == "Trace index"
                                 && !self.trace_query.trim().is_empty();
                             let suppress_redundant_empty = loaded_count == 0
-                                && self.filter.trim().is_empty()
+                                && self.filter.is_empty()
                                 && !self.raw_view
-                                && matches!(self.current(), "Model statistics" | "Cache layers");
+                                && matches!(self.current(), "Model statistics" | "Agent statistics" | "Cache layers" | "Execution routes" | "Laya" | "Laya capture");
                             let run_history_waiting_for_task = self.current() == "Run history"
                                 && self.entity.trim().is_empty();
                             if suppress_redundant_empty || run_history_waiting_for_task {
@@ -2187,7 +2262,7 @@ impl Desktop {
                             let mut clear_task_search = false;
                             let task_inventory = self.current() == "Tasks";
                             let compact_empty_inventory = matches!(self.current(), "Incidents" | "File leases" | "Semaphores" | "Worktrees");
-                            let local_filter_active = !self.filter.trim().is_empty() || trace_query_active;
+                            let local_filter_active = !self.filter.is_empty() || trace_query_active;
                             let incident_server_filter_active = loaded_count == 0
                                 && self.current() == "Incidents"
                                 && !self.incident_status.trim().is_empty();
@@ -2223,6 +2298,8 @@ impl Desktop {
                                 && snapshot["snapshot_stale"] != true
                                 && snapshot["snapshot_warming"] != true
                                 && snapshot["outcome_unknown"] != true
+                                && snapshot["partial"] != true
+                                && snapshot["degraded"] != true
                                 && snapshot["hub_online"] != false
                                 && snapshot["observability"]["enabled"] != false
                                 && snapshot["dependency_status"]["telemetry.summary"]["stale"] != true
@@ -2236,6 +2313,8 @@ impl Desktop {
                                 && snapshot["snapshot_stale"] != true
                                 && snapshot["snapshot_warming"] != true
                                 && snapshot["outcome_unknown"] != true
+                                && snapshot["partial"] != true
+                                && snapshot["degraded"] != true
                                 && snapshot["hub_online"] != false;
                             let queue_count = scheduler["pending_jobs_total"].as_u64()
                                 .or_else(|| scheduler["queued"].as_u64())
@@ -2248,8 +2327,17 @@ impl Desktop {
                                     (scheduler["inflight_jobs_truncated"] != true && scheduler["has_more"] != true)
                                         .then_some(rows.len() as u64)
                                 }));
-                            let trace_empty_copy = if trace_query_active {
+                            let trace_empty_copy = if trace_query_active
+                                && snapshot["success"] == true
+                                && snapshot["partial"] != true
+                                && snapshot["outcome_unknown"] != true
+                                && snapshot["degraded"] != true
+                                && snapshot["snapshot_stale"] != true
+                                && snapshot["snapshot_warming"] != true
+                            {
                                 Some(("No traces match this query", "No trace rows match the current search. Reset trace filters to broaden the search."))
+                            } else if trace_query_active {
+                                Some(("Trace results are incomplete", "This response does not establish whether traces match this query."))
                             } else if self.current() == "Trace index" && loaded_count == 0 {
                                 Some(("No trace records returned", "No trace records are available in this response."))
                             } else {
@@ -2270,6 +2358,13 @@ impl Desktop {
                                 None
                             };
                             let route_empty_copy = trace_empty_copy.or(route_empty_copy);
+                            let response_incomplete = snapshot["success"] != true
+                                || snapshot["partial"] == true
+                                || snapshot["degraded"] == true
+                                || snapshot["outcome_unknown"] == true
+                                || snapshot["snapshot_stale"] == true
+                                || snapshot["snapshot_warming"] == true;
+                            let task_inventory_loading = self.task_inventory_loading();
                             theme::card(ui).show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
                                 ui.label(theme::title(if task_inventory {
@@ -2288,16 +2383,27 @@ impl Desktop {
                                 } else if local_filter_active {
                                     translations::text(self.locale, "No returned rows match the current text filter.")
                                 } else if loaded_count == 0 {
-                                    translations::text(self.locale, "This request returned an empty list. Review the search and filters, or refresh for current data.")
+                                    translations::text(self.locale, if snapshot["success"] != true
+                                        || snapshot["partial"] == true
+                                        || snapshot["degraded"] == true
+                                        || snapshot["outcome_unknown"] == true
+                                        || snapshot["snapshot_stale"] == true
+                                        || snapshot["snapshot_warming"] == true
+                                    {
+                                        "The response is partial or its freshness is unverified; an empty list does not confirm that no records exist."
+                                    } else {
+                                        "This request returned an empty list. Review the search and filters, or refresh for current data."
+                                    })
                                 } else {
                                     translations::text(self.locale, "The loaded records do not match the current filters. Adjust the search to see more.")
                                 });
                                 ui.horizontal_wrapped(|ui| {
                                     if !self.filter.is_empty() && ui.button(translations::text(self.locale, "Clear text filter")).clicked() { clear_search = true; }
                                     if task_inventory {
-                                        if task_search_active && ui.add_enabled(!self.task_inventory_loading(), egui::Button::new(translations::text(self.locale, "Clear task search"))).clicked() { clear_task_search = true; }
+                                        if task_search_active && ui.add_enabled(!task_inventory_loading, egui::Button::new(translations::text(self.locale, "Clear task search"))).clicked() { clear_task_search = true; }
                                     } else if trace_query_active && ui.button(translations::text(self.locale, "Review actions & filters")).clicked() { self.shell.expanded_actions = true; }
-                                    else if route_empty_copy.is_none() && loaded_count == 0 && !local_filter_active
+                                    else if route_empty_copy.is_none() && loaded_count == 0
+                                        && !local_filter_active && !response_incomplete
                                         && ui.button(translations::text(self.locale, "Review actions & filters")).clicked() { self.shell.expanded_actions = true; }
                                 });
                             });
@@ -2881,6 +2987,13 @@ impl Desktop {
                         let compact_trace_index_table = self.current() == "Trace index"
                             && ui.available_width() < 850.0;
                         let compact_trace_index_columns = compact_trace_index_table;
+                        let agent_event_stream_wide_width = table.columns
+                            .iter()
+                            .map(|column| records::column_width(column))
+                            .sum::<f32>()
+                            + 10.0 * table.columns.len().saturating_sub(1) as f32;
+                        let compact_agent_event_stream_table = self.current() == "Agent event stream"
+                            && agent_event_stream_wide_width > ui.available_width();
                         let compact_endpoint_table = self.current() == "Endpoint analytics"
                             && ui.available_width() < 500.0;
                         let compact_endpoint_p95_header = self.current() == "Endpoint analytics"
@@ -2898,16 +3011,26 @@ impl Desktop {
                             "Trace index" if compact_trace_index_table => {
                                 &["trace_id", "action", "status", "duration_ms"]
                             },
+                            "Agent event stream" if compact_agent_event_stream_table => {
+                                records::AGENT_EVENT_STREAM_COMPACT_COLUMNS
+                            },
                             "Active requests" if ui.available_width() >= 720.0 && has_active_request_ids => &["action", "agent", "age_ms", "request_id"],
                             "Active requests" if ui.available_width() >= 720.0 => &["action", "agent", "age_ms"],
                             "Active requests" => &["action", "age_ms"],
                             _ => table.columns,
                         };
                         let request_table = matches!(self.current(), "Requests" | "Active requests");
-                        let column_spacing = if compact_request_history_table { 6.0 } else { 10.0 };
+                        let column_spacing = if compact_request_history_table
+                            || compact_agent_event_stream_table
+                        {
+                            6.0
+                        } else {
+                            10.0
+                        };
                         let fit_table_width = request_table
                             || self.current() == "Endpoint analytics"
-                            || self.current() == "Trace index";
+                            || self.current() == "Trace index"
+                            || compact_agent_event_stream_table;
                         let table_available_width = ui.available_width();
                         let compact_trace_width_scale = if compact_trace_index_columns {
                             ((table_available_width - 30.0) / 460.0).clamp(0.35, 1.0)
@@ -2940,7 +3063,10 @@ impl Desktop {
                             1.0
                         };
                         let column_width = |column: &str| {
-                            if compact_trace_index_columns {
+                            if compact_agent_event_stream_table {
+                                records::agent_event_stream_compact_column_width(column)
+                                    .unwrap_or_else(|| records::column_width(column))
+                            } else if compact_trace_index_columns {
                                 match column {
                                     "trace_id" => 120.0 * compact_trace_width_scale,
                                     "action" => compact_trace_action_width,
@@ -3070,6 +3196,8 @@ impl Desktop {
                                             let width = column_width(field);
                                             let value = if self.current() == "Requests" && *field == "outcome" {
                                                 request_outcome_text(self.locale, item)
+                                            } else if self.current() == "Agent event stream" && *field == "success" {
+                                                records::telemetry_outcome(self.locale, item)
                                             } else if self.current() == "Requests" && *field == "request_id" {
                                                 records::recovery_request_id(item)
                                                     .map(|request_id| compact_trace_identifier(request_id, width))
@@ -3541,6 +3669,7 @@ impl Desktop {
                 let knowledge_initialization = payload["op"] == "operator_run"
                     && args["name"] == "Initialize knowledge";
                 let incident_record = payload["op"] == "incident_record_save";
+                let task_create = payload["op"] == "task_create";
                 let plan_edit = matches!(payload["op"].as_str(), Some("plan_update" | "plan_task_edit"));
                 let known_activity_mode = if payload["op"] == "mode" {
                     match args["mode"].as_str() {
@@ -3579,6 +3708,7 @@ impl Desktop {
                         (Some("import"), "Import project") => translations::text(self.locale, "Import project"),
                         _ if knowledge_initialization => translations::text(self.locale, "Initialize knowledge"),
                         _ if incident_record => translations::text(self.locale, "Save reviewed incident"),
+                        _ if task_create => translations::text(self.locale, "Create task"),
                         _ => &pending.label,
                     });
                 }
@@ -3592,13 +3722,126 @@ impl Desktop {
                     _ if reading_trace => "Display the selected retained content. It may contain sensitive data.",
                     _ => "This operation may change Hub state. Verify the selected repository and target.",
                 };
-                ui.add(egui::Label::new(translations::text(self.locale, consequence)).wrap());
+                if !task_create {
+                    ui.add(egui::Label::new(translations::text(self.locale, consequence)).wrap());
+                }
+                if transfer_operation == Some("export") {
+                    let root = args["root"].as_str().unwrap_or_default();
+                    let (notice, limited) = self.export_confirmation_notice(root);
+                    let mut text = egui::RichText::new(notice);
+                    if limited {
+                        text = text.color(ui.visuals().warn_fg_color);
+                    }
+                    ui.add(egui::Label::new(text).wrap());
+                }
                 let max_height = (ctx.input(|i| i.content_rect().height()) * 0.5).max(120.0);
                 egui::ScrollArea::vertical().max_height(max_height).show(ui, |ui| {
+                    if task_create {
+                        let contract = &args["contract"];
+                        ui.strong(translations::text(self.locale, "Project folder"));
+                        ui.add(egui::Label::new(egui::RichText::new(
+                            args["root"].as_str().unwrap_or("—"),
+                        ).monospace()).wrap());
+
+                        if let Some(goal) = contract["goal"].as_str()
+                            .filter(|value| !value.trim().is_empty())
+                        {
+                            ui.strong(translations::text(self.locale, "Goal"));
+                            ui.add(egui::Label::new(goal).wrap());
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            for (key, label) in [("scope", "Scope"), ("risk_profile", "Risk profile")] {
+                                let Some(value) = contract.get(key).and_then(Value::as_str)
+                                    .filter(|value| !value.trim().is_empty()) else { continue };
+                                let localized = match (key, value) {
+                                    ("scope", "task") => "Task",
+                                    ("scope", "session") => "Session",
+                                    ("scope", "repository") => "Repository",
+                                    ("scope", "branch") => "Branch",
+                                    ("scope", "worktree") => "Worktree",
+                                    ("scope", "clone") => "Clone",
+                                    ("scope", "global") => "Global",
+                                    ("risk_profile", "low") => "Low risk",
+                                    ("risk_profile", "normal") => "Normal risk",
+                                    ("risk_profile", "high") => "High risk",
+                                    ("risk_profile", "critical") => "Critical risk",
+                                    _ => "Unknown",
+                                };
+                                ui.strong(format!("{}:", translations::text(self.locale, label)));
+                                ui.label(translations::text(self.locale, localized));
+                            }
+                        });
+                        if let Some(criteria) = contract["acceptance_criteria"].as_array() {
+                            ui.strong(translations::text(self.locale, "Criteria and evidence"));
+                            let units = contract["slo_profile"]["verified_execution"]["units"]
+                                .as_object();
+                            for criterion in criteria.iter().filter_map(Value::as_str) {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label("•");
+                                    ui.add(egui::Label::new(criterion).wrap());
+                                    let evidence_type = units
+                                        .and_then(|units| units.get(criterion))
+                                        .and_then(|unit| unit["evidence_type"].as_str());
+                                    if let Some(evidence_type) = evidence_type {
+                                        let evidence = match evidence_type {
+                                            "source_review" => translations::text(self.locale, "Source review").to_owned(),
+                                            "test" => translations::text(self.locale, "Test").to_owned(),
+                                            "benchmark" => translations::text(self.locale, "Benchmark").to_owned(),
+                                            _ => format!(
+                                                "{}: {evidence_type}",
+                                                translations::text(self.locale, "Unknown evidence type"),
+                                            ),
+                                        };
+                                        ui.label(format!(
+                                            "{}: {evidence}",
+                                            translations::text(self.locale, "Evidence type"),
+                                        ));
+                                    } else {
+                                        ui.label(translations::text(self.locale, "Evidence type unavailable"));
+                                    }
+                                });
+                            }
+                        }
+
+                        if let Some(description) = contract["description"].as_str()
+                            .filter(|value| !value.trim().is_empty())
+                        {
+                            ui.strong(translations::text(self.locale, "Description"));
+                            ui.add(egui::Label::new(description).wrap());
+                        }
+
+                        for (key, label) in [("non_goals", "Non-goals"), ("constraints", "Constraints")] {
+                            if let Some(values) = contract.get(key).and_then(Value::as_array)
+                                .filter(|values| !values.is_empty())
+                            {
+                                ui.strong(translations::text(self.locale, label));
+                                for value in values.iter().filter_map(Value::as_str) {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label("•");
+                                        ui.add(egui::Label::new(value).wrap());
+                                    });
+                                }
+                            }
+                        }
+                        if let Some(session_id) = args["context"]["session_id"].as_str()
+                            .filter(|value| !value.trim().is_empty())
+                        {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.strong(translations::text(self.locale, "Session ID"));
+                                ui.add(egui::Label::new(session_id).wrap());
+                            });
+                        }
+                        ui.collapsing(translations::text(self.locale, "Technical task payload"), |ui| {
+                            ui.monospace(serde_json::to_string_pretty(args).unwrap_or_default());
+                        });
+                    }
                     if plan_edit {
                         ui.strong(translations::text(self.locale, "Plan changes"));
                     }
                     for (key, value) in confirmation_items(payload) {
+                        if task_create {
+                            continue;
+                        }
                         if plan_edit {
                             match key.as_str() {
                                 "root" => {
@@ -3832,6 +4075,20 @@ impl Desktop {
                 if let Some(pending) = self.pending.take() {
                     if accepted {
                         self.changes.confirmed(&pending.label);
+                        if self.current() == "Project and diagnostics archives"
+                            && matches!(
+                                pending.payload["op"].as_str(),
+                                Some("bundle_export" | "bundle_import" | "diagnostics_export")
+                            )
+                        {
+                            self.shell.expanded_actions = false;
+                            let workspace_panel = egui::Id::unique((
+                                "workspace_panel",
+                                self.scope_id,
+                                self.current(),
+                            ));
+                            ctx.data_mut(|data| data.insert_temp(workspace_panel, false));
+                        }
                         if pending.payload["op"] == "incident_record_save" {
                             self.entity = self.snapshot.as_ref()
                                 .filter(|_| self.snapshot_view == "Incident preview")
@@ -5692,6 +5949,63 @@ mod event_follow_tests {
     }
 
     #[test]
+    fn project_export_confirmation_warns_when_exact_project_index_is_partial() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.repo = "/repo".into();
+        let (page, view) = view_destination("Project and diagnostics archives").unwrap();
+        app.navigate(page, view);
+        app.snapshot_view = "Project and diagnostics archives".into();
+        app.snapshot = Some(serde_json::json!({
+            "success":true,
+            "projects":[{"root":"/repo","status":"running"}]
+        }));
+        let payload = request(
+            "bundle_export",
+            serde_json::json!({"file":"/exports/project.zip","root":"/repo","confirmed":true}),
+        );
+        app.pending = Some(Pending {
+            label: "Export project".into(),
+            payload: payload.clone(),
+        });
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+
+        let mut render = || {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 600.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            )
+        };
+        let _ = render();
+        let output = render();
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let labels: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+
+        assert!(labels.iter().any(|label| label.contains("Indexing is partial")));
+        assert!(labels
+            .iter()
+            .any(|label| label.contains("separate code symbols")));
+        let (warning, limited) = app.export_confirmation_notice("/repo");
+        assert!(limited);
+        assert_eq!(warning.matches('.').count(), 2);
+        assert_eq!(app.pending.as_ref().unwrap().payload, payload);
+        assert!(app.operations.is_empty());
+    }
+
+    #[test]
     fn confirmations_summarize_knowledge_initialization_and_incident_without_changing_payloads() {
         let mut app = Desktop::new();
         app.auto_probe = false;
@@ -5839,6 +6153,157 @@ mod event_follow_tests {
         assert!(ordered_y.windows(2).all(|pair| pair[0] < pair[1]), "Incident fields are not in the requested compact order: {ordered_y:?}");
         assert_eq!(app.pending.as_ref().unwrap().payload, incident_payload);
         assert!(app.operations.is_empty());
+    }
+
+    #[test]
+    fn task_creation_confirmation_summarizes_contract_and_preserves_technical_payload() {
+        for (locale, expected) in [
+            (
+                settings::Locale::English,
+                [
+                    "Create task",
+                    "Project folder",
+                    "Goal",
+                    "Scope:",
+                    "Task",
+                    "Risk profile:",
+                    "Normal risk",
+                    "Criteria and evidence",
+                    "Evidence type: Source review",
+                    "Evidence type: Test",
+                    "Non-goals",
+                    "Constraints",
+                    "Technical task payload",
+                ],
+            ),
+            (
+                settings::Locale::Czech,
+                [
+                    "Vytvořit úkol",
+                    "Složka projektu",
+                    "Cíl",
+                    "Rozsah:",
+                    "Úloha",
+                    "Profil rizika:",
+                    "Běžné riziko",
+                    "Kritéria a důkazy",
+                    "Typ důkazu: Kontrola zdrojového kódu",
+                    "Typ důkazu: Test",
+                    "Mimo rozsah",
+                    "Omezení",
+                    "Technické údaje úkolu",
+                ],
+            ),
+        ] {
+            let mut app = Desktop::new();
+            app.auto_probe = false;
+            app.locale = locale;
+            let payload = request(
+                "task_create",
+                json!({
+                    "root":"C:\\Projects\\alpha",
+                    "contract":{
+                        "goal":"Ship readable task results",
+                        "acceptance_criteria":["Review source","Run checks"],
+                        "scope":"task",
+                        "risk_profile":"normal",
+                        "description":"Keep verified evidence attached",
+                        "non_goals":["Change unrelated projects"],
+                        "constraints":["Preserve task identity"],
+                        "slo_profile":{"verified_execution":{"version":1,"units":{
+                            "Review source":{"evidence_type":"source_review"},
+                            "Run checks":{"evidence_type":"test"}
+                        }}}
+                    },
+                    "context":{"session_id":"session-42"},
+                    "internal_extension":"preserve exact extension",
+                    "confirmed":true
+                }),
+            );
+            app.pending = Some(Pending {
+                label: "Create task".into(),
+                payload: payload.clone(),
+            });
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            ctx.enable_accesskit();
+            let frame = |width, height| egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, height),
+                )),
+                ..Default::default()
+            };
+            let _ = crate::run_ui_frame(&ctx, frame(1200.0, 900.0), |ui| app.render_ui(ui));
+            let output = crate::run_ui_frame(&ctx, frame(1200.0, 900.0), |ui| app.render_ui(ui));
+            let tree = output.platform_output.accesskit_update.unwrap();
+            let visible: Vec<_> = tree
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.role() != egui::accesskit::Role::TextRun)
+                .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+                .collect();
+            for expected_text in expected.iter().copied() {
+                assert!(
+                    visible.contains(&expected_text),
+                    "Missing {expected_text:?} for {locale:?}; visible={visible:?}"
+                );
+            }
+            assert!(!visible.contains(&"Task contract summary"));
+            assert!(!visible.contains(&"Create a task in this project with the reviewed goal and contract."));
+            let confirmation_bounds = tree.nodes.iter().find_map(|(_, node)| {
+                (node.role() == egui::accesskit::Role::Window
+                    && node.label() == Some(translations::text(locale, "Confirm operation")))
+                .then(|| node.bounds())
+                .flatten()
+            }).expect("confirmation window bounds");
+            let modal_title_count = tree.nodes.iter().filter(|(_, node)| {
+                node.role() == egui::accesskit::Role::Label
+                    && node.role() != egui::accesskit::Role::TextRun
+                    && node.label().or_else(|| node.value()) == Some(expected[0])
+                    && node.bounds().is_some_and(|bounds| {
+                        bounds.x0 >= confirmation_bounds.x0
+                            && bounds.y0 >= confirmation_bounds.y0
+                            && bounds.x1 <= confirmation_bounds.x1
+                            && bounds.y1 <= confirmation_bounds.y1
+                    })
+            }).count();
+            assert_eq!(modal_title_count, 1, "modal should show one task title: {visible:?}");
+            for value in [
+                "C:\\Projects\\alpha",
+                "Ship readable task results",
+                "Review source",
+                "Run checks",
+                "Change unrelated projects",
+                "Preserve task identity",
+                "session-42",
+            ] {
+                assert!(
+                    visible.contains(&value),
+                    "Missing contract value {value:?}; visible={visible:?}"
+                );
+            }
+            assert!(!visible.iter().any(|label| {
+                label.contains("preserve exact extension") || label.contains("internal_extension")
+            }));
+            assert_eq!(app.pending.as_ref().unwrap().payload, payload);
+            assert!(app.operations.is_empty());
+
+            let compact = crate::run_ui_frame(&ctx, frame(800.0, 600.0), |ui| app.render_ui(ui));
+            let compact_tree = compact.platform_output.accesskit_update.unwrap();
+            for action in [
+                translations::text(locale, "Confirm"),
+                translations::text(locale, "Cancel"),
+            ] {
+                let bounds = compact_tree.nodes.iter().find_map(|(_, node)| {
+                    (node.role() == egui::accesskit::Role::Button
+                        && node.label() == Some(action))
+                    .then(|| node.bounds().unwrap())
+                }).unwrap_or_else(|| panic!("Missing {action} at 800×600"));
+                assert!(bounds.y0 >= 0.0 && bounds.y1 <= 600.0,
+                    "{action} falls outside 800×600 viewport: {bounds:?}");
+            }
+        }
     }
 
     #[test]
@@ -7796,11 +8261,13 @@ mod event_follow_tests {
     }
 
     #[test]
-    fn empty_incident_and_file_lease_lists_use_compact_source_aware_copy() {
+    fn empty_incident_and_coordination_lists_use_compact_source_aware_copy() {
         for locale in [settings::Locale::English, settings::Locale::Czech] {
             for (view, response, empty_label) in [
                 ("Incidents", json!({"success":true,"incidents":[]}), "No incidents in this list."),
                 ("File leases", json!({"success":true,"leases":[]}), "No file leases in this list."),
+                ("Semaphores", json!({"success":true,"semaphores":{}}), "No semaphores in this list."),
+                ("Worktrees", json!({"success":true,"worktrees":[]}), "No worktrees in this list."),
             ] {
                 let ctx = egui::Context::default();
                 ctx.enable_accesskit();
@@ -7824,6 +8291,8 @@ mod event_follow_tests {
                     .collect();
                 assert!(accessible.contains(&label), "{view} empty state missing for {locale:?}: {accessible:?}");
                 assert!(!accessible.contains(&translations::text(locale, "Review actions & filters")));
+                assert!(!accessible.iter().any(|label| label.contains("loaded")),
+                    "{view} should not repeat empty record count for {locale:?}: {accessible:?}");
             }
         }
 
@@ -7887,6 +8356,287 @@ mod event_follow_tests {
             settings::Locale::English,
             "List incidents in all states",
         )));
+    }
+
+    #[test]
+    fn empty_shared_views_keep_route_specific_status_without_repeated_zero_count() {
+        for locale in [settings::Locale::English, settings::Locale::Czech] {
+            for (view, snapshot, expected) in [
+                (
+                    "Active requests",
+                    json!({
+                        "success":true,"hub_online":true,"snapshot_stale":false,
+                        "snapshot_warming":false,"outcome_unknown":false,
+                        "observability":{
+                            "enabled":true,"active_request_count":0,"active_requests":[],
+                            "active_requests_offset":0,"active_requests_has_more":false
+                        },
+                        "dependency_status":{"telemetry.summary":{"stale":false,"degraded":false}}
+                    }),
+                    "No active requests",
+                ),
+                (
+                    "Scheduler queue",
+                    json!({"success":true,"scheduler":{"enabled":true,"pending_jobs_total":0,"pending_jobs":[]}}),
+                    "No queued scheduler jobs",
+                ),
+                (
+                    "Scheduler running",
+                    json!({"success":true,"scheduler":{"enabled":true,"inflight":0,"inflight_jobs":[]}}),
+                    "No running scheduler jobs",
+                ),
+                (
+                    "Scheduler queue",
+                    json!({"success":true,"scheduler":{"enabled":false,"pending_jobs_total":0,"pending_jobs":[]}}),
+                    "No scheduler queue rows returned",
+                ),
+                (
+                    "Scheduler queue",
+                    json!({"success":true,"partial":true,"scheduler":{"enabled":true,"pending_jobs_total":0,"pending_jobs":[]}}),
+                    "No scheduler queue rows returned",
+                ),
+                (
+                    "Execution routes",
+                    json!({"success":true,"observability":{"data_available":true,"scope":"process","execution_routes":[]}}),
+                    "No measured counts in the returned records",
+                ),
+            ] {
+                let ctx = egui::Context::default();
+                ctx.enable_accesskit();
+                let mut app = Desktop::new();
+                app.auto_probe = false;
+                app.locale = locale;
+                app.repo = "C:/fixture".into();
+                let (page, index) = view_destination(view).unwrap();
+                app.navigate(page, index);
+                app.snapshot_view = view.into();
+                app.snapshot = Some(snapshot);
+                let output = crate::run_ui_frame(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(900.0, 620.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| app.render_ui(ui),
+                );
+                let update = output.platform_output.accesskit_update.unwrap();
+                let accessible: Vec<_> = update.nodes.iter()
+                    .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+                    .collect();
+                assert!(accessible.contains(&translations::text(locale, expected)),
+                    "{view} specific empty state missing for {locale:?}: {accessible:?}");
+                assert!(!accessible.contains(&translations::text(locale, "No records returned")),
+                    "{view} should not add generic empty coach for {locale:?}: {accessible:?}");
+                assert!(!accessible.contains(&translations::text(locale, "Review actions & filters")),
+                    "{view} should not add irrelevant filter coach for {locale:?}: {accessible:?}");
+                assert!(!accessible.iter().any(|label| label.contains("0 loaded")),
+                    "{view} should not repeat empty count for {locale:?}: {accessible:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn agent_event_stream_empty_and_manual_error_avoid_generic_refresh_coach() {
+        for with_error in [false, true] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut app = Desktop::new();
+            app.auto_probe = false;
+            app.repo = "C:/fixture".into();
+            let (page, index) = view_destination("Agent event stream").unwrap();
+            app.navigate(page, index);
+            if with_error {
+                app.response_error = Some(feedback::Failure::new(
+                    "Agent event stream",
+                    "manual history read failed",
+                ));
+            }
+            let output = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900.0, 620.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            );
+            let update = output.platform_output.accesskit_update.unwrap();
+            let accessible: Vec<_> = update.nodes.iter()
+                .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+                .collect();
+            assert!(accessible.contains(&translations::text(settings::Locale::English, "Choose a task")),
+                "Agent event stream discovery UI missing: {accessible:?}");
+            assert!(!accessible.contains(&translations::text(settings::Locale::English, "No data loaded")),
+                "Agent event stream must not add generic no-data coach: {accessible:?}");
+            assert!(!accessible.contains(&translations::text(settings::Locale::English, "Use Refresh to load data for this view.")),
+                "Agent event stream must not direct to generic Refresh: {accessible:?}");
+            if with_error {
+                assert!(accessible.contains(&"manual history read failed"),
+                    "manual error must remain visible alongside discovery UI: {accessible:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn task_identity_error_opens_only_explicit_knowledge_initialization_and_keeps_draft() {
+        for (locale, title, action, recovery_copy, no_write_copy) in [
+            (
+                settings::Locale::English,
+                "Project setup needed",
+                "Open Knowledge initialization form",
+                "Tasks need project setup first. Open Knowledge initialization for this root, then return to your saved task draft.",
+                "Opening the form makes no changes. Initialization runs only after you review and confirm it.",
+            ),
+            (
+                settings::Locale::Czech,
+                "Je potřeba nastavit projekt",
+                "Otevřít formulář inicializace znalostní báze",
+                "Před vytvořením úkolu je potřeba nastavit projekt. Otevřete inicializaci znalostní báze pro tuto složku a potom se vraťte k uloženému konceptu úkolu.",
+                "Otevřením formuláře se nic nezmění. Inicializace proběhne až po vašem posouzení a potvrzení.",
+            ),
+        ] {
+            let mut app = Desktop::new();
+            app.auto_probe = false;
+            app.locale = locale;
+            app.repo = "C:\\Projects\\identity-project".into();
+            let (page, view) = view_destination("Tasks").unwrap();
+            assert!(app.navigate(page, view));
+            assert_eq!(app.current(), "Tasks");
+            app.goal = "Preserve draft through identity recovery".into();
+            app.criteria = "test: task draft remains exact".into();
+            app.task_scope = "task".into();
+            app.response_error = Some(feedback::Failure::new(
+                "Create task",
+                TASK_IDENTITY_BOOTSTRAP_ERROR,
+            ));
+
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            ctx.enable_accesskit();
+            let render = |app: &mut Desktop, events| {
+                crate::run_ui_frame(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1000.0, 700.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| app.render_ui(ui),
+                )
+            };
+            let _ = render(&mut app, vec![]);
+            let output = render(&mut app, vec![]);
+            let tree = output.platform_output.accesskit_update.unwrap();
+            let visible: Vec<_> = tree
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+                .collect();
+            for expected in [
+                title,
+                action,
+                recovery_copy,
+                no_write_copy,
+                "C:\\Projects\\identity-project",
+            ] {
+                assert!(visible.contains(&expected), "Missing {expected:?}: {visible:?}");
+            }
+            assert!(!visible.contains(&"Reload current view"));
+            assert!(!visible.contains(&"Request failed"));
+            assert!(!visible.contains(&TASK_IDENTITY_BOOTSTRAP_ERROR));
+            let bounds = tree
+                .nodes
+                .iter()
+                .find_map(|(_, node)| {
+                    (node.role() == egui::accesskit::Role::Button
+                        && node.label() == Some(action))
+                    .then(|| node.bounds().unwrap())
+                })
+                .expect("visible Knowledge initialization action");
+            let pos = egui::pos2(
+                ((bounds.x0 + bounds.x1) / 2.0) as f32,
+                ((bounds.y0 + bounds.y1) / 2.0) as f32,
+            );
+            let request_id_before_recovery = app.next_request_id;
+            for pressed in [true, false] {
+                let _ = render(
+                    &mut app,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            let _ = render(&mut app, vec![]);
+            let _ = render(&mut app, vec![]);
+            assert_eq!(app.current(), "Knowledge");
+            assert_eq!(app.repo, "C:\\Projects\\identity-project");
+            assert!(app.knowledge_workflow.section == knowledge_workflow::Section::Advanced);
+            let initialization_panel =
+                egui::Id::unique(("knowledge_advanced_panel", app.scope_id));
+            assert_eq!(
+                ctx.data(|data| data.get_temp::<usize>(initialization_panel)),
+                Some(1),
+                "the Knowledge Advanced action must be initialization form"
+            );
+            assert!(app.response_error.is_none());
+            assert!(app.pending.is_none());
+            assert_eq!(
+                app.next_request_id,
+                request_id_before_recovery + 1,
+                "recovery should issue one normal catalog read"
+            );
+            assert!(app.operations.iter().all(|operation| !operation.mutating));
+            assert!(app.operations.iter().all(|operation| operation.label == "Operator catalog"));
+
+            let (page, view) = view_destination("Tasks").unwrap();
+            assert!(app.navigate(page, view));
+            assert_eq!(app.goal, "Preserve draft through identity recovery");
+            assert_eq!(app.criteria, "test: task draft remains exact");
+            assert_eq!(app.repo, "C:\\Projects\\identity-project");
+        }
+
+        let mut conflict = Desktop::new();
+        conflict.auto_probe = false;
+        conflict.repo = "C:\\Projects\\identity-project".into();
+        let (page, view) = view_destination("Tasks").unwrap();
+        assert!(conflict.navigate(page, view));
+        conflict.response_error = Some(feedback::Failure::new(
+            "Create task",
+            "Git project migration conflict: project identity belongs to another checkout",
+        ));
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let frame = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let _ = crate::run_ui_frame(&ctx, frame(), |ui| conflict.render_ui(ui));
+        let output = crate::run_ui_frame(&ctx, frame(), |ui| conflict.render_ui(ui));
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let visible: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        assert!(visible.contains(&"Git project migration conflict: project identity belongs to another checkout"));
+        assert!(!visible.contains(&"Open Knowledge initialization form"));
     }
 
     #[test]

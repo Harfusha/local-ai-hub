@@ -4,6 +4,7 @@ use super::super::*;
 #[path = "i18n/model_evaluation.rs"]
 mod translations;
 
+#[cfg(test)]
 fn count(value: &Value) -> String {
     count_for(crate::settings::Locale::English, value)
 }

@@ -912,29 +912,53 @@ impl Desktop {
         }
         if self.current() == "Agent event stream" {
             let project_root = self.repo.clone();
-            let choose_task = ui
-                .add_enabled(
-                    !project_root.trim().is_empty() && self.can_navigate(),
-                    egui::Button::new(translations::text(self.locale, "Choose a task")),
-                )
-                .clicked();
-            ui.label(translations::text(
-                self.locale,
-                "Choose a task in this project, then open its Run events. The task ID and project are checked before events load.",
-            ));
-            if project_root.trim().is_empty() {
-                ui.small(translations::text(self.locale, "Select a project to browse task events."));
-            } else {
+            let selected_stream = !self.stream_id.trim().is_empty();
+            if selected_stream {
+                ui.small(
+                    translations::text(self.locale, "Selected stream: {stream}")
+                        .replace("{stream}", &self.stream_id),
+                );
                 ui.small(
                     translations::text(self.locale, "Selected project: {root}")
                         .replace("{root}", &project_root),
                 );
-            }
-            if choose_task {
-                let (page, view) =
-                    crate::navigation::view_destination("Tasks").expect("Tasks view exists");
-                self.open_destination(ctx, page, view);
-                return;
+                if ui
+                    .add_enabled(
+                        self.can_navigate(),
+                        egui::Button::new(translations::text(self.locale, "Change task")),
+                    )
+                    .clicked()
+                {
+                    let (page, view) =
+                        crate::navigation::view_destination("Tasks").expect("Tasks view exists");
+                    self.open_destination(ctx, page, view);
+                    return;
+                }
+            } else {
+                let choose_task = ui
+                    .add_enabled(
+                        !project_root.trim().is_empty() && self.can_navigate(),
+                        egui::Button::new(translations::text(self.locale, "Choose a task")),
+                    )
+                    .clicked();
+                ui.label(translations::text(
+                    self.locale,
+                    "Choose a task, then open its run history or live events.",
+                ));
+                if project_root.trim().is_empty() {
+                    ui.small(translations::text(self.locale, "Select a project to browse task events."));
+                } else {
+                    ui.small(
+                        translations::text(self.locale, "Selected project: {root}")
+                            .replace("{root}", &project_root),
+                    );
+                }
+                if choose_task {
+                    let (page, view) =
+                        crate::navigation::view_destination("Tasks").expect("Tasks view exists");
+                    self.open_destination(ctx, page, view);
+                    return;
+                }
             }
 
             egui::CollapsingHeader::new(translations::text(self.locale, "Advanced stream options"))
@@ -1764,6 +1788,68 @@ mod tests {
         assert_eq!(app.current(), "Tasks");
         assert_eq!(app.repo, "C:/projects/verified-task-root");
         assert!(app.stream_id.is_empty());
+    }
+
+    #[test]
+    fn task_event_deep_link_shows_exact_stream_and_change_task_has_keyboard_focus() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.locale = crate::settings::Locale::English;
+        app.repo = "C:/projects/beta".into();
+        (app.page, app.view) =
+            crate::navigation::view_destination("Agent event stream").unwrap();
+        app.stream_id = "task:fixture-task-42".into();
+        app.snapshot_view = "Agent event stream".into();
+        app.snapshot = Some(json!({
+            "success":true,
+            "events":[{"stream_id":app.stream_id,"seq":12,"kind":"task.checkpoint"}]
+        }));
+
+        let frame = |app: &mut Desktop, events| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 800.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.activity(ui, &ctx),
+            )
+        };
+        let _ = frame(&mut app, vec![]);
+        let tree = frame(&mut app, vec![]).platform_output.accesskit_update.unwrap();
+        let visible: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        assert!(visible.contains(&"Selected stream: task:fixture-task-42"));
+        assert!(visible.contains(&"Selected project: C:/projects/beta"));
+        assert!(visible.contains(&"Change task"));
+        assert!(!visible.contains(&"Choose a task"));
+        assert!(!visible.iter().any(|label| label.contains("verified")));
+
+        for key in [egui::Key::Tab, egui::Key::Enter] {
+            let _ = frame(
+                &mut app,
+                vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        assert_eq!(app.current(), "Tasks");
+        assert_eq!(app.repo, "C:/projects/beta");
+        assert_eq!(app.stream_id, "task:fixture-task-42");
     }
 
     #[test]

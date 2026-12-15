@@ -61,7 +61,7 @@ impl ArchiveOutcome {
             Self::Complete if kind == ArchiveKind::Import => "Import completed",
             Self::Complete => "Archive saved",
             Self::Incomplete => "Incomplete",
-            Self::Cancelled => "Cancelled",
+            Self::Cancelled => "Hub-reported cancellation",
             Self::Failed => "Failed",
             Self::NotStarted => "Not started",
             Self::Unknown => "Outcome unknown",
@@ -291,11 +291,11 @@ fn receipt_warnings(
     if *outcome == ArchiveOutcome::Cancelled {
         ui.add(egui::Label::new(egui::RichText::new(translations::text(
             locale,
-            "The transfer was cancelled. Check the destination for partial data before using it or starting another transfer.",
+            "The Hub reported a cancelled transfer. Check the source and destination, including any partial result, before trying again.",
         )).color(warning)).wrap());
     } else if *outcome == ArchiveOutcome::Incomplete {
         ui.add(egui::Label::new(egui::RichText::new(if receipt["recovery_pending"] == true {
-            translations::text(locale, "Import recovery is pending. Some data may already have been restored. Check the project's state before starting another import.")
+            translations::text(locale, "Import incomplete. Hub will attempt recovery from the staged archive on startup; this receipt does not confirm success. Check the project before another import.")
         } else {
             translations::text(locale, "The Hub reported an incomplete transfer. Check the recorded result before starting another transfer.")
         }).color(warning)).wrap());
@@ -461,6 +461,10 @@ impl Desktop {
                     translations::text(self.locale, "Waiting for transfer details."),
                 );
             }
+            ui.small(translations::text(
+                self.locale,
+                "This transfer cannot be stopped from this window. Wait for its result.",
+            ));
             self.archive_transfer_history(ui);
             return true;
         }
@@ -490,6 +494,15 @@ impl Desktop {
         )
         .clicked();
         let mut close_password = back_to_actions && self.reveal_trace;
+        let mut verify_project_indexing = false;
+        let imported_root = if kind == ArchiveKind::Import {
+            receipt_text(&receipt["desktop_transfer"]["root"])
+                .or_else(|| receipt_text(&receipt["root"]))
+                .map(str::to_owned)
+        } else {
+            None
+        };
+        let can_verify_project_indexing = self.can_navigate();
         theme::card(ui).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
@@ -516,6 +529,19 @@ impl Desktop {
                 }
                 ui.add_space(6.0);
                 import_counts(ui, receipt, self.locale);
+                if outcome == ArchiveOutcome::Complete {
+                    ui.separator();
+                    ui.small(translations::text(self.locale, import_indexing_message(&receipt)));
+                    verify_project_indexing = ui
+                        .add_enabled(
+                            can_verify_project_indexing,
+                            egui::Button::new(translations::text(
+                                self.locale,
+                                "Verify indexing in Projects",
+                            )),
+                        )
+                        .clicked();
+                }
             } else if kind == ArchiveKind::Export {
                 path_fact(ui, self.locale, translations::text(self.locale, "Exported project"), receipt_text(&receipt["desktop_transfer"]["root"]), translations::text(self.locale, "Copy project path"));
             }
@@ -558,6 +584,13 @@ impl Desktop {
         if close_password {
             self.dismiss_revealed_archive_password();
         }
+        if verify_project_indexing {
+            self.open_project_view(
+                ctx,
+                imported_root.unwrap_or_else(|| self.repo.clone()),
+                "Projects",
+            );
+        }
         if back_to_actions {
             self.raw_view = false;
             self.shell.expanded_actions = false;
@@ -570,6 +603,17 @@ impl Desktop {
         }
         self.archive_transfer_history(ui);
         true
+    }
+}
+
+fn import_indexing_message(receipt: &Value) -> &'static str {
+    match receipt["indexing_status"].as_str() {
+        Some("queued") => "Only included index data was restored. Indexing is queued; keep source files in the target and check Projects before symbol search.",
+        Some("not_configured") => "Only included index data was restored. Indexing is not configured; check Projects for available data.",
+        Some("complete") => "Only included index data was restored. Hub reports indexing complete; check Projects for the data you need.",
+        _ if receipt["reindex_required"] == true => "Only included index data was restored. Reindexing is required; check Projects for its status.",
+        _ if receipt["reindex_required"] == false => "Only included index data was restored. Reindexing was not reported as required; check Projects for its status.",
+        _ => "Only included index data was restored. Indexing status is unknown; check Projects before relying on search.",
     }
 }
 

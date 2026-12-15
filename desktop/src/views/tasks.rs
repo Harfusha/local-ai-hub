@@ -138,6 +138,55 @@ fn append_task_criterion_prefix(criteria: &mut String, prefix: &str) {
     criteria.push(' ');
 }
 
+const TASK_CRITERION_TYPES: [(&str, &str); 3] = [
+    ("source_review", "source_review:"),
+    ("test", "test:"),
+    ("benchmark", "benchmark:"),
+];
+
+fn task_criterion_is_typed(line: &str) -> bool {
+    let line = line.trim_start();
+    TASK_CRITERION_TYPES
+        .iter()
+        .any(|(_, prefix)| line.starts_with(prefix))
+}
+
+fn task_criteria_untyped_count(criteria: &str) -> usize {
+    criteria
+        .lines()
+        .filter(|line| !line.trim().is_empty() && !task_criterion_is_typed(line))
+        .count()
+}
+
+fn apply_task_criterion_type_to_untyped(criteria: &str, evidence_type: &str) -> String {
+    if !TASK_CRITERION_TYPES
+        .iter()
+        .any(|(kind, _)| *kind == evidence_type)
+    {
+        return criteria.to_owned();
+    }
+
+    criteria
+        .split_inclusive('\n')
+        .map(|segment| {
+            let (line, ending) = if let Some(line) = segment.strip_suffix('\n') {
+                if let Some(line) = line.strip_suffix('\r') {
+                    (line, "\r\n")
+                } else {
+                    (line, "\n")
+                }
+            } else {
+                (segment, "")
+            };
+            if line.trim().is_empty() || task_criterion_is_typed(line) {
+                segment.to_owned()
+            } else {
+                format!("{evidence_type}: {line}{ending}")
+            }
+        })
+        .collect()
+}
+
 fn task_run_events_request(root: &str, task_id: &str, after: i64) -> Value {
     request(
         "event_page",
@@ -1041,6 +1090,48 @@ impl Desktop {
             })
     }
 
+    /// Event streams may be opened from a selected task row or a successful
+    /// create receipt before the task inspector has loaded its first result.
+    /// Each accepted source is bound to this root and scope; a bare entity ID
+    /// is never enough to authorize navigation.
+    fn can_open_selected_task_events(&self) -> bool {
+        if self.repo.trim().is_empty() || self.entity.trim().is_empty() {
+            return false;
+        }
+        if self.has_selected_task_result() {
+            return true;
+        }
+        let current_inventory_matches = self.current() == "Tasks"
+            && self.snapshot_view == self.current()
+            && self.response_error.is_none()
+            && !self.current_read_is_pending()
+            && self.snapshot.as_ref().is_some_and(|snapshot| {
+                if snapshot["success"] != true {
+                    return false;
+                }
+                let Some(table) = records::records("Tasks", snapshot) else {
+                    return false;
+                };
+                let matches = table
+                    .values
+                    .iter()
+                    .filter(|task| {
+                        records::selection_id("Tasks", task) == Some(self.entity.as_str())
+                            && task.get("root").is_none_or(|root| {
+                                root.as_str() == Some(self.repo.as_str())
+                            })
+                    })
+                    .count();
+                matches == 1
+            });
+        let observed_contract_matches = self.current() == "Tasks"
+            && self.task_contract_lists.as_ref().is_some_and(|lists| {
+                lists.observed_task["task_id"].as_str() == Some(self.entity.as_str())
+                    && lists.observed_task.is_object()
+            });
+        current_inventory_matches || observed_contract_matches
+    }
+
     fn open_linked_task_result(
         &mut self,
         ctx: &egui::Context,
@@ -1248,6 +1339,36 @@ impl Desktop {
         self.open_task_result(ctx, TaskResultKind::Events, 0);
     }
 
+    fn open_live_task_events(&mut self, ctx: &egui::Context) {
+        if !self.can_navigate() || !self.can_open_selected_task_events() {
+            return;
+        }
+        let root = self.repo.clone();
+        let scope_id = self.scope_id;
+        let task_id = self.entity.clone();
+        let stream = task_event_stream(&task_id);
+        if let Some((page, view)) = view_destination("Agent event stream") {
+            if self.navigate(page, view) {
+                if self.repo != root || self.scope_id != scope_id {
+                    self.status = translations::text(
+                        self.locale,
+                        "This task link belongs to a previous project selection. Reload its source in the current project.",
+                    )
+                    .into();
+                    return;
+                }
+                // Destination navigation restores that page's cached entity.
+                // Rebind to the task identity captured before navigating.
+                self.entity = task_id;
+                self.stream_id = stream;
+                self.event_cursor = 0;
+                self.auto_live = false;
+                self.live_events.clear();
+                self.refresh(ctx);
+            }
+        }
+    }
+
     fn open_task_result(&mut self, ctx: &egui::Context, kind: TaskResultKind, after: i64) {
         if !self.can_edit_context() || self.repo.trim().is_empty() || self.entity.is_empty() {
             return;
@@ -1320,6 +1441,7 @@ impl Desktop {
         let mut inspection = None;
         let mut back_to_list = false;
         let mut open_execution = false;
+        let mut open_live_events = false;
         let compact = ctx.input(|input| input.content_rect().height() < 650.0);
         ui.scope(|ui| {
             ui.set_min_width(ui.available_width());
@@ -1400,41 +1522,57 @@ impl Desktop {
             }
             ui.add_space(if compact { 2.0 } else { 4.0 });
             let mut binding_blocker = None;
-            ui.horizontal_wrapped(|ui| {
-                for target in [TaskResultKind::Contract, TaskResultKind::Events, TaskResultKind::Verification] {
-                    if ui.add_enabled_ui(self.can_edit_context() && !self.entity.is_empty(),
-                        |ui| theme::tab(ui, target.ui_label(self.locale), kind == target)).inner.clicked() {
-                        destination = Some(target);
+            ui.scope(|ui| {
+                if compact {
+                    ui.spacing_mut().button_padding.y = 2.0;
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                }
+                ui.horizontal_wrapped(|ui| {
+                    for target in [TaskResultKind::Contract, TaskResultKind::Events, TaskResultKind::Verification] {
+                        if ui.add_enabled_ui(self.can_edit_context() && !self.entity.is_empty(),
+                            |ui| theme::tab(ui, target.ui_label(self.locale), kind == target)).inner.clicked() {
+                            destination = Some(target);
+                        }
                     }
-                }
-                if self.has_selected_task_result()
-                    && ui.add_enabled_ui(self.can_edit_context(), |ui| theme::quiet_button(ui, translations::text(self.locale, "Work Center"))).inner.clicked() {
-                    open_execution = true;
-                }
-                if kind == TaskResultKind::Contract && self.current() == "Tasks"
-                    && ui.add_enabled_ui(self.can_edit_context() && !self.task_contract_revision.is_empty(),
-                        |ui| theme::quiet_button(ui, translations::text(self.locale, if self.task_form_dirty() {
-                            "Resume task draft"
-                        } else {
-                            "Edit contract"
-                        }))).inner.clicked() {
-                    self.shell.open_plan_editor = true;
-                }
-                if let Some(draft) = self.plan_draft.as_ref().filter(|draft| self.current() == "Tasks" && !draft.task_id.is_empty()).cloned() {
-                    let title = task_text(&draft.original["title"], 240).unwrap_or_else(|| translations::text(self.locale, "Selected plan task").into());
-                    let plan_title = task_text(&json!(draft.display_title(self.locale)), 160).unwrap_or_else(|| translations::text(self.locale, "Selected plan").into());
-                    binding_blocker = self.plan_binding_blocker(&draft);
-                    if ui.add_enabled_ui(binding_blocker.is_none(),
-                        |ui| theme::quiet_button(ui, translations::text(self.locale, "Link to plan task"))).inner
-                        .on_hover_text(format!("{plan_title} / {title}"))
-                        .clicked() {
-                        self.confirm(translations::text(self.locale, "Bind execution task"), plan_binding_request(&self.repo,
-                            &draft.plan_id, &draft.task_id, &self.entity, &draft.revision));
+                    if self.can_open_selected_task_events()
+                        && ui.add_enabled_ui(self.can_edit_context(), |ui| theme::quiet_button(ui, translations::text(self.locale, "Work Center"))).inner.clicked() {
+                        open_execution = true;
                     }
-                }
-                if ui.add_enabled_ui(self.can_edit_context(), |ui| theme::quiet_button(ui, translations::text(self.locale, "More actions"))).inner.clicked() {
-                    self.shell.expanded_actions = true;
-                }
+                    if self.can_open_selected_task_events()
+                        && ui.add_enabled_ui(self.can_navigate(), |ui| theme::quiet_button(ui, translations::text(self.locale, "Live events"))).inner.clicked() {
+                        open_live_events = true;
+                    }
+                });
+                // Keep contract editing, plan binding and More actions together
+                // on their own responsive row. A long first row used to push the
+                // last control outside compact workspace bounds after adding Live events.
+                ui.horizontal_wrapped(|ui| {
+                    if kind == TaskResultKind::Contract && self.current() == "Tasks"
+                        && ui.add_enabled_ui(self.can_edit_context() && !self.task_contract_revision.is_empty(),
+                            |ui| theme::quiet_button(ui, translations::text(self.locale, if self.task_form_dirty() {
+                                "Resume task draft"
+                            } else {
+                                "Edit contract"
+                            }))).inner.clicked() {
+                        self.shell.open_plan_editor = true;
+                    }
+                    if let Some(draft) = self.plan_draft.as_ref().filter(|draft| self.current() == "Tasks" && !draft.task_id.is_empty()).cloned() {
+                        let title = task_text(&draft.original["title"], 240).unwrap_or_else(|| translations::text(self.locale, "Selected plan task").into());
+                        let plan_title = task_text(&json!(draft.display_title(self.locale)), 160).unwrap_or_else(|| translations::text(self.locale, "Selected plan").into());
+                        binding_blocker = self.plan_binding_blocker(&draft);
+                        if ui.add_enabled_ui(binding_blocker.is_none(),
+                            |ui| theme::quiet_button(ui, translations::text(self.locale, "Link to plan task"))).inner
+                            .on_hover_text(format!("{plan_title} / {title}"))
+                            .clicked() {
+                            self.confirm(translations::text(self.locale, "Bind execution task"), plan_binding_request(&self.repo,
+                                &draft.plan_id, &draft.task_id, &self.entity, &draft.revision));
+                        }
+                    }
+                    if ui.add_enabled_ui(self.can_edit_context(), |ui| theme::quiet_button(ui, translations::text(self.locale, "More actions"))).inner.clicked() {
+                        self.shell.expanded_actions = true;
+                    }
+                });
             });
             if let Some(reason) = binding_blocker {
                 ui.small(translations::text(self.locale, reason));
@@ -1442,6 +1580,10 @@ impl Desktop {
         });
         if open_execution {
             self.open_execution_task(ctx);
+            return true;
+        }
+        if open_live_events {
+            self.open_live_task_events(ctx);
             return true;
         }
         if let Some(target) = inspection {
@@ -1464,7 +1606,7 @@ impl Desktop {
             self.open_task_result(ctx, destination, 0);
             return true;
         }
-        ui.add_space(10.0);
+        ui.add_space(if compact { 2.0 } else { 10.0 });
         let Some(snapshot) = snapshot else {
             if self.current_read_is_pending() {
                 let loading = match kind {
@@ -1502,7 +1644,7 @@ impl Desktop {
         }
         match kind {
             TaskResultKind::Contract => {
-                Self::render_task_contract_result(ui, self.locale, &snapshot["task"], &self.entity)
+                Self::render_task_contract_result(ui, self.locale, &snapshot["task"], &self.entity, compact)
             }
             TaskResultKind::Events => self.render_run_events(ui, ctx),
             TaskResultKind::Verification => self.render_completion_gate(ui, ctx),
@@ -1515,9 +1657,18 @@ impl Desktop {
         locale: crate::settings::Locale,
         task: &Value,
         task_id: &str,
+        compact: bool,
     ) {
         let task = inspector::sanitized_record(task);
-        theme::card(ui).show(ui, |ui| {
+        let next_step_card = if compact {
+            egui::Frame::new()
+                .fill(ui.visuals().window_fill)
+                .corner_radius(9)
+                .inner_margin(8)
+        } else {
+            theme::card(ui)
+        };
+        next_step_card.show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(theme::title(translations::text(locale, "Next step"), 17.0));
@@ -2518,13 +2669,40 @@ impl Desktop {
 
             if is_new_task {
                 let mut selected_prefix = None;
+                let untyped_count = task_criteria_untyped_count(&self.criteria);
+                let mut selected_evidence_type = None;
                 ui.horizontal_wrapped(|ui| {
                     ui.small(translations::text(self.locale, "One criterion per line."))
                         .on_hover_text(translations::text(
                             self.locale,
-                            "For a new task, prefix each criterion with source_review:, test:, or benchmark:. An explicit execution graph in the SLO profile keeps its own evidence types.",
+                            "Choose an evidence type for each untyped line. Existing typed lines stay unchanged. An explicit execution graph in the SLO profile keeps its own evidence types.",
                         ));
                     if !has_execution_graph {
+                        if untyped_count > 0 {
+                            ui.small(
+                                translations::text(self.locale, "Untyped criteria: {count}")
+                                    .replace("{count}", &untyped_count.to_string()),
+                            );
+                            ui.menu_button(
+                                translations::text(self.locale, "Apply type to untyped lines"),
+                                |ui| {
+                                    ui.small(translations::text(
+                                        self.locale,
+                                        "Choose one type. It applies only to untyped lines; existing typed lines stay unchanged.",
+                                    ));
+                                    ui.separator();
+                                    for (evidence_type, _) in TASK_CRITERION_TYPES {
+                                        if ui
+                                            .button(evidence_type_label(self.locale, evidence_type))
+                                            .clicked()
+                                        {
+                                            selected_evidence_type = Some(evidence_type);
+                                            ui.close();
+                                        }
+                                    }
+                                },
+                            );
+                        }
                         egui::ComboBox::from_id_salt((
                             "task_criterion_prefix",
                             &self.repo,
@@ -2532,11 +2710,7 @@ impl Desktop {
                         ))
                         .selected_text(translations::text(self.locale, "Add criterion"))
                         .show_ui(ui, |ui| {
-                            for (prefix, evidence_type) in [
-                                ("source_review:", "source_review"),
-                                ("test:", "test"),
-                                ("benchmark:", "benchmark"),
-                            ] {
+                            for (evidence_type, prefix) in TASK_CRITERION_TYPES {
                                 ui.selectable_value(
                                     &mut selected_prefix,
                                     Some(prefix),
@@ -2546,8 +2720,17 @@ impl Desktop {
                         });
                     }
                 });
+                let mut criteria_changed = false;
+                if let Some(evidence_type) = selected_evidence_type {
+                    self.criteria =
+                        apply_task_criterion_type_to_untyped(&self.criteria, evidence_type);
+                    criteria_changed = true;
+                }
                 if let Some(prefix) = selected_prefix {
                     append_task_criterion_prefix(&mut self.criteria, prefix);
+                    criteria_changed = true;
+                }
+                if criteria_changed {
                     criteria_response.request_focus();
                     criteria_edit.state.cursor.set_char_range(Some(
                         egui::text::CCursorRange::one(egui::text::CCursor::new(
@@ -3187,6 +3370,12 @@ impl Desktop {
                         .clicked();
                 }
             });
+            if self.memory_scope == "global" {
+                ui.small(translations::text(
+                    self.locale,
+                    "Global memory is shared. Check the scope before using its records.",
+                ));
+            }
             if open_repository_knowledge {
                 let (page, view) = view_destination("Knowledge").expect("Knowledge view exists");
                 if self.navigate(page, view) {
@@ -3273,6 +3462,13 @@ impl Desktop {
                     egui::CollapsingHeader::new(translations::text(self.locale, "More search options"))
                         .id_salt(("memory_search_options", self.scope_id))
                         .show(ui, |ui| {
+                            ui.small(
+                                translations::text(
+                                    self.locale,
+                                    "Search returns at most {limit} records; matching records outside this limit will not be shown.",
+                                )
+                                .replace("{limit}", &self.memory_limit.to_string()),
+                            );
                             let label = ui.label(translations::text(self.locale, "Exact key"));
                             ui.text_edit_singleline(&mut self.memory_search_key).labelled_by(label.id);
                             egui::ComboBox::from_label(translations::text(self.locale, "Memory status"))
@@ -3315,7 +3511,6 @@ impl Desktop {
                             ui.small(translations::text(self.locale, "Loaded matches: {count}").replace("{count}", &records.len().to_string()));
                         }
                     }
-                    ui.small(translations::text(self.locale, "Results are bounded, not an exhaustive inventory. Global scope is shared; select it explicitly. Compaction and global promotion are not authorized by this HTTP endpoint."));
                 }
                 "create" => {
                     if reason_draft_dirty {
@@ -3368,6 +3563,12 @@ impl Desktop {
                         self.reason.clear();
                     }
                     let id_enabled = self.reason.trim().is_empty();
+                    if self.memory_scope == "global" {
+                        ui.small(translations::text(
+                            self.locale,
+                            "Compaction and global promotion are unavailable in memory management.",
+                        ));
+                    }
                     let label = ui.label(translations::text(self.locale, "Exact record ID (select a row or enter the ID)"));
                     if ui
                         .add_enabled_ui(id_enabled, |ui| ui.text_edit_singleline(&mut self.memory_record_id).labelled_by(label.id))
@@ -4132,18 +4333,33 @@ impl Desktop {
             if self.current() != "Tasks" {
                 return;
             }
-            if !self.entity.trim().is_empty()
-                && ui
-                    .add_enabled(
-                        !self.repo.trim().is_empty(),
-                        egui::Button::new(translations::text(
-                            self.locale,
-                            "Open selected task run history",
-                        )),
-                    )
-                    .clicked()
-            {
+            let mut open_run_history = false;
+            let mut open_live_events = false;
+            if !self.entity.trim().is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    open_run_history = ui
+                        .add_enabled(
+                            !self.repo.trim().is_empty(),
+                            egui::Button::new(translations::text(
+                                self.locale,
+                                "Open selected task run history",
+                            )),
+                        )
+                        .clicked();
+                    if self.can_open_selected_task_events() {
+                        open_live_events = ui
+                            .add_enabled(
+                                self.can_navigate(),
+                                egui::Button::new(translations::text(self.locale, "Live events")),
+                            )
+                            .clicked();
+                    }
+                });
+            }
+            if open_run_history {
                 self.open_task_result(ctx, TaskResultKind::Events, 0);
+            } else if open_live_events {
+                self.open_live_task_events(ctx);
             }
         }
         if self.current() == "Run history" {
@@ -4179,9 +4395,11 @@ impl Desktop {
 mod tests {
     use super::super::super::{Completed, Desktop, RunningOperation};
     use super::{
-        advance_view_epoch, completion_outcome, event_request_id, event_result_summary,
-        event_trace_id, local_image_pixels, memory_record_enabled, plan_binding_request, receipt_outcome,
+        advance_view_epoch, apply_task_criterion_type_to_untyped, completion_outcome,
+        event_request_id, event_result_summary, event_trace_id, local_image_pixels,
+        memory_record_enabled, plan_binding_request, receipt_outcome,
         safe_event_summary, task_run_events_request, task_text, translations, TaskResultKind,
+        task_criteria_untyped_count,
     };
     use eframe::egui;
     use serde_json::json;
@@ -5239,6 +5457,8 @@ mod tests {
             "Contract",
             "Run history",
             "Verification",
+            "Work Center",
+            "Live events",
             "Edit contract",
             "More actions",
         ] {
@@ -5310,6 +5530,123 @@ mod tests {
             "Žluť… [display shortened]"
         );
         assert_eq!(task_text(&json!(null), 4), None);
+    }
+
+    #[test]
+    fn task_criterion_type_changes_only_untyped_nonempty_lines() {
+        let criteria = "Find forest_growth 5678\r\ntest: Run focused test\r\n\r\nbenchmark: Compare 3m baseline";
+        assert_eq!(task_criteria_untyped_count(criteria), 1);
+        assert_eq!(
+            apply_task_criterion_type_to_untyped(criteria, "source_review"),
+            "source_review: Find forest_growth 5678\r\ntest: Run focused test\r\n\r\nbenchmark: Compare 3m baseline"
+        );
+        assert_eq!(
+            task_criteria_untyped_count(&apply_task_criterion_type_to_untyped(
+                criteria,
+                "source_review"
+            )),
+            0
+        );
+        assert_eq!(apply_task_criterion_type_to_untyped(criteria, "unknown"), criteria);
+    }
+
+    #[test]
+    fn task_editor_applies_evidence_type_only_after_explicit_choice() {
+        use eframe::egui;
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.locale = crate::settings::Locale::English;
+        app.repo = "/synthetic/project".into();
+        app.goal = "Review forest growth record".into();
+        app.criteria = "Find forest_growth 5678\ntest: Keep this test criterion\n\nbenchmark: Keep this benchmark criterion".into();
+        let original = app.criteria.clone();
+        let mut lists = None;
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        ctx.enable_accesskit();
+        let mut frame = |app: &mut Desktop, events| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 600.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.render_task_editor_outcome(ui, &mut lists),
+            )
+        };
+        let tree = frame(&mut app, vec![])
+            .platform_output
+            .accesskit_update
+            .unwrap();
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.label().or_else(|| node.value()) == Some("Untyped criteria: 1")
+        }));
+        assert_eq!(app.criteria, original);
+
+        let apply_bounds = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == egui::accesskit::Role::Button
+                    && node.label() == Some("Apply type to untyped lines")
+            })
+            .and_then(|(_, node)| node.bounds())
+            .unwrap();
+        let apply_pos = egui::pos2(
+            ((apply_bounds.x0 + apply_bounds.x1) / 2.0) as f32,
+            ((apply_bounds.y0 + apply_bounds.y1) / 2.0) as f32,
+        );
+        for pressed in [true, false] {
+            frame(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(apply_pos),
+                    egui::Event::PointerButton {
+                        pos: apply_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        let menu = frame(&mut app, vec![])
+            .platform_output
+            .accesskit_update
+            .unwrap();
+        let source_review_bounds = menu
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label().or_else(|| node.value()) == Some("Source review"))
+            .and_then(|(_, node)| node.bounds())
+            .unwrap();
+        let source_review_pos = egui::pos2(
+            ((source_review_bounds.x0 + source_review_bounds.x1) / 2.0) as f32,
+            ((source_review_bounds.y0 + source_review_bounds.y1) / 2.0) as f32,
+        );
+        for pressed in [true, false] {
+            frame(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(source_review_pos),
+                    egui::Event::PointerButton {
+                        pos: source_review_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert_eq!(
+            app.criteria,
+            "source_review: Find forest_growth 5678\ntest: Keep this test criterion\n\nbenchmark: Keep this benchmark criterion"
+        );
+        assert!(app.operations.is_empty() && app.pending.is_none());
     }
 
     #[test]
@@ -6340,6 +6677,62 @@ mod tests {
     }
 
     #[test]
+    fn live_task_events_require_a_root_bound_result_list_or_created_contract() {
+        let mut app = workspace_app();
+        assert!(app.can_open_selected_task_events());
+
+        app.snapshot_view = "Tasks".into();
+        app.snapshot = Some(json!({"success":true,"tasks":[
+            {"task_id":"task_exact","root":"/repo"}
+        ]}));
+        assert!(app.can_open_selected_task_events());
+        app.snapshot.as_mut().unwrap()["tasks"].as_array_mut().unwrap().push(
+            json!({"task_id":"task_exact","root":"/repo"}),
+        );
+        assert!(!app.can_open_selected_task_events());
+        app.snapshot.as_mut().unwrap()["tasks"] = json!([
+            {"task_id":"task_exact","root":"/another-repo"}
+        ]);
+        assert!(!app.can_open_selected_task_events());
+
+        app.snapshot_view = "Create task".into();
+        app.snapshot = None;
+        app.task_contract_lists = Some(super::TaskContractLists {
+            observed_task: observed_task(),
+            criteria: Vec::new(),
+            non_goals: Vec::new(),
+            constraints: Vec::new(),
+        });
+        assert!(app.can_open_selected_task_events());
+        app.entity = "other".into();
+        assert!(!app.can_open_selected_task_events());
+        app.entity = "task_exact".into();
+        app.repo.clear();
+        assert!(!app.can_open_selected_task_events());
+    }
+
+    #[test]
+    fn live_task_events_keep_the_selected_root_and_disable_auto_live() {
+        let mut app = workspace_app();
+        let (event_page, event_view) = crate::view_destination("Agent event stream").unwrap();
+        assert!(app.navigate(event_page, event_view));
+        app.entity = "cached_other_task".into();
+        app.stream_id = "task:cached_other_task".into();
+        let (task_page, task_view) = crate::view_destination("Tasks").unwrap();
+        assert!(app.navigate(task_page, task_view));
+        assert_eq!(app.entity, "task_exact");
+        let scope_id = app.scope_id;
+        app.open_live_task_events(&eframe::egui::Context::default());
+        assert_eq!(app.current(), "Agent event stream");
+        assert_eq!(app.repo, "/repo");
+        assert_eq!(app.scope_id, scope_id);
+        assert_eq!(app.entity, "task_exact");
+        assert_eq!(app.stream_id, "task:task_exact");
+        assert_eq!(app.event_cursor, 0);
+        assert!(!app.auto_live);
+    }
+
+    #[test]
     fn single_event_page_has_task_identity_and_no_dead_navigation() {
         let mut app = workspace_app();
         app.snapshot_view = "Run events".into();
@@ -6466,6 +6859,8 @@ mod tests {
                 crate::theme::install(&ctx);
                 let mut app = Desktop::new();
                 app.auto_probe = false;
+                app.locale = crate::settings::Locale::English;
+                app.memory_scope = "global".into();
                 (app.page, app.view) = super::view_destination("Memory").unwrap();
                 app.set_memory_panel_key(&ctx, mode);
                 let output = crate::run_ui_frame(
@@ -6483,6 +6878,23 @@ mod tests {
                 assert!(!tree.nodes.iter().any(|(_, node)| {
                     node.label().or_else(|| node.value()) == Some(hidden)
                 }), "inactive {hidden} control visible in {mode} at {size:?}");
+                if mode == "search" {
+                    assert!(tree.nodes.iter().any(|(_, node)| {
+                        node.label().or_else(|| node.value())
+                            == Some("Global memory is shared. Check the scope before using its records.")
+                    }));
+                    assert!(!tree.nodes.iter().any(|(_, node)| {
+                        node.label().or_else(|| node.value()).is_some_and(|text| {
+                            text.contains("HTTP endpoint") || text.contains("Results are bounded")
+                        })
+                    }));
+                }
+                if mode == "manage" {
+                    assert!(tree.nodes.iter().any(|(_, node)| {
+                        node.label().or_else(|| node.value())
+                            == Some("Compaction and global promotion are unavailable in memory management.")
+                    }));
+                }
                 assert!(app.operations.is_empty());
             }
         }

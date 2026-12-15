@@ -7,6 +7,19 @@ pub struct Records<'a> {
     pub present: bool,
 }
 
+pub const AGENT_EVENT_STREAM_COMPACT_COLUMNS: &[&str] =
+    &["seq", "kind", "created_at", "success"];
+
+pub fn agent_event_stream_compact_column_width(field: &str) -> Option<f32> {
+    Some(match field {
+        "seq" => 100.0,
+        "kind" => 132.0,
+        "created_at" => 118.0,
+        "success" => 85.0,
+        _ => return None,
+    })
+}
+
 /// A concise outcome for telemetry history rows. Inference attempt rows use
 /// only the model-attempt status; transport success is a separate signal.
 pub(crate) fn telemetry_outcome(
@@ -1585,6 +1598,62 @@ mod tests {
                 czech_column_label(field).is_some(),
                 "missing Czech label: {field}"
             );
+        }
+    }
+
+    #[test]
+    fn agent_event_stream_compact_columns_fit_500_points_in_both_locales_and_keep_row_detail() {
+        use crate::settings::Locale;
+
+        let response = json!({
+            "events": [{
+                "seq": 41,
+                "kind": "task.checkpoint",
+                "created_at": 1_701_234_000.0,
+                "success": false,
+                "agent": "Primary Agent with a long display name",
+                "action": "local_ai_task with a long action description",
+                "duration_ms": 142,
+            }]
+        });
+        let table = records("Agent event stream", &response).unwrap();
+        assert_eq!(
+            table.columns,
+            &["seq", "kind", "agent", "action", "success", "duration_ms"]
+        );
+        assert_eq!(table.values[0]["agent"], "Primary Agent with a long display name");
+        assert_eq!(table.values[0]["action"], "local_ai_task with a long action description");
+        assert_eq!(table.values[0]["duration_ms"], 142);
+        assert_eq!(
+            telemetry_outcome(Locale::English, table.values[0]),
+            "Failed"
+        );
+        assert_eq!(
+            telemetry_outcome(Locale::Czech, table.values[0]),
+            "Selhalo"
+        );
+
+        let compact_width = AGENT_EVENT_STREAM_COMPACT_COLUMNS
+            .iter()
+            .map(|column| agent_event_stream_compact_column_width(column).unwrap())
+            .sum::<f32>()
+            + 6.0 * (AGENT_EVENT_STREAM_COMPACT_COLUMNS.len() - 1) as f32;
+        assert!(compact_width <= 500.0, "compact width was {compact_width}");
+        for (locale, expected) in [
+            (
+                Locale::English,
+                ["Sequence", "Kind", "Created at", "Success"],
+            ),
+            (
+                Locale::Czech,
+                ["Pořadí", "Druh", "Vytvořeno", "Úspěch"],
+            ),
+        ] {
+            let labels = AGENT_EVENT_STREAM_COMPACT_COLUMNS
+                .iter()
+                .map(|column| localized_column_label(locale, column))
+                .collect::<Vec<_>>();
+            assert_eq!(labels, expected.into_iter().map(str::to_owned).collect::<Vec<_>>());
         }
     }
 

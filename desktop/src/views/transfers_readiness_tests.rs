@@ -476,8 +476,20 @@ fn export_restore_and_maintenance_steps_have_english_and_czech_labels() {
             "Po kontrole přesného cíle obnovte vybraný archiv do zvoleného projektu.",
         ),
         (
-            "This archive restores indexes and cards, not the project's source files. Keep the source files in the selected project.",
-            "Tento archiv obnoví indexy a karty, nikoli zdrojové soubory projektu. Zdrojové soubory ponechte ve vybraném projektu.",
+            "ZIP restores saved index data (file references, cards, search records), not source files. Keep source files in the target folder.",
+            "ZIP obnoví uložená indexovaná data (odkazy na soubory, karty a záznamy hledání), nikoli zdrojové soubory. Zdrojové soubory ponechte v cílové složce.",
+        ),
+        (
+            "Picker cancelled. Previous path kept; no transfer started.",
+            "Výběr zrušen. Předchozí cesta zůstala; přenos nebyl spuštěn.",
+        ),
+        (
+            "You can cancel on the review screen before sending. Once import starts, it cannot be stopped here.",
+            "Přenos můžete zrušit na obrazovce kontroly před odesláním. Po spuštění importu jej zde nelze zastavit.",
+        ),
+        (
+            "You can cancel on the review screen before sending. Once export starts, it cannot be stopped here. The ZIP is published only after transfer and validation complete.",
+            "Přenos můžete zrušit na obrazovce kontroly před odesláním. Po spuštění exportu jej zde nelze zastavit. ZIP se zveřejní až po dokončení přenosu a ověření.",
         ),
     ] {
         assert_eq!(
@@ -523,6 +535,20 @@ fn export_readiness_requires_a_successful_exact_project_observation() {
         export_index("/repo", Some(&json!({"success":true,"projects":[]}))).state,
         ExportIndexState::Unregistered
     );
+}
+
+#[test]
+fn export_confirmation_reports_partial_and_unverified_index_readiness_for_exact_root() {
+    let app = app(observed(json!({"root":"/repo", "status":"running"})));
+    let (partial, limited) = app.export_confirmation_notice("/repo");
+    assert!(limited);
+    assert!(partial.contains("Indexing is partial"));
+    assert!(partial.contains("separate code symbols"));
+
+    let (other_root, unverified) = app.export_confirmation_notice("/sibling");
+    assert!(unverified);
+    assert!(other_root.contains("unverified for this project"));
+    assert!(!other_root.contains("Indexing is partial"));
 }
 
 #[test]
@@ -818,7 +844,7 @@ fn transfer_modes_show_only_their_own_actions() {
         ),
         (
             TransferMode::Restore,
-            ["Import project", "This archive restores indexes and cards, not the project's source files. Keep the source files in the selected project."],
+            ["Import project", "ZIP restores saved index data (file references, cards, search records), not source files. Keep source files in the target folder."],
             ["Export project", "Open maintenance"],
             false,
         ),
@@ -841,7 +867,38 @@ fn transfer_modes_show_only_their_own_actions() {
             assert!(!labels.contains(&label), "{mode:?} should hide {label}");
         }
         assert_eq!(labels.contains(&"Project export readiness"), readiness);
+        if mode == TransferMode::Restore {
+            assert!(labels.iter().any(|label| label.contains("Once import starts, it cannot be stopped here.")));
+        }
     }
+}
+
+#[test]
+fn picker_cancellation_feedback_persists_and_clears_on_edit_or_tab_change() {
+    let mut app = app(json!({"success":true}));
+    let ctx = context();
+    seed_transfer(&ctx, app.scope_id, TransferMode::Restore, "/tmp/out.zip", "");
+    let path_id = transfer_path_id(app.scope_id, TransferMode::Restore).unwrap();
+    let status_id = transfer_picker_cancelled_id(path_id);
+    update_transfer_picker_cancelled(&ctx, status_id, true, true, false);
+
+    for _ in 0..2 {
+        let output = frame(&mut app, &ctx, 420.0, vec![]);
+        let visible = labels(&output);
+        assert!(visible.contains(&"Picker cancelled. Previous path kept; no transfer started."));
+        assert!(!visible.contains(&"Choose an existing ZIP file to continue."));
+    }
+
+    update_transfer_picker_cancelled(&ctx, status_id, false, false, true);
+    let output = frame(&mut app, &ctx, 420.0, vec![]);
+    let visible = labels(&output);
+    assert!(!visible.contains(&"Picker cancelled. Previous path kept; no transfer started."));
+    assert!(visible.contains(&"Choose an existing ZIP file to continue."));
+
+    update_transfer_picker_cancelled(&ctx, status_id, true, true, false);
+    clear_transfer_picker_cancelled(&ctx, app.scope_id);
+    let output = frame(&mut app, &ctx, 420.0, vec![]);
+    assert!(!labels(&output).contains(&"Picker cancelled. Previous path kept; no transfer started."));
 }
 
 #[test]
@@ -866,19 +923,17 @@ fn export_and_restore_keep_separate_project_scoped_paths() {
 }
 
 #[test]
-fn restore_shows_exact_target_once_at_compact_and_wide_sizes_in_both_locales() {
-    for (locale, target_label, project_label, project_action_label) in [
+fn restore_shows_exact_target_once_and_uses_workspace_switcher_at_both_widths() {
+    for (locale, target_label, project_label) in [
         (
             crate::settings::Locale::English,
             "Restore target: /workspace/alpha/Shared",
             "Project: alpha / Shared",
-            "Change project…",
         ),
         (
             crate::settings::Locale::Czech,
             "Cíl obnovy: /workspace/alpha/Shared",
             "Projekt: alpha / Shared",
-            "Změnit projekt…",
         ),
     ] {
         for width in [420.0, 920.0] {
@@ -897,7 +952,10 @@ fn restore_shows_exact_target_once_at_compact_and_wide_sizes_in_both_locales() {
             let output = frame(&mut app, &ctx, width, vec![]);
             let labels = labels(&output);
             assert!(labels.contains(&target_label), "missing exact target at {width}: {labels:?}");
-            assert!(labels.contains(&project_action_label));
+            assert!(labels.contains(&match locale {
+                crate::settings::Locale::English => "Change project…",
+                crate::settings::Locale::Czech => "Změnit projekt…",
+            }), "missing project switch at {width}: {labels:?}");
             assert!(
                 !labels.contains(&project_label),
                 "duplicate project identity at {width}: {labels:?}"

@@ -89,6 +89,57 @@ fn export_index<'a>(root: &str, snapshot: Option<&'a Value>) -> ExportIndex<'a> 
     }
 }
 
+impl Desktop {
+    pub(crate) fn export_confirmation_notice(&self, root: &str) -> (String, bool) {
+        let snapshot = match self.snapshot_view.as_str() {
+            "Project and diagnostics archives" => self.snapshot.as_ref(),
+            "Export project" if self.service != Some(false) => self
+                .archive_index_observation
+                .as_ref()
+                .filter(|(observed_at, _)| {
+                    observed_at.elapsed() < inventory_prefetch::FRESH_FOR
+                })
+                .map(|(_, snapshot)| snapshot),
+            _ => None,
+        };
+        let state = if root != self.repo {
+            ExportIndexState::Unknown
+        } else {
+            export_index(root, snapshot).state
+        };
+        let notice = translations::text(
+            self.locale,
+            "Project ZIPs include saved references, cards and search records, but not source files or separate code symbols.",
+        );
+        let (readiness, limited) = match state {
+            ExportIndexState::Complete => (
+                "Hub reports indexing complete for this project.",
+                false,
+            ),
+            ExportIndexState::Partial => (
+                "Indexing is partial; files still awaiting indexing are absent.",
+                true,
+            ),
+            ExportIndexState::NoProject => (
+                "No project is selected, so project index readiness cannot be checked.",
+                true,
+            ),
+            ExportIndexState::Unknown
+            | ExportIndexState::Unregistered
+            | ExportIndexState::Stale
+            | ExportIndexState::MissingFolder
+            | ExportIndexState::NeedsAttention => (
+                "Readiness is unverified for this project; refresh indexing in Projects.",
+                true,
+            ),
+        };
+        (
+            format!("{} {}", notice, translations::text(self.locale, readiness)),
+            limited,
+        )
+    }
+}
+
 fn export_count(project: &Value, key: &str, locale: crate::settings::Locale) -> String {
     project[key]
         .as_u64()
@@ -687,6 +738,40 @@ fn transfer_path_id(scope_id: u64, mode: TransferMode) -> Option<egui::Id> {
     Some(egui::Id::unique((key, scope_id)))
 }
 
+fn transfer_picker_cancelled_id(path_id: egui::Id) -> egui::Id {
+    egui::Id::unique(("transfer_picker_cancelled", path_id))
+}
+
+fn clear_transfer_picker_cancelled(ctx: &egui::Context, scope_id: u64) {
+    ctx.data_mut(|data| {
+        for mode in [TransferMode::Export, TransferMode::Restore] {
+            if let Some(path_id) = transfer_path_id(scope_id, mode) {
+                data.remove::<bool>(transfer_picker_cancelled_id(path_id));
+            }
+        }
+    });
+}
+
+fn update_transfer_picker_cancelled(
+    ctx: &egui::Context,
+    status_id: egui::Id,
+    picker_opened: bool,
+    picker_cancelled: bool,
+    path_edited: bool,
+) {
+    if picker_opened {
+        ctx.data_mut(|data| {
+            if picker_cancelled {
+                data.insert_temp(status_id, true);
+            } else {
+                data.remove::<bool>(status_id);
+            }
+        });
+    } else if path_edited {
+        ctx.data_mut(|data| data.remove::<bool>(status_id));
+    }
+}
+
 fn transfer_project_picker_id(scope_id: u64) -> egui::Id {
     egui::Id::unique(("transfers_project_picker", scope_id))
 }
@@ -701,6 +786,22 @@ fn transfer_pending_export_path_id() -> egui::Id {
 
 fn transfer_pending_restore_tab_id() -> egui::Id {
     egui::Id::unique("transfers_pending_restore_tab")
+}
+
+fn apply_archive_picker_selection(
+    current: &mut String,
+    picker_opened: bool,
+    selected: Option<String>,
+) -> bool {
+    if !picker_opened {
+        return false;
+    }
+    if let Some(selected) = selected {
+        *current = selected;
+        false
+    } else {
+        true
+    }
 }
 
 pub(super) fn focus_diagnostics_export(ctx: &egui::Context, scope_id: u64) {
@@ -827,6 +928,7 @@ impl Desktop {
             ] {
                 if theme::tab(ui, translations::text(self.locale, label), mode == candidate).clicked() {
                     mode = candidate;
+                    clear_transfer_picker_cancelled(ctx, self.scope_id);
                     ctx.data_mut(|data| data.insert_temp(mode_id, mode.index()));
                 }
             }
@@ -972,8 +1074,14 @@ impl Desktop {
         } else {
             ui.horizontal_wrapped(|ui| {
                 if project_selected {
-                    // The exact restore target is shown immediately below;
-                    // repeat only the project action here to keep this step compact.
+                    ui.add(
+                        egui::Label::new(format!(
+                            "{}: {}",
+                            translations::text(self.locale, "Restore target"),
+                            self.repo
+                        ))
+                        .wrap(),
+                    );
                     if theme::quiet_button(
                         ui,
                         translations::text(self.locale, "Change project…"),
@@ -982,30 +1090,15 @@ impl Desktop {
                     {
                         self.choose_repository();
                     }
-                } else {
-                    ui.label(translations::text(self.locale, "Project not selected"));
-                    if theme::quiet_button(
-                        ui,
-                        translations::text(self.locale, "Choose project…"),
-                    )
-                    .clicked()
-                    {
-                        self.choose_repository();
-                    }
+                } else if theme::quiet_button(
+                    ui,
+                    translations::text(self.locale, "Choose project…"),
+                )
+                .clicked()
+                {
+                    self.choose_repository();
                 }
             });
-        }
-        if mode == TransferMode::Restore {
-            if project_selected {
-                ui.add(
-                    egui::Label::new(format!(
-                        "{}: {}",
-                        translations::text(self.locale, "Restore target"),
-                        self.repo
-                    ))
-                    .wrap(),
-                );
-            }
         }
 
         let path_id = transfer_path_id(self.scope_id, mode).expect("export or restore has a path");
@@ -1031,6 +1124,7 @@ impl Desktop {
             let field_label = ui.strong(translations::text(self.locale, path_label));
             let picker_text = translations::text(self.locale, picker_label);
             let mut selected_path = None;
+            let mut picker_opened = false;
             let choose_path = || {
                 let selected = if is_export {
                     rfd::FileDialog::new()
@@ -1043,39 +1137,70 @@ impl Desktop {
                 };
                 selected
             };
-            let hint = translations::text(self.locale, "Choose a ZIP file or destination…");
+            let hint = translations::text(
+                self.locale,
+                if is_export {
+                    "Choose a new ZIP destination…"
+                } else {
+                    "Choose an existing ZIP file…"
+                },
+            );
+            let mut path_edited = false;
             if ui.available_width() >= 620.0 {
                 ui.horizontal(|ui| {
                     let width = (ui.available_width() - 230.0).max(180.0);
-                    ui.add(
+                    path_edited = ui.add(
                         egui::TextEdit::singleline(&mut archive_path)
                             .id_salt(path_id)
                             .hint_text(hint)
                             .desired_width(width),
                     )
-                    .labelled_by(field_label.id);
+                    .labelled_by(field_label.id)
+                    .changed();
                     if ui.button(picker_text).clicked() {
+                        picker_opened = true;
                         selected_path = choose_path();
                     }
                 });
             } else {
-                ui.add(
+                path_edited = ui.add(
                     egui::TextEdit::singleline(&mut archive_path)
                         .id_salt(path_id)
                         .hint_text(hint)
                         .desired_width(f32::INFINITY),
                 )
-                .labelled_by(field_label.id);
+                .labelled_by(field_label.id)
+                .changed();
                 if ui.button(picker_text).clicked() {
+                    picker_opened = true;
                     selected_path = choose_path();
                 }
             }
-            if let Some(path) = selected_path {
-                archive_path = path.to_string_lossy().into_owned();
-            }
+            let picker_cancelled_now = apply_archive_picker_selection(
+                &mut archive_path,
+                picker_opened,
+                selected_path.map(|path| path.to_string_lossy().into_owned()),
+            );
+            let picker_status_id = transfer_picker_cancelled_id(path_id);
+            update_transfer_picker_cancelled(
+                ctx,
+                picker_status_id,
+                picker_opened,
+                picker_cancelled_now,
+                path_edited,
+            );
+            let picker_cancelled = ctx
+                .data(|data| data.get_temp::<bool>(picker_status_id))
+                .unwrap_or(false);
             ctx.data_mut(|data| data.insert_temp(path_id, archive_path.clone()));
             self.archive_path.clone_from(&archive_path);
             let file_selected = !archive_path.trim().is_empty();
+            if picker_cancelled {
+                ui.small(translations::text(
+                    self.locale,
+                    "Picker cancelled. Previous path kept; no transfer started.",
+                ));
+            }
             if is_export {
                 ui.horizontal_wrapped(|ui| {
                     let project_title = translations::text(self.locale, "Export project");
@@ -1087,6 +1212,7 @@ impl Desktop {
                         .inner
                         .on_hover_text(translations::text(self.locale, "Save the selected project's indexes and cards. Requires a project and a new ZIP destination; existing files are never overwritten."));
                     if project.clicked() {
+                        ctx.data_mut(|data| data.remove::<bool>(picker_status_id));
                         self.confirm(
                             project_title,
                             request("bundle_export", json!({"file": archive_path, "root": self.repo, "confirmed": true})),
@@ -1100,6 +1226,7 @@ impl Desktop {
                         .add_enabled(file_selected, egui::Button::new(diagnostics_title))
                         .on_hover_text(translations::text(self.locale, "Save an encrypted support archive to a new ZIP path. No project is required; the password is shown in the result."));
                     if diagnostics.clicked() {
+                        ctx.data_mut(|data| data.remove::<bool>(picker_status_id));
                         self.confirm(
                             diagnostics_title,
                             request("diagnostics_export", json!({"file": archive_path, "root": self.repo, "confirmed": true})),
@@ -1107,7 +1234,7 @@ impl Desktop {
                     }
                 });
             } else {
-                ui.label(translations::text(self.locale, "This archive restores indexes and cards, not the project's source files. Keep the source files in the selected project."));
+                ui.label(translations::text(self.locale, "ZIP restores saved index data (file references, cards, search records), not source files. Keep source files in the target folder."));
                 let title = translations::text(self.locale, "Import project");
                 if ui
                     .add_enabled_ui(file_selected && project_selected, |ui| {
@@ -1117,6 +1244,7 @@ impl Desktop {
                     .on_hover_text(translations::text(self.locale, "Restore indexed data into the selected project. Requires a project and an existing ZIP file."))
                     .clicked()
                 {
+                    ctx.data_mut(|data| data.remove::<bool>(picker_status_id));
                     self.confirm(
                         title,
                         request(
@@ -1125,21 +1253,40 @@ impl Desktop {
                         ),
                     );
                 }
+                ui.small(translations::text(
+                    self.locale,
+                    "You can cancel on the review screen before sending. Once import starts, it cannot be stopped here.",
+                ));
             }
-            let status = if !file_selected {
-                "Choose the ZIP file or destination to continue."
-            } else if !project_selected && is_export {
-                "Encrypted diagnostics can be exported without a project."
-            } else if !project_selected {
-                "Choose a project before restoring."
+            if is_export {
+                ui.small(translations::text(
+                    self.locale,
+                    "You can cancel on the review screen before sending. Once export starts, it cannot be stopped here. The ZIP is published only after transfer and validation complete.",
+                ));
+            }
+            let status = if picker_cancelled {
+                None
+            } else if !file_selected {
+                Some(if is_export {
+                    "Choose a new ZIP destination to continue."
+                } else {
+                    "Choose an existing ZIP file to continue."
+                })
+            } else if !project_selected && !is_export {
+                Some("Choose a project before restoring.")
             } else {
-                "Review the exact file and project before the transfer starts."
+                None
             };
-            ui.add(egui::Label::new(
-                egui::RichText::new(translations::text(self.locale, status))
-                    .size(12.0)
-                    .color(theme::muted(ui)),
-            ).wrap());
+            if let Some(status) = status {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(translations::text(self.locale, status))
+                            .size(12.0)
+                            .color(theme::muted(ui)),
+                    )
+                    .wrap(),
+                );
+            }
         });
 
         if is_export && project_selected {
@@ -1192,6 +1339,20 @@ mod readiness_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picker_cancel_keeps_previous_path_and_does_not_claim_transfer_started() {
+        let mut path = r"C:\private\selected.zip".to_owned();
+        assert!(apply_archive_picker_selection(&mut path, true, None));
+        assert_eq!(path, r"C:\private\selected.zip");
+        assert!(!apply_archive_picker_selection(
+            &mut path,
+            true,
+            Some(r"C:\private\replacement.zip".to_owned()),
+        ));
+        assert_eq!(path, r"C:\private\replacement.zip");
+        assert!(!apply_archive_picker_selection(&mut path, false, None));
+    }
 
     #[test]
     fn diagnostics_export_opens_export_tab_and_closes_project_picker_without_losing_paths() {

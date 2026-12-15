@@ -1,4 +1,5 @@
 use super::*;
+use super::import_indexing_message;
 
 fn app(label: &str, receipt: Value) -> Desktop {
     let mut app = Desktop::new();
@@ -208,17 +209,17 @@ fn archive_outcomes_preserve_partial_failed_unknown_and_scope_conflicts() {
 }
 
 #[test]
-fn cancelled_transfer_shows_destination_check_before_retry_in_both_locales() {
+fn hub_reported_cancellation_is_labeled_as_a_receipt_not_an_available_action() {
     for (locale, title, next_step) in [
         (
             crate::settings::Locale::English,
-            "Cancelled",
-            "Check the destination for partial data before using it or starting another transfer.",
+            "Hub-reported cancellation",
+            "Check the source and destination, including any partial result, before trying again.",
         ),
         (
             crate::settings::Locale::Czech,
-            "Zrušeno",
-            "Před použitím dat nebo dalším přenosem zkontrolujte, zda v cíli nezůstala neúplná data.",
+            "Hub hlásí zrušení",
+            "Před opakováním zkontrolujte zdroj, cíl i případný částečný výsledek.",
         ),
     ] {
         let mut app = app(
@@ -251,6 +252,7 @@ fn import_receipt_uses_observed_paths_counts_and_cleanup_warning_at_both_widths(
         for expected in [
             "Import completed",
             "Cleanup pending",
+            "Verify indexing in Projects",
             "/reviewed-project",
             "/observed-source.zip",
             "12",
@@ -262,6 +264,9 @@ fn import_receipt_uses_observed_paths_counts_and_cleanup_warning_at_both_widths(
         assert!(!text.contains(&"/current-draft-project"));
         assert!(!text.contains(&"/current-draft.zip"));
         assert!(text.iter().any(|text| text.contains("2048 bytes")));
+        assert!(text
+            .iter()
+            .any(|label| label.contains("Indexing status is unknown")));
         for (_, node) in &output
             .platform_output
             .accesskit_update
@@ -297,7 +302,10 @@ fn incomplete_import_shows_recovery_and_redacted_error_without_retry_action() {
     assert!(text.contains(&"Incomplete"));
     assert!(text
         .iter()
-        .any(|value| value.contains("recovery is pending")));
+        .any(|value| value.contains("attempt recovery from the staged archive on startup")));
+    assert!(text
+        .iter()
+        .any(|value| value.contains("this receipt does not confirm success")));
     assert!(text
         .iter()
         .any(|value| value.contains("Index restore failed")));
@@ -314,6 +322,39 @@ fn incomplete_import_shows_recovery_and_redacted_error_without_retry_action() {
     assert!(labels(&output)
         .iter()
         .all(|value| !value.contains("credential-fixture")));
+}
+
+#[test]
+fn completed_import_verification_opens_projects_without_replaying_import() {
+    let mut app = app(
+        "Import project",
+        json!({
+            "success":true,"status":"complete","root":"/reviewed",
+            "desktop_transfer":{"operation":"bundle_import","root":"/reviewed","file":"/source.zip"}
+        }),
+    );
+    let output = click(&mut app, &context(), "Verify indexing in Projects");
+    assert_eq!(app.current(), "Projects");
+    assert!(!app.operations.iter().any(|operation| operation.key.contains("bundle_import")));
+    let output_labels = labels(&output);
+    assert!(!output_labels.contains(&"Import project"));
+}
+
+#[test]
+fn import_receipt_indexing_copy_uses_known_fields_and_fails_closed_when_missing() {
+    for (receipt, expected) in [
+        (json!({"indexing_status":"queued","reindex_required":true}), "Indexing is queued"),
+        (json!({"indexing_status":"not_configured","reindex_required":false}), "Indexing is not configured"),
+        (json!({"indexing_status":"complete","reindex_required":false}), "Hub reports indexing complete"),
+        (json!({"reindex_required":true}), "Reindexing is required"),
+        (json!({"reindex_required":false}), "Reindexing was not reported as required"),
+        (json!({"indexing_status":"future_state"}), "Indexing status is unknown"),
+        (json!({}), "Indexing status is unknown"),
+    ] {
+        let message = import_indexing_message(&receipt);
+        assert!(message.contains(expected), "{receipt}: {message}");
+        assert!(message.starts_with("Only included index data was restored."));
+    }
 }
 
 #[test]
@@ -453,6 +494,9 @@ fn archive_progress_and_history_show_status_without_paths_or_passwords() {
     let output = frame(&mut app, &context(), 390.0, vec![]);
     let text = labels(&output);
     assert!(text.contains(&"Transfer in progress."));
+    assert!(text
+        .iter()
+        .any(|label| label.contains("cannot be stopped from this window")));
     assert!(text.iter().any(|label| label.contains("64 / 128 B")));
     assert!(text.contains(&"Recent background transfers"));
     assert!(text.contains(&"Archive saved"));
@@ -473,6 +517,9 @@ fn archive_transfer_without_reported_progress_does_not_invent_a_phase_or_success
     let output = frame(&mut app, &context(), 600.0, vec![]);
     let text = labels(&output);
     assert!(text.contains(&"Waiting for transfer details."));
+    assert!(text
+        .iter()
+        .any(|label| label.contains("cannot be stopped from this window")));
     assert!(!text.contains(&"Transfer in progress."));
     assert!(!text.contains(&"Archive saved"));
 }

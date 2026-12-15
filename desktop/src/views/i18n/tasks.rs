@@ -86,6 +86,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("{label} is still loading. The current section was kept; try again after it finishes.", "{label} se stále načítá. Aktuální část zůstala otevřená; zkuste to znovu po dokončení načítání."),
     ("The task list is still loading. The current section was kept; try again after it finishes.", "Seznam úloh se stále načítá. Aktuální část zůstala otevřená; zkuste to znovu po dokončení načítání."),
     ("Memory scope", "Rozsah paměti"),
+    ("Global memory is shared. Check the scope before using its records.", "Globální paměť je sdílená. Před použitím jejích záznamů zkontrolujte rozsah."),
     ("Memory kind", "Typ paměti"),
     ("Manage", "Spravovat"),
     ("Exact scope ID", "Přesné ID rozsahu"),
@@ -98,6 +99,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Search query", "Hledaný výraz"),
     ("Search memory…", "Hledat v paměti…"),
     ("More search options", "Další možnosti hledání"),
+    ("Search returns at most {limit} records; matching records outside this limit will not be shown.", "Hledání vrátí nejvýše {limit} záznamů; další odpovídající záznamy se nezobrazí."),
     ("Reset memory search", "Obnovit hledání paměti"),
     ("Loaded matches: {count}", "Načtené shody: {count}"),
     ("Discard entry draft", "Zahodit koncept záznamu"),
@@ -178,6 +180,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Save the plan with typed acceptance criteria and finish any open task draft first.", "Nejprve uložte plán s typovanými kritérii přijetí a dokončete otevřený koncept úlohy."),
     ("Bind selected execution task", "Propojit vybranou úlohu provádění"),
     ("Open selected task run history", "Otevřít historii spuštění vybrané úlohy"),
+    ("Live events", "Živé události"),
     ("No task selected.", "Není vybrána žádná úloha."),
     ("Task selected from the list.", "Úloha je vybrána ze seznamu."),
     ("Inspect run events", "Prohlédnout události spuštění"),
@@ -187,8 +190,11 @@ const CATALOG: &[(&str, &str)] = &[
     ("Describe the checks that will prove the outcome is complete.", "Popište kontroly, které prokážou dokončení výsledku."),
     ("Criterion", "Kritérium"),
     ("Each line should be one observable, verifiable result", "Každý řádek má obsahovat jeden pozorovatelný a ověřitelný výsledek"),
-    ("For a new task, prefix each criterion with source_review:, test:, or benchmark:. An explicit execution graph in the SLO profile keeps its own evidence types.", "U nové úlohy uveďte před každým kritériem source_review:, test: nebo benchmark:. Výslovný graf provádění v profilu SLO používá vlastní typy důkazů."),
+    ("Choose an evidence type for each untyped line. Existing typed lines stay unchanged. An explicit execution graph in the SLO profile keeps its own evidence types.", "U každého neoznačeného řádku vyberte typ důkazu. Označené řádky zůstanou beze změny. Výslovný graf provádění v profilu SLO používá vlastní typy důkazů."),
     ("One criterion per line.", "Jedno kritérium na řádek."),
+    ("Untyped criteria: {count}", "Neoznačená kritéria: {count}"),
+    ("Apply type to untyped lines", "Použít typ na neoznačené řádky"),
+    ("Choose one type. It applies only to untyped lines; existing typed lines stay unchanged.", "Vyberte jeden typ. Použije se jen na neoznačené řádky; označené řádky zůstanou beze změny."),
     ("Add criterion", "Přidat kritérium"),
     ("Task settings", "Nastavení úlohy"),
     ("Contract scope", "Rozsah smlouvy"),
@@ -321,7 +327,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Repository facts use the versioned Knowledge preview and save workflow.", "Fakta o repozitáři používají náhled verzovaných znalostí a postup uložení."),
     ("Open repository Knowledge", "Otevřít znalosti repozitáře"),
     ("Exact record ID (select a row or enter the ID)", "Přesné ID záznamu (vyberte řádek nebo zadejte ID)"),
-    ("Results are bounded, not an exhaustive inventory. Global scope is shared; select it explicitly. Compaction and global promotion are not authorized by this HTTP endpoint.", "Výsledky jsou omezené a nepředstavují úplný přehled. Globální rozsah je sdílený; vyberte jej výslovně. Tento koncový bod HTTP nepovoluje kompakci ani globální povýšení."),
+    ("Compaction and global promotion are unavailable in memory management.", "V části Spravovat nelze paměť komprimovat ani povyšovat záznamy do globálního rozsahu."),
     ("Worktree mutations require an independently verified scope and are not supported here.", "Změny worktree vyžadují nezávisle ověřený rozsah a zde nejsou podporovány."),
     ("List incidents", "Zobrazit incidenty"),
     ("Choose a project to list or search incidents.", "Pro výpis nebo hledání incidentů vyberte projekt."),
@@ -560,6 +566,9 @@ mod tests {
             ("Manage", "Spravovat"),
             ("Exact scope ID", "Přesné ID rozsahu"),
             ("More search options", "Další možnosti hledání"),
+            ("Global memory is shared. Check the scope before using its records.", "Globální paměť je sdílená. Před použitím jejích záznamů zkontrolujte rozsah."),
+            ("Search returns at most {limit} records; matching records outside this limit will not be shown.", "Hledání vrátí nejvýše {limit} záznamů; další odpovídající záznamy se nezobrazí."),
+            ("Compaction and global promotion are unavailable in memory management.", "V části Spravovat nelze paměť komprimovat ani povyšovat záznamy do globálního rozsahu."),
             ("Reset memory search", "Obnovit hledání paměti"),
             ("Discard entry draft", "Zahodit koncept záznamu"),
             ("Discard quarantine draft", "Zahodit koncept karantény"),
@@ -571,5 +580,21 @@ mod tests {
             super::text(Locale::Czech, "Loaded matches: {count}"),
             "Načtené shody: {count}"
         );
+    }
+
+    #[test]
+    fn task_criterion_evidence_choice_copy_is_localized() {
+        for (english, czech) in [
+            ("Untyped criteria: {count}", "Neoznačená kritéria: {count}"),
+            ("Apply type to untyped lines", "Použít typ na neoznačené řádky"),
+            (
+                "Choose one type. It applies only to untyped lines; existing typed lines stay unchanged.",
+                "Vyberte jeden typ. Použije se jen na neoznačené řádky; označené řádky zůstanou beze změny.",
+            ),
+            ("Live events", "Živé události"),
+        ] {
+            assert_eq!(super::text(Locale::English, english), english);
+            assert_eq!(super::text(Locale::Czech, english), czech);
+        }
     }
 }

@@ -1112,6 +1112,8 @@ fn confirmation_includes_exact_mutation_identity_and_excludes_binary_or_secrets(
 fn all_native_views_render_offline_without_spawning_adapter() {
     for (layout, size) in [
         ("compact", egui::vec2(800.0, 500.0)),
+        // An 800×600 physical window at 125% maps to these logical points.
+        ("125%-scaled compact", egui::vec2(640.0, 480.0)),
         ("standard", egui::vec2(1200.0, 760.0)),
     ] {
         for (locale, refresh_label) in [
@@ -1219,6 +1221,78 @@ fn all_native_views_render_offline_without_spawning_adapter() {
                             }),
                             "No on-screen {refresh_label} control for {name} in the {layout} layout and {locale:?}/{appearance:?}"
                         );
+                        if layout == "125%-scaled compact" {
+                            let refresh_bounds = tree
+                                .nodes
+                                .iter()
+                                .find(|(_, node)| {
+                                    node.role() == egui::accesskit::Role::Button
+                                        && node.label() == Some(refresh_label)
+                                        && !node.is_disabled()
+                                })
+                                .and_then(|(_, node)| node.bounds())
+                                .unwrap_or_else(|| {
+                                    panic!(
+                                        "Missing accessible {refresh_label} control for {name} in {locale:?}/{appearance:?}"
+                                    )
+                                });
+                            assert!(
+                                refresh_bounds.x1 - refresh_bounds.x0 >= 40.0
+                                    && refresh_bounds.y1 - refresh_bounds.y0 >= 24.0
+                                    && refresh_bounds.x0 >= 0.0
+                                    && refresh_bounds.y0 >= 0.0
+                                    && refresh_bounds.x1 <= size.x as f64
+                                    && refresh_bounds.y1 <= size.y as f64,
+                                "Accessible {refresh_label} control must remain meaningful and on-screen for {name} in {locale:?}/{appearance:?}: {refresh_bounds:?}"
+                            );
+
+                            ctx.memory_mut(|memory| {
+                                if let Some(focused) = memory.focused() {
+                                    memory.surrender_focus(focused);
+                                }
+                            });
+                            let tab_output = crate::run_ui_frame(
+                                &ctx,
+                                egui::RawInput {
+                                    screen_rect: Some(egui::Rect::from_min_size(
+                                        egui::Pos2::ZERO,
+                                        size,
+                                    )),
+                                    events: vec![egui::Event::Key {
+                                        key: egui::Key::Tab,
+                                        physical_key: None,
+                                        pressed: true,
+                                        repeat: false,
+                                        modifiers: egui::Modifiers::NONE,
+                                    }],
+                                    ..Default::default()
+                                },
+                                |ui| app.render_ui(ui),
+                            );
+                            let focused = ctx.memory(|memory| memory.focused());
+                            let focused_response = focused.and_then(|id| ctx.read_response(id));
+                            assert!(
+                                focused_response.as_ref().is_some_and(|response| {
+                                    response.has_focus()
+                                        && response.rect.width() >= 24.0
+                                        && response.rect.height() >= 24.0
+                                        && egui::Rect::from_min_size(egui::Pos2::ZERO, size)
+                                            .contains_rect(response.rect)
+                                }),
+                                "Tab after navigating to {name} must focus a meaningful control fully inside {layout} in {locale:?}/{appearance:?}; focus={focused:?}, response={:?}",
+                                focused_response.as_ref().map(|response| response.rect)
+                            );
+                            assert!(
+                                app.busy.is_none()
+                                    && app.operations.is_empty()
+                                    && app.pending.is_none(),
+                                "Keyboard navigation must not launch backend work for {name} in {locale:?}/{appearance:?}: busy={:?}, operations={}, pending={}, output_shapes={}",
+                                &app.busy,
+                                app.operations.len(),
+                                app.pending.is_some(),
+                                tab_output.shapes.len(),
+                            );
+                        }
                         assert!(
                             app.busy.is_none() && app.operations.is_empty(),
                             "Unexpected adapter for {name} in the {layout} layout"
