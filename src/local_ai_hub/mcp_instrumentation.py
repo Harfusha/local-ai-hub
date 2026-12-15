@@ -594,8 +594,19 @@ def _instrumented_tool(services_module: Any = None):
                     services_module.diagnostics_disabled_response(), fn.__name__, arguments,
                 )
             if fn.__name__ == "local_ai_task" and arguments.get("action") == "benchmark":
+                # MCP adapters materialize Python signature defaults before
+                # invoking this wrapper. Validate the original caller object so
+                # omitted defaults do not become false unsupported controls.
+                raw_call = getattr(services_module, "_CURRENT_MCP_CALL_ARGUMENTS", None)
+                raw_value = raw_call.get() if raw_call is not None else None
+                benchmark_arguments = (
+                    dict(raw_value[1])
+                    if isinstance(raw_value, tuple) and len(raw_value) == 2
+                    and raw_value[0] == fn.__name__ and isinstance(raw_value[1], dict)
+                    else dict(arguments)
+                )
                 validation_error = services_module.validate_operation_arguments(
-                    "local_ai_task", "benchmark", arguments, features=services_module.FEATURES,
+                    "local_ai_task", "benchmark", benchmark_arguments, features=services_module.FEATURES,
                 )
                 if validation_error is not None:
                     return services_module._agent_output(services_module.contract_error(
