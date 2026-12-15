@@ -40,13 +40,13 @@ class TestFeatureSetDefaults:
 
 
 @pytest.mark.parametrize(
-    ("profile", "can_submit"),
-    [("cpu", False), ("integrated", False), ("low", False), ("balanced", False), ("high", False), ("max", False)],
+    "profile",
+    ["cpu", "integrated", "low", "balanced", "medium", "high", "max"],
 )
-def test_bounded_work_submit_action_requires_qualified_route(profile, can_submit):
+def test_bounded_work_submit_action_needs_no_model_qualification(profile):
     fs = FeatureSet({"features": {"bounded_local_work": True}, "hardware": {"profile": profile}})
 
-    assert ("submit" in fs.supported_work_actions()) is can_submit
+    assert "submit" in fs.supported_work_actions()
 
 
 def test_hardware_capabilities_use_detected_effective_profile():
@@ -62,30 +62,16 @@ def test_hardware_capabilities_use_detected_effective_profile():
     assert "submit" in fs.supported_work_actions()
 
 
-def test_search_summary_capability_requires_exact_route_on_every_profile():
+def test_search_summary_is_available_without_toggle_profile_or_eval_receipt():
     from local_ai_hub.operation_contracts import HARDWARE_PROFILE_ORDER
-    from local_ai_hub.model_capability_matrix import (
-        ASSIST_PROMPT_CONTRACT_ID, ASSIST_OUTPUT_SCHEMAS, REPOSITORY_SEARCH_PURPOSE,
-    )
 
-    balanced = FeatureSet({"features": {"search_summaries": True}, "hardware": {"profile": "balanced"}})
-    qualified = FeatureSet({
-        "features": {"search_summaries": True}, "hardware": {"profile": "balanced"},
-        "_assist_manifest": {"tasks": {"summarize": {"state": "green", "routes": [{
-            "purpose": REPOSITORY_SEARCH_PURPOSE, "language": "*",
-            "output_schema_id": ASSIST_OUTPUT_SCHEMAS["summarize"],
-            "prompt_contract_id": ASSIST_PROMPT_CONTRACT_ID,
-        }]}}},
+    assert all(FeatureSet({"hardware": {"profile": profile}}).search_summaries for profile in HARDWARE_PROFILE_ORDER)
+    disabled_toggle = FeatureSet({
+        "features": {"search_summaries": False}, "hardware": {"profile": "cpu"},
     })
-    opt_out = FeatureSet({"hardware": {"profile": "balanced"}})
-
-    assert balanced.search_summaries is False
-    assert balanced.capability_status()["search_summaries"]["reason"] == "no_qualified_repository_search_summary_route"
-    assert opt_out.search_summaries is False
-    assert all(FeatureSet({
-        "features": {"search_summaries": True}, "hardware": {"profile": profile},
-        "_assist_manifest": qualified.assist_manifest,
-    }).search_summaries for profile in HARDWARE_PROFILE_ORDER)
+    assert disabled_toggle.search_summaries is True
+    assert disabled_toggle.capability_status()["search_summaries"]["available"] is True
+    assert disabled_toggle.capability_status()["search_summaries"]["quality_gate"] is None
 
 
 def test_task_async_job_controls_require_known_job_id_and_use_status_for_readiness():
@@ -105,19 +91,49 @@ def test_task_async_job_controls_require_known_job_id_and_use_status_for_readine
     )
 
 
-def test_local_task_actions_follow_hardware_tiers_and_unknown_fails_closed():
+def test_advisory_local_task_actions_do_not_require_a_hardware_tier():
     low = FeatureSet({"hardware": {"profile": "low"}}).supported_task_actions()
     balanced = FeatureSet({"features": {"local_semantic_analysis": True}, "hardware": {"profile": "balanced"}}).supported_task_actions()
-    high = FeatureSet({"features": {"local_semantic_analysis": True, "local_vision": True, "local_code_generation": True, "local_automation": True}, "hardware": {"profile": "high"}}).supported_task_actions()
+    high = FeatureSet({"features": {"local_semantic_analysis": True, "local_code_generation": True},
+                       "automation": {"enabled": True}, "hardware": {"profile": "high"}}).supported_task_actions()
     unknown = FeatureSet({"hardware": {"profile": "mystery"}})
 
     assert "compress" in low
-    assert {"reason", "review", "second_opinion"}.isdisjoint(low)
-    assert {"reason", "review", "second_opinion"}.issubset(balanced)
-    assert "vision" not in balanced and "vision" in high
+    assert {"delegate", "explore", "reason", "review", "second_opinion", "continue", "batch"}.issubset(low)
+    assert {"delegate", "explore", "reason", "review", "second_opinion", "continue", "batch"}.issubset(balanced)
+    assert "vision" in low and "vision" in balanced and "vision" in high
     assert "automation" in high
-    assert "scaffold" not in balanced and "scaffold" in high
+    assert "scaffold" in balanced and "complete_code" in balanced
     assert unknown.hardware_profile == "low"
+
+
+def test_automation_uses_one_operator_enable_and_concrete_broker_policy_on_cpu():
+    disabled = FeatureSet({"hardware": {"profile": "cpu"}})
+    enabled = FeatureSet({"automation": {"enabled": True}, "hardware": {"profile": "cpu"}})
+
+    assert "automation" not in disabled.supported_task_actions()
+    assert "automation" in enabled.supported_task_actions()
+    status = enabled.capability_status()["automation"]
+    assert status["available"] is True
+    assert status["minimum_profile"] == "cpu"
+    assert status["feature_gate"] is None
+    assert status["quality_gate"] is None
+
+
+def test_stale_model_qualification_does_not_disable_laya_or_semantic_actions():
+    features = FeatureSet({
+        "features": {"local_semantic_analysis": True},
+        "laya": {"enabled": True},
+        "hardware": {"profile": "high"},
+        "_execution_manifest": {"tasks": {
+            "laya_advice": {"state": "grey", "routes": []},
+            "reasoning": {"state": "red", "routes": []},
+        }},
+    })
+
+    assert features.laya is True
+    assert features.model_task_available("laya_advice") is True
+    assert features.operation_qualified("local_ai_repo", "delegate") is True
 
 
 def test_capability_status_reports_profile_ceiling_and_non_quality_gates():
@@ -137,30 +153,43 @@ def test_capability_status_reports_profile_ceiling_and_non_quality_gates():
             "prompt_contract_id": ASSIST_PROMPT_CONTRACT_ID,
         }]}}},
     }).capability_status()
-    high = FeatureSet({"features": {"bounded_local_work": True}, "hardware": {"profile": "high"}}).capability_status()
+    bounded_work = FeatureSet({
+        "features": {"bounded_local_work": True},
+        "work_orchestrator": {"enabled": True},
+        "hardware": {"profile": "low"},
+    }).capability_status()["bounded_local_work"]
 
-    assert low["search_summaries"]["available"] is False
+    assert low["search_summaries"]["available"] is True
     assert low["search_summaries"]["minimum_profile"] == "cpu"
-    assert low["search_summaries"]["reason"] == "no_qualified_repository_search_summary_route"
+    assert low["search_summaries"]["reason"] is None
     assert low["search_summaries"]["state"] == "grey"
-    assert low["search_summaries"]["operational_state"] == "unqualified"
+    assert low["search_summaries"]["operational_state"] == "available"
     assert low["search_summaries"]["authority"] == "advisory"
-    assert low["search_summaries"]["quality_gate"] == "repository_search_assist_receipt_and_source_span_validation"
-    assert balanced["search_summaries"]["available"] is False
-    assert balanced["search_summaries"]["reason"] == "no_qualified_repository_search_summary_route"
+    assert low["search_summaries"]["quality_gate"] is None
+    assert balanced["search_summaries"]["available"] is True
+    assert balanced["search_summaries"]["reason"] is None
     assert qualified["search_summaries"]["available"] is True
-    # Advisory reason is callable; its model still hasn't been measured.
-    assert "reason" in balanced_features.supported_task_actions()
+    # Advisory text is available without a qualification receipt.
+    assert {"reason", "review", "second_opinion"}.issubset(balanced_features.supported_task_actions())
+    assert balanced["advisory_text"]["available"] is True
+    assert balanced["advisory_text"]["qualified"] is False
+    assert balanced["advisory_text"]["qualification_required"] is False
+    assert balanced["advisory_text"]["quality_gate"] is None
     assert balanced["semantic_analysis"]["available"] is True
     assert balanced["semantic_analysis"]["state"] == "grey"
     assert balanced["semantic_analysis"]["operational_state"] == "available"
     assert balanced["semantic_analysis"]["qualified"] is False
     assert balanced["semantic_analysis"]["provider_readiness"] == "not_checked"
-    assert balanced["semantic_analysis"]["feature_gate"] == "local_semantic_analysis"
-    assert balanced["bounded_local_work"]["reason"] == "requires_high_profile"
-    assert high["bounded_local_work"]["available"] is False
-    assert high["bounded_local_work"]["reason"] == "current_bounded_work_qualification_unavailable"
-    assert high["bounded_local_work"]["operational_state"] == "unqualified"
+    assert balanced["semantic_analysis"]["feature_gate"] is None
+    assert balanced["semantic_analysis"]["minimum_profile"] == "cpu"
+    assert balanced["semantic_analysis"]["quality_gate"] is None
+    assert balanced["repository_review"]["available"] is True
+    assert balanced["repository_review"]["qualified"] is False
+    assert balanced["repository_review"]["quality_gate"] is None
+    assert bounded_work["available"] is True
+    assert bounded_work["minimum_profile"] == "cpu"
+    assert bounded_work["reason"] is None
+    assert bounded_work["qualified"] is False
 
 
 def test_repository_semantic_actions_use_shared_tier_registry():
@@ -169,21 +198,186 @@ def test_repository_semantic_actions_use_shared_tier_registry():
     high = FeatureSet({"features": {"local_semantic_analysis": True}, "hardware": {"profile": "high"}}).supported_repo_actions()
 
     assert {"investigate", "diagnose"}.issubset(low)
-    assert {"delegate", "review_diff", "solve"}.isdisjoint(low)
-    assert "review_diff" in balanced
-    assert "delegate" in balanced
-    assert "solve" not in balanced
-    assert "solve" in high
+    assert {"delegate", "review_diff", "solve"}.issubset(low)
+    assert {"delegate", "review_diff", "solve"}.issubset(balanced)
+    assert {"delegate", "review_diff", "solve"}.issubset(high)
 
 
-def test_high_profile_does_not_promote_unqualified_capabilities():
+def test_advisory_text_and_vision_are_available_without_quality_opt_in():
     fs = FeatureSet({"hardware": {"profile": "high"}})
 
-    assert {"reason", "review", "vision", "complete_code", "scaffold", "automation"}.isdisjoint(fs.supported_task_actions())
-    assert {"review_diff", "solve"}.isdisjoint(fs.supported_repo_actions())
+    assert {"reason", "review", "second_opinion"}.issubset(fs.supported_task_actions())
+    assert "vision" in fs.supported_task_actions()
+    assert "automation" not in fs.supported_task_actions()
+    assert {"complete_code", "scaffold"}.issubset(fs.supported_task_actions())
+    assert {"review_diff", "solve"}.issubset(fs.supported_repo_actions())
     assert "submit" not in fs.supported_work_actions()
     assert fs.capability_status()["semantic_analysis"]["state"] == "grey"
-    assert fs.capability_status()["semantic_analysis"]["operational_state"] == "feature_disabled"
+    assert fs.capability_status()["semantic_analysis"]["available"] is True
+    assert fs.capability_status()["semantic_analysis"]["operational_state"] == "available"
+
+
+def test_speculative_proposal_is_available_without_quality_gate_but_lint_keeps_opt_in():
+    base = FeatureSet({"hardware": {"profile": "cpu"}})
+    lint_enabled = FeatureSet({
+        "hardware": {"profile": "cpu"}, "speculative_lint": {"enabled": True},
+    })
+
+    assert "speculative_draft" in base.supported_task_actions()
+    assert "speculative_lint" not in base.supported_task_actions()
+    assert "speculative_lint" not in lint_enabled.supported_task_actions()
+    assert base.operation_qualified("local_ai_task", "speculative_lint") is False
+    assert lint_enabled.operation_qualified("local_ai_task", "speculative_lint") is True
+
+
+def test_task_submit_queue_is_available_on_cpu_profile():
+    features = FeatureSet({"hardware": {"profile": "cpu"}})
+
+    assert "submit" in features.supported_task_actions()
+
+
+def test_code_generation_status_does_not_require_a_qualified_route():
+    manifest = {
+        "capabilities": {
+            "code_generation": {
+                "state": "green",
+                "routes": [{"action": "complete_code"}, {"action": "scaffold"}],
+            },
+        },
+        "tasks": {
+            "code_generation": {
+                "state": "green",
+                "routes": [{"purpose": "local_ai_task.complete_code"}],
+            },
+        },
+    }
+    features = FeatureSet({"hardware": {"profile": "cpu"}, "_execution_manifest": manifest})
+    status = features.capability_status()["code_generation"]
+
+    assert status["eligible_actions"] == ["complete_code", "scaffold", "speculative_draft"]
+    assert status["qualified"] is False
+    assert status["qualification_required"] is False
+    assert status["available"] is True
+    assert status["state"] == "grey"
+    assert status["quality_gate"] is None
+    actions = features.supported_task_actions()
+    assert "complete_code" in actions
+    assert "scaffold" in actions
+
+
+def test_code_generation_evaluation_failure_does_not_hide_proposal_actions():
+    manifest = {
+        "capabilities": {
+            "code_generation": {
+                "state": "red",
+                "reason": "evaluation_failed",
+                "routes": [],
+            },
+        },
+        "tasks": {
+            "code_generation": {
+                "state": "red",
+                "reason": "evaluation_failed",
+                "routes": [],
+            },
+        },
+    }
+    features = FeatureSet({"hardware": {"profile": "low"}, "_execution_manifest": manifest})
+    status = features.capability_status()["code_generation"]
+
+    assert status["available"] is True
+    assert status["state"] == "grey"
+    assert status["reason"] is None
+    assert status["eligible_actions"] == ["complete_code", "scaffold", "speculative_draft"]
+    assert {"complete_code", "scaffold", "speculative_draft"}.issubset(features.supported_task_actions())
+
+
+def test_search_summary_status_preserves_retrieval_evaluation_failure():
+    status = FeatureSet({
+        "features": {"search_summaries": True},
+        "hardware": {"profile": "balanced"},
+        "_execution_manifest": {
+            "tasks": {
+                "summarize": {
+                    "state": "red",
+                    "reason": "retrieval_evaluation_failed",
+                    "routes": [],
+                },
+            },
+        },
+    }).capability_status()["search_summaries"]
+
+    assert status["available"] is True
+    assert status["state"] == "red"
+    assert status["reason"] == "retrieval_evaluation_failed"
+    assert status["operational_state"] == "available"
+    assert status["quality_gate"] is None
+
+
+def test_bounded_assistance_status_preserves_all_known_task_failures():
+    status = FeatureSet({
+        "_execution_manifest": {
+            "tasks": {
+                kind: {
+                    "state": "red",
+                    "reason": "evaluation_failed",
+                    "routes": [],
+                }
+                for kind in ("classify", "extract", "summarize")
+            },
+        },
+    }).capability_status()["bounded_assistance"]
+
+    assert status["available"] is True
+    assert status["state"] == "grey"
+    assert status["reason"] is None
+    assert status["eligible_kinds"] == ["classify", "extract", "summarize"]
+    assert status["evaluation_failures"] == [
+        {"task_kind": kind, "reason": "evaluation_failed"}
+        for kind in ("classify", "extract", "summarize")
+    ]
+
+
+def test_bounded_assistance_status_explains_disabled_model_tasks():
+    status = FeatureSet({
+        "features": {"tasks": False},
+        "_execution_manifest": {
+            "tasks": {
+                "summarize": {
+                    "state": "green",
+                    "routes": [{"purpose": "summary"}],
+                },
+            },
+        },
+    }).capability_status()["bounded_assistance"]
+
+    assert status["available"] is False
+    assert status["state"] == "grey"
+    assert status["operational_state"] == "feature_disabled"
+    assert status["reason"] == "model_tasks_disabled"
+    assert status["eligible_kinds"] == []
+    assert status["evaluation_failures"] == []
+
+
+def test_embedding_retrieval_evaluation_does_not_gate_runtime_availability():
+    status = FeatureSet({
+        "features": {"rag": True},
+        "_execution_manifest": {
+            "capabilities": {
+                "embedding_retrieval": {
+                    "state": "red",
+                    "reason": "retrieval_evaluation_failed",
+                    "routes": [],
+                },
+            },
+        },
+    }).capability_status()["embedding_retrieval"]
+
+    assert status["available"] is True
+    assert status["state"] == "grey"
+    assert status["operational_state"] == "available"
+    assert status["provider_readiness"] == "not_checked"
+    assert status["quality_gate"] is None
 
 
 def test_capability_status_uses_evidence_states_and_exact_semantic_actions():
@@ -191,7 +385,7 @@ def test_capability_status_uses_evidence_states_and_exact_semantic_actions():
         "features": {"local_semantic_analysis": True},
         "hardware": {"profile": "high"},
         "_assist_manifest": {"capabilities": {"semantic_analysis": {
-            "state": "green", "routes": [{"action": "reason"}],
+            "state": "green", "routes": [{"action": "delegate"}],
         }}},
     })
 
@@ -200,10 +394,12 @@ def test_capability_status_uses_evidence_states_and_exact_semantic_actions():
     assert {item["state"] for item in status.values()} <= {"green", "amber", "red", "grey"}
     assert status["semantic_analysis"]["state"] == "green"
     assert status["repository_review"]["state"] == "grey"
-    assert status["repository_review"]["available"] is False
-    assert status["repository_review"]["operational_state"] == "unqualified"
+    assert status["repository_review"]["available"] is True
+    assert status["repository_review"]["operational_state"] == "available"
     assert status["repository_review"]["qualified"] is False
+    assert status["repository_review"]["quality_gate"] is None
     assert status["cross_file_design"]["state"] == "grey"
+    assert status["cross_file_design"]["available"] is True
 
 
 @pytest.mark.parametrize(
@@ -222,9 +418,71 @@ def test_capability_status_preserves_evaluation_failure_but_not_config_block(rea
     assert status["semantic_analysis"]["state"] == expected_state
 
 
-def test_reranking_evidence_state_is_separate_from_runtime_readiness():
+@pytest.mark.parametrize(
+    ("capability_id", "config", "failure_reason"),
+    [
+        (
+            "semantic_analysis",
+            {
+                "features": {"local_semantic_analysis": True},
+                "hardware": {"profile": "high"},
+                "_assist_manifest": {"capabilities": {"semantic_analysis": {
+                    "state": "red", "reason": "semantic_evaluation_failed", "routes": [],
+                }}},
+            },
+            "semantic_evaluation_failed",
+        ),
+        (
+            "vision",
+            {
+                "features": {"vision": True},
+                "hardware": {"profile": "low"},
+                "_assist_manifest": {"capabilities": {"vision": {
+                    "state": "red", "reason": "vision_evaluation_failed", "routes": [],
+                }}},
+            },
+            "vision_evaluation_failed",
+        ),
+        (
+            "transcription",
+            {
+                "hardware": {"profile": "high"},
+                "_assist_manifest": {"capabilities": {"transcription": {
+                    "state": "red", "reason": "transcription_evaluation_failed", "routes": [],
+                }}},
+            },
+            "transcription_evaluation_failed",
+        ),
+    ],
+)
+def test_capability_status_preserves_allowlisted_red_reasons(capability_id, config, failure_reason):
+    status = FeatureSet(config).capability_status()[capability_id]
+
+    assert status["state"] == "red"
+    assert status["reason"] == failure_reason
+    if capability_id in {"vision", "transcription"}:
+        assert status["available"] is True
+        assert status["qualified"] is False
+        assert status["provider_readiness"] == "not_checked"
+        assert status["quality_gate"] is None
+
+
+def test_transcription_is_listed_without_an_evaluation_receipt_but_respects_disable_config():
+    evaluated_failed = FeatureSet({
+        "_execution_manifest": {"tasks": {"transcription": {"state": "red", "routes": []}}},
+        "_assist_manifest": {"capabilities": {"transcription": {
+            "state": "red", "reason": "transcription_evaluation_failed", "routes": [],
+        }}},
+    })
+    disabled = FeatureSet({"transcription": {"enabled": False}})
+
+    assert "transcribe" in evaluated_failed.supported_task_actions()
+    assert "transcribe" not in disabled.supported_task_actions()
+
+
+def test_reranking_is_available_from_configuration_without_evaluation_receipts():
     fs = FeatureSet({
-        "features": {"local_reranking": True},
+        "features": {"rag": True, "reranker": True},
         "_assist_manifest": {"capabilities": {"reranking": {
             "state": "green", "routes": [{
                 "model": "BAAI/bge-reranker-v2-m3", "model_digest": "c" * 64,
@@ -235,10 +493,31 @@ def test_reranking_evidence_state_is_separate_from_runtime_readiness():
 
     status = fs.capability_status()["reranking"]
 
-    assert status["state"] == "green"
-    assert status["qualification_state"] == "green"
-    assert status["operational_state"] == "runtime_not_ready"
-    assert status["available"] is False
+    assert status["state"] == "grey"
+    assert status["qualification_state"] == "grey"
+    assert status["operational_state"] == "available"
+    assert status["available"] is True
+
+
+@pytest.mark.parametrize(
+    "cell",
+    [
+        {"state": "red", "reason": "tasks_disabled", "routes": []},
+        {"state": "red", "reason": "retrieval_evaluation_failed", "routes": []},
+        {"state": "grey", "reason": "raw evaluator prompt text", "routes": []},
+    ],
+)
+def test_reranking_status_ignores_stale_qualification_diagnostics(cell):
+    status = FeatureSet({
+        "features": {"rag": True, "local_reranking": False},
+        "hardware": {"profile": "high"},
+        "_execution_manifest": {"capabilities": {"reranking": cell}},
+    }).capability_status()["reranking"]
+
+    assert status["state"] == "grey"
+    assert status["available"] is True
+    assert status["operational_state"] == "available"
+    assert status["reason"] is None
 
 
 def test_high_and_max_tiers_have_parity_without_qualifying_capabilities():
@@ -253,7 +532,20 @@ def test_high_and_max_tiers_have_parity_without_qualifying_capabilities():
     assert high.supported_work_actions() == maximum.supported_work_actions()
     assert high.capability_status() == maximum.capability_status()
     assert all(capability["minimum_profile"] != "max" for capability in CAPABILITY_REGISTRY.values())
-    assert all(not capability["available"] for capability in high.capability_status().values())
+    available = {name for name, capability in high.capability_status().items() if capability["available"]}
+    assert available == {
+        "advisory_text", "code_generation", "semantic_analysis",
+        "repository_review", "cross_file_design", "bounded_assistance", "search_summaries",
+        "vision", "transcription", "embedding_retrieval", "reranking",
+    }
+
+
+def test_vision_remains_explicitly_configurable_but_not_evaluation_gated():
+    default = FeatureSet({"hardware": {"profile": "low"}})
+    disabled = FeatureSet({"features": {"vision": False}, "hardware": {"profile": "low"}})
+
+    assert "vision" in default.supported_task_actions()
+    assert "vision" not in disabled.supported_task_actions()
 
 
 class TestVisionConfig:
@@ -397,19 +689,24 @@ class TestBuildGlobalPolicy:
         cfg = {"ollama": {"enabled": False}, "server": {"auto_start_ollama": False}}
         assert "Semantic delegation is on-demand and optional" not in generate_global_policy(cfg)
 
-    def test_work_submission_guidance_is_high_tier_only(self):
+    def test_work_submission_guidance_needs_only_feature_opt_in(self):
         base = {
             "ollama": {"enabled": True},
             "commands": {"enabled": True},
             "coord": {"enabled": True},
             "work_orchestrator": {"enabled": True},
         }
-        low = generate_global_policy({**base, "hardware": {"profile": "balanced"}})
-        high = generate_global_policy({**base, "features": {"bounded_local_work": True}, "hardware": {"profile": "high"}})
+        disabled = generate_global_policy({**base, "hardware": {"profile": "low"}})
+        enabled = [
+            generate_global_policy({
+                **base, "features": {"bounded_local_work": True}, "hardware": {"profile": profile},
+            })
+            for profile in ("low", "balanced", "medium", "high", "max")
+        ]
 
-        assert 'local_ai_work(action="submit"' not in low
-        assert 'local_ai_work(action="submit"' not in high
-        assert "current qualified bounded-work route" in high
+        assert 'local_ai_work(action="submit"' not in disabled
+        assert all('local_ai_work(action="submit"' in policy for policy in enabled)
+        assert all("current qualified bounded-work route" not in policy for policy in enabled)
 
     def test_search_summary_guidance_is_profile_aware(self):
         from local_ai_hub.model_capability_matrix import (
@@ -426,7 +723,7 @@ class TestBuildGlobalPolicy:
             }]}}},
         })
 
-        assert "summarize_results" not in low
+        assert "summarize_results" in low
         assert "summarize_results" in balanced
 
 

@@ -343,7 +343,7 @@ def test_host_measurement_requires_latency_budget_and_rejects_over_budget():
     assert choose(eligible)["latency_budget_ms"] == 1800
 
 
-def test_embedding_retrieval_route_requires_qualified_exact_language_identity():
+def test_embedding_evaluation_selector_is_separate_from_configured_runtime_route():
     import local_ai_hub.model_capability_matrix as matrix
 
     route = {
@@ -364,7 +364,10 @@ def test_embedding_retrieval_route_requires_qualified_exact_language_identity():
         manifest, operation="query", model="embed-v1", backend="openvino", device="NPU",
     ) is None
     current = matrix.current_embedding_retrieval_route(config(), operation="query", language="en")
-    assert current is None
+    assert current is not None
+    assert current["model"] == "qwen3-embedding:0.6b"
+    assert current["backend"] == "auto"
+    assert current["device"] == "auto"
     assert resolve()["capabilities"]["embedding_retrieval"]["state"] == "grey"
 
 
@@ -465,9 +468,9 @@ def test_vision_qualification_never_grants_text_or_unbounded_image_input():
     assert select_task_route(result, "vision", modality="vision", image_count=3, **args) is None
 
 
-def test_specific_review_operation_is_not_implicitly_promoted_by_general_analysis():
-    assert ("local_ai_task", "review") in TASK_ACTIONS["repository_review"]
-    assert ("local_ai_task", "review") not in TASK_ACTIONS["semantic_analysis"]
+def test_specific_review_diff_operation_is_not_implicitly_promoted_by_general_analysis():
+    assert ("local_ai_task", "review_diff") in TASK_ACTIONS["repository_review"]
+    assert ("local_ai_task", "review_diff") not in TASK_ACTIONS["semantic_analysis"]
 
 
 def test_advisory_semantic_endpoints_do_not_require_quality_evidence(monkeypatch):
@@ -487,7 +490,7 @@ def test_advisory_semantic_endpoints_do_not_require_quality_evidence(monkeypatch
     features = FeatureSet({**cfg, "_execution_manifest": manifest})
     assert "solve" in features.supported_repo_actions()
     assert "reason" in features.supported_task_actions()
-    assert "submit" not in features.supported_work_actions()
+    assert "submit" in features.supported_work_actions()
     for name in ("semantic_analysis", "cross_file_design"):
         status = features.capability_status()[name]
         assert status["available"] is True
@@ -508,7 +511,7 @@ def test_file_evidence_is_revalidated_not_trusted_as_a_green_flag(tmp_path):
     assert load_assist_manifest(cfg)["available_kinds"] == []
 
 
-def test_generated_assist_actions_refresh_after_evidence_changes(tmp_path):
+def test_generated_assist_action_stays_available_without_quality_evidence(tmp_path):
     from local_ai_hub.generator import generate_mcp_tool_schemas
 
     cfg = {**config(), "server": {"state_dir": str(tmp_path)}}
@@ -520,18 +523,25 @@ def test_generated_assist_actions_refresh_after_evidence_changes(tmp_path):
         return generate_mcp_tool_schemas(cfg)["local_ai_task"]["parameters"]
 
     path.write_text(json.dumps({"schema_version": 2, "installed": [], "qualifications": [], "host_results": []}))
-    assert "assist" not in task_schema()["properties"]["action"]["enum"]
+    unqualified = task_schema()
+    assert "assist" in unqualified["properties"]["action"]["enum"]
+    expected_kinds = ["classify", "extract", "summarize"]
+    assert any(
+        rule.get("if", {}).get("properties", {}).get("action", {}).get("const") == "assist"
+        and rule.get("then", {}).get("properties", {}).get("task_kind", {}).get("enum") == expected_kinds
+        for rule in unqualified["allOf"]
+    )
     path.write_text(json.dumps({"schema_version": 2, "installed": [model()],
                                 "qualifications": [_bounded_receipt()], "host_results": [_bounded_perf()]}))
     qualified = task_schema()
     assert "assist" in qualified["properties"]["action"]["enum"]
     assert any(
         rule.get("if", {}).get("properties", {}).get("action", {}).get("const") == "assist"
-        and rule.get("then", {}).get("properties", {}).get("task_kind", {}).get("enum") == ["classify"]
+        and rule.get("then", {}).get("properties", {}).get("task_kind", {}).get("enum") == expected_kinds
         for rule in qualified["allOf"]
     )
     path.write_text(json.dumps({"schema_version": 2, "installed": [], "qualifications": [], "host_results": []}))
-    assert "assist" not in task_schema()["properties"]["action"]["enum"]
+    assert task_schema() == unqualified
 
 
 def test_capabilities_endpoint_projects_live_task_states(tmp_path):
@@ -960,7 +970,7 @@ def test_disabled_local_models_remain_red():
                                 qualifications=[_bounded_receipt()], host_results=[_bounded_perf()])
     assert m["tasks"]["classify"]["state"] == "red"
 
-def test_generated_actions_refresh_after_evidence_changes_without_reloading_config(tmp_path):
+def test_generated_assist_action_is_independent_of_quality_evidence(tmp_path):
     import json
     from local_ai_hub.generator import generate_mcp_tool_schemas
     from local_ai_hub.model_capability_matrix import load_assist_manifest
@@ -976,24 +986,22 @@ def test_generated_actions_refresh_after_evidence_changes_without_reloading_conf
     path.write_text(json.dumps({
         "schema_version": 1, "installed": [], "qualifications": [], "host_results": [],
     }))
-    assert "assist" not in task_schema()["properties"]["action"]["enum"]
+    first = task_schema()
+    assert "assist" in first["properties"]["action"]["enum"]
 
     path.write_text(json.dumps({
         "schema_version": 2, "installed": [model()],
         "qualifications": [_bounded_receipt()], "host_results": [_bounded_perf()],
     }))
-    qualified = task_schema()
-    assert "assist" in qualified["properties"]["action"]["enum"]
-    assert any(
-        rule.get("if", {}).get("properties", {}).get("action", {}).get("const") == "assist"
-        and rule.get("then", {}).get("properties", {}).get("task_kind", {}).get("enum") == ["classify"]
-        for rule in qualified["allOf"]
-    )
+    with_evidence = task_schema()
+    assert "assist" in with_evidence["properties"]["action"]["enum"]
+    assert first["allOf"] == with_evidence["allOf"]
 
     path.write_text(json.dumps({
         "schema_version": 1, "installed": [], "qualifications": [], "host_results": [],
     }))
-    assert "assist" not in task_schema()["properties"]["action"]["enum"]
+    assert task_schema()["allOf"] == first["allOf"]
+    assert "assist" in task_schema()["properties"]["action"]["enum"]
 
 def test_invalid_or_oversized_snapshot_does_not_promote_models(tmp_path):
     from local_ai_hub.model_capability_matrix import load_assist_manifest

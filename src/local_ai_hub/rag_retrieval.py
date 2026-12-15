@@ -95,6 +95,7 @@ class RAGRetrievalMixin:
             })
             return (), evidence, True
         query_identity = self._document_vector_identity(query_route)
+        observed_runtime = query_route.get("_observed_runtime") is True
         valid: set[tuple[str, str]] = set()
         evidence = []
         route_cache: dict[str, tuple[dict[str, Any] | None, str | None]] = {}
@@ -102,7 +103,19 @@ class RAGRetrievalMixin:
             if index % 16 == 0 and _search_limit_reached(deadline, cancel_event):
                 raise TimeoutError("RAG document route qualification exceeded its budget")
             language, route_id = str(language_value), str(route_id_value)
-            if language not in route_cache:
+            if observed_runtime and language not in route_cache:
+                # The embedding result has already established the actual
+                # model/backend/device/digest. Rebuild only the persisted
+                # language-scoped row identity; no quality receipt is needed.
+                route = {
+                    "language": language,
+                    "model": query_route.get("model"),
+                    "backend": query_route.get("backend"),
+                    "device": query_route.get("device"),
+                    "model_digest": query_route.get("model_digest"),
+                }
+                route_cache[language] = (route, stable_hash(route))
+            elif language not in route_cache:
                 route = self._embedding_retrieval_route("document", language=language)
                 route_cache[language] = (route, stable_hash(route) if route else None)
             route, route_hash = route_cache[language]
@@ -115,6 +128,25 @@ class RAGRetrievalMixin:
             if route_matches:
                 valid.add((language, route_id))
         return tuple(sorted(valid)), stable_hash(evidence), bool(rows)
+
+    @staticmethod
+    def _observed_query_embedding_route(result: dict[str, Any]) -> dict[str, Any] | None:
+        model = result.get("model")
+        backend = result.get("backend")
+        device = result.get("device")
+        digest = result.get("model_digest")
+        if not all(isinstance(value, str) and value.strip() for value in (model, backend, device)):
+            return None
+        route = {
+            "model": model.strip(), "backend": backend.strip(), "device": device.strip(),
+            "_observed_runtime": True,
+        }
+        if isinstance(digest, str) and re.fullmatch(r"[0-9a-fA-F]{64}", digest):
+            route["model_digest"] = digest.lower()
+        revision = result.get("model_revision")
+        if isinstance(revision, str) and revision.strip():
+            route["model_revision"] = revision.strip()
+        return route
 
     def _build_centroid_index(
         self, workspace: str, embedding_space: str,
@@ -253,20 +285,11 @@ class RAGRetrievalMixin:
                 return None
         return centers_array, {key: tuple(value) for key, value in buckets.items()}, retained_bytes
 
-    def _search_uncached(self, query: str, workspace: str, top_k: int = 8, use_reranker: bool = True, priority: int = 3, scope_path: str | None = None, deadline: float | None = None, cancel_event: Any | None = None, *, lexical_only: bool = False, semantic_only: bool = False, embedding_query: str | None = None, embedding_language: str | None = None, allow_cpu_fallback: bool = True, reranker_qualification: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _search_uncached(self, query: str, workspace: str, top_k: int = 8, use_reranker: bool = True, priority: int = 3, scope_path: str | None = None, deadline: float | None = None, cancel_event: Any | None = None, *, lexical_only: bool = False, semantic_only: bool = False, embedding_query: str | None = None, embedding_language: str | None = None, allow_cpu_fallback: bool = True) -> dict[str, Any]:
         query_route = None
         if not lexical_only:
             route_options = {"language": embedding_language} if embedding_language is not None else {}
             query_route = self._embedding_retrieval_route("query", **route_options)
-            if query_route is None:
-                if semantic_only:
-                    return {
-                        "success": True, "workspace": workspace, "results": [], "degraded": True,
-                        "fallback": "embedding_qualification_unavailable",
-                        "reason": "query embedding lacks task, language, model, backend, and host qualification",
-                        "embedding_retrieval_available": False,
-                    }
-                lexical_only = True
         with closing(self._connect()) as con:
             con.execute("BEGIN")
             uncertain_paths = self._workspace_read_uncertain_paths(con, workspace)
@@ -276,7 +299,7 @@ class RAGRetrievalMixin:
             # An explicit service space can bypass inference only when the index
             # also lacks vectors in that space. Older searches could leave a stale marker.
             active_space = getattr(self.services, "space_id", None)
-            if semantic_only and isinstance(active_space, str) and active_space:
+            if semantic_only and query_route is not None and isinstance(active_space, str) and active_space:
                 stored_space = self._stored_workspace_embedding_space(con, workspace)
                 if (stored_space and stored_space != active_space
                         and not self._workspace_has_vectors_in_space(con, workspace, active_space)):
@@ -324,10 +347,10 @@ class RAGRetrievalMixin:
                     embed_options["cancel_event"] = cancel_event
                 if embedding_language is not None:
                     embed_options["language"] = embedding_language
+                operation_options = {"_embedding_operation": "query"} if query_route is not None else {}
                 query_result = self.services.embed(
                     [embedding_query if embedding_query is not None else query],
-                    priority=priority, query=True, **embed_options,
-                    _embedding_operation="query",
+                    priority=priority, query=True, **embed_options, **operation_options,
                 )
             except Exception as exc:
                 query_result = {"success": False, "error": str(exc)}
@@ -335,11 +358,27 @@ class RAGRetrievalMixin:
                 return {**query_result, "success": False, "workspace": workspace, "results": []}
             if _search_limit_reached(deadline, cancel_event):
                 return deadline_result()
+        if query_result.get("success") and query_route is None:
+            query_route = self._observed_query_embedding_route(query_result)
+            if query_route is None:
+                query_result = {
+                    **query_result, "success": False,
+                    "error_code": "query_embedding_identity_unavailable",
+                    "error": "query embedding did not report a pinned model, backend, device, and digest",
+                }
+                query_result.pop("embeddings", None)
         if query_result.get("success"):
-            if query_route is not None and any(
-                query_result.get(key) != query_route.get(key)
-                for key in ("model", "backend", "device", "model_digest")
-            ):
+            route_mismatch = False
+            if query_route is not None:
+                for key in ("model", "backend", "device", "model_digest", "model_revision"):
+                    expected = query_route.get(key)
+                    if expected is None or expected == "" or expected == "auto":
+                        continue
+                    observed = query_result.get(key)
+                    if observed is not None and observed != expected:
+                        route_mismatch = True
+                        break
+            if route_mismatch:
                 query_result = {
                     **query_result,
                     "success": False,
@@ -358,9 +397,10 @@ class RAGRetrievalMixin:
             if has_indexed_routes and not qualified_document_routes:
                 return {
                     "success": True, "workspace": workspace, "results": [],
-                    "degraded": True, "fallback": "document_embedding_qualification_unavailable",
+                    "degraded": True,
+                    "fallback": "document_embedding_identity_mismatch",
                     "reindex_required": True,
-                    "reason": "no indexed document route remains qualified for this query space",
+                    "reason": "no indexed document route matches the configured query embedding space",
                 }
         if query_result.get("success"):
             embeddings = query_result.get("embeddings")
@@ -382,7 +422,11 @@ class RAGRetrievalMixin:
         if not query_result.get("success"):
             if semantic_only:
                 return {"success": True, "workspace": workspace, "results": [], "degraded": True,
-                        "fallback": "embedding_backend", "reason": str(query_result.get("error", "embedder_unavailable"))}
+                        "fallback": (
+                            "embedding_identity_unavailable"
+                            if query_result.get("error_code") == "query_embedding_identity_unavailable"
+                            else "embedding_backend"
+                        ), "reason": str(query_result.get("error", "embedder_unavailable"))}
             lexical_backend = "fts5"
             fts_raw = self._search_fts_candidates(
                 query, workspace, max(16, top_k * 2), scope_path,
@@ -825,18 +869,10 @@ class RAGRetrievalMixin:
                 ).strip().lower()
                 if reranker_device and reranker_device not in {"unknown", "none"}:
                     try:
-                        if isinstance(reranker_qualification, dict) and (
-                            len(candidates) > int(reranker_qualification.get("max_candidates", 0))
-                            or int(reranker_qualification.get("max_length", 0)) != int(getattr(self.reranker, "max_length", 0))
-                        ):
-                            raise ValueError("reranker qualification envelope does not cover this request")
                         rerank_options = {
                             "top_k": top_k,
                             "priority": priority,
                             "allow_cpu_fallback": allow_cpu_fallback,
-                            "qualification": (
-                                reranker_qualification if isinstance(reranker_qualification, dict) else None
-                            ),
                         }
                         if cancel_event is not None:
                             rerank_options["cancel_event"] = cancel_event

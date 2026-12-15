@@ -289,42 +289,18 @@ class ServiceRepositoryMixin:
         model = str(self.config.get("models", {}).get("embedding", "qwen3-embedding:0.6b"))
         if not texts:
             return {"success": True, "model": model, "backend": "ollama", "embeddings": []}
-        qualification = None
         if _embedding_operation is not None:
             expected_operation = "query" if query is True else "document" if query is False else None
             if _embedding_operation not in {"query", "document"} or _embedding_operation != expected_operation:
                 return {
                     "success": False, "degraded": True,
-                    "error_code": "embedding_qualification_unavailable",
-                    "error": "embedding retrieval requires a matching internal operation",
+                    "error_code": "invalid_embedding_operation",
+                    "error": "embedding retrieval operation does not match the request",
                     "request_not_sent": True, "operation_not_started": True,
                     "terminal": True, "retryable": False,
                 }
-            from .model_capability_matrix import current_embedding_retrieval_route
-
-            route_args = {"operation": expected_operation}
-            if language is not None:
-                route_args["language"] = language
-            qualification = current_embedding_retrieval_route(self.config, **route_args)
-            if qualification is None:
-                return {
-                    "success": False, "degraded": True,
-                    "error_code": "embedding_qualification_unavailable",
-                    "error": "embedding retrieval lacks current task, language, model, backend, and host evidence",
-                    "request_not_sent": True, "operation_not_started": True,
-                    "terminal": True, "retryable": False,
-                }
-            runtime_fingerprint = getattr(self.embeddings, "runtime_fingerprint", None)
-            expected_fingerprint = qualification.get("runtime_fingerprint")
-            if (not expected_fingerprint or not callable(runtime_fingerprint)
-                    or runtime_fingerprint(qualification["backend"], qualification["device"]) != expected_fingerprint):
-                return {
-                    "success": False, "degraded": True,
-                    "error_code": "embedding_runtime_fingerprint_mismatch",
-                    "error": "embedding runtime packages do not match the qualified route",
-                    "request_not_sent": True, "operation_not_started": True,
-                    "terminal": True, "retryable": False,
-                }
+            # Evaluation receipts describe quality; the configured encoder and
+            # the observed vector identity determine runtime use and index space.
         cancelled = {"success": False, "cancelled": True, "error": "embedding cancelled",
                      "terminal": True, "retryable": False}
         if cancel_event is not None and cancel_event.is_set():
@@ -332,13 +308,7 @@ class ServiceRepositoryMixin:
         try:
             auxiliary_preflight(self.config, kind="embedding", model=model, purpose="query" if query else "document")
         except AuxiliaryAdmissionError as error:
-            result = error.result()
-            if qualification is not None:
-                return {
-                    **result, "dependency_wait": "embedding_execution_qualification",
-                    "request_not_sent": True, "operation_not_started": True,
-                }
-            return result
+            return error.result()
         except BudgetExceededError as error:
             return error.result()
 
@@ -353,31 +323,6 @@ class ServiceRepositoryMixin:
             return result
 
         def encode_uncached(batch: list[str]) -> dict[str, Any]:
-            if qualification is not None:
-                encoder = getattr(self.embeddings, "encode_qualified", None)
-                if not callable(encoder):
-                    return {
-                        "success": False, "degraded": True,
-                        "error_code": "qualified_embedding_runtime_unavailable",
-                        "error": "embedding runtime cannot enforce the qualified model digest",
-                        "request_not_sent": True, "terminal": True, "retryable": False,
-                    }
-                if qualification["backend"] == "openvino":
-                    return reject_uncertain(self._encode_openvino_bounded(
-                        batch, model=model, query=query, priority=priority,
-                        wait_timeout=(wait_timeout if wait_timeout is not None else _EMBEDDING_LOAD_WAIT_CAP_SECONDS),
-                        expected_model_digest=str(qualification["model_digest"]),
-                        expected_backend=qualification["backend"], expected_device=qualification["device"],
-                        cancel_event=cancel_event, language=qualification["language"],
-                    ))
-                options = {} if wait_timeout is None else {"wait_timeout_seconds": wait_timeout}
-                if cancel_event is not None:
-                    options["cancel_event"] = cancel_event
-                return reject_uncertain(encoder(
-                    batch, expected_model_digest=str(qualification["model_digest"]),
-                    expected_backend=qualification["backend"], expected_device=qualification["device"],
-                    query=query, priority=priority, language=qualification["language"], **options,
-                ))
             if backend in {"auto", "sentence-transformers", "openvino"}:
                 from .client import CURRENT_REQUEST_CANCEL_EVENT
 
@@ -480,19 +425,6 @@ class ServiceRepositoryMixin:
             output = dict(result)
             output["embeddings"] = [by_text[text] for text in texts]
 
-        if qualification is not None and output.get("success") is True and not all(
-            output.get(key) == qualification.get(route_key)
-            for key, route_key in (
-                ("model", "model"), ("backend", "backend"),
-                ("device", "device"), ("model_digest", "model_digest"),
-            )
-        ):
-            return {
-                "success": False, "degraded": True,
-                "error_code": "embedding_route_identity_changed",
-                "error": "embedding runtime identity differs from its qualified route",
-                "request_not_sent": False, "terminal": True, "retryable": False,
-            }
         return output
 
     def _context_evidence_current(self, value: Any) -> bool:
@@ -629,6 +561,7 @@ class ServiceRepositoryMixin:
     def repo_profile(self, root: str) -> dict[str, Any]:
         return self._repo_cached("profile", root, {}, lambda: self.repo_tools.project_profile(root))
 
+    @request_budgeted
     def repo_search(
         self,
         root: str,
@@ -643,6 +576,7 @@ class ServiceRepositoryMixin:
         offset: int = 0,
         search_mode: str | None = None,
         exact_count: bool = True,
+        execution_budget: dict[str, int | float] | None = None,
     ) -> dict[str, Any]:
         from .service_repo_search import repo_search as _impl_repo_search
         return _impl_repo_search(

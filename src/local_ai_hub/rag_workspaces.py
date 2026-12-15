@@ -334,6 +334,7 @@ class RAGWorkspaceMixin:
             })
 
         lexical_only = embedding_route is None
+        embedding_fallback = "embedding_route_unavailable" if lexical_only else None
         observed_embedding_space = ""
         if embedding_route is not None and self.services is None:
             return {"success": False, "error_code": "embedding_backend_unavailable",
@@ -378,11 +379,20 @@ class RAGWorkspaceMixin:
                 for record, vector in zip(batch_records, vectors):
                     embedding = _serialize_embedding(vector)
                     if embedding is None:
-                        return {"success": False, "error_code": "invalid_embedding_vector",
-                                "error": "embedding backend returned an invalid vector",
-                                "terminal": True, "retryable": False}
+                        # Keep lexical document ingestion available when one
+                        # auxiliary vector is unusable. Publish no partial
+                        # vector batch as a mixed semantic index.
+                        lexical_only = True
+                        embedding_fallback = "invalid_embedding_vector"
+                        observed_embedding_space = ""
+                        for item in records:
+                            item["embedding"] = None
+                            item["embedding_space"] = ""
+                        break
                     record["embedding"] = embedding
                     record["embedding_space"] = embedding_space
+                if lexical_only:
+                    break
 
         for r in records:
             if r["embedding"] is None:
@@ -503,7 +513,7 @@ class RAGWorkspaceMixin:
             "embedding_status": "embedded" if embedded else "degraded",
             "degraded": not embedded,
             "retrieval_mode": "lexical_only" if lexical_only else "semantic",
-            "fallback": "embedding_route_unavailable" if lexical_only else None,
+            "fallback": embedding_fallback if lexical_only else None,
             "language_reindex_required": bool(old_provenance) and provenance_changed and lexical_only,
         }
 

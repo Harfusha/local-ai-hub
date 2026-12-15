@@ -16,6 +16,7 @@ from .automation import AUTOMATION_REQUEST_SCHEMA
 
 from .context_phases import CONTEXT_PHASES
 from .request_budget import LIMIT_FIELDS, _validated_limits
+from .rag_constants import RAG_WORKSPACE_DEFAULT_LIMIT, RAG_WORKSPACE_MAX_LIMIT, RAG_WORKSPACE_MAX_OFFSET
 
 # These operations can spend inference allowance, including optional retrieval
 # stages. Status, cancellation, recovery and local metadata do not accept a new
@@ -243,69 +244,79 @@ CAPABILITY_REGISTRY = {
     "repo.search_summary": {
         "operations": (("local_ai_repo", "search_summaries"),), "minimum_profile": "cpu",
         "backend": "local_model", "authority": "advisory",
-        "quality_gate": "repository_search_assist_receipt_and_source_span_validation",
-        "feature_gate": "search_summaries",
-        "unavailable_reason": "requires_balanced_profile_and_repository_search_assist_receipt",
+        "unavailable_reason": "tasks_disabled",
     },
     "repo.diff_review": {
-        "operations": (("local_ai_repo", "review_diff"), ("local_ai_task", "review"), ("local_ai_task", "review_diff")), "minimum_profile": "balanced",
-        "backend": "local_model", "authority": "advisory", "quality_gate": "diff_review_evaluation",
-        "feature_gate": "local_semantic_analysis",
-        "unavailable_reason": "requires_balanced_profile",
+        "operations": (("local_ai_repo", "review_diff"), ("local_ai_task", "review_diff")), "minimum_profile": "cpu",
+        "backend": "local_model", "authority": "advisory",
+        "unavailable_reason": "tasks_disabled",
     },
     "repo.solve": {
-        "operations": (("local_ai_repo", "solve"),), "minimum_profile": "medium",
-        "backend": "local_model", "authority": "advisory", "quality_gate": "task_specific_evaluation",
-        "feature_gate": "local_semantic_analysis",
-        "unavailable_reason": "requires_medium_profile",
+        "operations": (("local_ai_repo", "solve"),), "minimum_profile": "cpu",
+        "backend": "local_model", "authority": "advisory",
+        "unavailable_reason": "tasks_disabled",
     },
     "task.semantic_analysis": {
-        "operations": (("local_ai_repo", "delegate"),) + tuple(("local_ai_task", action) for action in (
-            "delegate", "explore", "reason", "review", "second_opinion", "continue", "batch", "submit"
-        )), "minimum_profile": "balanced", "backend": "local_model", "authority": "advisory",
-        "quality_gate": "task_specific_review", "feature_gate": "local_semantic_analysis",
-        "unavailable_reason": "requires_balanced_profile",
+        "operations": (("local_ai_repo", "delegate"),), "minimum_profile": "cpu",
+        "backend": "local_model", "authority": "advisory",
+        "unavailable_reason": "tasks_disabled",
+    },
+    "task.advisory_text": {
+        "operations": tuple(("local_ai_task", action) for action in (
+            "delegate", "explore", "reason", "review", "second_opinion", "continue", "batch"
+        )), "minimum_profile": "cpu", "backend": "local_model", "authority": "advisory",
+        "advisory_only": True, "unavailable_reason": "tasks_disabled",
+    },
+    "task.async_submission": {
+        "operations": (("local_ai_task", "submit"),), "minimum_profile": "cpu",
+        "backend": "local_job_queue", "authority": "queued_advisory",
+        "unavailable_reason": "tasks_disabled",
     },
     "task.bounded_assistance": {
         "operations": (("local_ai_task", "assist"),), "minimum_profile": "cpu",
         "backend": "local_model", "authority": "advisory",
-        "quality_gate": "exact_model_task_receipt_and_host_measurement",
-        "unavailable_reason": "no_qualified_bounded_assistance_route",
+        "advisory_only": True,
+        "unavailable_reason": "tasks_disabled",
     },
     "task.vision": {
         "operations": (("local_ai_task", "vision"),), "minimum_profile": "cpu",
-        "backend": "vision_model", "authority": "advisory", "quality_gate": "vision_role_evaluation",
-        "feature_gate": "local_vision",
-        "unavailable_reason": "requires_high_profile_and_vision_role_qualification",
+        "backend": "vision_model", "authority": "advisory", "advisory_only": True,
+        "unavailable_reason": "tasks_disabled",
+    },
+    "task.transcription": {
+        "operations": (("local_ai_task", "transcribe"),), "minimum_profile": "cpu",
+        "backend": "local_whisper", "authority": "advisory", "advisory_only": True,
+        "unavailable_reason": "tasks_disabled",
     },
     "task.code_generation": {
         "operations": tuple(("local_ai_task", action) for action in (
-            "complete_code", "scaffold", "speculative_draft", "speculative_lint"
-        )), "minimum_profile": "medium", "backend": "local_model", "authority": "proposal",
-        "quality_gate": "task_specific_evaluation", "feature_gate": "local_code_generation",
-        "unavailable_reason": "requires_high_profile_and_task_qualification",
+            "complete_code", "scaffold", "speculative_draft"
+        )), "minimum_profile": "cpu", "backend": "local_model", "authority": "proposal",
+        "unavailable_reason": "tasks_disabled",
+    },
+    "task.speculative_lint": {
+        "operations": (("local_ai_task", "speculative_lint"),),
+        "minimum_profile": "cpu", "backend": "local_command", "authority": "local_validation",
+        "feature_gate": "speculative_lint", "unavailable_reason": "speculative_lint_disabled",
     },
     "task.automation": {
-        "operations": (("local_ai_task", "automation"),), "minimum_profile": "medium",
+        "operations": (("local_ai_task", "automation"),), "minimum_profile": "cpu",
         "backend": "browser_automation", "authority": "explicitly_authorized_action",
-        "quality_gate": "automation_task_evaluation", "feature_gate": "local_automation",
-        "unavailable_reason": "requires_high_profile_and_automation_qualification",
+        "unavailable_reason": "automation_disabled",
     },
     "retrieval.reranking": {
         # `rerank` is a capability mode of local_ai_rag:search, not a public
-        # selector. Keep retrieval available on lower tiers while gating only
-        # the optional cross-encoder stage.
+        # selector. It only changes advisory result order; model quality receipts
+        # describe behavior but do not authorize or block this optional stage.
         "operations": (("local_ai_rag", "rerank"),), "minimum_profile": "cpu",
         "backend": "reranker", "authority": "advisory_ranking",
-        "quality_gate": "exact_snapshot_digest_host_retrieval_receipt",
-        "feature_gate": "local_reranking",
-        "unavailable_reason": "requires_exact_reranker_digest_host_and_retrieval_evidence",
+        "unavailable_reason": "rag_disabled",
     },
     "work.bounded_submission": {
-        "operations": (("local_ai_work", "submit"), ("local_ai_work", "continue")), "minimum_profile": "high",
-        "backend": "local_model", "authority": "bounded_mutation", "quality_gate": "implementation_case_and_overall_gate",
+        "operations": (("local_ai_work", "submit"), ("local_ai_work", "continue")), "minimum_profile": "cpu",
+        "backend": "local_model", "authority": "bounded_mutation",
         "feature_gate": "bounded_local_work",
-        "unavailable_reason": "requires_high_profile_task_qualification_and_explicit_permissions",
+        "unavailable_reason": "bounded_local_work_disabled",
     },
 }
 _CAPABILITY_BY_OPERATION = {
@@ -319,7 +330,8 @@ _TASK_LOW_TIER_ACTIONS = frozenset({
     "browser", "candidate_create", "candidate_advance", "candidate_promote", "eval_suite", "prompt_eval", "eval_drift",
 })
 _TASK_BALANCED_TIER_ACTIONS = frozenset({
-    "delegate", "explore", "reason", "review", "second_opinion", "continue", "batch",
+    # Text-only advisory tasks rely on runtime resource admission, not a
+    # declared hardware tier. Keep this set for future evidence-backed limits.
 })
 
 
@@ -890,11 +902,9 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "repository_revision": {"type": "string", "default": ""},
             "pattern": {"type": "string", "default": "*"},
             "extra_fields": {"type": "array", "items": {"type": "string"}},
+            "summarize_results": {"type": "boolean", "default": False},
         },
         conditional_properties={
-            "search_summaries": {
-                "summarize_results": {"type": "boolean", "default": False},
-            },
             "batch_replacement": {
                 "dry_run": {"type": "boolean", "default": False},
                 "edits": {"type": "array", "items": {"type": "object"}},
@@ -1071,18 +1081,45 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "index": "index_store", "docset_index": "index_store", "ingest_document": "index_store",
             "ingest_diagram": "index_store",
         },
-        required={"docset_index": ("workspace",), "docset_search": ("workspace", "query")},
-        non_empty={"docset_index": ("workspace",), "docset_search": ("workspace", "query")},
+        required={
+            "index": ("root",),
+            "search": ("root", "query"),
+            "docset_index": ("root", "workspace"),
+            "docset_search": ("workspace", "query"),
+            "ingest_document": ("root", "content"),
+            "ingest_diagram": ("root", "image_path"),
+        },
+        non_empty={
+            "index": ("root",),
+            "search": ("root", "query"),
+            "docset_index": ("root", "workspace"),
+            "docset_search": ("workspace", "query"),
+            "ingest_document": ("root", "content"),
+            "ingest_diagram": ("root", "image_path"),
+        },
         allowed={
+            "index": ("root", "workspace", "document_languages"),
+            "search": ("root", "workspace", "query", "top_k", "language"),
             "docset_index": ("workspace", "root", "document_languages"),
             "docset_search": ("workspace", "query", "top_k", "language"),
-            "list": (),
+            "list": ("limit", "offset"),
+            "ingest_document": ("root", "workspace", "content", "title", "metadata"),
+            "ingest_diagram": ("root", "workspace", "image_path", "caption", "metadata"),
         },
         properties={
             "action": {"type": "string"},
             "query": {"type": "string", "default": ""},
             "root": {"type": "string", "description": "Explicit absolute authorized repository root required for index, search, docset_index, ingest_document and ingest_diagram; never inferred from adapter cwd."},
             "top_k": {"type": "integer", "default": 6},
+            "limit": {
+                "type": "integer", "minimum": 1,
+                "maximum": RAG_WORKSPACE_MAX_LIMIT,
+                "default": RAG_WORKSPACE_DEFAULT_LIMIT,
+            },
+            "offset": {
+                "type": "integer", "minimum": 0,
+                "maximum": RAG_WORKSPACE_MAX_OFFSET, "default": 0,
+            },
             "workspace": {"type": "string", "default": ""},
             "content": {"type": "string", "default": ""},
             "title": {"type": "string", "default": ""},
@@ -1557,8 +1594,8 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "acceptance_criteria": {"type": "array", "items": {"type": "string"}},
             "constraints": {"type": "array", "items": {"type": "string"}},
             "mode": {"type": "string", "enum": ["execute", "bounded", "plan", "plan_only", "dry_run"], "default": "bounded"},
-            "allowed_paths": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "string"}},
-            "approved_commands": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "string"}},
+            "allowed_paths": {"type": "array", "maxItems": 128, "items": {"type": "string"}, "description": "Optional narrower scope; otherwise edits stay inside root."},
+            "approved_commands": {"type": "array", "maxItems": 8, "items": {"type": "string"}},
             "permissions": {"type": "object"},
             "budget": {"type": "object"},
             "timeout_seconds": {"type": "number", "default": 90},
@@ -1671,38 +1708,84 @@ def _assist_variant_schema(route: dict[str, Any], generation: str) -> dict[str, 
 
 
 def _assist_route_constraint(features: Any) -> dict[str, Any]:
-    variants = [_assist_variant_schema(route, str(getattr(features, "assist_manifest", {}).get("generation_id", "")))
-                for route in _installed_assist_routes(features)]
-    # anyOf permits omitted model selection when several exact routes qualify
-    # the same request, without combining one route's purpose with another's limits.
-    return {"anyOf": variants} if variants else {"not": {}}
+    del features
+    return {
+        "properties": {
+            "text": {"type": "string", "minLength": 1, "maxLength": 8192},
+            "purpose": {"type": "string", "pattern": "^[a-z][a-z0-9_.-]{1,63}$"},
+            "language": {"type": "string", "pattern": "^(auto|\\*|[a-z]{2,8})$"},
+            "model": {"type": "string", "maxLength": 128},
+            "max_tokens": {"type": "integer", "minimum": 64, "maximum": 512},
+        },
+        "allOf": [
+            {
+                "if": {"properties": {"task_kind": {"const": "classify"}}, "required": ["task_kind"]},
+                "then": {"required": ["labels"], "properties": {
+                    "labels": {"type": "array", "minItems": 2, "maxItems": 12, "uniqueItems": True,
+                               "items": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$"}},
+                    "fields": {"maxProperties": 0},
+                }},
+            },
+            {
+                "if": {"properties": {"task_kind": {"const": "extract"}}, "required": ["task_kind"]},
+                "then": {"required": ["fields"], "properties": {
+                    "fields": {"type": "object", "minProperties": 1, "maxProperties": 8,
+                               "propertyNames": {"pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"},
+                               "additionalProperties": {"type": "string", "enum": ["string", "integer", "number", "boolean"]}},
+                    "labels": {"maxItems": 0},
+                }},
+            },
+            {
+                "if": {"properties": {"task_kind": {"const": "summarize"}}, "required": ["task_kind"]},
+                "then": {"properties": {"labels": {"maxItems": 0}, "fields": {"maxProperties": 0}}},
+            },
+        ],
+    }
 
 
 def _assist_argument_error(arguments: dict[str, Any], features: Any) -> str | None:
-    if features is None:
-        return None
-    variants = _assist_route_constraint(features).get("anyOf", [])
-    effective = {**arguments, "language": "en" if arguments.get("language", "auto") == "auto" else arguments["language"],
-                 "max_tokens": arguments.get("max_tokens", 256)}
-    if not any(_validate_nested_schema(effective, variant, "assist", "assist") is None for variant in variants):
-        return "assist requires one installed qualified task_kind/purpose/language/model tuple within its measured envelope"
-    # Token limits refer to the actual prompt, not character count alone. Use
-    # the production prompt contract and the same selector as direct HTTP.
-    from .budget import estimate_tokens
-    from .model_capability_matrix import select_assist_route
-    from .service_bounded_assist import build_assist_prompt
-    system, prompt = build_assist_prompt(
-        kind=effective["task_kind"], purpose=effective["purpose"], language=effective["language"],
-        text=effective["text"], labels=effective.get("labels"), fields=effective.get("fields"),
-    )
-    route = select_assist_route(
-        features.assist_manifest, effective["task_kind"], purpose=effective["purpose"],
-        language=effective["language"], variant=effective.get("model", ""),
-        input_tokens=estimate_tokens(system) + estimate_tokens(prompt) + 32,
-        output_tokens=effective["max_tokens"], label_count=len(effective.get("labels", [])),
-        field_count=len(effective.get("fields", {})),
-    )
-    return None if route is not None else "assist rendered input exceeds the installed qualified envelope"
+    if features is not None and (not getattr(features, "tasks", False) or not features.has_any_model()):
+        return "assist requires an enabled local model runtime"
+    kind, purpose = arguments.get("task_kind"), arguments.get("purpose")
+    if kind not in {"classify", "extract", "summarize"}:
+        return "task_kind must be classify, extract or summarize"
+    if type(purpose) is not str or re.fullmatch(r"[a-z][a-z0-9_.-]{1,63}", purpose) is None:
+        return "purpose must be a short lowercase task label"
+    text = arguments.get("text")
+    if type(text) is not str or not 1 <= len(text) <= 8192 or not text.strip():
+        return "text must contain 1-8192 characters"
+    language = arguments.get("language", "auto")
+    if type(language) is not str or not (language in {"auto", "*"} or re.fullmatch(r"[a-z]{2,8}", language)):
+        return "language must be a language code, auto or an explicit wildcard"
+    model = arguments.get("model", "")
+    if type(model) is not str or len(model) > 128:
+        return "model must be an optional configured model tag"
+    max_tokens = arguments.get("max_tokens", 256)
+    if type(max_tokens) is not int or (max_tokens != 0 and not 64 <= max_tokens <= 512):
+        return "max_tokens must be between 64 and 512"
+    labels = arguments.get("labels", [])
+    fields = arguments.get("fields", {})
+    if kind == "classify":
+        if not isinstance(labels, list) or not 2 <= len(labels) <= 12 or (
+            any(type(label) is not str or re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", label) is None for label in labels)
+            or len(set(labels)) != len(labels)
+        ):
+            return "classify requires 2-12 unique bounded labels"
+        if not isinstance(fields, dict) or fields:
+            return "classify does not accept field specifications"
+    elif kind == "extract":
+        field_types = {"string", "integer", "number", "boolean"}
+        if not isinstance(fields, dict) or not 1 <= len(fields) <= 8 or any(
+            type(name) is not str or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", name) is None
+            or type(field_type) is not str or field_type not in field_types
+            for name, field_type in fields.items()
+        ):
+            return "extract requires 1-8 typed fields"
+        if not isinstance(labels, list) or labels:
+            return "extract does not accept labels"
+    elif not isinstance(labels, list) or labels or not isinstance(fields, dict) or fields:
+        return "summarize accepts only text and its purpose label"
+    return None
 
 
 def operation_contract(tool: str) -> dict[str, Any] | None:
@@ -1728,7 +1811,7 @@ def operation_guide_cards(features: Any = None) -> dict[str, Any]:
         "local_ai_rag": "Use after indexed retrieval is insufficient; scope the repository.",
         "local_ai_coord": "Reuse existing tasks and findings; preserve ownership and scope.",
         "local_ai_artifact": "Slice exact evidence rather than replaying full payloads.",
-        "local_ai_work": "Only for explicitly requested closed delegation; bounded mode requires exact files, approved commands, permissions and budget; review the handoff.",
+        "local_ai_work": "For bounded implementation when useful; exact file scope is optional and the main agent reviews the handoff.",
     }
     cards = []
     for tool, example in examples.items():
@@ -1781,10 +1864,8 @@ def operation_actions(tool: str, features: Any = None) -> tuple[str, ...]:
         )
         gate_attributes = {
             "local_semantic_analysis": "local_semantic_analysis",
-            "local_vision": "local_vision_qualified",
             "local_code_generation": "local_code_generation_qualified",
-            "local_automation": "local_automation_qualified",
-            "bounded_local_work": "bounded_work_qualified",
+            "bounded_local_work": "bounded_work_enabled",
         }
         actions = tuple(
             action for action in actions
@@ -1799,11 +1880,6 @@ def operation_actions(tool: str, features: Any = None) -> tuple[str, ...]:
                     capability_feature_gate(tool, action) == "local_semantic_analysis"
                     and (tool == "local_ai_task" or (tool, action) == ("local_ai_repo", "solve"))
                 ) or qualification(tool, action)
-            )
-        if tool == "local_ai_task":
-            actions = tuple(
-                action for action in actions
-                if action != "assist" or bool(_installed_assist_routes(features))
             )
     return actions
 
@@ -1965,19 +2041,14 @@ def operation_action_guide(tool: str, action: str, features: Any = None) -> dict
         return "example"
 
     example_schema = deepcopy(schema)
-    if tool == "local_ai_task" and action == "assist" and features is not None:
-        variant = _assist_route_constraint(features).get("anyOf", [{}])[0]
-        for field, spec in variant.get("properties", {}).items():
-            example_schema["properties"].setdefault(field, {}).update(spec)
-        example_schema["required"] = list(dict.fromkeys([*example_schema.get("required", []), *variant.get("required", [])]))
     example = {name: example_value(example_schema["properties"][name]) for name in example_schema.get("required", [])}
-    if tool == "local_ai_task" and action == "assist" and features is not None:
-        for field, spec in variant.get("properties", {}).items():
-            if "const" in spec:
-                example[field] = spec["const"]
-        if example.get("task_kind") == "classify":
+    if tool == "local_ai_task" and action == "assist":
+        example.setdefault("task_kind", "classify")
+        example.setdefault("purpose", "summary")
+        example.setdefault("text", "example input")
+        if example["task_kind"] == "classify":
             example["labels"] = ["label_a", "label_b"]
-        elif example.get("task_kind") == "extract":
+        elif example["task_kind"] == "extract":
             example["fields"] = {"value": "string"}
     example[contract["selector_field"]] = action
     for name in ("root", "cwd"):
@@ -2007,44 +2078,18 @@ def operation_tool_input_schema(
 
     schema = operation_parameters_schema(tool, features)
     schema["additionalProperties"] = False
-    assist_routes: dict[str, dict[str, set[str]]] = {}
-    if tool == "local_ai_task" and features is not None and "assist" in operation_actions(tool, features):
-        manifest = getattr(features, "assist_manifest", {})
-        tasks = manifest.get("tasks", {}) if isinstance(manifest, dict) else {}
-        if isinstance(tasks, dict):
-            for kind in getattr(features, "assist_kinds", ()):
-                cell = tasks.get(kind)
-                routes = cell.get("routes", ()) if isinstance(cell, dict) else ()
-                for route in routes:
-                    if not isinstance(route, dict):
-                        continue
-                    purpose = route.get("purpose")
-                    language = route.get("language")
-                    if isinstance(purpose, str) and purpose and isinstance(language, str) and language:
-                        assist_routes.setdefault(kind, {}).setdefault(purpose, set()).add(language)
-            all_purposes = sorted({purpose for routes in assist_routes.values() for purpose in routes})
-            if all_purposes:
-                schema["properties"]["purpose"]["enum"] = all_purposes
-                schema["properties"]["purpose"]["description"] = (
-                    "Purpose values come from current qualified task routes; the task kind and language "
-                    "must match the same route."
-                )
-                supported = "; ".join(
-                    f"{kind}/{purpose} ({', '.join(sorted(languages))})"
-                    for kind, routes in sorted(assist_routes.items())
-                    for purpose, languages in sorted(routes.items())
-                )
-                schema["properties"]["language"]["description"] = (
-                    "Qualified task/purpose language routes: " + supported
-                    + ". Use `auto` only when that route lists `*`."
-                )
+    if tool == "local_ai_task" and "assist" in operation_actions(tool, features):
+        schema["properties"]["purpose"].update({
+            "pattern": "^[a-z][a-z0-9_.-]{1,63}$",
+            "description": "Short label describing the requested task; it is not a qualification key.",
+        })
+        schema["properties"]["text"].update({"minLength": 1, "maxLength": 8192})
+        schema["properties"]["language"].update({"pattern": "^(auto|\\*|[a-z]{2,8})$"})
+        schema["properties"]["max_tokens"].update({"minimum": 64, "maximum": 512, "default": 256})
+        schema["properties"]["model"].update({"maxLength": 128})
     if compact:
-        # Compact clients omit conditional schemas; keep assist's qualified
-        # task-kind fence on its only field consumer.
-        if tool == "local_ai_task" and "assist" in operation_actions(tool, features):
-            kinds = list(getattr(features, "assist_kinds", ()))
-            if kinds and "task_kind" in schema.get("properties", {}):
-                schema["properties"]["task_kind"]["enum"] = kinds
+        # Keep the bounded task-kind shape for compact clients without tying
+        # the schema to a model evaluation manifest.
         # Dispatch still validates action-specific arguments against the full contract.
         schema.pop("allOf", None)
         constraints = []
@@ -2052,7 +2097,7 @@ def operation_tool_input_schema(
         if budget_actions:
             constraints.append({"if": {"required": ["execution_budget"]},
                                 "then": {"properties": {"action": {"enum": budget_actions}}}})
-        if tool == "local_ai_task" and features is not None and "assist" in operation_actions(tool, features):
+        if tool == "local_ai_task" and "assist" in operation_actions(tool, features):
             constraints.append({"if": {"properties": {"action": {"const": "assist"}}, "required": ["action"]},
                                 "then": _assist_route_constraint(features)})
         if tool == "local_ai_repo":
@@ -2083,7 +2128,6 @@ def operation_tool_input_schema(
     conditions: list[dict[str, Any]] = []
     for action in actions:
         action_contract = contract["actions"][action]
-        required = list(action_contract.get("required", ()))
         allowed = action_contract.get("allowed")
         disallowed = (
             set(schema["properties"])
@@ -2096,8 +2140,6 @@ def operation_tool_input_schema(
             if action not in scoped_actions:
                 disallowed.add(field)
         then: dict[str, Any] = {}
-        if required:
-            then["required"] = list(dict.fromkeys((selector, *required)))
         if tool == "local_ai_task" and action == "review":
             then.setdefault("properties", {}).setdefault("code", {})["minLength"] = 1
         if tool == "local_ai_work" and action == "submit":
@@ -2183,15 +2225,6 @@ def operation_tool_input_schema(
                     "required": ["action", "mode"],
                 },
                 "then": {"not": {"required": [field]}},
-            })
-    if tool == "local_ai_task" and "assist" in actions:
-        for kind, routes_by_purpose in assist_routes.items():
-            conditions.append({
-                "if": {
-                    "properties": {selector: {"const": "assist"}, "task_kind": {"const": kind}},
-                    "required": [selector, "task_kind"],
-                },
-                "then": {"properties": {"purpose": {"enum": sorted(routes_by_purpose)}}},
             })
     existing_all_of = list(schema.get("allOf", []))
     combined_all_of = [*existing_all_of, *conditions]
@@ -2330,7 +2363,7 @@ def _status_output_variants(action: str) -> list[dict[str, Any]]:
                             "not_checked", "measured", "verified_loaded", "warming", "not_ready",
                         ]},
                         "authority": {"type": "string"},
-                        "quality_gate": {"type": "string"},
+                        "quality_gate": {"type": ["string", "null"]},
                         "eligible_actions": {"type": "array", "items": {"type": "string"}},
                         "eligible_kinds": {"type": "array", "items": {"type": "string"}},
                         "qualification_state": {"type": "string", "enum": ["green", "amber", "red", "grey"]},
@@ -2652,10 +2685,8 @@ def _schema_cache_inputs(tool: str, features: Any) -> tuple[tuple[str, ...], tup
         gate = definition.get("feature_gate") if isinstance(definition, dict) else None
         if gate and isinstance(gate, str):
             requirements.add({
-                "local_vision": "local_vision_qualified",
                 "local_code_generation": "local_code_generation_qualified",
-                "local_automation": "local_automation_qualified",
-                "bounded_local_work": "bounded_work_qualified",
+                "bounded_local_work": "bounded_work_enabled",
             }.get(gate, gate))
         has_profile_gates = has_profile_gates or capability_minimum_profile(tool, action) != "cpu"
     enabled = {
@@ -2792,19 +2823,28 @@ def _cached_operation_parameters_schema(
             },
         }]
     elif required_actions:
-        parameters["allOf"] = [
-            {
+        grouped_requirements: dict[tuple[str, ...], dict[str, set[str]]] = {}
+        for field in sorted({field for _, row in required_actions for field in row["required"]}):
+            field_actions = tuple(action for action, row in required_actions if field in row["required"])
+            grouped_requirements.setdefault(field_actions, {"required": set(), "non_empty": set()})["required"].add(field)
+        for field in sorted({field for _, row in required_actions for field in row.get("non_empty", ())}):
+            field_actions = tuple(action for action, row in required_actions if field in row.get("non_empty", ()))
+            grouped_requirements.setdefault(field_actions, {"required": set(), "non_empty": set()})["non_empty"].add(field)
+        parameters["allOf"] = []
+        for field_actions, fields in grouped_requirements.items():
+            then: dict[str, Any] = {}
+            if fields["required"]:
+                then["required"] = sorted(fields["required"])
+            constraints = non_empty_constraints(sorted(fields["non_empty"]))
+            if constraints:
+                then["properties"] = constraints
+            parameters["allOf"].append({
                 "if": {
-                    "properties": {selector_field: {"enum": [action]}},
+                    "properties": {selector_field: {"enum": list(field_actions)}},
                     "required": [selector_field],
                 },
-                "then": {
-                    "required": list(row["required"]),
-                    "properties": non_empty_constraints(tuple(row.get("non_empty", ()))),
-                },
-            }
-            for action, row in required_actions
-        ]
+                "then": then,
+            })
     if tool == "local_ai_work" and "submit" in available_actions:
         parameters.setdefault("allOf", []).append({
             "if": {

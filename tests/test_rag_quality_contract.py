@@ -73,13 +73,16 @@ def _store(tmp_path, dimension: int = 2) -> RAGStore:
     return store
 
 
-def test_missing_capability_evidence_keeps_embedding_route_unavailable(tmp_path):
+def test_missing_capability_evidence_uses_configured_embedding_route(tmp_path):
     store = RAGStore(
         {"server": {"state_dir": str(tmp_path / "state")}, "models": {}},
         _QueryServices(2),
         None,
     )
-    assert store._embedding_retrieval_route("query", language="python") is None
+    route = store._embedding_retrieval_route("query", language="python")
+    assert route is not None
+    assert route["model"] == "qwen3-embedding:0.6b"
+    assert route["language"] == "python"
 
 
 def _insert_vectors(store: RAGStore, workspace: str, vectors: np.ndarray) -> None:
@@ -154,7 +157,7 @@ def test_vector_search_streams_rows_and_keeps_golden_relevance(tmp_path, monkeyp
     monkeypatch.setattr(store, "_connect", lambda: _Connection(connect()))
     result = store._search_uncached("golden target", workspace,  top_k=3, use_reranker=False)
 
-    assert result["success"] is True
+    assert result["success"] is True, result
     assert [row["chunk_no"] for row in result["results"][:3]] == [2, 3, 1]
 
 
@@ -325,13 +328,29 @@ def test_document_ingest_does_not_report_zero_vector_as_embedded(tmp_path):
 
     class _ZeroVectorServices:
         def embed(self, texts, **_kwargs):
-            return {"success": True, "embeddings": [[0.0, 0.0] for _ in texts]}
+            return {
+                "success": True, "model": _QueryServices.route["model"],
+                "backend": _QueryServices.route["backend"], "device": _QueryServices.route["device"],
+                "model_digest": _QueryServices.route["model_digest"],
+                "embeddings": [[1.0, 0.0], *[[0.0, 0.0] for _ in texts[1:]]],
+            }
 
     store.services = _ZeroVectorServices()
-    result = store.ingest_document(root=str(tmp_path),  title="Zero vector", workspace="zero-vector-workspace", content="A searchable document.")
+    result = store.ingest_document(
+        root=str(tmp_path), title="Zero vector", workspace="zero-vector-workspace", content="a" * 5000,
+    )
 
-    assert result["success"] is True
+    assert result["success"] is True, result
     assert result["embedded"] is False
+    assert result["retrieval_mode"] == "lexical_only"
+    assert result["fallback"] == "invalid_embedding_vector"
+    with closing(store._connect()) as con:
+        rows = con.execute(
+            "SELECT embedding,embedding_space FROM chunks WHERE workspace=? ORDER BY chunk_no",
+            ("zero-vector-workspace",),
+        ).fetchall()
+    assert len(rows) > 1
+    assert all(not embedding and not embedding_space for embedding, embedding_space in rows)
 
 
 def test_subthreshold_query_uses_degraded_lexical_fallback_instead_of_vector_ties(tmp_path):

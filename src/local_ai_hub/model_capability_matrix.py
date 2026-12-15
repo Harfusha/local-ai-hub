@@ -43,6 +43,8 @@ _CAPABILITY_KINDS = {
     "repository_review": "repo.diff_review",
     "cross_file_design": "repo.solve",
     "code_generation": "task.code_generation",
+    "advisory_text": "task.advisory_text",
+    "speculative_lint": "task.speculative_lint",
     "vision": "task.vision",
     "automation": "task.automation",
     "reranking": "retrieval.reranking",
@@ -1417,18 +1419,40 @@ def select_embedding_retrieval_route(
 def current_embedding_retrieval_route(
     config: Mapping[str, Any], *, operation: str, language: str | None = None,
 ) -> dict[str, Any] | None:
+    """Return the configured embedding route; evaluation receipts are advisory."""
+    if operation not in {"query", "document"}:
+        return None
+    features = config.get("features", {})
+    features = features if isinstance(features, Mapping) else {}
+    if features.get("rag", True) is False or features.get("local_models", True) is False:
+        return None
     models = config.get("models", {})
     models = models if isinstance(models, Mapping) else {}
-    if language is None:
-        known_languages = _existing_trained_embedding_languages(models)
-        if known_languages:
-            language = "en" if "en" in known_languages else known_languages[0]
-    return select_embedding_retrieval_route(
-        load_assist_manifest(config), operation=operation,
-        model=str(models.get("embedding", "")),
-        backend=str(models.get("embedding_backend", "")),
-        device=str(models.get("embedding_device", "")), language=language,
-    )
+    model_value = models.get("embedding")
+    model = model_value.strip() if isinstance(model_value, str) else ""
+    if not model:
+        model = "qwen3-embedding:0.6b"
+    if not model or "\0" in model:
+        return None
+    backend_value = models.get("embedding_backend")
+    device_value = models.get("embedding_device")
+    backend = backend_value.strip().casefold() if isinstance(backend_value, str) and backend_value.strip() else "auto"
+    device = device_value.strip().casefold() if isinstance(device_value, str) and device_value.strip() else "auto"
+    language_value = language.strip().casefold() if isinstance(language, str) and language.strip() else None
+    route: dict[str, Any] = {
+        "operation": operation,
+        "model": model,
+        "backend": backend,
+        "device": device,
+        "language": language_value,
+    }
+    digest_value = models.get("embedding_digest") or models.get("embedding_sha256")
+    revision_value = models.get("embedding_revision")
+    if isinstance(digest_value, str) and digest_value.strip():
+        route["model_digest"] = digest_value.strip()
+    if isinstance(revision_value, str) and revision_value.strip():
+        route["model_revision"] = revision_value.strip()
+    return route
 
 
 def load_assist_manifest(config: Mapping[str, Any]) -> dict[str, Any]:

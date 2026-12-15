@@ -3,8 +3,6 @@ from __future__ import annotations
 import time
 from types import SimpleNamespace
 
-import pytest
-
 from local_ai_hub.monotonic_deadline import MonotonicDeadline, deadline_scope
 from local_ai_hub.services import ServiceRepositoryMixin
 
@@ -33,63 +31,26 @@ def test_openvino_embedding_cannot_return_success_after_request_deadline():
     _EMBEDDING_LOAD_CAPACITY.release()
 
 
-def test_retrieval_route_waits_for_embedding_execution_evidence(tmp_path, monkeypatch):
-    route = {
-        "model": "owner/bge", "model_digest": "a" * 64, "language": "en",
-        "backend": "sentence-transformers", "device": "cpu", "runtime_fingerprint": "b" * 64,
-    }
-    monkeypatch.setattr(
-        "local_ai_hub.model_capability_matrix.current_embedding_retrieval_route",
-        lambda *_args, **_kwargs: route,
-    )
-    service = object.__new__(ServiceRepositoryMixin)
-    service.config = {
-        "_capability_evidence_path": str(tmp_path / "model-capability-evidence.json"),
-        "server": {"state_dir": str(tmp_path)},
-        "models": {"embedding": route["model"], "embedding_backend": route["backend"]},
-    }
-    service.embeddings = SimpleNamespace(runtime_fingerprint=lambda *_args: route["runtime_fingerprint"])
-
-    result = service.embed(["text"], query=False, _embedding_operation="document", language="en")
-
-    assert result["success"] is False
-    assert result["dependency_wait"] == "embedding_execution_qualification"
-    assert result["request_not_sent"] is True
-
-
-@pytest.mark.parametrize("runtime_matches", [True, False])
-@pytest.mark.parametrize(("backend", "device"), [("sentence-transformers", "cuda"), ("openvino", "NPU")])
-def test_auto_embedding_passes_only_the_admitted_runtime_to_the_loader(monkeypatch, runtime_matches, backend, device):
-    route = {
-        "model": "owner/bge", "model_digest": "a" * 64,
-        "backend": backend, "device": device,
-        "runtime_fingerprint": "b" * 64, "language": "cs",
-    }
-    monkeypatch.setattr(
-        "local_ai_hub.model_capability_matrix.current_embedding_retrieval_route",
-        lambda *_args, **_kwargs: route,
-    )
+def test_configured_embedding_route_uses_live_encoder_without_evaluation_receipt(tmp_path):
     calls = []
 
     def encode(texts, **kwargs):
         calls.append((texts, kwargs))
-        return {**route, "success": True, "embeddings": [[1.0]]}
+        return {
+            "success": True, "model": "owner/bge", "backend": "sentence-transformers",
+            "device": "cpu", "model_revision": "7bdcdf89c776fadc557b189c42b754d89d7832d1",
+            "embeddings": [[1.0, 0.0] for _ in texts],
+        }
 
     service = object.__new__(ServiceRepositoryMixin)
-    service.config = {"models": {"embedding": "owner/bge", "embedding_backend": "auto"}}
-    service.embeddings = SimpleNamespace(
-        encode_qualified=encode,
-        runtime_fingerprint=lambda *_args: ("b" if runtime_matches else "c") * 64,
-    )
+    service.config = {
+        "server": {"state_dir": str(tmp_path)},
+        "features": {"rag": True, "local_models": True},
+        "models": {"embedding": "owner/bge", "embedding_backend": "auto", "embedding_device": "cpu"},
+    }
+    service.embeddings = SimpleNamespace(encode=encode)
 
-    result = service.embed(["text"], _embedding_operation="document", language="cs")
-    if not runtime_matches:
-        assert result["error_code"] == "embedding_runtime_fingerprint_mismatch"
-        assert result["request_not_sent"] is True
-        assert not calls
-        return
+    result = service.embed(["text"], query=False, _embedding_operation="document", language="en")
+
     assert result["success"] is True, result
-    assert calls[0][1]["expected_backend"] == backend
-    assert calls[0][1]["expected_device"] == device
-    assert calls[0][1]["expected_model_digest"] == "a" * 64
-    assert calls[0][1]["language"] == "cs"
+    assert calls == [(["text"], {"query": False, "priority": 3})]

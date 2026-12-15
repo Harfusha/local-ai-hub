@@ -267,34 +267,23 @@ class RAGSearchMixin:
             result["deterministic_postprocess"] = {"deduplicated": removed}
         return result
 
-    def search(self, query: str, *, workspace: str, top_k: int = 8, use_reranker: bool = True, priority: int = 3, scope_path: str | None = None, deadline: float | None = None, cancel_event: Any | None = None, semantic_only: bool = False, lexical_only: bool = False, language: str | None = None, reranker_qualification: dict[str, Any] | None = None) -> dict[str, Any]:
+    def search(self, query: str, *, workspace: str, top_k: int = 8, use_reranker: bool = True, priority: int = 3, scope_path: str | None = None, deadline: float | None = None, cancel_event: Any | None = None, semantic_only: bool = False, lexical_only: bool = False, language: str | None = None) -> dict[str, Any]:
         clean_query = normalize_query(query)
         if semantic_only and lexical_only:
             return {"success": False, "terminal": True, "retryable": False,
                     "error": "semantic_only and lexical_only cannot both be enabled"}
         route_options = {"language": language} if language is not None else {}
         embedding_route = None if lexical_only else self._embedding_retrieval_route("query", **route_options)
-        embedding_unqualified = not lexical_only and embedding_route is None
-        effective_lexical_only = lexical_only or embedding_unqualified
+        # Evaluation receipts describe quality; runtime vector identity decides
+        # whether stored document vectors can be searched safely.
+        effective_lexical_only = lexical_only
         embedding_route_identity = stable_hash(embedding_route) if isinstance(embedding_route, dict) else None
-        if embedding_unqualified and semantic_only:
-            return {
-                "success": True, "workspace": workspace, "results": [], "degraded": True,
-                "fallback": "embedding_qualification_unavailable",
-                "reason": "query embedding lacks task, language, model, backend, and host qualification",
-                "embedding_retrieval_available": False,
-            }
         embedding_query = _semantic_embedding_query(clean_query) if semantic_only else clean_query
-        retrieval_options = (
-            {"lexical_only": True}
-            if lexical_only or embedding_unqualified else
-            {"semantic_only": True, "embedding_query": embedding_query}
-            if semantic_only else {}
+        retrieval_options = {"lexical_only": True} if lexical_only else (
+            {"semantic_only": True, "embedding_query": embedding_query} if semantic_only else {}
         )
         if language is not None:
             retrieval_options["embedding_language"] = language
-        if isinstance(reranker_qualification, dict):
-            retrieval_options["reranker_qualification"] = reranker_qualification
         document_route_identity = "none"
         if isinstance(embedding_route, dict):
             try:
@@ -324,10 +313,6 @@ class RAGSearchMixin:
             return stable_hash({
                 "workspace": workspace, "revision": revision, "generation": index_generation,
                 "query": clean_query, "top_k": top_k, "reranker": use_reranker,
-                "reranker_receipt": ((reranker_qualification or {}).get("receipt_id")
-                                      if isinstance(reranker_qualification, dict) else None),
-                "reranker_digest": ((reranker_qualification or {}).get("model_digest")
-                                     if isinstance(reranker_qualification, dict) else None),
                 "semantic_only": semantic_only, "lexical_only": effective_lexical_only,
                 "language": language,
                 "embedding_retrieval_route": embedding_route_identity,
@@ -346,7 +331,7 @@ class RAGSearchMixin:
         def is_transient_fallback(result: Any) -> bool:
             return isinstance(result, dict) and (
                 result.get("retrieval_mode") == "lexical_fallback"
-                or result.get("fallback") == "embedding_backend"
+                or result.get("fallback") in ("embedding_backend", "embedding_identity_unavailable")
             )
 
         def compute_search() -> dict[str, Any]:
@@ -425,13 +410,6 @@ class RAGSearchMixin:
                 "index_revision": revision,
                 "search_cache": {"hit": hit, "coalesced": coalesced, "revision": revision},
             }
-        if embedding_unqualified and isinstance(raw, dict):
-            raw = {
-                **raw, "degraded": True,
-                "fallback": "embedding_qualification_unavailable",
-                "reason": "query embedding lacks task, language, model, backend, and host qualification",
-                "embedding_retrieval_available": False,
-            }
         with closing(self._connect()) as con:
             con.execute("BEGIN")
             latest_generation = self._workspace_index_generation(con, workspace)
@@ -470,7 +448,10 @@ class RAGSearchMixin:
         if (
             result.get("retrieval_mode") == "lexical_fallback"
             or result.get("result_source") == "lexical_fallback"
-            or result.get("fallback") in ("embedding_backend", "embedding_space_mismatch", "missing_vectors", "bm25_fts", "lexical")
+            or result.get("fallback") in (
+                "embedding_backend", "embedding_identity_unavailable", "embedding_space_mismatch",
+                "document_embedding_identity_mismatch", "missing_vectors", "bm25_fts", "lexical",
+            )
             or result.get("fallback_used") is True
         ):
             result["degraded"] = True

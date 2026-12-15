@@ -138,29 +138,25 @@ def test_explicit_evaluation_forwards_cached_vram_pressure_to_runtime(qualified)
     assert observed_payloads[0]["keep_alive"] == "0s"
 
 
-def test_transport_rechecks_provider_and_revocation_on_every_attempt(qualified):
+def test_transport_does_not_depend_on_quality_receipt_or_revocation(qualified):
     cfg, path, payload, record, route, runtime = qualified
     with generation_boundary(cfg, "assist:classify", route):
         assert admit_transport(runtime, "/api/generate", payload, provider="ollama") is None
-        wrong = admit_transport(runtime, "/api/generate", payload, provider="llama.cpp-cpu")
-        assert wrong["operation_not_started"] is True
+        assert admit_transport(runtime, "/api/generate", payload, provider="llama.cpp-cpu") is None
         updated = deepcopy(record)
         updated["qualifications"][0]["revoked"] = True
         path.write_text(json.dumps(updated))
-        assert admit_transport(runtime, "/api/generate", payload, provider="ollama")["success"] is False
+        assert admit_transport(runtime, "/api/generate", payload, provider="ollama") is None
 
 @pytest.mark.parametrize("source", ["delegate:reasoning", "pipeline:worker"])
-def test_automatic_transport_requires_qualification_but_explicit_model_override_is_bounded(qualified, source):
+def test_automatic_and_explicit_transport_keep_context_and_route_checks_without_qualification(qualified, source):
     cfg, _, payload, _, _, runtime = qualified
     automatic_route = {}
     with generation_boundary(cfg, source, automatic_route):
         budget = ExecutionBudget.from_request(cfg, {})
         with execution_budget_scope(budget):
             budget.reserve(payload["model"], 64, 128)
-            rejected = admit_transport(runtime, "/api/generate", payload, provider="ollama")
-            assert rejected is not None
-            assert rejected["error_code"] == "model_task_not_qualified"
-            assert rejected["operation_not_started"] and not rejected["retryable"]
+            assert admit_transport(runtime, "/api/generate", payload, provider="ollama") is None
 
     explicit_route = {**automatic_route, "model_override": True, "model": payload["model"]}
     with generation_boundary(cfg, source, explicit_route):
@@ -184,24 +180,154 @@ def test_automatic_transport_requires_qualification_but_explicit_model_override_
                 runtime, "/api/generate", {**payload, "model": "other:1.5b"}, provider="ollama",
             )
             assert mismatched_model is not None
+            assert mismatched_model["error_code"] == "model_route_mismatch"
             assert mismatched_model["operation_not_started"] and not mismatched_model["retryable"]
 
     with execution_budget_scope(budget), generation_boundary(
         cfg, source, {"recipe_version": "bounded-tool-loop-v1"},
     ):
-        assert admit_transport(runtime, "/api/generate", payload, provider="ollama") is not None
+        assert admit_transport(runtime, "/api/generate", payload, provider="ollama") is None
 
-def test_advisory_configured_model_keeps_transport_boundaries(qualified):
+def test_advisory_configured_model_uses_model_match_without_quality_or_budget_gate(qualified):
     cfg, _, payload, _, _, runtime = qualified
     route = {"advisory_model": payload["model"]}
     with generation_boundary(cfg, "pipeline:worker", route):
-        assert admit_transport(runtime, "/api/generate", payload, provider="ollama")["error_code"] == "invalid_execution_budget"
+        assert admit_transport(runtime, "/api/generate", payload, provider="ollama") is None
         budget = ExecutionBudget.from_request(cfg, {})
         with execution_budget_scope(budget):
             budget.reserve(payload["model"], 64, 128)
             assert admit_transport(runtime, "/api/generate", payload, provider="ollama") is None
             assert admit_transport(runtime, "/api/generate", {**payload, "model": "other:1.5b"}, provider="ollama") is not None
-            assert admit_transport(runtime, "/api/chat", payload, provider="ollama") is not None
-            assert admit_transport(runtime, "/api/generate", {**payload, "tools": [{"name": "untrusted"}]}, provider="ollama") is not None
+            assert admit_transport(runtime, "/api/chat", payload, provider="ollama") is None
+            assert admit_transport(runtime, "/api/generate", {**payload, "tools": [{"name": "untrusted"}]}, provider="ollama") is None
             with generation_boundary(cfg, "pipeline:worker", {**route, "recipe_version": "bounded-tool-loop-v1"}):
-                assert admit_transport(runtime, "/api/generate", payload, provider="ollama") is not None
+                assert admit_transport(runtime, "/api/generate", payload, provider="ollama") is None
+
+
+@pytest.mark.parametrize(
+    ("source", "task_type"),
+    [("delegate:reasoning", "reasoning"), ("second-opinion", "reasoning")],
+)
+def test_text_advisories_skip_quality_receipts_but_keep_local_budget_and_context_fences(
+    qualified, source, task_type,
+):
+    cfg, _, payload, _, _, runtime = qualified
+    route = {
+        "task_type": task_type, "model": payload["model"],
+        "advisory_model": payload["model"], "local_only": True,
+    }
+    budget = ExecutionBudget.from_request(cfg, {})
+    with execution_budget_scope(budget):
+        budget.reserve(payload["model"], 64, 128)
+        with generation_boundary(cfg, source, route):
+            assert admit_transport(runtime, "/api/generate", payload, provider="ollama") is None
+            remote = admit_transport(runtime, "/api/generate", payload, provider="openai-compatible")
+            assert remote["error_code"] == "external_dispatch_not_allowed"
+            wrong_context = admit_transport(
+                runtime, "/api/generate",
+                {**payload, "options": {"num_predict": 128, "num_ctx": 64}}, provider="ollama",
+            )
+            assert wrong_context["error_code"] == "context_budget_exceeded"
+
+
+def test_speculative_draft_admission_is_local_and_budgeted_without_quality_receipt(qualified):
+    cfg, _, payload, _, _, runtime = qualified
+    route = {
+        "task_type": "code", "purpose": "local_ai_task.speculative_draft",
+        "model": payload["model"], "advisory_model": payload["model"], "local_only": True,
+    }
+    budget = ExecutionBudget.from_request(cfg, {})
+    with execution_budget_scope(budget):
+        budget.reserve(payload["model"], 64, 128)
+        with generation_boundary(cfg, "speculative-draft", route):
+            assert admit_transport(runtime, "/api/generate", payload, provider="ollama") is None
+            remote = admit_transport(runtime, "/api/generate", payload, provider="openai-compatible")
+            assert remote["error_code"] == "external_dispatch_not_allowed"
+            wrong_model = admit_transport(
+                runtime, "/api/generate", {**payload, "model": "other:1.5b"}, provider="ollama",
+            )
+            assert wrong_model["error_code"] == "model_route_mismatch"
+            wrong_context = admit_transport(
+                runtime, "/api/generate",
+                {**payload, "options": {"num_predict": 128, "num_ctx": 64}}, provider="ollama",
+            )
+            assert wrong_context["error_code"] == "context_budget_exceeded"
+
+
+def test_bounded_assist_uses_configured_local_advisory_admission_without_quality_receipt(qualified):
+    cfg, _, payload, _, _, runtime = qualified
+    route = {
+        "task_kind": "classify", "purpose": "log_level", "language": "en",
+        "model": payload["model"], "advisory_model": payload["model"], "local_only": True,
+    }
+    budget = ExecutionBudget.from_request(cfg, {})
+    with execution_budget_scope(budget):
+        budget.reserve(payload["model"], 64, 128)
+        with generation_boundary(cfg, "assist:classify", route):
+            assert admit_transport(runtime, "/api/generate", payload, provider="ollama") is None
+            remote = admit_transport(runtime, "/api/generate", payload, provider="openai-compatible")
+            assert remote["error_code"] == "external_dispatch_not_allowed"
+            wrong_kind = {**route, "task_kind": "extract"}
+            with generation_boundary(cfg, "assist:classify", wrong_kind):
+                assert admit_transport(runtime, "/api/generate", payload, provider="ollama") is None
+
+
+@pytest.mark.parametrize(
+    ("source", "purpose", "prompt_contract"),
+    [("complete_code", "complete_code", "qwen-fim-v1"),
+     ("scaffold", "scaffold", "code-scaffold-v1")],
+)
+def test_code_proposal_admission_skips_quality_receipts_but_keeps_local_and_budget_fences(
+    qualified, source, purpose, prompt_contract,
+):
+    cfg, _, payload, _, _, runtime = qualified
+    code_route = {
+        "task_kind": "code_generation", "purpose": purpose, "language": "en",
+        "domain": "code", "prompt_contract": prompt_contract, "recipe_version": "direct-v1",
+        "advisory_model": payload["model"], "local_only": True,
+    }
+    budget = ExecutionBudget.from_request(cfg, {})
+    with execution_budget_scope(budget):
+        budget.reserve(payload["model"], 64, 128)
+        with generation_boundary(cfg, source, code_route):
+            assert admit_transport(runtime, "/api/generate", payload, provider="ollama") is None
+            remote = admit_transport(runtime, "/api/generate", payload, provider="openai-compatible")
+            assert remote["error_code"] == "external_dispatch_not_allowed"
+            wrong_model = admit_transport(
+                runtime, "/api/generate", {**payload, "model": "other:1.5b"}, provider="ollama",
+            )
+            assert wrong_model["error_code"] == "model_route_mismatch"
+            wrong_context = admit_transport(
+                runtime, "/api/generate", {**payload, "options": {"num_predict": 128, "num_ctx": 64}},
+                provider="ollama",
+            )
+            assert wrong_context["error_code"] == "context_budget_exceeded"
+
+
+def test_local_vision_admission_needs_runtime_budget_not_evaluation_receipt(qualified):
+    cfg, _, _text_payload, _, _, runtime = qualified
+    model = "vision:small"
+    route = {
+        "modality": "vision", "model": model, "advisory_model": model,
+        "local_only": True, "image_count": 1,
+    }
+    payload = {
+        "model": model, "prompt": "Describe the bounded image.", "images": ["ZmFrZQ=="],
+        "format": "json", "options": {"num_ctx": 4096, "num_predict": 128},
+    }
+    budget = ExecutionBudget.from_request(cfg, {})
+    with execution_budget_scope(budget):
+        budget.reserve(model, 64, 128)
+        with generation_boundary(cfg, "vision", route):
+            assert admit_transport(runtime, "/api/generate", payload, provider="ollama") is None
+            remote = admit_transport(runtime, "/api/generate", payload, provider="openai-compatible")
+            assert remote["error_code"] == "external_dispatch_not_allowed"
+            changed_images = admit_transport(
+                runtime, "/api/generate", {**payload, "images": []}, provider="ollama",
+            )
+            assert changed_images["operation_not_started"] is True
+            wrong_context = admit_transport(
+                runtime, "/api/generate",
+                {**payload, "options": {"num_ctx": 64, "num_predict": 128}}, provider="ollama",
+            )
+            assert wrong_context["error_code"] == "context_budget_exceeded"

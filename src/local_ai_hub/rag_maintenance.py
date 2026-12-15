@@ -397,10 +397,10 @@ class RAGMaintenanceMixin:
                     return {
                         "success": False, "workspace": workspace, "degraded": True,
                         "error_code": "embedding_retrieval_unavailable_index_preserved",
-                        "error": "semantic embedding evidence is unavailable; existing vector index was preserved",
+                        "error": "configured embedding route is unavailable; existing vector index was preserved",
                         "index_preserved": True, "preserved_paths": deferred_paths,
                         "request_not_sent": True, "retryable": False,
-                        "fallback": "embedding_qualification_unavailable",
+                        "fallback": "embedding_route_unavailable",
                     }
             if lexical_only:
                 if stored_space is not None:
@@ -583,7 +583,7 @@ class RAGMaintenanceMixin:
                     route = self._embedding_retrieval_route("document", language=language)
                     if route is None:
                         return {"success": False, "workspace": workspace, "degraded": True,
-                                "error_code": "embedding_qualification_unavailable", "request_not_sent": True,
+                                "error_code": "embedding_route_unavailable", "request_not_sent": True,
                                 "terminal": True, "retryable": False}
                     for offset in range(0, len(language_records), _INDEX_EMBED_BATCH_SIZE):
                         if offset and callable(should_yield) and should_yield():
@@ -881,7 +881,9 @@ class RAGMaintenanceMixin:
                     "error": "publish_failed", "retryable": is_busy_error(exc),
                 }
                 if isinstance(exc, TimeoutError):
-                    result["error_detail"] = str(exc)
+                    # The next scheduled step rechecks persistent source identity.
+                    # Never treat pre-commit processed_paths as publication evidence.
+                    result.update(error_detail=str(exc), timed_out=True, retryable=True)
                 return result
 
         language_reindex_required = sorted(
@@ -897,7 +899,7 @@ class RAGMaintenanceMixin:
             "embedding_space_resolved": embedding_space_resolved,
             "degraded": lexical_only or bool(language_reindex_required) or bool(unqualified_paths),
             "retrieval_mode": "lexical_only" if lexical_only else "semantic",
-            "fallback": "embedding_qualification_unavailable" if lexical_only or language_reindex_required or unqualified_paths else None,
+            "fallback": "embedding_route_unavailable" if lexical_only or language_reindex_required or unqualified_paths else None,
             "processed_paths": processed_paths, "embedded_chunks": embedded_chunks,
             "reused_chunks": reused_chunks,
             "language_reindex_required": language_reindex_required,

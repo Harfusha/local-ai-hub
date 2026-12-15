@@ -125,6 +125,60 @@ def measured_usage(result: Mapping[str, Any], field: str) -> int | None:
 
 def advisory_text_generation(source: str, route: Mapping[str, Any]) -> bool:
     """Advisory text stages can use their configured model without a quality score."""
+    task_type = route.get("task_type")
+    if source.startswith("delegate:"):
+        source_task_type = source.partition(":")[2]
+        return (
+            source_task_type in {"general", "reasoning", "review", "code"}
+            and task_type == source_task_type
+            and isinstance(route.get("model"), str) and bool(route["model"])
+            and route.get("advisory_model") == route.get("model")
+            and route.get("local_only") is True
+            and not any(route.get(key) for key in ("qualification", "task_kind", "purpose"))
+        )
+    if source == "second-opinion":
+        return (
+            task_type in {"general", "reasoning", "review", "code"}
+            and isinstance(route.get("model"), str) and bool(route["model"])
+            and route.get("advisory_model") == route.get("model")
+            and route.get("local_only") is True
+            and not any(route.get(key) for key in ("qualification", "task_kind", "purpose"))
+        )
+    if source.startswith("assist:"):
+        kind = source.partition(":")[2]
+        return (
+            kind in {"classify", "extract", "summarize"}
+            and route.get("task_kind") == kind
+            and isinstance(route.get("purpose"), str) and bool(route["purpose"])
+            and isinstance(route.get("model"), str) and bool(route["model"])
+            and route.get("advisory_model") == route.get("model")
+            and route.get("local_only") is True
+            and not route.get("qualification")
+        )
+    if source == "speculative-draft":
+        return (
+            route.get("task_type") == "code"
+            and route.get("purpose") == "local_ai_task.speculative_draft"
+            and isinstance(route.get("model"), str) and bool(route["model"])
+            and route.get("advisory_model") == route.get("model")
+            and route.get("local_only") is True
+            and not any(route.get(key) for key in ("qualification", "task_kind"))
+        )
+    code_purpose = {"complete_code": "complete_code", "scaffold": "scaffold"}.get(source)
+    if code_purpose is not None:
+        return (
+            route.get("task_kind") == "code_generation"
+            and route.get("purpose") == code_purpose
+            and route.get("domain") == "code"
+            and isinstance(route.get("language"), str) and bool(route["language"])
+            and route.get("prompt_contract") == (
+                "qwen-fim-v1" if source == "complete_code" else "code-scaffold-v1"
+            )
+            and route.get("recipe_version") == "direct-v1"
+            and isinstance(route.get("advisory_model"), str) and bool(route["advisory_model"])
+            and route.get("local_only") is True
+            and not route.get("qualification")
+        )
     return (
         source in {
             "pipeline:explorer", "pipeline:explorer-fallback", "pipeline:worker",
@@ -133,6 +187,20 @@ def advisory_text_generation(source: str, route: Mapping[str, Any]) -> bool:
         and route.get("modality", "text") == "text"
         and route.get("recipe_version", "direct-v1") == "direct-v1"
         and not any(route.get(key) for key in ("qualification", "task_kind", "purpose"))
+    )
+
+
+def advisory_local_vision_generation(source: str, route: Mapping[str, Any]) -> bool:
+    """Allow the bounded vision operation without a performance-evaluation receipt."""
+    model = route.get("model")
+    return (
+        source == "vision"
+        and route.get("modality") == "vision"
+        and route.get("local_only") is True
+        and isinstance(model, str) and bool(model)
+        and route.get("advisory_model") == model
+        and type(route.get("image_count")) is int
+        and route["image_count"] > 0
     )
 
 
@@ -161,44 +229,46 @@ def admit_transport(runtime: Any, endpoint: str, payload: Mapping[str, Any], *,
             return None
         return capability_rejection("An evaluation cannot change its reserved payload or provider.")
     if policy is None:
-        config = getattr(runtime, "config", {})
-        return (capability_rejection("Inference requires a qualified task owner or an explicit bounded evaluation.")
-                if isinstance(config, Mapping) and installed_policy(config) else None)
-    config, source, route = policy
-    if not installed_policy(config):
         return None
-    explicit_model = route.get("model") if route.get("model_override") is True else None
-    advisory_model = route.get("advisory_model") if advisory_text_generation(source, route) else None
-    if (route.get("model_override") is True or advisory_model is not None) and endpoint == "/api/generate" and not payload.get("tools"):
-        expected_model = explicit_model if route.get("model_override") is True else advisory_model
-        if not isinstance(expected_model, str) or payload.get("model") != expected_model:
-            return capability_rejection("The selected model does not match the physical request.")
+    _config, source, route = policy
+    def reject(code: str, message: str) -> dict[str, Any]:
+        return {"success": False, "complete": False, "error_code": code, "error": message,
+                "operation_not_started": True, "terminal": True, "retryable": False}
+
+    if route.get("local_only") is True and not (provider == "ollama" or provider.startswith("llama.cpp")):
+        return reject("external_dispatch_not_allowed", "This operation is configured for the local inference backend.")
+    if (advisory_local_vision_generation(source, route)
+            and endpoint == "/api/generate" and not payload.get("tools")):
+        if payload.get("model") != route["model"]:
+            return reject("model_route_mismatch", "The selected vision model does not match the physical request.")
+        images = payload.get("images")
+        if (not isinstance(images, list) or len(images) != route["image_count"]
+                or any(not isinstance(image, str) or not image for image in images)):
+            return reject("vision_input_changed", "The selected image set changed before provider dispatch.")
         options = payload.get("options", {})
         context = options.get("num_ctx") if isinstance(options, Mapping) else None
         output = options.get("num_predict") if isinstance(options, Mapping) else None
         if budget is None or budget.snapshot()["usage"]["physical_calls"] < 1:
-            return {"success": False, "error_code": "invalid_execution_budget",
-                    "error": "Local inference requires a reserved request budget.",
-                    "operation_not_started": True, "terminal": True, "retryable": False}
-        budget.check("bounded advisory or explicitly selected model inference")
+            return reject("invalid_execution_budget", "Local vision inference needs a reserved request budget.")
+        budget.check("bounded local vision inference")
         if type(context) is not int or type(output) is not int or output < 1 or model_input_tokens(payload) + output > context:
-            return {"success": False, "error_code": "context_budget_exceeded",
-                    "error": "Input and output do not fit the active model context.",
-                    "operation_not_started": True, "terminal": True, "retryable": False}
+            return reject("context_budget_exceeded", "Vision prompt and output do not fit the active model context.")
         return None
-    actual_route = {**route, "provider": provider}
-    if device_kind:
-        actual_route["device_kind"] = device_kind
-    system = str(payload.get("system", ""))
-    if isinstance(payload.get("messages"), list):
-        system = "\n".join(str(message.get("content", "")) for message in payload["messages"]
-                           if isinstance(message, dict) and message.get("role") == "system")
-    admitted = admit_generation(
-        config, runtime, model=str(payload.get("model", "")), prompt=str(payload.get("prompt", "")),
-        system=system, max_tokens=payload.get("options", {}).get("num_predict", 0),
-        source=source, route=actual_route, payload=payload, check_backend=True,
-    )
-    return None if admitted.get("success") else admitted
+    expected_model = route.get("model") if route.get("model_override") is True else route.get("advisory_model")
+    if isinstance(expected_model, str) and payload.get("model") != expected_model:
+        return reject("model_route_mismatch", "The selected model does not match the configured request route.")
+    options = payload.get("options", {})
+    context = options.get("num_ctx") if isinstance(options, Mapping) else None
+    output = options.get("num_predict") if isinstance(options, Mapping) else None
+    if context is not None and (type(context) is not int or context < 1):
+        return reject("invalid_model_context", "The model context must be a positive integer.")
+    if output is not None and (type(output) is not int or output < 1):
+        return reject("invalid_output_budget", "The requested output must be a positive integer.")
+    if context is not None and output is not None and model_input_tokens(payload) + output > context:
+        return reject("context_budget_exceeded", "Input and output do not fit the active model context.")
+    if budget is not None:
+        budget.check("local inference")
+    return None
 
 
 def request_budgeted(function: Callable[..., Any]) -> Callable[..., Any]:
@@ -210,9 +280,14 @@ def request_budgeted(function: Callable[..., Any]) -> Callable[..., Any]:
         config = getattr(self, "config", {})
         config = config if isinstance(config, Mapping) else {}
         budget = current_execution_budget()
-        if not installed_policy(config) and budget is None:
-            return function(self, *args, **kwargs)
         payload = args[0] if args and isinstance(args[0], Mapping) else kwargs.get("args", {})
+        if not isinstance(payload, Mapping):
+            payload = {}
+        if "execution_budget" not in payload and kwargs.get("execution_budget") is not None:
+            payload = {"execution_budget": kwargs["execution_budget"]}
+        if (not installed_policy(config) and budget is None
+                and payload.get("execution_budget") is None):
+            return function(self, *args, **kwargs)
         try:
             budget = budget or ExecutionBudget.from_request(config, payload)
             with execution_budget_scope(budget):
