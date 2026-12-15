@@ -399,11 +399,13 @@ def managed_laya_adapter(
     capacity_manager: Any | None = None,
     config: Mapping[str, Any] | None = None,
 ) -> LayaRuntimeAdapter:
+    install_root = install_dir.resolve()
     bin_dir, executable = ("Scripts", "python.exe") if os.name == "nt" else ("bin", "python")
-    python = install_dir.resolve() / "tool-envs" / "laya" / bin_dir / executable
+    python = install_root / "tool-envs" / "laya" / bin_dir / executable
+    worker = install_root / "tools" / "laya_runtime_worker.py"
     try:
         result = subprocess.run(
-            [str(python), "-I", str(_WORKER), "--devices"], check=True, capture_output=True,
+            [str(python), "-I", str(worker), "--devices"], check=True, capture_output=True,
             encoding="utf-8", timeout=auxiliary_timeout(45), **hidden_run_kwargs(),
         )
         devices = tuple(DeviceCandidate(**device) for device in json.loads(result.stdout))
@@ -415,7 +417,8 @@ def managed_laya_adapter(
     )
     return LayaRuntimeAdapter(
         checkpoint_path=checkpoint_path, revision=revision, expected_sha256=expected_sha256,
-        device_candidates=devices, runtime_python=python, capacity_manager=capacity_manager,
+        device_candidates=devices, runtime_python=python, runtime_worker=worker,
+        capacity_manager=capacity_manager,
         config=config,
     )
 
@@ -478,6 +481,7 @@ class LayaRuntimeAdapter:
         enabled: bool = True,
         loader: Callable[..., Any] | None = None,
         runtime_python: str | Path | None = None,
+        runtime_worker: str | Path | None = None,
         capacity_manager: Any | None = None,
         capacity_request_bytes: int | None = None,
         config: Mapping[str, Any] | None = None,
@@ -522,6 +526,9 @@ class LayaRuntimeAdapter:
         self._runtime_python = Path(runtime_python) if runtime_python is not None else None
         if self._runtime_python is not None and not self._runtime_python.is_absolute():
             raise ValueError("isolated Laya Python path must be absolute")
+        self._runtime_worker = Path(runtime_worker) if runtime_worker is not None else _WORKER
+        if not self._runtime_worker.is_absolute():
+            raise ValueError("isolated Laya worker path must be absolute")
         if capacity_manager is not None and not callable(
             getattr(capacity_manager, "acquire_gpu_capacity_lease", None)
         ):
@@ -623,7 +630,7 @@ class LayaRuntimeAdapter:
                     if self._runtime_python is not None:
                         model = _LayaWorkerSession(
                             python=self._runtime_python,
-                            worker=_WORKER,
+                            worker=self._runtime_worker,
                             checkpoint_path=path,
                             revision=self.revision,
                             expected_sha256=self.expected_sha256,
