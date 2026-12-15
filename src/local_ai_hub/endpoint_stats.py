@@ -20,6 +20,8 @@ LATENCY_BUCKET_LIMITS: tuple[float, ...] = (
     5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0, 30000.0, 60000.0
 )
 NUM_BUCKETS: int = len(LATENCY_BUCKET_LIMITS) + 1  # 14 buckets: b0..b13
+_RECORD_CALL_LOCK_TIMEOUT_SECONDS = 0.05
+_RECORD_CALL_SQLITE_TIMEOUT_SECONDS = 0.05
 
 ENDPOINT_STATS_TABLE_SIGNATURE = (
     ("scope_root", "TEXT", 1, "''", 1),
@@ -86,12 +88,17 @@ def calculate_percentiles(bucket_counts: Sequence[int], total_calls: int) -> tup
                 continue
             if accum + count >= target_rank:
                 low, high = BUCKET_INTERVALS[min(idx, len(BUCKET_INTERVALS) - 1)]
+                if idx >= len(BUCKET_INTERVALS) - 1:
+                    # The final bucket is open-ended; report its lower bound.
+                    # The row is marked latency_censored because the true value
+                    # may be arbitrarily higher.
+                    return round(low, 1)
                 offset = max(0.0, target_rank - accum)
                 fraction = offset / count if count > 0 else 0.5
                 val = low + fraction * (high - low)
                 return max(0.0, round(val, 1))
             accum += count
-        return round(BUCKET_INTERVALS[-1][1], 1)
+        return round(BUCKET_INTERVALS[-1][0], 1)
 
     p50 = _calc_p(0.50 * total_calls)
     p95 = _calc_p(0.95 * total_calls)
@@ -230,6 +237,8 @@ class EndpointStatsStore:
         self.state_dir = Path(state_dir)
         self.path = self.state_dir / "endpoint_stats.sqlite3"
         self._lock = threading.RLock()
+        self._dropped_calls_lock = threading.Lock()
+        self._dropped_calls = 0
         self._write_connection: sqlite3.Connection | None = None
         self.state_dir.mkdir(parents=True, exist_ok=True)
         if self.enabled:
@@ -251,6 +260,10 @@ class EndpointStatsStore:
             connection, self._write_connection = self._write_connection, None
             if connection is not None:
                 connection.close()
+
+    def _note_dropped_call(self) -> None:
+        with self._dropped_calls_lock:
+            self._dropped_calls += 1
 
     def __del__(self) -> None:
         try:
@@ -337,29 +350,39 @@ class EndpointStatsStore:
             last_used = ?
         """
         con: sqlite3.Connection | None = None
+        if not self._lock.acquire(timeout=_RECORD_CALL_LOCK_TIMEOUT_SECONDS):
+            self._note_dropped_call()
+            return
         try:
-            with self._lock:
-                con = self._write_connection
-                if con is None:
-                    con = self._connect(check_same_thread=False)
-                    self._write_connection = con
-                with write_transaction(con, max_duration_seconds=5.0, rollback_label="endpoint stats update"):
-                    if event_id:
-                        cursor = con.execute("INSERT OR IGNORE INTO endpoint_call_ids(event_id, created_at) VALUES (?, ?)", (event_id, now))
-                        if cursor.rowcount == 0:
-                            return
-                    con.execute(sql, (safe_root, clean_type, clean_name, is_succ, is_fail, now, is_succ, is_fail, now))
-                    if event_id:
-                        con.execute("DELETE FROM endpoint_call_ids WHERE created_at < ? OR seq <= (SELECT MAX(seq) - 100000 FROM endpoint_call_ids)", (now - 7 * 86400,))
-        except sqlite3.Error:
-            if con is not None:
-                with self._lock:
-                    if self._write_connection is con:
-                        self._write_connection = None
-                        try:
-                            con.close()
-                        except sqlite3.Error:
-                            pass
+            con = self._write_connection
+            if con is None:
+                con = self._connect(
+                    timeout_seconds=_RECORD_CALL_SQLITE_TIMEOUT_SECONDS,
+                    check_same_thread=False,
+                )
+                self._write_connection = con
+            with write_transaction(
+                con,
+                max_duration_seconds=_RECORD_CALL_SQLITE_TIMEOUT_SECONDS,
+                rollback_label="endpoint stats update",
+            ):
+                if event_id:
+                    cursor = con.execute("INSERT OR IGNORE INTO endpoint_call_ids(event_id, created_at) VALUES (?, ?)", (event_id, now))
+                    if cursor.rowcount == 0:
+                        return
+                con.execute(sql, (safe_root, clean_type, clean_name, is_succ, is_fail, now, is_succ, is_fail, now))
+                if event_id:
+                    con.execute("DELETE FROM endpoint_call_ids WHERE created_at < ? OR seq <= (SELECT MAX(seq) - 100000 FROM endpoint_call_ids)", (now - 7 * 86400,))
+        except (sqlite3.Error, TimeoutError):
+            self._note_dropped_call()
+            if con is not None and self._write_connection is con:
+                self._write_connection = None
+                try:
+                    con.close()
+                except sqlite3.Error:
+                    pass
+        finally:
+            self._lock.release()
 
     def get_stats(
         self,
@@ -390,6 +413,7 @@ class EndpointStatsStore:
                 "p50_ms": 0.0,
                 "p95_ms": 0.0,
                 "p99_ms": 0.0,
+                "latency_censored": False,
                 "last_used": 0.0,
                 "status": "unused",
                 "issues": [],
@@ -420,6 +444,7 @@ class EndpointStatsStore:
                                 "p50_ms": 0.0,
                                 "p95_ms": 0.0,
                                 "p99_ms": 0.0,
+                                "latency_censored": False,
                                 "last_used": 0.0,
                                 "status": "unused",
                                 "issues": [],
@@ -484,6 +509,7 @@ class EndpointStatsStore:
                         "p50_ms": p50,
                         "p95_ms": p95,
                         "p99_ms": p99,
+                        "latency_censored": bool(b_counts and b_counts[-1] > 0),
                         "last_used": l_used,
                         "status": status,
                         "issues": issues,
@@ -510,6 +536,8 @@ class EndpointStatsStore:
             "latency_method": "fixed_histogram_bucket_estimate",
             "histogram_bucket_ceiling_ms": int(BUCKET_INTERVALS[-1][1]),
             "histogram_top_bucket_open_ended": True,
+            "histogram_top_bucket_lower_bound_ms": int(BUCKET_INTERVALS[-1][0]),
+            "dropped_calls_since_process_start": self._dropped_calls,
             "last_used_unit": "unix_seconds",
             "root": target_root if not is_global else "",
             "is_global": is_global,

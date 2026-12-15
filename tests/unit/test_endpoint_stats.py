@@ -54,6 +54,55 @@ def test_unknown_exact_stats_schema_fails_before_runtime_schema_writes(tmp_path)
         assert con.execute("PRAGMA journal_mode").fetchone() == ("delete",)
 
 
+def test_open_ended_latency_bucket_does_not_invent_percentile_ceiling():
+    buckets = [0] * endpoint_stats_module.NUM_BUCKETS
+    buckets[-1] = 1
+
+    p50, p95, p99 = calculate_percentiles(buckets, 1)
+
+    assert (p50, p95, p99) == (60000.0, 60000.0, 60000.0)
+
+
+def test_endpoint_stats_marks_open_latency_bucket_as_censored(tmp_path):
+    store = EndpointStatsStore(tmp_path / "state")
+    store.record_call(
+        item_type="endpoint",
+        item_name="/api/updates",
+        duration_ms=120000.0,
+    )
+
+    item = next(row for row in store.get_stats()["items"] if row["name"] == "/api/updates")
+
+    assert item["p95_ms"] == 60000.0
+    assert item["latency_censored"] is True
+
+
+def test_record_call_drops_write_quickly_when_sqlite_is_locked(tmp_path):
+    import sqlite3
+    import time
+
+    store = EndpointStatsStore(tmp_path / "state")
+    locker = sqlite3.connect(store.path, timeout=1.0)
+    locker.execute("BEGIN IMMEDIATE")
+    started = time.perf_counter()
+    try:
+        store.record_call(
+            item_type="endpoint",
+            item_name="/locked-write",
+            duration_ms=100.0,
+        )
+    finally:
+        elapsed = time.perf_counter() - started
+        locker.rollback()
+        locker.close()
+
+    assert elapsed < 1.0
+    report = store.get_stats()
+    assert report["dropped_calls_since_process_start"] == 1
+    item = next((row for row in report["items"] if row["name"] == "/locked-write"), None)
+    assert item is None or item["calls"] == 0
+
+
 def test_record_call_reuses_writer_connection_and_close_reopens(tmp_path, monkeypatch):
     store = EndpointStatsStore(tmp_path / "state")
     connect = store._connect
@@ -170,6 +219,12 @@ def test_percentile_calculation():
     assert 500.0 <= p95 <= 1000.0
     assert 500.0 <= p99 <= 1000.0
 
+    # The final bucket is open-ended at 60 seconds; its 120-second interval
+    # ceiling is not a measured value.
+    b_counts = [0] * 14
+    b_counts[-1] = 100
+    assert calculate_percentiles(b_counts, 100) == (60000.0, 60000.0, 60000.0)
+
 
 def test_endpoint_stats_store_lifecycle(tmp_path: Path):
     store = EndpointStatsStore(tmp_path / "state")
@@ -259,6 +314,24 @@ def test_endpoint_stats_compaction_options(tmp_path: Path):
     assert len(stats_with_buckets["items"]) == 1
     assert "bucket_counts" in stats_with_buckets["items"][0]
     assert len(stats_with_buckets["items"][0]["bucket_counts"]) == 14
+
+
+def test_open_ended_latency_bucket_reports_censored_lower_bound(tmp_path: Path) -> None:
+    store = EndpointStatsStore(tmp_path / "state")
+    store.record_call(
+        item_type="endpoint",
+        item_name="/api/slow",
+        duration_ms=70000.0,
+        success=True,
+    )
+
+    report = store.get_stats(include_unused=False, include_buckets=True)
+    item = report["items"][0]
+
+    assert item["p95_ms"] == 60000.0
+    assert item["latency_censored"] is True
+    assert report["histogram_top_bucket_lower_bound_ms"] == 60000
+    assert report["histogram_bucket_ceiling_ms"] == 120000
 
 
 
