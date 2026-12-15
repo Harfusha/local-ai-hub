@@ -15,6 +15,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Inspect projects", "Zkontrolovat projekty"),
     ("Projects", "Projekty"),
     ("Diagnostic report", "Diagnostická zpráva"),
+    ("Diagnostic report · {} failures · {} warnings", "Diagnostická zpráva · {} chyb · {} varování"),
     ("Reported dependency checks and their recorded outcomes.", "Nahlášené kontroly závislostí a zaznamenané výsledky."),
     ("Run outcome unknown", "Výsledek spuštění není známý"),
     ("Diagnostic run failed", "Diagnostické spuštění selhalo"),

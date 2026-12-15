@@ -884,7 +884,11 @@ fn build_menu(
         .map_err(|error| error.to_string())?;
     let exit = menu_item(
         "desktop-exit",
-        localized(locale, "Exit desktop", "Ukončit desktop"),
+        localized(
+            locale,
+            "Exit desktop (keep Hub running)",
+            "Ukončit desktop (ponechat Hub spuštěný)",
+        ),
     );
     menu.append(&exit).map_err(|error| error.to_string())?;
     Ok((menu, status_items, action_items))

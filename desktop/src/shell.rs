@@ -406,6 +406,7 @@ impl Desktop {
             }
             return;
         }
+        self.note_restore_project_switch(ctx, &root);
         self.request_workspace_transition(
             ctx,
             drafts::Transition::Project {

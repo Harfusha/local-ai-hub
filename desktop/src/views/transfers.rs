@@ -51,7 +51,9 @@ fn export_index<'a>(root: &str, snapshot: Option<&'a Value>) -> ExportIndex<'a> 
         Some(_) => return unavailable(ExportIndexState::Unknown),
         None => root,
     };
-    let stale = records::preprocessing_status_stale(snapshot) || snapshot["stale"] == true;
+    let stale = records::preprocessing_status_stale(snapshot)
+        || snapshot["stale"] == true
+        || snapshot["snapshot_stale"] == true;
     if projects.is_empty() {
         return unavailable(if stale {
             ExportIndexState::Stale
@@ -102,6 +104,122 @@ fn export_progress(project: &Value) -> Option<f32> {
         .map(|value| value as f32)
 }
 
+fn project_context_name(root: &str) -> String {
+    let path = std::path::Path::new(root);
+    let project = shell::repository_name(root);
+    let parent = path
+        .parent()
+        .and_then(std::path::Path::file_name)
+        .map(|name| name.to_string_lossy())
+        .filter(|name| !name.is_empty());
+    parent.map_or_else(|| project.to_string(), |name| format!("{name} / {project}"))
+}
+
+fn short_project_path(root: &str) -> String {
+    use std::path::Component;
+
+    let parts: Vec<_> = std::path::Path::new(root).components().collect();
+    if parts.len() <= 3 {
+        return root.to_owned();
+    }
+    let suffix = &parts[parts.len() - 3..];
+    if suffix
+        .iter()
+        .all(|part| matches!(part, Component::Normal(_)))
+    {
+        let suffix = suffix
+            .iter()
+            .map(|part| part.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(std::path::MAIN_SEPARATOR_STR);
+        format!("…{separator}{suffix}", separator = std::path::MAIN_SEPARATOR)
+    } else {
+        root.to_owned()
+    }
+}
+
+fn render_export_project_action(
+    ui: &mut egui::Ui,
+    selected: bool,
+    can_select: bool,
+    locale: crate::settings::Locale,
+    root: &str,
+) -> bool {
+    let accessible_label = if selected {
+        "Current project"
+    } else {
+        "Use for export"
+    };
+    let visible_label = if selected {
+        translations::text(locale, accessible_label)
+    } else {
+        translations::text(locale, "Use")
+    };
+    let response = ui.add_enabled_ui(can_select && !selected, |ui| {
+        ui.add_sized(
+            egui::vec2(96.0, ui.spacing().interact_size.y),
+            egui::Button::new(visible_label),
+        )
+    })
+    .inner
+    .on_hover_text(format!("{} · {root}", translations::text(locale, accessible_label)));
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::Button,
+            can_select && !selected,
+            translations::text(locale, accessible_label),
+        )
+    });
+    response.clicked()
+}
+
+fn render_export_project_picker_unavailable(
+    ui: &mut egui::Ui,
+    pending: bool,
+    can_select: bool,
+    locale: crate::settings::Locale,
+) -> Option<ExportProjectChoice> {
+    let mut choice = None;
+    ui.horizontal(|ui| {
+        ui.strong(translations::text(locale, "Registered project indexes"));
+        if ui
+            .button(translations::text(locale, "Back to export"))
+            .clicked()
+        {
+            choice = Some(ExportProjectChoice::Cancel);
+        }
+    });
+    if choice.is_some() {
+        return choice;
+    }
+    ui.separator();
+    let message = if pending {
+        "Loading registered projects…"
+    } else {
+        "Project list unavailable. Refresh it here, or choose another folder."
+    };
+    ui.small(translations::text(locale, message));
+    if ui
+        .add_enabled(
+            !pending,
+            egui::Button::new(translations::text(locale, "Refresh project list")),
+        )
+        .clicked()
+    {
+        choice = Some(ExportProjectChoice::Refresh);
+    }
+    if ui
+        .add_enabled(
+            can_select,
+            egui::Button::new(translations::text(locale, "Choose another folder…")),
+        )
+        .clicked()
+    {
+        choice = Some(ExportProjectChoice::Browse);
+    }
+    choice
+}
+
 fn render_export_index(
     ui: &mut egui::Ui,
     index: &ExportIndex<'_>,
@@ -135,7 +253,7 @@ fn render_export_index(
         ),
         ExportIndexState::Partial => (
             "Partial index",
-            "Indexing is incomplete. You can export the currently available data or wait for indexing to finish.",
+            "Export includes only index data currently available.",
         ),
         ExportIndexState::NeedsAttention => (
             "Indexing needs attention",
@@ -259,142 +377,811 @@ fn render_export_index(
     }
 }
 
+enum ExportProjectChoice {
+    Registered(String),
+    Browse,
+    Refresh,
+    Cancel,
+}
+
+#[derive(Clone)]
+struct PendingExportPath {
+    origin_scope: u64,
+    origin_root: String,
+    target_root: String,
+    path: String,
+}
+
+#[derive(Clone, Debug)]
+struct PendingRestoreTab {
+    origin_scope: u64,
+    origin_root: String,
+    target_root: String,
+}
+
+fn render_export_project_overview(
+    ui: &mut egui::Ui,
+    projects: &[Value],
+    selected_root: &str,
+    can_select: bool,
+    locale: crate::settings::Locale,
+) -> Option<ExportProjectChoice> {
+    let mut selected = None;
+    ui.horizontal(|ui| {
+        ui.strong(format!(
+            "{} ({})",
+            translations::text(locale, "Registered project indexes"),
+            projects.len()
+        ));
+        if ui
+            .button(translations::text(locale, "Back to export"))
+            .clicked()
+        {
+            selected = Some(ExportProjectChoice::Cancel);
+        }
+    });
+    if selected.is_some() {
+        return selected;
+    }
+    ui.separator();
+    let table_width = (ui.available_width() - 12.0).max(0.0);
+    let narrow = table_width < 760.0;
+    if projects.is_empty() {
+        ui.small(translations::text(locale, "No registered projects are available."));
+    } else {
+        fn cell(ui: &mut egui::Ui, width: f32, height: f32, draw: impl FnOnce(&mut egui::Ui)) {
+            ui.allocate_ui_with_layout(
+                egui::vec2(width, height),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_width(width);
+                    draw(ui);
+                },
+            );
+        }
+        let columns = if narrow {
+            [0.0; 7]
+        } else {
+            let gap = 6.0;
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let available = (table_width - gap * 6.0).max(0.0);
+            let fixed_action = 152.0_f32.min(available * 0.22);
+            let data = (available - fixed_action).max(0.0);
+            [
+                data * 0.18,
+                data * 0.22,
+                data * 0.15,
+                data * 0.11,
+                data * 0.20,
+                data * 0.14,
+                fixed_action,
+            ]
+        };
+        if !narrow {
+            let labels = [
+                "Project",
+                "Path",
+                "Index status",
+                "File references",
+                "Processed search files",
+                "File cards",
+            ];
+            let gap = 6.0;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for (width, label) in columns[..6].iter().copied().zip(labels) {
+                    cell(ui, width, 40.0, |ui| {
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(
+                                translations::text(locale, label),
+                            ).strong())
+                            .wrap(),
+                        );
+                    });
+                }
+                cell(ui, columns[6], 40.0, |ui| {
+                    ui.small(translations::text(locale, "Use for export"));
+                });
+            });
+            ui.separator();
+        }
+        for project in projects {
+            let Some(root) = project["root"]
+                .as_str()
+                .filter(|root| !root.trim().is_empty())
+            else {
+                continue;
+            };
+            let state_label = match records::project_state(project) {
+                "ready" => "Indexing complete",
+                "running" => "Indexing in progress",
+                "queued" => "Queued to index",
+                "waiting" => "Waiting to index",
+                "paused" => "Indexing paused",
+                "missing" => "Project folder missing",
+                "error" | "degraded" => "Indexing needs attention",
+                _ => "Index status unavailable",
+            };
+            if narrow {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    ui.horizontal_wrapped(|ui| {
+                        let name = project_context_name(root);
+                        let response = ui.strong(&name).on_hover_text(root);
+                        response.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::Role::Label,
+                                true,
+                                format!("{name} · {root}"),
+                            )
+                        });
+                        let status = translations::text(locale, state_label);
+                        ui.small(status).on_hover_text(status);
+                        if render_export_project_action(
+                            ui,
+                            root == selected_root,
+                            can_select,
+                            locale,
+                            root,
+                        ) {
+                            selected = Some(ExportProjectChoice::Registered(root.to_owned()));
+                        }
+                    });
+                    let path = short_project_path(root);
+                    let response = ui
+                        .add(egui::Label::new(egui::RichText::new(path).small()).truncate())
+                        .on_hover_text(root);
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Label, true, root)
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        for (key, label) in [
+                            ("files", "File references"),
+                            ("rag_files", "Processed search files"),
+                            ("file_cards", "File cards"),
+                        ]
+                        .into_iter()
+                        {
+                            ui.horizontal(|ui| {
+                                ui.small(translations::text(locale, label));
+                                ui.small("·");
+                                ui.label(export_count(project, key, locale));
+                            });
+                        }
+                    });
+                });
+            } else {
+                let gap = 6.0;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    cell(ui, columns[0], 36.0, |ui| {
+                        let name = project_context_name(root);
+                        let response = ui.add(
+                            egui::Label::new(egui::RichText::new(&name).strong()).truncate(),
+                        ).on_hover_text(root);
+                        response.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::Role::Label,
+                                true,
+                                format!("{name} · {root}"),
+                            )
+                        });
+                    });
+                    cell(ui, columns[1], 36.0, |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(short_project_path(root))
+                                    .small()
+                                    .color(theme::muted(ui)),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(root);
+                    });
+                    cell(ui, columns[2], 36.0, |ui| {
+                        let full_status = translations::text(locale, state_label);
+                        let compact_status = match records::project_state(project) {
+                            "paused" => "Paused",
+                            "waiting" => "Waiting",
+                            _ => state_label,
+                        };
+                        let display_status = translations::text(locale, compact_status);
+                        let response = ui
+                            .add(egui::Label::new(display_status).truncate())
+                            .on_hover_text(full_status);
+                        response.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::Role::Label,
+                                true,
+                                full_status,
+                            )
+                        });
+                    });
+                    for (index, (key, label)) in [
+                        ("files", "File references"),
+                        ("rag_files", "Processed search files"),
+                        ("file_cards", "File cards"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        cell(ui, columns[index + 3], 36.0, |ui| {
+                            let value = export_count(project, key, locale);
+                            let response = ui.label(&value);
+                            response.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::Role::Label,
+                                    true,
+                                    format!(
+                                        "{} · {value}",
+                                        translations::text(locale, label)
+                                    ),
+                                )
+                            });
+                        });
+                    }
+                    cell(ui, columns[6], 36.0, |ui| {
+                        if render_export_project_action(
+                            ui,
+                            root == selected_root,
+                            can_select,
+                            locale,
+                            root,
+                        ) {
+                            selected = Some(ExportProjectChoice::Registered(root.to_owned()));
+                        }
+                    });
+                });
+            }
+            ui.separator();
+        }
+    }
+    if ui
+        .add_enabled(
+            can_select,
+            egui::Button::new(translations::text(locale, "Choose another folder…")),
+        )
+        .clicked()
+    {
+        selected = Some(ExportProjectChoice::Browse);
+    }
+    selected
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum TransferMode {
+    #[default]
+    Export,
+    Restore,
+    Maintenance,
+}
+
+impl TransferMode {
+    fn index(self) -> usize {
+        match self {
+            Self::Export => 0,
+            Self::Restore => 1,
+            Self::Maintenance => 2,
+        }
+    }
+
+    fn from_index(index: usize) -> Self {
+        match index {
+            1 => Self::Restore,
+            2 => Self::Maintenance,
+            _ => Self::Export,
+        }
+    }
+}
+
+fn transfer_mode_id(scope_id: u64) -> egui::Id {
+    egui::Id::unique(("transfers_tab_selection", scope_id))
+}
+
+fn transfer_path_id(scope_id: u64, mode: TransferMode) -> Option<egui::Id> {
+    let key = match mode {
+        TransferMode::Export => "transfers_export_path",
+        TransferMode::Restore => "transfers_restore_path",
+        TransferMode::Maintenance => return None,
+    };
+    Some(egui::Id::unique((key, scope_id)))
+}
+
+fn transfer_project_picker_id(scope_id: u64) -> egui::Id {
+    egui::Id::unique(("transfers_project_picker", scope_id))
+}
+
+fn transfer_project_picker_refresh_requested_id(scope_id: u64) -> egui::Id {
+    egui::Id::unique(("transfers_project_picker_refresh_requested", scope_id))
+}
+
+fn transfer_pending_export_path_id() -> egui::Id {
+    egui::Id::unique("transfers_pending_export_path")
+}
+
+fn transfer_pending_restore_tab_id() -> egui::Id {
+    egui::Id::unique("transfers_pending_restore_tab")
+}
+
+pub(super) fn focus_diagnostics_export(ctx: &egui::Context, scope_id: u64) {
+    ctx.data_mut(|data| {
+        data.insert_temp(transfer_mode_id(scope_id), TransferMode::Export.index());
+        data.insert_temp(transfer_project_picker_id(scope_id), false);
+        data.remove::<bool>(transfer_project_picker_refresh_requested_id(scope_id));
+    });
+}
+
 impl Desktop {
+    pub(crate) fn note_restore_project_switch(
+        &self,
+        ctx: &egui::Context,
+        target_root: &str,
+    ) {
+        let is_restore = self.current() == "Project and diagnostics archives"
+            && ctx
+                .data(|data| data.get_temp::<usize>(transfer_mode_id(self.scope_id)))
+                .map(TransferMode::from_index)
+                == Some(TransferMode::Restore);
+        ctx.data_mut(|data| {
+            if is_restore && target_root != self.repo.as_str() {
+                data.insert_temp(
+                    transfer_pending_restore_tab_id(),
+                    PendingRestoreTab {
+                        origin_scope: self.scope_id,
+                        origin_root: self.repo.clone(),
+                        target_root: target_root.to_owned(),
+                    },
+                );
+            } else {
+                data.remove::<PendingRestoreTab>(transfer_pending_restore_tab_id());
+            }
+        });
+    }
+
+    fn request_export_project_transition(&mut self, ctx: &egui::Context, root: String) {
+        if root == self.repo {
+            ctx.data_mut(|data| {
+                data.insert_temp(transfer_project_picker_id(self.scope_id), false)
+            });
+            return;
+        }
+        let origin_scope = self.scope_id;
+        let origin_root = self.repo.clone();
+        let path = transfer_path_id(origin_scope, TransferMode::Export)
+            .and_then(|id| ctx.data(|data| data.get_temp::<String>(id)))
+            .unwrap_or_default();
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                transfer_pending_export_path_id(),
+                PendingExportPath {
+                    origin_scope,
+                    origin_root,
+                    target_root: root.clone(),
+                    path,
+                },
+            )
+        });
+        self.request_workspace_transition(
+            ctx,
+            drafts::Transition::Project {
+                root,
+                destination: None,
+            },
+        );
+    }
+
     pub(super) fn transfers(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let project_selected = !self.repo.trim().is_empty();
-        ui.horizontal_wrapped(|ui| {
-            if project_selected {
-                ui.label(format!(
-                    "{}: {}",
-                    translations::text(self.locale, "Project"),
-                    shell::repository_name(&self.repo)
-                ))
-                .on_hover_text(&self.repo);
-                if theme::quiet_button(ui, translations::text(self.locale, "Change project…"))
-                    .clicked()
-                {
-                    self.choose_repository();
+        let mode_id = transfer_mode_id(self.scope_id);
+        let mut mode = ctx
+            .data(|data| data.get_temp::<usize>(mode_id))
+            .map(TransferMode::from_index)
+            .unwrap_or_default();
+        if !self.shell.project_open && self.drafts.pending.is_none() {
+            let pending_id = transfer_pending_restore_tab_id();
+            if let Some(pending) = ctx.data(|data| data.get_temp::<PendingRestoreTab>(pending_id)) {
+                let intended_switch = self.scope_id == pending.origin_scope.wrapping_add(1)
+                    && self.repo == pending.target_root
+                    && self.repo != pending.origin_root;
+                if intended_switch {
+                    if let Some(old_path_id) =
+                        transfer_path_id(pending.origin_scope, TransferMode::Restore)
+                    {
+                        ctx.data_mut(|data| data.remove::<String>(old_path_id));
+                    }
+                    if let Some(path_id) = transfer_path_id(self.scope_id, TransferMode::Restore) {
+                        ctx.data_mut(|data| data.remove::<String>(path_id));
+                    }
+                    self.archive_path.clear();
+                    mode = TransferMode::Restore;
+                    ctx.data_mut(|data| {
+                        data.insert_temp(mode_id, mode.index());
+                    });
                 }
-            } else {
-                ui.label(translations::text(
-                    self.locale,
-                    "Choose a project to import or export its data.",
-                ));
-                if theme::quiet_button(ui, translations::text(self.locale, "Choose project…"))
-                    .clicked()
-                {
-                    self.choose_repository();
+                ctx.data_mut(|data| data.remove::<PendingRestoreTab>(pending_id));
+            }
+        }
+        if mode == TransferMode::Export
+            && !self.shell.project_open
+            && self.drafts.pending.is_none()
+        {
+            let pending_id = transfer_pending_export_path_id();
+            if let Some(pending) = ctx.data(|data| data.get_temp::<PendingExportPath>(pending_id)) {
+                let intended_switch = self.scope_id == pending.origin_scope.wrapping_add(1)
+                    && self.repo == pending.target_root
+                    && pending.target_root != pending.origin_root;
+                if intended_switch {
+                    if let Some(path_id) = transfer_path_id(self.scope_id, TransferMode::Export) {
+                        ctx.data_mut(|data| data.insert_temp(path_id, pending.path.clone()));
+                        self.archive_path.clone_from(&pending.path);
+                    }
+                }
+                ctx.data_mut(|data| data.remove::<PendingExportPath>(pending_id));
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            for (candidate, label) in [
+                (TransferMode::Export, "Export"),
+                (TransferMode::Restore, "Restore"),
+                (TransferMode::Maintenance, "Maintenance"),
+            ] {
+                if theme::tab(ui, translations::text(self.locale, label), mode == candidate).clicked() {
+                    mode = candidate;
+                    ctx.data_mut(|data| data.insert_temp(mode_id, mode.index()));
                 }
             }
         });
-        theme::card(ui).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            theme::section_heading(
-                ui,
-                translations::text(self.locale, "Choose an archive and action"),
-                translations::text(self.locale, "Export to a new ZIP path, or import from an existing ZIP file."),
-            );
-            let label = ui.label(translations::text(self.locale, "ZIP path"));
-            ui.add(
-                egui::TextEdit::singleline(&mut self.archive_path)
-                    .hint_text(translations::text(self.locale, "Choose a ZIP file or destination…"))
-                    .desired_width(f32::INFINITY),
-            )
-            .labelled_by(label.id);
-            ui.horizontal_wrapped(|ui| {
-                if ui.button(translations::text(self.locale, "Choose ZIP to import…")).clicked() {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter(translations::text(self.locale, "ZIP archive"), &["zip"])
-                        .pick_file()
-                    {
-                        self.archive_path = path.to_string_lossy().into_owned();
-                    }
-                }
-                if ui.button(translations::text(self.locale, "Choose export destination…")).clicked() {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter(translations::text(self.locale, "ZIP archive"), &["zip"])
-                        .save_file()
-                    {
-                        self.archive_path = path.to_string_lossy().into_owned();
-                    }
-                }
-            });
-            ui.add_space(6.0);
-            let file_selected = !self.archive_path.trim().is_empty();
-            ui.horizontal_wrapped(|ui| {
-                for (title, description, op) in [
-                    (translations::text(self.locale, "Export project"), translations::text(self.locale, "Save the selected project's indexes and cards. Requires a project and a new ZIP destination; existing files are never overwritten."), "bundle_export"),
-                    (translations::text(self.locale, "Import project"), translations::text(self.locale, "Restore indexed data into the selected project. Requires a project and an existing ZIP file."), "bundle_import"),
-                    (translations::text(self.locale, "Export encrypted diagnostics"), translations::text(self.locale, "Save an encrypted support archive to a new ZIP path. No project is required; the password is shown in the result."), "diagnostics_export"),
-                ] {
-                    let enabled = file_selected && (project_selected || op == "diagnostics_export");
-                    let button = ui.add_enabled_ui(enabled, |ui| {
-                        if op == "bundle_export" {
-                            theme::primary_button(ui, title)
-                        } else {
-                            ui.button(title)
-                        }
-                    }).inner.on_hover_text(description);
-                    if button.clicked() {
-                        self.confirm(title, request(op, json!({"file": self.archive_path, "root": self.repo, "confirmed": true})));
-                    }
-                }
-            });
-            ui.add(egui::Label::new(egui::RichText::new(match (project_selected, file_selected) {
-                (false, false) => translations::text(self.locale, "Choose a ZIP path. Project export and import also require a selected project."),
-                (false, true) => translations::text(self.locale, "Choose a project to export or import its data. Diagnostics can be exported without a project."),
-                (true, false) => translations::text(self.locale, "Choose a ZIP path to enable these actions. Use a new filename when exporting."),
-                (true, true) => translations::text(self.locale, "Each action opens a review of the exact file and project before the transfer starts."),
-            }).size(12.0).color(theme::muted(ui))).wrap());
-        });
-        theme::card(ui).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            theme::section_heading(
-                ui,
-                translations::text(self.locale, "Project export readiness"),
-                translations::text(
-                    self.locale,
-                    "Observed indexed data for the selected project.",
-                ),
-            );
-            let snapshot = match self.snapshot_view.as_str() {
-                "Project and diagnostics archives" => self.snapshot.as_ref(),
-                "Export project" | "Export encrypted diagnostics"
-                    if self.service != Some(false) =>
+
+        if mode == TransferMode::Maintenance {
+            theme::card(ui).show(ui, |ui| {
+                theme::section_heading(
+                    ui,
+                    translations::text(self.locale, "Maintenance"),
+                    translations::text(self.locale, "Review cleanup and database maintenance in the dedicated Maintenance view."),
+                );
+                if ui
+                    .add_enabled(
+                        self.can_navigate(),
+                        egui::Button::new(translations::text(self.locale, "Open maintenance")),
+                    )
+                    .clicked()
                 {
-                    self.archive_index_observation
+                    if let Some((page, view)) = view_destination("Maintenance") {
+                        self.open_destination(ctx, page, view);
+                    }
+                }
+            });
+            return;
+        }
+
+        // The archive picker reuses the all-project inventory, never one
+        // readiness request per project root.
+        let project_inventory_available = mode == TransferMode::Export
+            && self.home_projects_inventory().is_some_and(|(snapshot, age)| {
+                age < inventory_prefetch::FRESH_FOR
+                    && inventory_prefetch::valid_inventory("Projects", snapshot)
+                    && snapshot["outcome_unknown"] != true
+                    && snapshot["hub_online"] != false
+                    && snapshot["stale"] != true
+                    && snapshot["snapshot_stale"] != true
+                    && !records::preprocessing_status_stale(snapshot)
+            });
+        if mode == TransferMode::Export {
+            let picker_id = transfer_project_picker_id(self.scope_id);
+            let picker_open = ctx
+                .data(|data| data.get_temp::<bool>(picker_id))
+                .unwrap_or(false);
+            if picker_open {
+                let inventory_pending =
+                    self.projects_inventory_pending();
+                let refresh_requested_id =
+                    transfer_project_picker_refresh_requested_id(self.scope_id);
+                let refresh_requested = ctx
+                    .data(|data| data.get_temp::<bool>(refresh_requested_id))
+                    .unwrap_or(false);
+                if !refresh_requested {
+                    ctx.data_mut(|data| data.insert_temp(refresh_requested_id, true));
+                    if !project_inventory_available && !inventory_pending {
+                        self.request_projects_inventory(ctx);
+                    }
+                }
+                let project_inventory = self
+                    .home_projects_inventory()
+                    .filter(|(snapshot, age)| {
+                        *age < inventory_prefetch::FRESH_FOR
+                            && inventory_prefetch::valid_inventory("Projects", snapshot)
+                            && snapshot["outcome_unknown"] != true
+                            && snapshot["hub_online"] != false
+                            && snapshot["stale"] != true
+                            && snapshot["snapshot_stale"] != true
+                            && !records::preprocessing_status_stale(snapshot)
+                    });
+                let choice = match project_inventory {
+                    Some((snapshot, _)) => match snapshot["projects"].as_array() {
+                        Some(projects) => render_export_project_overview(
+                            ui,
+                            projects,
+                            &self.repo,
+                            self.can_edit_context(),
+                            self.locale,
+                        ),
+                        None => render_export_project_picker_unavailable(
+                            ui,
+                            inventory_pending,
+                            self.can_edit_context(),
+                            self.locale,
+                        ),
+                    },
+                    None => render_export_project_picker_unavailable(
+                        ui,
+                        inventory_pending,
+                        self.can_edit_context(),
+                        self.locale,
+                    ),
+                };
+                match choice {
+                    Some(ExportProjectChoice::Cancel) => {
+                        ctx.data_mut(|data| data.insert_temp(picker_id, false));
+                        ctx.data_mut(|data| data.remove::<bool>(refresh_requested_id));
+                        self.cancel_requested_projects_inventory();
+                    }
+                    Some(ExportProjectChoice::Browse) => {
+                        if let Some(root) = rfd::FileDialog::new().pick_folder() {
+                            ctx.data_mut(|data| data.remove::<bool>(refresh_requested_id));
+                            self.cancel_requested_projects_inventory();
+                            self.request_export_project_transition(
+                                ctx,
+                                root.to_string_lossy().into_owned(),
+                            );
+                        }
+                    }
+                    Some(ExportProjectChoice::Refresh) => {
+                        self.request_projects_inventory(ctx);
+                    }
+                    Some(ExportProjectChoice::Registered(root)) => {
+                        ctx.data_mut(|data| data.remove::<bool>(refresh_requested_id));
+                        self.cancel_requested_projects_inventory();
+                        self.request_export_project_transition(ctx, root);
+                    }
+                    None => {}
+                }
+                return;
+            }
+
+            ui.horizontal_wrapped(|ui| {
+                if project_selected {
+                    ui.label(format!(
+                        "{}: {}",
+                        translations::text(self.locale, "Project"),
+                        project_context_name(&self.repo)
+                    ))
+                    .on_hover_text(&self.repo);
+                } else {
+                    ui.label(translations::text(self.locale, "Project not selected"));
+                }
+                let button_label = if project_selected {
+                    "Change project…"
+                } else {
+                    "Choose project…"
+                };
+                if theme::quiet_button(ui, translations::text(self.locale, button_label)).clicked()
+                {
+                    ctx.data_mut(|data| data.insert_temp(picker_id, true));
+                }
+            });
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                if project_selected {
+                    // The exact restore target is shown immediately below;
+                    // repeat only the project action here to keep this step compact.
+                    if theme::quiet_button(
+                        ui,
+                        translations::text(self.locale, "Change project…"),
+                    )
+                    .clicked()
+                    {
+                        self.choose_repository();
+                    }
+                } else {
+                    ui.label(translations::text(self.locale, "Project not selected"));
+                    if theme::quiet_button(
+                        ui,
+                        translations::text(self.locale, "Choose project…"),
+                    )
+                    .clicked()
+                    {
+                        self.choose_repository();
+                    }
+                }
+            });
+        }
+        if mode == TransferMode::Restore {
+            if project_selected {
+                ui.add(
+                    egui::Label::new(format!(
+                        "{}: {}",
+                        translations::text(self.locale, "Restore target"),
+                        self.repo
+                    ))
+                    .wrap(),
+                );
+            }
+        }
+
+        let path_id = transfer_path_id(self.scope_id, mode).expect("export or restore has a path");
+        let mut archive_path = ctx
+            .data(|data| data.get_temp::<String>(path_id))
+            .unwrap_or_default();
+        self.archive_path.clone_from(&archive_path);
+        let is_export = mode == TransferMode::Export;
+        let locale = self.locale;
+
+        theme::card(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let path_label = if is_export {
+                "Export destination"
+            } else {
+                "Archive to restore"
+            };
+            let picker_label = if is_export {
+                "Choose export destination…"
+            } else {
+                "Choose ZIP to import…"
+            };
+            let field_label = ui.strong(translations::text(self.locale, path_label));
+            let picker_text = translations::text(self.locale, picker_label);
+            let mut selected_path = None;
+            let choose_path = || {
+                let selected = if is_export {
+                    rfd::FileDialog::new()
+                        .add_filter(translations::text(locale, "ZIP archive"), &["zip"])
+                        .save_file()
+                } else {
+                    rfd::FileDialog::new()
+                        .add_filter(translations::text(locale, "ZIP archive"), &["zip"])
+                        .pick_file()
+                };
+                selected
+            };
+            let hint = translations::text(self.locale, "Choose a ZIP file or destination…");
+            if ui.available_width() >= 620.0 {
+                ui.horizontal(|ui| {
+                    let width = (ui.available_width() - 230.0).max(180.0);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut archive_path)
+                            .id_salt(path_id)
+                            .hint_text(hint)
+                            .desired_width(width),
+                    )
+                    .labelled_by(field_label.id);
+                    if ui.button(picker_text).clicked() {
+                        selected_path = choose_path();
+                    }
+                });
+            } else {
+                ui.add(
+                    egui::TextEdit::singleline(&mut archive_path)
+                        .id_salt(path_id)
+                        .hint_text(hint)
+                        .desired_width(f32::INFINITY),
+                )
+                .labelled_by(field_label.id);
+                if ui.button(picker_text).clicked() {
+                    selected_path = choose_path();
+                }
+            }
+            if let Some(path) = selected_path {
+                archive_path = path.to_string_lossy().into_owned();
+            }
+            ctx.data_mut(|data| data.insert_temp(path_id, archive_path.clone()));
+            self.archive_path.clone_from(&archive_path);
+            let file_selected = !archive_path.trim().is_empty();
+            if is_export {
+                ui.horizontal_wrapped(|ui| {
+                    let project_title = translations::text(self.locale, "Export project");
+                    let project = ui
+                        .add_enabled_ui(
+                            file_selected && project_selected,
+                            |ui| theme::primary_button(ui, project_title),
+                        )
+                        .inner
+                        .on_hover_text(translations::text(self.locale, "Save the selected project's indexes and cards. Requires a project and a new ZIP destination; existing files are never overwritten."));
+                    if project.clicked() {
+                        self.confirm(
+                            project_title,
+                            request("bundle_export", json!({"file": archive_path, "root": self.repo, "confirmed": true})),
+                        );
+                    }
+                    if !project_selected {
+                        ui.label(translations::text(self.locale, "Choose a project to export its indexes and cards."));
+                    }
+                    let diagnostics_title = translations::text(self.locale, "Export encrypted diagnostics");
+                    let diagnostics = ui
+                        .add_enabled(file_selected, egui::Button::new(diagnostics_title))
+                        .on_hover_text(translations::text(self.locale, "Save an encrypted support archive to a new ZIP path. No project is required; the password is shown in the result."));
+                    if diagnostics.clicked() {
+                        self.confirm(
+                            diagnostics_title,
+                            request("diagnostics_export", json!({"file": archive_path, "root": self.repo, "confirmed": true})),
+                        );
+                    }
+                });
+            } else {
+                ui.label(translations::text(self.locale, "This archive restores indexes and cards, not the project's source files. Keep the source files in the selected project."));
+                let title = translations::text(self.locale, "Import project");
+                if ui
+                    .add_enabled_ui(file_selected && project_selected, |ui| {
+                        theme::primary_button(ui, title)
+                    })
+                    .inner
+                    .on_hover_text(translations::text(self.locale, "Restore indexed data into the selected project. Requires a project and an existing ZIP file."))
+                    .clicked()
+                {
+                    self.confirm(
+                        title,
+                        request(
+                            "bundle_import",
+                            json!({"file": archive_path, "root": self.repo, "confirmed": true}),
+                        ),
+                    );
+                }
+            }
+            let status = if !file_selected {
+                "Choose the ZIP file or destination to continue."
+            } else if !project_selected && is_export {
+                "Encrypted diagnostics can be exported without a project."
+            } else if !project_selected {
+                "Choose a project before restoring."
+            } else {
+                "Review the exact file and project before the transfer starts."
+            };
+            ui.add(egui::Label::new(
+                egui::RichText::new(translations::text(self.locale, status))
+                    .size(12.0)
+                    .color(theme::muted(ui)),
+            ).wrap());
+        });
+
+        if is_export && project_selected {
+            theme::card(ui).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.strong(translations::text(self.locale, "Project export readiness"));
+                let snapshot = match self.snapshot_view.as_str() {
+                    "Project and diagnostics archives" => self.snapshot.as_ref(),
+                    "Export project" if self.service != Some(false) => self
+                        .archive_index_observation
                         .as_ref()
                         .filter(|(observed_at, _)| {
                             observed_at.elapsed() < inventory_prefetch::FRESH_FOR
                         })
-                        .map(|(_, snapshot)| snapshot)
-                }
-                _ => None,
-            };
-            let index = export_index(&self.repo, snapshot);
-            render_export_index(ui, &index, snapshot, self.locale);
-            ui.add_space(8.0);
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .add_enabled(
-                        project_selected && !self.current_read_is_pending(),
-                        egui::Button::new(translations::text(self.locale, "Refresh index status")),
-                    )
-                    .clicked()
-                {
-                    self.refresh(ctx);
-                }
-                if ui
-                    .add_enabled(
-                        project_selected && self.can_navigate(),
-                        egui::Button::new(translations::text(self.locale, "View project indexing")),
-                    )
-                    .clicked()
-                {
-                    self.open_project_view(ctx, self.repo.clone(), "Projects");
-                }
+                        .map(|(_, snapshot)| snapshot),
+                    _ => None,
+                };
+                let index = export_index(&self.repo, snapshot);
+                render_export_index(ui, &index, snapshot, self.locale);
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(
+                            project_selected && !self.current_read_is_pending(),
+                            egui::Button::new(translations::text(self.locale, "Refresh index status")),
+                        )
+                        .clicked()
+                    {
+                        self.refresh(ctx);
+                    }
+                    if ui
+                        .add_enabled(
+                            project_selected && self.can_navigate(),
+                            egui::Button::new(translations::text(self.locale, "View project indexing")),
+                        )
+                        .clicked()
+                    {
+                        self.open_project_view(ctx, self.repo.clone(), "Projects");
+                    }
+                });
             });
-        });
+        }
     }
 }
 
@@ -407,23 +1194,59 @@ mod tests {
     use super::*;
 
     #[test]
-    fn archive_actions_require_their_file_and_project_inputs() {
-        let mut app = Desktop::new();
+    fn diagnostics_export_opens_export_tab_and_closes_project_picker_without_losing_paths() {
+        let ctx = egui::Context::default();
+        let scope_id = 17;
+        let export_path_id = transfer_path_id(scope_id, TransferMode::Export).unwrap();
+        let restore_path_id = transfer_path_id(scope_id, TransferMode::Restore).unwrap();
+        ctx.data_mut(|data| {
+            data.insert_temp(transfer_mode_id(scope_id), TransferMode::Restore.index());
+            data.insert_temp(export_path_id, r"C:\drafts\diagnostics.zip".to_owned());
+            data.insert_temp(restore_path_id, r"C:\drafts\restore.zip".to_owned());
+            data.insert_temp(transfer_project_picker_id(scope_id), true);
+            data.insert_temp(transfer_project_picker_refresh_requested_id(scope_id), true);
+        });
+
+        focus_diagnostics_export(&ctx, scope_id);
+
+        ctx.data(|data| {
+            assert_eq!(
+                data.get_temp::<usize>(transfer_mode_id(scope_id)),
+                Some(TransferMode::Export.index())
+            );
+            assert_eq!(data.get_temp::<bool>(transfer_project_picker_id(scope_id)), Some(false));
+            assert_eq!(
+                data.get_temp::<bool>(transfer_project_picker_refresh_requested_id(scope_id)),
+                None
+            );
+            assert_eq!(data.get_temp::<String>(export_path_id).as_deref(), Some(r"C:\drafts\diagnostics.zip"));
+            assert_eq!(data.get_temp::<String>(restore_path_id).as_deref(), Some(r"C:\drafts\restore.zip"));
+        });
+    }
+
+    #[test]
+    fn export_actions_require_their_scoped_path_and_project_inputs() {
         for (root, path, expected) in [
-            ("", "", [false, false, false]),
-            ("", "archive.zip", [false, false, true]),
-            ("/repo", "archive.zip", [true, true, true]),
+            ("", "", [false, false]),
+            ("", "archive.zip", [false, true]),
+            ("/repo", "archive.zip", [true, true]),
         ] {
+            let mut app = Desktop::new();
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
             app.repo = root.into();
-            app.archive_path = path.into();
+            ctx.data_mut(|data| {
+                data.insert_temp(transfer_mode_id(app.scope_id), TransferMode::Export.index());
+                data.insert_temp(
+                    transfer_path_id(app.scope_id, TransferMode::Export).unwrap(),
+                    path.to_owned(),
+                );
+            });
             let output =
                 crate::run_ui_frame(&ctx, Default::default(), |ui| app.transfers(ui, &ctx));
             let tree = output.platform_output.accesskit_update.unwrap();
             for (label, enabled) in [
                 "Export project",
-                "Import project",
                 "Export encrypted diagnostics",
             ]
             .into_iter()
@@ -441,5 +1264,82 @@ mod tests {
                 assert_eq!(!button.is_disabled(), enabled, "{label}");
             }
         }
+    }
+
+    #[test]
+    fn restore_displays_compact_project_and_exact_target_path_without_hover() {
+        let mut app = Desktop::new();
+        app.repo = r"C:\Users\Adam\Projects\beta\Shared".into();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.data_mut(|data| {
+            data.insert_temp(transfer_mode_id(app.scope_id), TransferMode::Restore.index());
+            data.insert_temp(
+                transfer_path_id(app.scope_id, TransferMode::Restore).unwrap(),
+                r"C:\backups\shared-index.zip".to_owned(),
+            );
+        });
+        let output = crate::run_ui_frame(&ctx, Default::default(), |ui| app.transfers(ui, &ctx));
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let labels: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        assert!(!labels.iter().any(|label| label.contains("Project: beta / Shared")));
+        assert!(labels.iter().any(|label| label.contains("C:\\backups\\shared-index.zip")));
+        assert!(labels.iter().any(|label| label.contains("C:\\Users\\Adam\\Projects\\beta\\Shared")));
+        assert!(!labels.iter().any(|label| label.starts_with("Parent folder:")));
+    }
+
+    #[test]
+    fn project_switch_from_restore_keeps_tab_intent_and_discards_old_archive_path() {
+        let mut app = Desktop::new();
+        app.repo = r"C:\isolated\source".into();
+        (app.page, app.view) = view_destination("Project and diagnostics archives").unwrap();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let old_scope = app.scope_id;
+        let old_restore_path = transfer_path_id(old_scope, TransferMode::Restore).unwrap();
+        ctx.data_mut(|data| {
+            data.insert_temp(transfer_mode_id(old_scope), TransferMode::Restore.index());
+            data.insert_temp(old_restore_path, r"C:\private\old-restore.zip".to_owned());
+        });
+        app.archive_path = r"C:\private\old-restore.zip".into();
+
+        app.note_restore_project_switch(&ctx, r"C:\isolated\target");
+
+        // Model the accepted workspace transition after the project dialog's
+        // Open folder or Discard and switch action.
+        app.scope_id = old_scope.wrapping_add(1);
+        app.repo = r"C:\isolated\target".into();
+        app.archive_path.clear();
+        app.shell.project_open = false;
+        app.drafts.pending = None;
+        let output = crate::run_ui_frame(&ctx, Default::default(), |ui| app.transfers(ui, &ctx));
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let labels: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+
+        assert_eq!(
+            ctx.data(|data| data.get_temp::<usize>(transfer_mode_id(app.scope_id))),
+            Some(TransferMode::Restore.index())
+        );
+        assert_eq!(app.archive_path, "");
+        assert_eq!(
+            ctx.data(|data| data.get_temp::<String>(old_restore_path)),
+            None
+        );
+        assert_eq!(
+            ctx.data(|data| {
+                data.get_temp::<String>(transfer_path_id(app.scope_id, TransferMode::Restore).unwrap())
+            }),
+            Some(String::new())
+        );
+        assert!(labels.contains(&"Restore target: C:\\isolated\\target"));
+        assert!(!labels.iter().any(|label| label.contains("old-restore.zip")));
     }
 }

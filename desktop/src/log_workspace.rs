@@ -83,6 +83,34 @@ impl Source {
     }
 }
 
+fn source_display_label(
+    id: &str,
+    source: Option<&Source>,
+    catalog_loaded: bool,
+    catalog_complete: bool,
+    locale: crate::settings::Locale,
+) -> String {
+    let label = source.map_or(id, |source| source.label.as_str());
+    let suffix = if !catalog_loaded {
+        ""
+    } else if let Some(source) = source.filter(|source| !source.available) {
+        if source.reason.as_deref() == Some("Not created") {
+            translations::text(locale, " · not recorded")
+        } else {
+            translations::text(locale, " · unavailable")
+        }
+    } else if source.is_none() && !id.is_empty() {
+        if catalog_complete {
+            translations::text(locale, " · unavailable")
+        } else {
+            translations::text(locale, " · not listed")
+        }
+    } else {
+        ""
+    };
+    format!("{label}{suffix}")
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Level {
     Debug,
@@ -191,6 +219,7 @@ pub(super) struct State {
     sources_loaded: bool,
     sources_error: Option<String>,
     selected_source: String,
+    error_context: Option<String>,
     before: Option<String>,
     history: Vec<Option<String>>,
     page: Option<Page>,
@@ -211,6 +240,7 @@ impl Default for State {
             sources_loaded: false,
             sources_error: None,
             selected_source: "hub".into(),
+            error_context: None,
             before: None,
             history: Vec::new(),
             page: None,
@@ -227,6 +257,10 @@ impl Default for State {
 impl State {
     pub(super) fn sources_request() -> Value {
         request("log_sources", json!({}))
+    }
+
+    pub(super) fn choosing_source(&self) -> bool {
+        self.error_context.is_some() && self.selected_source.is_empty()
     }
 
     pub(super) fn sources_loaded(&self) -> bool {
@@ -494,12 +528,14 @@ impl State {
         true
     }
 
-    fn source_label(&self) -> &str {
-        self.sources
-            .iter()
-            .find(|source| source.id == self.selected_source)
-            .map(|source| source.label.as_str())
-            .unwrap_or(&self.selected_source)
+    fn source_label(&self, locale: crate::settings::Locale) -> String {
+        source_display_label(
+            &self.selected_source,
+            self.sources.iter().find(|source| source.id == self.selected_source),
+            self.sources_loaded,
+            self.sources_loaded && self.sources_error.is_none(),
+            locale,
+        )
     }
 }
 
@@ -803,6 +839,33 @@ fn visible_text(page: &Page, visible: &[usize]) -> String {
         .join("\n")
 }
 
+fn export_log_page(page: &Page, visible: &[usize], path: &std::path::Path) -> std::io::Result<()> {
+    use std::io::Write;
+    let entries: Vec<_> = visible.iter().map(|&index| {
+        let entry = &page.entries[index];
+        let raw = Value::String(page.lines[entry.first..entry.end].join("\n"));
+        json!({
+            "first_line": entry.first + 1,
+            "last_line": entry.end,
+            "content": crate::inspector::sanitized_record(&raw),
+        })
+    }).collect();
+    let document = json!({
+        "source": page.source,
+        "page": {
+            "range_start": page.range_start, "range_end": page.range_end,
+            "snapshot_end": page.snapshot_end, "line_count": page.lines.len(),
+            "truncated": page.truncated, "byte_limit_reached": page.byte_limit_reached,
+        },
+        "visible_entries": entries.len(),
+        "entries": entries,
+    });
+    let bytes = serde_json::to_vec_pretty(&document).map_err(std::io::Error::other)?;
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    file.write_all(&bytes)?;
+    file.sync_all()
+}
+
 fn format_bytes(bytes: u64) -> String {
     if bytes < 1024 {
         format!("{bytes} B")
@@ -814,6 +877,65 @@ fn format_bytes(bytes: u64) -> String {
 }
 
 impl Desktop {
+    pub(super) fn open_error_logs(&mut self, ctx: &egui::Context, context: String) {
+        let Some((page, view)) = view_destination("Service health") else { return };
+        if !self.navigate(page, view) {
+            return;
+        }
+        self.logs.leave();
+        self.logs.error_context = Some(context);
+        self.logs.selected_source.clear();
+        self.auto_log = false;
+        self.raw_view = false;
+        self.filter.clear();
+        self.refresh(ctx);
+    }
+
+    fn error_log_picker(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, editable: bool) {
+        ui.label(translations::text(self.locale, "This error does not identify a log file. Choose a source to inspect."));
+        if self.logs.telemetry_required() {
+            ui.label(translations::text(self.locale, "Enable Detailed telemetry to read these logs. It can retain request content."));
+            if ui.add_enabled(self.can_navigate(), egui::Button::new(
+                translations::text(self.locale, "Open telemetry settings"),
+            )).clicked() {
+                self.open_telemetry_settings(ctx);
+            }
+            return;
+        }
+        if let Some(reason) = &self.logs.sources_error {
+            ui.colored_label(ui.visuals().warn_fg_color, reason);
+        }
+        if self.logs.pending(self.scope_id) {
+            ui.spinner();
+            return;
+        }
+        if self.logs.sources_loaded && self.logs.sources.is_empty() {
+            ui.label(translations::text(self.locale, "No log sources reported"));
+        }
+        let mut selection = None;
+        egui::ScrollArea::vertical().id_salt(("error_logs", self.scope_id)).show(ui, |ui| {
+            for source in &self.logs.sources {
+                ui.horizontal_wrapped(|ui| {
+                    let title = source_display_label(
+                        &source.id,
+                        Some(source),
+                        self.logs.sources_loaded,
+                        self.logs.sources_loaded && self.logs.sources_error.is_none(),
+                        self.locale,
+                    );
+                    if ui.add_enabled(editable && source.available, egui::Button::new(title).wrap()).clicked() {
+                        selection = Some(source.id.clone());
+                    }
+                    ui.small(source.description(self.locale));
+                });
+            }
+        });
+        if let Some(source) = selection {
+            self.logs.select_source(source);
+            self.refresh(ctx);
+        }
+    }
+
     pub(super) fn open_request_logs(&mut self, ctx: &egui::Context, request_id: &str) {
         let (page, view) = view_destination("Service health").expect("Service logs view");
         if self.navigate(page, view) {
@@ -834,68 +956,76 @@ impl Desktop {
     fn log_workspace_content(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let pending = self.logs.pending(self.scope_id);
         let editable = self.can_edit_context() && !pending;
+        if let Some(context) = self.logs.error_context.as_deref() {
+            let back = ui.horizontal_wrapped(|ui| {
+                let back = ui.add_enabled(self.can_navigate(), egui::Button::new(
+                    translations::text(self.locale, "Back to errors"),
+                )).clicked();
+                ui.add(egui::Label::new(context).wrap());
+                back
+            }).inner;
+            if back {
+                self.open_history(ctx, crate::history::Direction::Back);
+                return;
+            }
+            if self.logs.choosing_source() {
+                self.error_log_picker(ui, ctx, editable);
+                return;
+            }
+        }
         let mut refresh = false;
         let mut refresh_sources = false;
+        let mut selected = self.logs.selected_source.clone();
         theme::card(ui).inner_margin(8).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                let source_label = ui.label(translations::text(self.locale, "Source"));
-                let mut selected = self.logs.selected_source.clone();
-                ui.add_enabled_ui(editable, |ui| {
-                    egui::ComboBox::from_id_salt("log_source")
-                        .selected_text(self.logs.source_label())
-                        .width(135.0)
-                        .show_ui(ui, |ui| {
-                            if self.logs.sources.is_empty() {
-                                ui.selectable_value(&mut selected, "hub".into(), "Hub");
-                            }
-                            for source in &self.logs.sources {
-                                let suffix = if !source.available {
-                                    match source.reason.as_deref() {
-                                        Some("Not created") => translations::text(self.locale, " · not recorded"),
-                                        _ => translations::text(self.locale, " · unavailable"),
-                                    }
-                                } else {
-                                    ""
-                                };
-                                ui.selectable_value(
-                                    &mut selected,
-                                    source.id.clone(),
-                                    format!("{}{suffix}", source.label),
-                                ).on_hover_text(source.description(self.locale));
-                            }
-                        }).response.labelled_by(source_label.id);
+                ui.horizontal(|ui| {
+                    let source_name = translations::text(self.locale, "Source");
+                    let source_label = ui.add(egui::Label::new(egui::RichText::new(source_name).strong()));
+                    source_label.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), source_name)
+                    });
+                    let selected_label = if selected.is_empty() {
+                        translations::text(self.locale, "Choose a source").to_owned()
+                    } else {
+                        self.logs.source_label(self.locale)
+                    };
+                    let selected_width = ui.fonts_mut(|fonts| {
+                        fonts.layout_no_wrap(
+                            selected_label.clone(),
+                            ui.style().text_styles[&egui::TextStyle::Button].clone(),
+                            ui.visuals().text_color(),
+                        ).size().x
+                    });
+                    let source_width = (selected_width + 48.0).clamp(72.0, 180.0);
+                    ui.add_enabled_ui(editable, |ui| {
+                        egui::ComboBox::from_id_salt(("log_source", self.scope_id))
+                            .selected_text(selected_label.clone())
+                            .width(source_width)
+                            .show_ui(ui, |ui| {
+                                if self.logs.sources.is_empty() {
+                                    ui.selectable_value(&mut selected, "hub".into(), "Hub");
+                                }
+                                for source in &self.logs.sources {
+                                    ui.selectable_value(
+                                        &mut selected,
+                                        source.id.clone(),
+                                        source_display_label(
+                                            &source.id,
+                                            Some(source),
+                                            self.logs.sources_loaded,
+                                            self.logs.sources_loaded && self.logs.sources_error.is_none(),
+                                            self.locale,
+                                        ),
+                                    ).on_hover_text(source.description(self.locale));
+                                }
+                            }).response.labelled_by(source_label.id).on_hover_text(selected_label);
+                    });
+                    refresh_sources = ui
+                        .add_enabled(editable, egui::Button::new(translations::text(self.locale, "Refresh sources")).frame(false))
+                        .on_hover_text(translations::text(self.locale, "Discover available current logs and retained archives."))
+                        .clicked();
                 });
-                if selected != self.logs.selected_source {
-                    self.logs.select_source(selected);
-                    self.auto_log = false;
-                    refresh = true;
-                }
-                let page_size_label = ui.label(translations::text(self.locale, "Page size"));
-                let previous_lines = self.log_lines;
-                ui.add_enabled_ui(editable, |ui| {
-                    egui::ComboBox::from_id_salt("log_page_size")
-                        .selected_text(format!(
-                            "{} {}",
-                            self.log_lines,
-                            translations::text(self.locale, "lines")
-                        ))
-                        .width(85.0)
-                        .show_ui(ui, |ui| {
-                            for lines in [100, 250, 500] {
-                                ui.selectable_value(
-                                    &mut self.log_lines,
-                                    lines,
-                                    format!("{lines} {}", translations::text(self.locale, "lines")),
-                                );
-                            }
-                        }).response.labelled_by(page_size_label.id);
-                });
-                if previous_lines != self.log_lines {
-                    self.logs.latest();
-                    self.auto_log = false;
-                    refresh = true;
-                }
                 let following = self.auto_log;
                 if ui
                     .add_enabled(editable, egui::Checkbox::new(&mut self.auto_log, translations::text(self.locale, "Follow")))
@@ -906,42 +1036,67 @@ impl Desktop {
                     self.logs.latest();
                     refresh = true;
                 }
-                if ui.add_enabled(editable, egui::Button::new(translations::text(self.locale, "Latest"))).on_hover_text(translations::text(self.locale, "Read a fresh tail and leave older-page history.")).clicked() {
-                    self.logs.latest();
-                    refresh = true;
-                }
-                if ui.add_enabled(editable && !self.logs.reset_required && !self.logs.history.is_empty(), egui::Button::new(translations::text(self.locale, "Newer"))).clicked() {
-                    self.auto_log = false;
-                    refresh |= self.logs.newer();
-                }
-                let older = self.logs.page.as_ref().is_some_and(|page| page.next_cursor.is_some());
-                if ui.add_enabled(editable && older && !self.logs.reset_required, egui::Button::new(translations::text(self.locale, "Older"))).on_hover_text(translations::text(self.locale, "Read the previous page within the same file snapshot.")).clicked() {
-                    self.auto_log = false;
-                    refresh |= self.logs.older();
-                }
-                refresh_sources = ui
-                    .add_enabled(editable, egui::Button::new(translations::text(self.locale, "Refresh sources")).frame(false))
-                    .on_hover_text(translations::text(self.locale, "Discover available current logs and retained archives."))
-                    .clicked();
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(editable, egui::Button::new(translations::text(self.locale, "Latest"))).on_hover_text(translations::text(self.locale, "Read a fresh tail and leave older-page history.")).clicked() {
+                        self.logs.latest();
+                        refresh = true;
+                    }
+                    if ui.add_enabled(editable && !self.logs.reset_required && !self.logs.history.is_empty(), egui::Button::new(translations::text(self.locale, "Newer"))).clicked() {
+                        self.auto_log = false;
+                        refresh |= self.logs.newer();
+                    }
+                    let older = self.logs.page.as_ref().is_some_and(|page| page.next_cursor.is_some());
+                    if ui.add_enabled(editable && older && !self.logs.reset_required, egui::Button::new(translations::text(self.locale, "Older"))).on_hover_text(translations::text(self.locale, "Read the previous page within the same file snapshot.")).clicked() {
+                        self.auto_log = false;
+                        refresh |= self.logs.older();
+                    }
+                });
             });
             ui.horizontal(|ui| {
                 let label = ui.label(translations::text(self.locale, "Search"));
+                let reset_label = translations::text(self.locale, "Reset filters");
+                let reset_text_width = ui.fonts_mut(|fonts| {
+                    fonts
+                        .layout_no_wrap(
+                            reset_label.to_owned(),
+                            ui.style().text_styles[&egui::TextStyle::Button].clone(),
+                            ui.visuals().text_color(),
+                        )
+                        .size()
+                        .x
+                });
+                let reset_width = (reset_text_width + ui.spacing().button_padding.x * 2.0)
+                    .max(ui.spacing().interact_size.x)
+                    + 4.0;
+                let text_edit_padding = ui.spacing().button_padding.x * 2.0;
+                let field_width = (ui.available_width()
+                    - reset_width
+                    - ui.spacing().item_spacing.x
+                    - text_edit_padding
+                    - 8.0)
+                    .max(80.0);
                 let response = ui.add(
                     egui::TextEdit::singleline(&mut self.filter)
                         .id(egui::Id::unique("log_search"))
                         .hint_text(translations::text(self.locale, "Search this page…"))
-                        .desired_width((ui.available_width() - 115.0).max(100.0)),
+                        .desired_width(field_width),
                 ).labelled_by(label.id);
                 if self.can_edit_context()
                     && ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::F))
                 {
                     response.request_focus();
                 }
-                if ui.add_enabled(!self.filter.is_empty(), egui::Button::new(translations::text(self.locale, "Clear")).frame(false)).clicked() {
+                let filters_active = !self.filter.is_empty() || self.logs.severity.is_some();
+                if ui.add_enabled(
+                    filters_active,
+                    egui::Button::new(reset_label)
+                        .frame(false)
+                        .min_size(egui::vec2(reset_width, ui.spacing().interact_size.y)),
+                ).clicked() {
                     self.filter.clear();
+                    self.logs.severity = None;
                     response.request_focus();
                 }
-                ui.checkbox(&mut self.logs.wrap, translations::text(self.locale, "Wrap"));
             });
             if let Some(page) = self.logs.page.as_ref().filter(|page| page.available) {
                 ui.horizontal_wrapped(|ui| {
@@ -962,7 +1117,45 @@ impl Desktop {
                     }
                 });
             }
+            let previous_lines = self.log_lines;
+            egui::CollapsingHeader::new(translations::text(self.locale, "Display options"))
+                .id_salt(("log_display_options", self.scope_id))
+                .default_open(false)
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let page_size_label = ui.label(translations::text(self.locale, "Page size"));
+                        ui.add_enabled_ui(editable, |ui| {
+                            egui::ComboBox::from_id_salt(("log_page_size", self.scope_id))
+                                .selected_text(format!(
+                                    "{} {}",
+                                    self.log_lines,
+                                    translations::text(self.locale, "lines")
+                                ))
+                                .width(85.0)
+                                .show_ui(ui, |ui| {
+                                    for lines in [100, 250, 500] {
+                                        ui.selectable_value(
+                                            &mut self.log_lines,
+                                            lines,
+                                            format!("{lines} {}", translations::text(self.locale, "lines")),
+                                        );
+                                    }
+                                }).response.labelled_by(page_size_label.id);
+                            ui.checkbox(&mut self.logs.wrap, translations::text(self.locale, "Wrap"));
+                        });
+                    });
+                });
+            if previous_lines != self.log_lines {
+                self.logs.latest();
+                self.auto_log = false;
+                refresh = true;
+            }
         });
+        if selected != self.logs.selected_source {
+            self.logs.select_source(selected);
+            self.auto_log = false;
+            refresh = true;
+        }
         if refresh_sources {
             self.submit(ctx, "Log sources".into(), State::sources_request());
         }
@@ -1026,6 +1219,9 @@ impl Desktop {
                     .color(ui.visuals().warn_fg_color),
                 );
                 ui.add(egui::Label::new(error).wrap().selectable(true));
+                if self.service == Some(false) && self.logs.page.is_none() {
+                    ui.small(translations::text(self.locale, "Hub is disconnected. No log snapshot is available."));
+                }
             });
         }
         ui.add_space(2.0);
@@ -1041,7 +1237,11 @@ impl Desktop {
                     theme::section_heading(
                         ui,
                         translations::text(self.locale, "No log page loaded"),
-                        translations::text(self.locale, "Choose a source and select Latest. Use Older to browse retained entries."),
+                        translations::text(self.locale, if self.service == Some(false) {
+                            "Hub is disconnected. No log snapshot is available. Reconnect and select Latest to read logs."
+                        } else {
+                            "Choose a source and select Latest. Use Older to browse retained entries."
+                        }),
                     );
                 }
             });
@@ -1059,6 +1259,8 @@ impl Desktop {
         if page.available {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().interact_size.y = 24.0;
+                let selected = self.logs.selected_entry.filter(|index| visible.contains(index));
+                let show_copy_entry = selected.is_some() || ui.available_width() >= 680.0;
                 let entries_label = translations::text(self.locale, "entries");
                 let lines_label = translations::text(self.locale, "lines");
                 let mut count = format!("{} {entries_label} · {visible_lines} {lines_label}", visible.len());
@@ -1082,22 +1284,56 @@ impl Desktop {
                     "Latest snapshot"
                 };
                 ui.label(egui::RichText::new(translations::text(self.locale, snapshot)).size(11.0).color(theme::muted(ui))).on_hover_text(context);
+                if self.service == Some(false) {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        translations::text(self.locale, "Hub is disconnected. This is the last available log snapshot."),
+                    );
+                }
                 if pending {
                     ui.spinner();
                     ui.small(translations::text(self.locale, "Reading…")).on_hover_text(translations::text(self.locale, "The previous successful page remains visible while reading."));
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add_enabled(!visible.is_empty(), egui::Button::new(translations::text(self.locale, "Copy visible")).frame(false)).on_hover_text(translations::text(self.locale, "Copy complete original lines for every visible entry, including multiline continuations.")).clicked() {
-                        ctx.copy_text(visible_text(page, &visible));
-                    }
-                    let selected = self.logs.selected_entry.filter(|index| visible.contains(index));
+                if ui.add_enabled(
+                    !pending && !visible.is_empty(),
+                    egui::Button::new(translations::text(self.locale, "Export visible…")),
+                ).on_hover_text(translations::text(self.locale,
+                    "Save the visible entries from this page as JSON. Recognized credentials are masked. Review before sharing."
+                )).clicked() {
+                    let title = format!("{} · {} · {} {}",
+                        translations::text(self.locale, "Export visible…"),
+                        page.source, visible.len(), entries_label);
+                    let destination = rfd::FileDialog::new()
+                        .set_title(title)
+                        .set_file_name("hub-log.json")
+                        .add_filter("JSON", &["json"])
+                        .save_file();
+                    self.status = match destination {
+                        None => translations::text(self.locale, "Log export cancelled").into(),
+                        Some(path) => match export_log_page(page, &visible, &path) {
+                            Ok(()) => format!("{} · {} {entries_label} · {}",
+                                translations::text(self.locale, "Log saved"), visible.len(), path.display()),
+                            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => format!("{} · {}",
+                                translations::text(self.locale, "File exists. Choose a new name."), path.display()),
+                            Err(e) => format!("{} · {} · {e}",
+                                translations::text(self.locale, "Export failed. The file may be incomplete."), path.display()),
+                        },
+                    };
+                }
+                if ui.add_enabled(!visible.is_empty(), egui::Button::new(translations::text(self.locale, "Copy visible")).frame(false)).on_hover_text(translations::text(self.locale, "Copy complete original lines for every visible entry, including multiline continuations.")).clicked() {
+                    ctx.copy_text(visible_text(page, &visible));
+                }
+                if show_copy_entry {
                     if ui.add_enabled(selected.is_some(), egui::Button::new(translations::text(self.locale, "Copy entry")).frame(false)).clicked() {
                         if let Some(index) = selected {
                             ctx.copy_text(visible_text(page, &[index]));
                         }
                     }
-                });
+                }
             });
+            ui.small(translations::text(self.locale,
+                "Export includes displayed entries. Recognized credentials will be masked."
+            ));
         }
         if page.source == "agent_telemetry" {
             let source = self
@@ -1425,6 +1661,53 @@ mod tests {
     }
 
     #[test]
+    fn error_picker_waits_for_selection_and_exports_only_visible_entries() {
+        let mut state = State {
+            error_context: Some("example".into()),
+            selected_source: String::new(),
+            ..Default::default()
+        };
+        state.record_request(1, 7, &State::sources_request());
+        let request = state.take_request(1).unwrap();
+        let sources = json!({"success":true,"default_source":"hub","sources":[
+            {"id":"hub","available":true},{"id":"supervisor","available":true}
+        ]});
+        assert_eq!(state.observe(&request, 7, &Ok(sources)), Receipt::Sources);
+        assert!(state.choosing_source());
+        assert!(state.page.is_none());
+        state.select_source("supervisor".into());
+        assert!(!state.choosing_source());
+        assert_eq!(state.tail_request(100)["args"]["source"], "supervisor");
+        let lines = [
+            "2026-11-30 20:12:34,123 INFO local_ai_hub.worker omitted",
+            "2026-11-30 20:12:35,123 ERROR local_ai_hub.worker Attempt failed",
+            "Traceback (most recent call last):",
+            "ValueError: žluťoučký",
+            "2026-11-30 20:12:36,123 ERROR local_ai_hub.worker Attempt token=synthetic-secret",
+        ];
+        assert_eq!(read(&mut state, 2, 7, response("supervisor", None, &lines)), Receipt::Page);
+        let page = state.page.as_ref().unwrap();
+        let visible = visible_entries(page, "Attempt", Some(Level::Error));
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "hub-log-{}-{}.json", std::process::id(), stamp.as_nanos()
+        ));
+        export_log_page(page, &visible, &path).unwrap();
+        let duplicate = export_log_page(page, &[], &path);
+        let body = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(duplicate.unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(!body.contains("synthetic-secret") && !body.contains("omitted"));
+        let saved: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(saved["source"], "supervisor");
+        assert_eq!(saved["visible_entries"], 2);
+        assert_eq!(saved["entries"][0]["content"], lines[1..4].join("\n"));
+        assert_eq!(saved["entries"][0]["first_line"], 2);
+        assert_eq!(saved["entries"][0]["last_line"], 4);
+        assert!(saved["entries"][1]["content"].as_str().unwrap().contains("redacted"));
+    }
+
+    #[test]
     fn filtering_an_exception_retains_the_complete_original_multiline_record() {
         let original = [
             "unstructured startup output with ERROR in its message",
@@ -1668,10 +1951,14 @@ mod tests {
                 &payload,
                 Err("Isolated log read failure.".into()),
             );
-            assert_eq!(app.logs.source_label(), "Hub log");
+            assert_eq!(
+                app.logs.source_label(crate::settings::Locale::English),
+                "Hub log"
+            );
             assert_eq!(app.logs.page.is_some(), retained);
             assert!(app.response_error.is_none());
             assert!(!app.auto_log);
+            app.service = Some(false);
             let ctx = egui::Context::default();
             theme::install(&ctx);
             ctx.enable_accesskit();
@@ -1689,11 +1976,13 @@ mod tests {
             assert!(!labels.contains(&"No log page loaded"));
             if retained {
                 assert!(labels.contains(&"Last successful snapshot"));
+                assert!(labels.contains(&"Hub is disconnected. This is the last available log snapshot."));
                 assert!(labels
                     .iter()
                     .any(|label| label.contains("Visible failure in compact reader")));
             } else {
                 assert!(labels.contains(&"Could not read the selected log"));
+                assert!(labels.contains(&"Hub is disconnected. No log snapshot is available."));
                 assert!(!labels.contains(&"All 0"));
             }
         }
@@ -1781,9 +2070,11 @@ mod tests {
             "Older",
             "Newer",
             "Follow",
-            "Wrap",
+            "Display options",
             "Copy visible",
             "Copy entry",
+            "Export visible…",
+            "Export includes displayed entries. Recognized credentials will be masked.",
         ] {
             assert!(labels.contains(&label), "Missing log control: {label}");
         }
@@ -1809,13 +2100,184 @@ mod tests {
             .shapes
             .iter()
             .any(|shape| painted_text(&shape.shape, shape.clip_rect)));
+        let display_options = update
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.label().or_else(|| node.value()) == Some("Display options"))
+                .then(|| node.bounds())
+                .flatten()
+            })
+            .expect("display options disclosure");
+        let position = egui::pos2(
+            ((display_options.x0 + display_options.x1) / 2.0) as f32,
+            ((display_options.y0 + display_options.y1) / 2.0) as f32,
+        );
+        for pressed in [true, false] {
+            frame(
+                &mut app,
+                &ctx,
+                vec![
+                    egui::Event::PointerMoved(position),
+                    egui::Event::PointerButton {
+                        pos: position,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        let expanded = frame(&mut app, &ctx, vec![]);
+        let labels = expanded.platform_output.accesskit_update.unwrap().nodes;
+        for label in ["Page size", "Wrap"] {
+            assert!(
+                labels.iter().any(|(_, node)| {
+                    node.label().or_else(|| node.value()) == Some(label)
+                }),
+                "Missing display option: {label}"
+            );
+        }
+    }
+
+    #[test]
+    fn error_log_picker_and_reader_expose_source_search_and_return_uia_names() {
+        for locale in [
+            crate::settings::Locale::English,
+            crate::settings::Locale::Czech,
+        ] {
+            let mut app = app();
+            app.locale = locale;
+            app.logs.error_context = Some("scheduler queue · req-17".into());
+            app.logs.sources = vec![Source {
+                id: "hub_stderr".into(),
+                label: "Hub stderr".into(),
+                family: Some("Hub".into()),
+                archived: false,
+                available: true,
+                size_bytes: Some(4096),
+                modified_at: None,
+                reason: None,
+                recording_mode: None,
+                file_recording_enabled: None,
+            }];
+            app.logs.sources_loaded = true;
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            ctx.enable_accesskit();
+            let picker = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900.0, 650.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.error_log_picker(ui, &ctx, true),
+            );
+            let picker_nodes = picker.platform_output.accesskit_update.unwrap().nodes;
+            assert!(picker_nodes.iter().any(|(_, node)| {
+                node.role() == egui::accesskit::Role::Button
+                    && node.label() == Some("Hub stderr")
+            }));
+
+            app.logs.select_source("hub_stderr".into());
+            let value = response(
+                "hub_stderr",
+                None,
+                &["2026-11-30 20:12:34,123 ERROR local_ai_hub.scheduler Queue stalled"],
+            );
+            assert_eq!(read(&mut app.logs, 2, app.scope_id, value), Receipt::Page);
+            let reader = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900.0, 650.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.log_workspace(ui, &ctx),
+            );
+            let nodes = reader.platform_output.accesskit_update.unwrap().nodes;
+            let labels: Vec<_> = nodes
+                .iter()
+                .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+                .collect();
+            for label in [
+                "Hub stderr",
+                translations::text(locale, "Search"),
+                translations::text(locale, "Back to errors"),
+            ] {
+                assert!(labels.contains(&label), "Missing UIA label {label}: {labels:?}");
+            }
+            assert!(labels.contains(&"scheduler queue · req-17"));
+        }
+    }
+
+    #[test]
+    fn selected_log_source_stays_visible_when_catalog_drops_it() {
+        let mut app = app();
+        app.logs.sources.clear();
+        app.logs.sources_loaded = true;
+        app.logs.selected_source = "rotated-source".into();
+        app.logs.page = None;
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let _ = frame(&mut app, &ctx, vec![]);
+        let tree = frame(&mut app, &ctx, vec![])
+            .platform_output
+            .accesskit_update
+            .unwrap();
+        let labels: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        assert!(labels.iter().any(|label| label.contains("rotated-source · unavailable")));
+        assert!(labels.contains(&"No log page loaded"));
+    }
+
+    #[test]
+    fn source_labels_wait_for_catalog_and_distinguish_incomplete_inventory() {
+        let unavailable = Source {
+            id: "hub".into(),
+            label: "Hub".into(),
+            family: None,
+            archived: false,
+            available: false,
+            size_bytes: None,
+            modified_at: None,
+            reason: Some("Not created".into()),
+            recording_mode: None,
+            file_recording_enabled: None,
+        };
+        let locale = crate::settings::Locale::English;
+        assert_eq!(
+            source_display_label("hub", Some(&unavailable), false, false, locale),
+            "Hub"
+        );
+        assert_eq!(
+            source_display_label("hub", Some(&unavailable), true, true, locale),
+            "Hub · not recorded"
+        );
+        assert_eq!(
+            source_display_label("missing", None, true, false, locale),
+            "missing · not listed"
+        );
+        assert_eq!(
+            source_display_label("missing", None, true, true, locale),
+            "missing · unavailable"
+        );
     }
 
     #[test]
     fn full_window_keeps_multiple_complete_log_entries_visible_at_native_sizes() {
         for (size, minimum) in [
             (egui::vec2(1200.0, 760.0), 6),
-            (egui::vec2(800.0, 500.0), 2),
+            (egui::vec2(800.0, 600.0), 4),
         ] {
             let mut app = app();
             app.service = Some(true);
@@ -1835,6 +2297,7 @@ mod tests {
             app.snapshot_view = "Service health".into();
             let ctx = egui::Context::default();
             theme::install(&ctx);
+            ctx.enable_accesskit();
             let render = |app: &mut Desktop| {
                 crate::run_ui_frame(
                     &ctx,
@@ -1875,6 +2338,24 @@ mod tests {
                 visible >= minimum,
                 "Only {visible} complete log entries at {size:?}; expected at least {minimum}"
             );
+            let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+            for label in ["Source", "Search", "Latest", "Older", "Follow", "Display options"] {
+                let bounds = nodes
+                    .iter()
+                    .find_map(|(_, node)| {
+                        (node.label().or_else(|| node.value()) == Some(label))
+                            .then(|| node.bounds())
+                            .flatten()
+                    })
+                    .unwrap_or_else(|| panic!("Missing main control {label} at {size:?}"));
+                assert!(
+                    bounds.x0 >= 0.0
+                        && bounds.x1 <= size.x as f64
+                        && bounds.y0 >= 0.0
+                        && bounds.y1 <= size.y as f64,
+                    "Main control {label} outside {size:?}: {bounds:?}"
+                );
+            }
         }
     }
 
@@ -1943,5 +2424,61 @@ mod tests {
         assert!(copied.platform_output.commands.iter().any(
             |command| matches!(command, egui::OutputCommand::CopyText(value) if value == &text)
         ));
+
+        app.logs.severity = Some(Level::Error);
+        let output = frame(&mut app, &ctx, vec![]);
+        let update = output.platform_output.accesskit_update.unwrap();
+        let search_bounds = update
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.label().or_else(|| node.value()) == Some("Search"))
+                    .then(|| node.bounds())
+                    .flatten()
+            })
+            .expect("search field stays visible beside Reset filters");
+        let bounds = update
+            .nodes
+            .into_iter()
+            .find_map(|(_, node)| {
+                (node.role() == egui::accesskit::Role::Button
+                    && node.label() == Some("Reset filters")
+                    && !node.is_disabled())
+                .then(|| node.bounds())
+                .flatten()
+            })
+            .expect("enabled reset action for active search and severity filters");
+        assert!(
+            bounds.x0 >= 0.0 && bounds.x1 <= 720.0 && bounds.y0 >= 0.0 && bounds.y1 <= 480.0,
+            "Reset filters must stay inside the log workspace: {bounds:?}"
+        );
+        assert!(
+            ((search_bounds.y0 + search_bounds.y1) / 2.0
+                - (bounds.y0 + bounds.y1) / 2.0)
+                .abs()
+                <= 4.0,
+            "Search and Reset filters should share one toolbar row: {search_bounds:?} {bounds:?}"
+        );
+        let pos = egui::pos2(
+            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+        );
+        for pressed in [true, false] {
+            frame(
+                &mut app,
+                &ctx,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert!(app.filter.is_empty());
+        assert_eq!(app.logs.severity, None);
     }
 }

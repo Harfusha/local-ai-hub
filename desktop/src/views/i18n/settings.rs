@@ -8,6 +8,10 @@ const CATALOG: &[(&str, &str)] = &[
         "Přidá nebo odebere desktopovou aplikaci ze spouštění při přihlášení aktuálního uživatele.",
     ),
     (
+        "Could not locate desktop executable",
+        "Nelze najít spustitelný soubor desktopové aplikace",
+    ),
+    (
         "Generate current agent integration files. Deployment is an explicit, confirmed choice.",
         "Vygeneruje aktuální soubory integrace agentů. Nasazení vyžaduje výslovné potvrzení.",
     ),
@@ -71,6 +75,7 @@ const CATALOG: &[(&str, &str)] = &[
         "Použijte nastavení integrace pro vybraného klienta.",
     ),
     ("Activity mode", "Režim aktivity"),
+    ("Applies to the whole Hub.", "Platí pro celý Hub."),
     (
         "Choose how the Hub uses this machine. The change applies to the whole Hub.",
         "Zvolte, jak má Hub využívat tento počítač. Změna se projeví v celém Hubu.",
@@ -96,24 +101,25 @@ const CATALOG: &[(&str, &str)] = &[
     ),
     ("Active", "Aktivní"),
     (
-        "Use the Hub for regular agent work and model requests.",
-        "Používejte Hub pro běžnou práci agentů a požadavky na modely.",
+        "Keeps background work and model requests available for regular agent work.",
+        "Aktivní režim ponechává úlohy na pozadí a požadavky na modely dostupné pro běžnou práci agentů.",
     ),
     ("Gaming", "Hraní"),
     (
-        "Pause background work and request model unloading to free resources.",
-        "Pozastavte úlohy na pozadí a požádejte o uvolnění modelů pro zpřístupnění prostředků.",
+        "Pauses background work and requests model unloading to free resources.",
+        "Pozastaví práci na pozadí a požádá o uvolnění modelů.",
     ),
     ("Maintenance", "Údržba"),
     (
-        "Perform maintenance while normal agent execution is paused.",
-        "Provádějte údržbu, zatímco je běžné spouštění agentů pozastaveno.",
+        "Allows maintenance while normal agent execution is paused.",
+        "Režim Údržba umožní servisní práce při pozastaveném běžném spouštění agentů.",
     ),
     ("Preprocessing", "Předzpracování"),
     (
-        "Prepare repository indexes before returning to regular work.",
-        "Připravte indexy repozitáře před návratem k běžné práci.",
+        "Prepares repository indexes before returning to regular work.",
+        "Režim Předzpracování připravuje indexy repozitářů před návratem k běžné práci.",
     ),
+    ("Proposed change", "Navrhovaná změna"),
     ("Apply activity mode", "Použít režim aktivity"),
     (
         "Set Hub activity mode to",
@@ -175,6 +181,30 @@ const CATALOG: &[(&str, &str)] = &[
     ("Apply reviewed instructions", "Použít zkontrolované pokyny"),
     ("Restore original instructions", "Obnovit původní pokyny"),
     ("This device", "Toto zařízení"),
+    ("Desktop", "Plocha"),
+    (
+        "Appearance and language",
+        "Vzhled a jazyk",
+    ),
+    (
+        "Theme and language take effect immediately in this window. Startup changes only after confirmation.",
+        "Motiv a jazyk se projeví ihned v tomto okně. Spuštění se změní až po potvrzení.",
+    ),
+    (
+        "Theme and language take effect immediately and persist when you exit the desktop. Start at login changes after the operating system confirms the change.",
+        "Motiv a jazyk se projeví ihned a uloží se při ukončení desktopové aplikace. Spuštění při přihlášení se změní až po potvrzení změny operačním systémem.",
+    ),
+    ("Startup", "Spouštění"),
+    ("Tray", "Systémová lišta"),
+    ("Start at login", "Spuštění při přihlášení"),
+    (
+        "Updating startup preference…",
+        "Aktualizuje se nastavení spouštění…",
+    ),
+    (
+        "The startup choice updates after the desktop confirms it.",
+        "Změna spouštění se uplatní po potvrzení desktopovou aplikací.",
+    ),
     (
         "Set the theme, language and startup for this device.",
         "Nastavte vzhled, jazyk a spouštění na tomto zařízení.",
@@ -195,9 +225,19 @@ const CATALOG: &[(&str, &str)] = &[
     ),
     ("Save settings", "Uložit nastavení"),
     ("Telemetry", "Telemetrie"),
+    ("Telemetry level", "Úroveň telemetrie"),
+    ("Current level", "Aktuální úroveň"),
+    (
+        "Unknown; level not reported.",
+        "Neznámá; úroveň nebyla nahlášena.",
+    ),
     (
         "Choose how much detail is recorded for requests and runtime activity.",
         "Zvolte, kolik podrobností se bude zaznamenávat o požadavcích a běhu aplikace.",
+    ),
+    (
+        "The choice takes effect after you confirm it.",
+        "Volba se projeví až po potvrzení.",
     ),
     (
         "Detailed telemetry may retain sensitive request content.",
@@ -210,6 +250,19 @@ const CATALOG: &[(&str, &str)] = &[
     ("Telemetry off", "Telemetrie vypnutá"),
     ("Minimal telemetry", "Minimální telemetrie"),
     ("Detailed telemetry", "Podrobná telemetrie"),
+    ("Exit desktop", "Ukončit desktop"),
+    (
+        "Available. Close hides this window; Open in the tray returns here.",
+        "Dostupná. Zavření okno skryje; volba Otevřít na liště se vrátí sem.",
+    ),
+    (
+        "Unavailable. Close keeps this window open; use Exit desktop to quit.",
+        "Nedostupná. Zavření ponechá okno otevřené; desktop ukončíte volbou Ukončit desktop.",
+    ),
+    (
+        "The Hub service will keep running.",
+        "Služba Hubu poběží dál.",
+    ),
     (
         "may retain sensitive request content",
         "může uchovávat citlivý obsah požadavků",

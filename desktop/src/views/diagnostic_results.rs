@@ -59,6 +59,17 @@ fn related_workspace(component: &str) -> Option<(&'static str, &'static str)> {
     }
 }
 
+fn diagnostic_log_context(locale: crate::settings::Locale, checks: Option<&Vec<Value>>) -> String {
+    let Some(checks) = checks else {
+        return translations::text(locale, "Diagnostic report").to_owned();
+    };
+    let failed = checks.iter().filter(|check| Verdict::observed(check) == Verdict::Failed).count();
+    let warnings = checks.iter().filter(|check| Verdict::observed(check) == Verdict::Warning).count();
+    translations::text(locale, "Diagnostic report · {} failures · {} warnings")
+        .replacen("{}", &failed.to_string(), 1)
+        .replacen("{}", &warnings.to_string(), 1)
+}
+
 fn bounded_text(text: &str, limit: usize) -> (String, bool) {
     let mut chars = text.chars();
     let shown = chars.by_ref().take(limit).collect();
@@ -92,14 +103,15 @@ impl Desktop {
         };
         let checks = snapshot["checks"].as_array();
         let mut destination = None;
+        let mut open_logs = false;
+        let mut focus_export_tab = false;
         let mut rerun = false;
         theme::card(ui).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            theme::section_heading(
-                ui,
+            ui.label(theme::title(
                 translations::text(self.locale, "Diagnostic report"),
-                translations::text(self.locale, "Reported dependency checks and their recorded outcomes."),
-            );
+                16.0,
+            ));
             if snapshot["outcome_unknown"] == true {
                 ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale, "Run outcome unknown"));
             } else if snapshot["success"] == false {
@@ -110,36 +122,41 @@ impl Desktop {
             if let Some(error) = snapshot["error"].as_str() {
                 ui.add(egui::Label::new(bounded_text(error, MAX_DETAIL_CHARS).0).wrap());
             }
-            if let Some(checks) = checks.filter(|checks| !checks.is_empty()) {
-                ui.horizontal_wrapped(|ui| {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .map(|duration| duration.as_secs_f64());
+            let report_time = records::localized_relative_time(
+                self.locale,
+                "timestamp",
+                &snapshot["timestamp"],
+                now,
+            );
+            ui.horizontal_wrapped(|ui| {
+                if let Some(checks) = checks.filter(|checks| !checks.is_empty()) {
                     for verdict in [Verdict::Failed, Verdict::Warning, Verdict::Passed, Verdict::Disabled, Verdict::Unreported] {
                         let count = checks.iter().filter(|check| Verdict::observed(check) == verdict).count();
                         if count > 0 {
                             theme::badge(ui, &format!("{}: {count}", verdict.label(self.locale)), verdict.color(ui));
                         }
                     }
-                });
-                if snapshot["success"] == true && snapshot["outcome_unknown"] != true
+                    if snapshot["success"] == true && snapshot["outcome_unknown"] != true
                     && checks.iter().all(|check| Verdict::observed(check) == Verdict::Passed) {
-                    ui.label(translations::text(self.locale, "All reported checks passed."));
-                } else {
-                    ui.small(translations::text(self.locale, "Failures, warnings and unreported verdicts appear first. Disabled components are listed separately."));
+                        ui.label(translations::text(self.locale, "All reported checks passed."));
+                    }
                 }
-            }
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-                .ok().map(|duration| duration.as_secs_f64());
-            if let Some(when) = records::relative_time("timestamp", &snapshot["timestamp"], now) {
-                ui.small(format!("{} {when}", translations::text(self.locale, "Report recorded")))
-                    .on_hover_text(format!("{}: {}", translations::text(self.locale, "Server timestamp"), snapshot["timestamp"]));
-            } else {
-                ui.small(translations::text(self.locale, "Report time not supplied."));
-            }
-            ui.small(translations::text(self.locale, "This report describes the checks below. Refresh to observe their current state."));
+                if let Some(when) = report_time.as_deref() {
+                    ui.small(format!("{} · {when}", translations::text(self.locale, "Report recorded")))
+                        .on_hover_text(format!("{}: {}", translations::text(self.locale, "Server timestamp"), snapshot["timestamp"]));
+                } else {
+                    ui.small(translations::text(self.locale, "Report time not supplied."));
+                }
+            });
             ui.horizontal_wrapped(|ui| {
                 rerun = ui.add_enabled(self.can_edit_context() && !running && !self.current_read_is_pending(),
                     egui::Button::new(translations::text(self.locale, if running { "Running checks…" } else { "Run checks again" }))).clicked();
                 if ui.add_enabled(self.can_navigate(), egui::Button::new(translations::text(self.locale, "Open service logs"))).clicked() {
-                    destination = view_destination("Service health");
+                    open_logs = true;
                 }
                 if ui
                     .add_enabled(
@@ -151,7 +168,8 @@ impl Desktop {
                     )
                     .clicked()
                 {
-                    destination = view_destination("Export & restore");
+                    destination = view_destination("Project and diagnostics archives");
+                    focus_export_tab = destination.is_some();
                 }
             });
         });
@@ -222,8 +240,13 @@ impl Desktop {
         }
         if rerun {
             self.refresh(ctx);
+        } else if open_logs {
+            self.open_error_logs(ctx, diagnostic_log_context(self.locale, checks));
         } else if let Some((page, view)) = destination {
             self.open_destination(ctx, page, view);
+            if focus_export_tab {
+                super::transfers::focus_diagnostics_export(ctx, self.scope_id);
+            }
         }
         true
     }

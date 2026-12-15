@@ -12,6 +12,28 @@ fn app(label: &str, receipt: Value) -> Desktop {
     app
 }
 
+fn app_with_running_archive(
+    label: &str,
+    progress: Option<TransferProgress>,
+) -> Desktop {
+    let mut app = app(label, json!({}));
+    let (_sender, receiver) = mpsc::channel();
+    app.operations.push(RunningOperation {
+        request_id: 77,
+        scope_id: app.scope_id,
+        key: "mutation:bundle_export:null".into(),
+        conflict_scope: String::new(),
+        label: "Export project".into(),
+        mutating: true,
+        lifecycle_restart: false,
+        receiver,
+    });
+    if let Some(progress) = progress {
+        app.transfer_progress.lock().unwrap().insert(77, progress);
+    }
+    app
+}
+
 fn context() -> egui::Context {
     let ctx = egui::Context::default();
     theme::install(&ctx);
@@ -104,6 +126,18 @@ fn archive_outcomes_preserve_partial_failed_unknown_and_scope_conflicts() {
             ArchiveOutcome::Incomplete,
         ),
         (
+            json!({"success":false,"status":"cancelled"}),
+            ArchiveOutcome::Cancelled,
+        ),
+        (
+            json!({"success":false,"status":"canceled"}),
+            ArchiveOutcome::Cancelled,
+        ),
+        (
+            json!({"success":false,"cancelled":true}),
+            ArchiveOutcome::Cancelled,
+        ),
+        (
             json!({"success":false,"status":"not_started"}),
             ArchiveOutcome::NotStarted,
         ),
@@ -150,8 +184,55 @@ fn archive_outcomes_preserve_partial_failed_unknown_and_scope_conflicts() {
         ),
         ArchiveOutcome::Complete
     );
+    for receipt in [
+        json!({"success":true,"file":"/saved.zip","desktop_transfer":{"file":"/other.zip"}}),
+        json!({"success":true,"file":"/saved.zip","bytes":0}),
+        json!({"success":true,"file":"/saved.zip","desktop_transfer":{"bytes":0}}),
+        json!({"success":true,"file":"/saved.zip","bytes":12,"desktop_transfer":{"bytes":13}}),
+    ] {
+        assert_eq!(receipt_outcome(ArchiveKind::Export, &receipt), ArchiveOutcome::Unknown, "{receipt}");
+    }
+    assert_eq!(
+        receipt_outcome(
+            ArchiveKind::Export,
+            &json!({"success":true,"file":"/saved.zip","bytes":12,"desktop_transfer":{"file":"/saved.zip","bytes":12}})
+        ),
+        ArchiveOutcome::Complete
+    );
+    assert_eq!(
+        receipt_outcome(ArchiveKind::Import, &json!({"success":true,"status":"complete","root":"/reviewed"})),
+        ArchiveOutcome::Complete
+    );
     assert_eq!(archive_size(None), "Not reported");
     assert_eq!(archive_size(Some(0)), "0 bytes");
+}
+
+#[test]
+fn cancelled_transfer_shows_destination_check_before_retry_in_both_locales() {
+    for (locale, title, next_step) in [
+        (
+            crate::settings::Locale::English,
+            "Cancelled",
+            "Check the destination for partial data before using it or starting another transfer.",
+        ),
+        (
+            crate::settings::Locale::Czech,
+            "Zrušeno",
+            "Před použitím dat nebo dalším přenosem zkontrolujte, zda v cíli nezůstala neúplná data.",
+        ),
+    ] {
+        let mut app = app(
+            "Import project",
+            json!({"success":false,"status":"cancelled","desktop_transfer":{"operation":"bundle_import","root":"/reviewed","file":"/source.zip"}}),
+        );
+        app.locale = locale;
+        let output = frame(&mut app, &context(), 420.0, vec![]);
+        let labels = labels(&output);
+        assert!(labels.contains(&title), "{labels:?}");
+        assert!(labels.iter().any(|label| label.contains(next_step)), "{labels:?}");
+        assert!(labels.contains(&"/reviewed"));
+        assert!(labels.contains(&"/source.zip"));
+    }
 }
 
 #[test]
@@ -371,7 +452,7 @@ fn archive_progress_and_history_show_status_without_paths_or_passwords() {
     );
     let output = frame(&mut app, &context(), 390.0, vec![]);
     let text = labels(&output);
-    assert!(text.contains(&"Transfer in progress. Wait for the result."));
+    assert!(text.contains(&"Transfer in progress."));
     assert!(text.iter().any(|label| label.contains("64 / 128 B")));
     assert!(text.contains(&"Recent background transfers"));
     assert!(text.contains(&"Archive saved"));
@@ -384,6 +465,51 @@ fn archive_progress_and_history_show_status_without_paths_or_passwords() {
         .unwrap()
         .get("archive_password")
         .is_none());
+}
+
+#[test]
+fn archive_transfer_without_reported_progress_does_not_invent_a_phase_or_success() {
+    let mut app = app_with_running_archive("Export project", None);
+    let output = frame(&mut app, &context(), 600.0, vec![]);
+    let text = labels(&output);
+    assert!(text.contains(&"Waiting for transfer details."));
+    assert!(!text.contains(&"Transfer in progress."));
+    assert!(!text.contains(&"Archive saved"));
+}
+
+#[test]
+fn completed_transfer_bytes_wait_for_confirmation_without_claiming_saved_result() {
+    let mut app = app_with_running_archive(
+        "Export project",
+        Some(TransferProgress {
+            direction: "upload",
+            completed: 128,
+            total: 128,
+        }),
+    );
+    let output = frame(&mut app, &context(), 600.0, vec![]);
+    let text = labels(&output);
+    assert!(text.contains(&"Transfer finished. Waiting for confirmation."));
+    assert!(text.iter().any(|label| label.contains("128 / 128 B")));
+    assert!(!text.contains(&"Archive saved"));
+}
+
+#[test]
+fn conflicting_transfer_counts_are_not_rendered_as_complete() {
+    let mut app = app_with_running_archive(
+        "Export project",
+        Some(TransferProgress {
+            direction: "download",
+            completed: 129,
+            total: 128,
+        }),
+    );
+    let output = frame(&mut app, &context(), 600.0, vec![]);
+    let text = labels(&output);
+    assert!(text.contains(&"Transfer byte counts do not match. Waiting for the result."));
+    assert!(text.iter().any(|label| label.contains("129 B")));
+    assert!(!text.iter().any(|label| label.contains("129 / 128 B")));
+    assert!(!text.contains(&"Archive saved"));
 }
 
 #[test]

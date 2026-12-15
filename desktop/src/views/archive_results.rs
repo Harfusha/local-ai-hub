@@ -49,6 +49,7 @@ impl ArchiveKind {
 enum ArchiveOutcome {
     Complete,
     Incomplete,
+    Cancelled,
     Failed,
     NotStarted,
     Unknown,
@@ -60,6 +61,7 @@ impl ArchiveOutcome {
             Self::Complete if kind == ArchiveKind::Import => "Import completed",
             Self::Complete => "Archive saved",
             Self::Incomplete => "Incomplete",
+            Self::Cancelled => "Cancelled",
             Self::Failed => "Failed",
             Self::NotStarted => "Not started",
             Self::Unknown => "Outcome unknown",
@@ -82,11 +84,17 @@ fn receipt_outcome(kind: ArchiveKind, receipt: &Value) -> ArchiveOutcome {
                 .is_some_and(|status| status != 200))
         || (receipt["success"] == true
             && ((kind == ArchiveKind::Import && destination_mismatch(receipt))
+                || (kind == ArchiveKind::Export && export_receipt_conflict(receipt))
                 || (kind != ArchiveKind::Import && receipt_path(kind, receipt).is_none())
                 || (kind == ArchiveKind::Diagnostics
                     && !receipt_bytes(kind, receipt).is_some_and(|bytes| bytes > 0))))
     {
         ArchiveOutcome::Unknown
+    } else if receipt["status"] == "cancelled"
+        || receipt["status"] == "canceled"
+        || receipt["cancelled"] == true
+    {
+        ArchiveOutcome::Cancelled
     } else if receipt["recovery_pending"] == true || receipt["status"] == "incomplete" {
         ArchiveOutcome::Incomplete
     } else if receipt["success"] == false {
@@ -102,6 +110,22 @@ fn receipt_outcome(kind: ArchiveKind, receipt: &Value) -> ArchiveOutcome {
     } else {
         ArchiveOutcome::Unknown
     }
+}
+
+pub(crate) fn should_auto_open_project_export_receipt(
+    label: &str,
+    current_view: &str,
+    same_scope: bool,
+    same_view: bool,
+    workspace_form_open: bool,
+    receipt: &Value,
+) -> bool {
+    label == "Export project"
+        && current_view == "Project and diagnostics archives"
+        && same_scope
+        && same_view
+        && workspace_form_open
+        && receipt_outcome(ArchiveKind::Export, receipt) == ArchiveOutcome::Complete
 }
 
 fn receipt_path(kind: ArchiveKind, receipt: &Value) -> Option<&str> {
@@ -201,6 +225,20 @@ fn destination_mismatch(receipt: &Value) -> bool {
     }
 }
 
+fn export_receipt_conflict(receipt: &Value) -> bool {
+    let transfer = &receipt["desktop_transfer"];
+    let paths_conflict = match (receipt_text(&receipt["file"]), receipt_text(&transfer["file"])) {
+        (Some(reported), Some(transfer)) => Path::new(reported) != Path::new(transfer),
+        _ => false,
+    };
+    let reported_bytes = receipt["bytes"].as_u64();
+    let transfer_bytes = transfer["bytes"].as_u64();
+    let bytes_conflict = reported_bytes == Some(0)
+        || transfer_bytes == Some(0)
+        || matches!((reported_bytes, transfer_bytes), (Some(left), Some(right)) if left != right);
+    paths_conflict || bytes_conflict
+}
+
 fn import_counts(ui: &mut egui::Ui, receipt: &Value, locale: crate::settings::Locale) {
     let mut metrics = vec![
         ("File references restored", "files_imported"),
@@ -250,7 +288,12 @@ fn receipt_warnings(
     locale: crate::settings::Locale,
 ) {
     let warning = ui.visuals().warn_fg_color;
-    if *outcome == ArchiveOutcome::Incomplete {
+    if *outcome == ArchiveOutcome::Cancelled {
+        ui.add(egui::Label::new(egui::RichText::new(translations::text(
+            locale,
+            "The transfer was cancelled. Check the destination for partial data before using it or starting another transfer.",
+        )).color(warning)).wrap());
+    } else if *outcome == ArchiveOutcome::Incomplete {
         ui.add(egui::Label::new(egui::RichText::new(if receipt["recovery_pending"] == true {
             translations::text(locale, "Import recovery is pending. Some data may already have been restored. Check the project's state before starting another import.")
         } else {
@@ -379,17 +422,22 @@ impl Desktop {
             Some((kind, operation.request_id))
         }) {
             self.dismiss_revealed_archive_password();
-            theme::empty_state(
-                ui,
-                kind.title(self.locale),
-                translations::text(self.locale, "Transfer in progress. Wait for the result."),
-            );
             let progress = self
                 .transfer_progress
                 .lock()
                 .ok()
                 .and_then(|progress| progress.get(&request_id).cloned());
             if let Some(progress) = progress {
+                let detail = if progress.total > 0 && progress.completed > progress.total {
+                    "Transfer byte counts do not match. Waiting for the result."
+                } else if progress.total > 0 && progress.completed == progress.total {
+                    "Transfer finished. Waiting for confirmation."
+                } else if progress.total == 0 {
+                    "Waiting for transfer details."
+                } else {
+                    "Transfer in progress."
+                };
+                theme::empty_state(ui, kind.title(self.locale), translations::text(self.locale, detail));
                 let direction = translations::text(
                     self.locale,
                     if progress.direction == "upload" {
@@ -398,10 +446,20 @@ impl Desktop {
                         "Downloading archive"
                     },
                 );
-                ui.add(egui::ProgressBar::new(progress.fraction()).text(format!(
-                    "{direction}: {} / {} B",
-                    progress.completed, progress.total,
-                )));
+                if progress.total > 0 && progress.completed <= progress.total {
+                    ui.add(egui::ProgressBar::new(progress.fraction()).text(format!(
+                        "{direction}: {} / {} B",
+                        progress.completed, progress.total,
+                    )));
+                } else {
+                    ui.label(format!("{direction}: {} B", progress.completed));
+                }
+            } else {
+                theme::empty_state(
+                    ui,
+                    kind.title(self.locale),
+                    translations::text(self.locale, "Waiting for transfer details."),
+                );
             }
             self.archive_transfer_history(ui);
             return true;
@@ -421,7 +479,9 @@ impl Desktop {
         let state = translations::text(self.locale, outcome.label(kind));
         let color = match outcome {
             ArchiveOutcome::Complete => theme::status_color(ui, Some(true)),
-            ArchiveOutcome::Incomplete | ArchiveOutcome::Unknown => ui.visuals().warn_fg_color,
+            ArchiveOutcome::Incomplete | ArchiveOutcome::Cancelled | ArchiveOutcome::Unknown => {
+                ui.visuals().warn_fg_color
+            }
             ArchiveOutcome::Failed | ArchiveOutcome::NotStarted => ui.visuals().error_fg_color,
         };
         let back_to_actions = theme::quiet_button(
@@ -510,6 +570,52 @@ impl Desktop {
         }
         self.archive_transfer_history(ui);
         true
+    }
+}
+
+#[cfg(test)]
+mod auto_open_receipt_tests {
+    use super::should_auto_open_project_export_receipt;
+    use serde_json::json;
+
+    #[test]
+    fn only_a_complete_saved_project_export_receipt_is_eligible_for_auto_open() {
+        let valid = json!({
+            "success": true,
+            "file": "C:/exports/project.zip",
+            "desktop_transfer": {"operation": "bundle_export"}
+        });
+        let should_open = |label, current, same_scope, same_view, workspace, receipt: &serde_json::Value| {
+            should_auto_open_project_export_receipt(
+                label, current, same_scope, same_view, workspace, receipt,
+            )
+        };
+        assert!(should_open(
+            "Export project", "Project and diagnostics archives", true, true, true, &valid
+        ));
+        assert!(!should_open(
+            "Export project", "Projects", true, true, true, &valid
+        ));
+        assert!(!should_open(
+            "Export project", "Project and diagnostics archives", false, true, true, &valid
+        ));
+        assert!(!should_open(
+            "Export project", "Project and diagnostics archives", true, false, true, &valid
+        ));
+        assert!(!should_open(
+            "Export project", "Project and diagnostics archives", true, true, false, &valid
+        ));
+
+        for invalid in [
+            json!({"success": true, "desktop_transfer": {"operation": "bundle_export"}}),
+            json!({"success": true, "file": "C:/exports/project.zip", "desktop_transfer": {"operation": "diagnostics_export"}}),
+            json!({"success": true, "file": "C:/exports/project.zip", "status": "incomplete", "desktop_transfer": {"operation": "bundle_export"}}),
+            json!({"success": true, "file": "C:/exports/project.zip", "in_progress": true, "desktop_transfer": {"operation": "bundle_export"}}),
+        ] {
+            assert!(!should_open(
+                "Export project", "Project and diagnostics archives", true, true, true, &invalid
+            ), "{invalid}");
+        }
     }
 }
 

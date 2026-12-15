@@ -7,24 +7,102 @@ const ACTIVITY_MODES: &[(&str, &str, &str)] = &[
     (
         "active",
         "Active",
-        "Use the Hub for regular agent work and model requests.",
+        "Keeps background work and model requests available for regular agent work.",
     ),
     (
         "gaming",
         "Gaming",
-        "Pause background work and request model unloading to free resources.",
+        "Pauses background work and requests model unloading to free resources.",
     ),
     (
         "maintenance",
         "Maintenance",
-        "Perform maintenance while normal agent execution is paused.",
+        "Allows maintenance while normal agent execution is paused.",
     ),
     (
         "preprocessing",
         "Preprocessing",
-        "Prepare repository indexes before returning to regular work.",
+        "Prepares repository indexes before returning to regular work.",
     ),
 ];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum SettingsTab {
+    #[default]
+    Desktop,
+    Telemetry,
+    HubSettings,
+}
+
+impl SettingsTab {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Desktop => "desktop",
+            Self::Telemetry => "telemetry",
+            Self::HubSettings => "hub_settings",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "desktop" => Some(Self::Desktop),
+            "telemetry" => Some(Self::Telemetry),
+            "hub_settings" => Some(Self::HubSettings),
+            _ => None,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Desktop => "Desktop",
+            Self::Telemetry => "Telemetry",
+            Self::HubSettings => "Hub settings",
+        }
+    }
+}
+
+fn settings_tab_selection_id(scope_id: u64, view_id: u64) -> egui::Id {
+    egui::Id::unique(("settings_tab_selection", scope_id, view_id))
+}
+
+fn settings_tab_user_selected_id(scope_id: u64, view_id: u64) -> egui::Id {
+    egui::Id::unique(("settings_tab_user_selected", scope_id, view_id))
+}
+
+fn settings_preference_row(
+    ui: &mut egui::Ui,
+    locale: settings::Locale,
+    label: &'static str,
+    add_control: impl FnOnce(&mut egui::Ui),
+) {
+    let label = translations::text(locale, label);
+    if ui.available_width() >= 420.0 {
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - ui.spacing().item_spacing.x).max(0.0);
+            let label_width = width * 0.32;
+            ui.allocate_ui_with_layout(
+                egui::vec2(label_width, 36.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_width(label_width);
+                    ui.add(egui::Label::new(label).wrap()).widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), label)
+                    });
+                },
+            );
+            ui.allocate_ui_with_layout(
+                egui::vec2(width * 0.68, 36.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                add_control,
+            );
+        });
+    } else {
+        ui.vertical(|ui| {
+            ui.label(label);
+            ui.horizontal_wrapped(add_control);
+        });
+    }
+}
 
 fn observed_activity_mode(snapshot: Option<&Value>) -> Option<&str> {
     let snapshot =
@@ -221,6 +299,7 @@ impl Desktop {
     }
 
     pub(super) fn settings(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let previous_locale = self.locale;
         if matches!(self.current(), "Settings" | "Client integrations") {
             self.settings_content(ui, ctx);
         } else {
@@ -229,17 +308,18 @@ impl Desktop {
                 self.settings_content(ui, ctx);
             });
         }
+        if self.locale != previous_locale {
+            let connection_checked =
+                crate::translations::text(previous_locale, "Hub connection checked.");
+            if self.status == connection_checked {
+                self.status = crate::translations::text(self.locale, "Hub connection checked.")
+                    .to_owned();
+            }
+        }
     }
 
     fn activity_mode_settings(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        theme::section_heading(
-            ui,
-            translations::text(self.locale, "Activity mode"),
-            translations::text(
-                self.locale,
-                "Choose how the Hub uses this machine. The change applies to the whole Hub.",
-            ),
-        );
+        ui.small(translations::text(self.locale, "Applies to the whole Hub."));
         let snapshot = self
             .snapshot
             .as_ref()
@@ -303,7 +383,20 @@ impl Desktop {
             .iter()
             .find(|(value, _, _)| *value == selected)
         {
-            ui.label(translations::text(self.locale, description));
+            let description = translations::text(self.locale, description);
+            if observed.as_deref() != Some(selected.as_str()) {
+                ui.horizontal_wrapped(|ui| {
+                    let color = theme::accent(ui);
+                    theme::badge(
+                        ui,
+                        translations::text(self.locale, "Proposed change"),
+                        color,
+                    );
+                    ui.label(description);
+                });
+            } else {
+                ui.label(description);
+            }
         }
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
@@ -522,95 +615,200 @@ impl Desktop {
             return;
         }
         if self.current() == "Settings" {
-            theme::card(ui).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                theme::section_heading(
-                    ui,
-                    translations::text(self.locale, "This device"),
-                    translations::text(
-                        self.locale,
-                        "Set the theme, language and startup for this device.",
-                    ),
-                );
-                let previous = self.appearance;
-                ui.label(translations::text(self.locale, "Theme"));
-                ui.horizontal_wrapped(|ui| {
-                    for appearance in [
-                        crate::settings::Appearance::System,
-                        crate::settings::Appearance::Light,
-                        crate::settings::Appearance::Dark,
-                    ] {
-                        if ui
-                            .add(
-                                egui::Button::new(translations::text(
-                                    self.locale,
-                                    appearance.label(),
-                                ))
-                                .selected(self.appearance == appearance)
-                                .min_size(egui::vec2(86.0, 28.0)),
-                            )
-                            .clicked()
+            let selection_id = settings_tab_selection_id(self.scope_id, self.view_id);
+            let user_selected_id = settings_tab_user_selected_id(self.scope_id, self.view_id);
+            let user_selected = ui
+                .data(|data| data.get_temp::<bool>(user_selected_id))
+                .unwrap_or(false);
+            let mut selected = ui
+                .data(|data| data.get_temp::<&'static str>(selection_id))
+                .and_then(SettingsTab::from_key)
+                .unwrap_or_default();
+            if self.shell.telemetry_focus_view == Some(self.view_id) && !user_selected {
+                selected = SettingsTab::Telemetry;
+            }
+            let mut manual_selection = None;
+            ui.horizontal_wrapped(|ui| {
+                for tab in [
+                    SettingsTab::Desktop,
+                    SettingsTab::Telemetry,
+                    SettingsTab::HubSettings,
+                ] {
+                    if theme::tab(
+                        ui,
+                        translations::text(self.locale, tab.label()),
+                        selected == tab,
+                    )
+                    .clicked()
+                    {
+                        selected = tab;
+                        manual_selection = Some(tab);
+                        ui.data_mut(|data| data.insert_temp(selection_id, tab.key()));
+                        ui.data_mut(|data| data.insert_temp(user_selected_id, true));
+                        if tab != SettingsTab::Telemetry
+                            && self.shell.telemetry_focus_view == Some(self.view_id)
                         {
-                            self.appearance = appearance;
-                        }
-                    }
-                });
-                if self.appearance != previous {
-                    ctx.set_theme(self.appearance.preference());
-                }
-                ui.add_space(6.0);
-                ui.label(translations::text(self.locale, "Language"));
-                ui.horizontal_wrapped(|ui| {
-                    for (locale, label) in [
-                        (settings::Locale::English, "English"),
-                        (settings::Locale::Czech, "Čeština"),
-                    ] {
-                        ui.selectable_value(&mut self.locale, locale, label);
-                    }
-                });
-                ui.add_space(6.0);
-                let mut start_at_login = self.pending_start_at_login.unwrap_or(self.start_at_login);
-                let response = ui.add_enabled(
-                    self.pending_start_at_login.is_none() && self.pending.is_none(),
-                    egui::Checkbox::new(
-                        &mut start_at_login,
-                        translations::text(self.locale, "Start Local AI Hub at login"),
-                    ),
-                );
-                response.on_hover_text(translations::text(
-                    self.locale,
-                    "Register or remove this desktop app from the current user's startup items.",
-                ));
-                if start_at_login != self.start_at_login && self.pending_start_at_login.is_none() {
-                    match std::env::current_exe() {
-                        Ok(executable) => {
-                            self.pending_start_at_login = Some(start_at_login);
-                            self.submit(
-                                ctx,
-                                "Startup preference".into(),
-                                request(
-                                    "desktop_autostart",
-                                    json!({
-                                        "enabled":start_at_login,
-                                        "executable":executable.to_string_lossy()
-                                    }),
-                                ),
-                            );
-                        }
-                        Err(error) => {
-                            self.status = format!("Could not locate desktop executable: {error}")
+                            self.shell.telemetry_focus_view = None;
                         }
                     }
                 }
             });
-            let telemetry = theme::card(ui).show(ui, |ui| {
+            if let Some(tab) = manual_selection {
+                selected = tab;
+            }
+            ui.data_mut(|data| data.insert_temp(selection_id, selected.key()));
+
+            if selected == SettingsTab::Desktop {
+                theme::card(ui).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    theme::section_heading(
+                        ui,
+                        translations::text(self.locale, "Appearance and language"),
+                        translations::text(
+                            self.locale,
+                            "Theme and language take effect immediately and persist when you exit the desktop. Start at login changes after the operating system confirms the change.",
+                        ),
+                    );
+                    let previous = self.appearance;
+                    settings_preference_row(ui, self.locale, "Theme", |ui| {
+                        for appearance in [
+                            crate::settings::Appearance::System,
+                            crate::settings::Appearance::Light,
+                            crate::settings::Appearance::Dark,
+                        ] {
+                            let selected = self.appearance == appearance;
+                            let label = translations::text(self.locale, appearance.label());
+                            let response = ui.add(
+                                egui::Button::new(label)
+                                    .selected(selected)
+                                    .min_size(egui::vec2(86.0, 28.0)),
+                            );
+                            response.widget_info(|| {
+                                egui::WidgetInfo::selected(
+                                    egui::Role::Button,
+                                    ui.is_enabled(),
+                                    selected,
+                                    label,
+                                )
+                            });
+                            if response.clicked() {
+                                self.appearance = appearance;
+                            }
+                        }
+                    });
+                    if self.appearance != previous {
+                        ctx.set_theme(self.appearance.preference());
+                    }
+                    ui.separator();
+                    settings_preference_row(ui, self.locale, "Language", |ui| {
+                        for (locale, label) in [
+                            (settings::Locale::English, "English"),
+                            (settings::Locale::Czech, "Čeština"),
+                        ] {
+                            ui.selectable_value(&mut self.locale, locale, label);
+                        }
+                    });
+                    ui.separator();
+                    let mut start_at_login =
+                        self.pending_start_at_login.unwrap_or(self.start_at_login);
+                    settings_preference_row(ui, self.locale, "Startup", |ui| {
+                        let response = ui.add_enabled(
+                            self.pending_start_at_login.is_none() && self.pending.is_none(),
+                            egui::Checkbox::new(
+                                &mut start_at_login,
+                                translations::text(self.locale, "Start at login"),
+                            ),
+                        );
+                        response.on_hover_text(translations::text(
+                            self.locale,
+                            "Register or remove this desktop app from the current user's startup items.",
+                        ));
+                    });
+                    if self.pending_start_at_login.is_some() {
+                        ui.small(translations::text(
+                            self.locale,
+                            "Updating startup preference…",
+                        ));
+                        ui.small(translations::text(
+                            self.locale,
+                            "The startup choice updates after the desktop confirms it.",
+                        ));
+                    }
+                    if start_at_login != self.start_at_login && self.pending_start_at_login.is_none() {
+                        match std::env::current_exe() {
+                            Ok(executable) => {
+                                self.pending_start_at_login = Some(start_at_login);
+                                self.submit(
+                                    ctx,
+                                    "Startup preference".into(),
+                                    request(
+                                        "desktop_autostart",
+                                        json!({
+                                            "enabled":start_at_login,
+                                            "executable":executable.to_string_lossy()
+                                        }),
+                                    ),
+                                );
+                            }
+                            Err(error) => {
+                                self.status = format!(
+                                    "{}: {error}",
+                                    translations::text(
+                                        self.locale,
+                                        "Could not locate desktop executable",
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    settings_preference_row(ui, self.locale, "Tray", |ui| {
+                        let label = if self.tray.is_some() {
+                            "Available. Close hides this window; Open in the tray returns here."
+                        } else {
+                            "Unavailable. Close keeps this window open; use Exit desktop to quit."
+                        };
+                        ui.small(translations::text(self.locale, label));
+                    });
+                    if !self.drafts.tray_unavailable_close_warning {
+                        ui.separator();
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .button(translations::text(self.locale, "Exit desktop"))
+                                .clicked()
+                            {
+                                self.request_workspace_transition(
+                                    ctx,
+                                    crate::drafts::Transition::Close,
+                                );
+                            }
+                            ui.small(translations::text(
+                                self.locale,
+                                "The Hub service will keep running.",
+                            ));
+                        });
+                    }
+                });
+            }
+            if selected == SettingsTab::Telemetry {
+                let telemetry = theme::card(ui).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                theme::section_heading(ui, translations::text(self.locale, "Telemetry"), translations::text(self.locale, "Choose how much detail is recorded for requests and runtime activity."));
-                ui.small(translations::text(self.locale, "Detailed telemetry may retain sensitive request content."));
+                theme::section_heading(ui, translations::text(self.locale, "Telemetry level"), translations::text(self.locale, "Choose how much detail is recorded for requests and runtime activity."));
+                ui.small(translations::text(self.locale, "The choice takes effect after you confirm it."));
                 let current_mode = self
                     .settings_draft
                     .effective_telemetry_mode()
                     .map(str::to_owned);
+                let current_level = match current_mode.as_deref() {
+                    Some("off") => "Telemetry off",
+                    Some("minimal") => "Minimal telemetry",
+                    Some("full") => "Detailed telemetry",
+                    _ => "Unknown; level not reported.",
+                };
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(translations::text(self.locale, "Current level"));
+                    ui.strong(translations::text(self.locale, current_level));
+                });
+                ui.small(translations::text(self.locale, "Detailed telemetry may retain sensitive request content."));
                 let can_edit_telemetry = !self.settings_draft.revision().is_empty();
                 if !can_edit_telemetry {
                     let reason = translations::text(
@@ -643,15 +841,20 @@ impl Desktop {
                         }
                     }
                 });
-            });
-            if !self.current_read_is_pending()
-                && self.shell.telemetry_focus_view.take() == Some(self.view_id)
-            {
-                telemetry.response.scroll_to_me(Some(egui::Align::Center));
+                });
+                if !self.current_read_is_pending()
+                    && self.shell.telemetry_focus_view.take() == Some(self.view_id)
+                {
+                    telemetry.response.scroll_to_me(Some(egui::Align::Center));
+                }
             }
-            theme::card(ui).show(ui, |ui| {
+            if selected == SettingsTab::HubSettings {
+                theme::card(ui).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 theme::section(ui, translations::text(self.locale, "Hub settings"));
+                if let Some(notice) = self.snapshot.as_ref().and_then(settings::save_notice) {
+                    ui.small(translations::text(self.locale, notice));
+                }
                 if self.settings_draft.render(ui, self.locale) {
                     let patch = self.settings_draft.patch();
                     if !patch.is_empty() {
@@ -666,13 +869,15 @@ impl Desktop {
                 }
                 egui::CollapsingHeader::new(translations::text(self.locale, "Restore defaults"))
                     .id_salt("settings_restore_defaults")
+                    .default_open(false)
                     .show(ui, |ui| {
                         ui.small(translations::text(self.locale, "Remove configuration overrides and return to the Hub's default settings."));
                         if ui.add_enabled(!self.settings_draft.revision().is_empty(), egui::Button::new(translations::text(self.locale, "Reset configuration overrides"))).clicked() {
                             self.confirm(translations::text(self.locale, "Reset configuration overrides"), request("config_reset", json!({"expected_revision": self.settings_draft.revision(), "confirmed": true})));
                         }
                     });
-            });
+                });
+            }
         } else {
             ui.small(translations::text(
                 self.locale,
@@ -972,6 +1177,8 @@ mod activity_mode_tests {
     #[test]
     fn language_selector_switches_the_settings_ui_to_czech() {
         let mut app = Desktop::new();
+        app.status = crate::translations::text(settings::Locale::English, "Hub connection checked.")
+            .to_owned();
         let (page, view) = view_destination("Settings").unwrap();
         app.navigate(page, view);
         let ctx = egui::Context::default();
@@ -1025,6 +1232,10 @@ mod activity_mode_tests {
             );
         }
         assert_eq!(app.locale, settings::Locale::Czech);
+        assert_eq!(
+            app.status,
+            crate::translations::text(settings::Locale::Czech, "Hub connection checked.")
+        );
         let output = draw(&mut app, vec![]);
         assert!(output
             .platform_output
@@ -1191,6 +1402,12 @@ mod telemetry_tests {
                 let ctx = egui::Context::default();
                 theme::install(&ctx);
                 ctx.enable_accesskit();
+                ctx.data_mut(|data| {
+                    data.insert_temp(
+                        settings_tab_selection_id(app.scope_id, app.view_id),
+                        SettingsTab::Telemetry.key(),
+                    )
+                });
                 let output = crate::run_ui_frame(
                     &ctx,
                     egui::RawInput {
@@ -1228,5 +1445,727 @@ mod telemetry_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn restart_notice_is_accessible_near_the_settings_draft_at_desktop_widths() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        let (page, view) = view_destination("Settings").unwrap();
+        app.navigate(page, view);
+        app.snapshot_view = "Settings".into();
+        app.snapshot = Some(json!({
+            "success":true,
+            "revision":"b".repeat(64),
+            "settings":{"hardware.profile":"cpu"},
+            "restart_required":true
+        }));
+        app.settings_draft = settings::Draft::from_response(&json!({
+            "success":true,
+            "config":{"hardware":{"profile":"balanced"}},
+            "settings_provenance":{"revision":"a".repeat(64),"entries":[
+                {"key":"hardware.profile","default":"balanced","effective":"balanced","source":"default"},
+                {"key":"features.repo","default":true,"effective":true,"source":"default"}
+            ]}
+        }));
+
+        for width in [800.0, 1200.0] {
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            ctx.enable_accesskit();
+            ctx.data_mut(|data| {
+                data.insert_temp(
+                    settings_tab_selection_id(app.scope_id, app.view_id),
+                    SettingsTab::HubSettings.key(),
+                )
+            });
+            for theme in [egui::Theme::Light, egui::Theme::Dark] {
+                ctx.style_mut_of(theme, |style| {
+                    for font in style.text_styles.values_mut() {
+                        font.size *= 1.25;
+                    }
+                });
+            }
+            let output = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 1200.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.settings(ui, &ctx),
+            );
+            let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+            let y_for = |label: &str| {
+                nodes
+                    .iter()
+                    .find(|(_, node)| node.label() == Some(label) || node.value() == Some(label))
+                    .and_then(|(_, node)| node.bounds())
+                    .unwrap_or_else(|| panic!("{width}px settings should expose {label:?}"))
+            };
+            let hub = y_for("Hub settings");
+            let notice = y_for("Overrides saved. Restart the Hub to load them.");
+            let setting = y_for("Hardware profile");
+            assert!(hub.y0 <= notice.y0 && notice.y1 <= setting.y0);
+            assert!(
+                setting.y0 - notice.y1 < 100.0,
+                "{width}px restart state should be close to the changed-setting group"
+            );
+        }
+    }
+
+    #[test]
+    fn settings_render_one_selected_tab_with_localized_scope_and_effect_timing() {
+        for (locale, tab_labels, cases) in [
+            (
+                settings::Locale::English,
+                ["Desktop", "Telemetry", "Hub settings"],
+                [
+                    (
+                        SettingsTab::Desktop,
+                        [
+                            "Appearance and language",
+                            "",
+                            "Theme",
+                            "Startup",
+                            "",
+                        ],
+                        "Theme",
+                        "Telemetry off",
+                        "Restore defaults",
+                    ),
+                    (
+                        SettingsTab::Telemetry,
+                        [
+                            "Telemetry level",
+                            "The choice takes effect after you confirm it.",
+                            "Detailed telemetry may retain sensitive request content.",
+                            "Current level",
+                            "Unknown; level not reported.",
+                        ],
+                        "Telemetry off",
+                        "Theme",
+                        "Restore defaults",
+                    ),
+                    (
+                        SettingsTab::HubSettings,
+                        ["Hub settings", "Restore defaults", "", "", ""],
+                        "Restore defaults",
+                        "Theme",
+                        "Telemetry off",
+                    ),
+                ],
+            ),
+            (
+                settings::Locale::Czech,
+                ["Plocha", "Telemetrie", "Nastavení Hubu"],
+                [
+                    (
+                        SettingsTab::Desktop,
+                        [
+                            "Vzhled a jazyk",
+                            "",
+                            "Motiv",
+                            "Spouštění",
+                            "",
+                        ],
+                        "Motiv",
+                        "Telemetrie vypnutá",
+                        "Obnovit výchozí nastavení",
+                    ),
+                    (
+                        SettingsTab::Telemetry,
+                        [
+                            "Úroveň telemetrie",
+                            "Volba se projeví až po potvrzení.",
+                            "Podrobná telemetrie může uchovávat citlivý obsah požadavků.",
+                            "Aktuální úroveň",
+                            "Neznámá; úroveň nebyla nahlášena.",
+                        ],
+                        "Telemetrie vypnutá",
+                        "Motiv",
+                        "Obnovit výchozí nastavení",
+                    ),
+                    (
+                        SettingsTab::HubSettings,
+                        ["Nastavení Hubu", "Obnovit výchozí nastavení", "", "", ""],
+                        "Obnovit výchozí nastavení",
+                        "Motiv",
+                        "Telemetrie vypnutá",
+                    ),
+                ],
+            ),
+        ] {
+            for (tab, expected, present_content, absent_content_a, absent_content_b) in cases {
+                let mut app = Desktop::new();
+                app.auto_probe = false;
+                app.locale = locale;
+                let (page, view) = view_destination("Settings").unwrap();
+                assert!(app.navigate(page, view));
+                let ctx = egui::Context::default();
+                theme::install(&ctx);
+                ctx.enable_accesskit();
+                ctx.data_mut(|data| {
+                    data.insert_temp(
+                        settings_tab_selection_id(app.scope_id, app.view_id),
+                        tab.key(),
+                    )
+                });
+                let output = crate::run_ui_frame(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1000.0, 1000.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| app.settings(ui, &ctx),
+                );
+                let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+                let node_text = |text: &str| {
+                    nodes
+                        .iter()
+                        .any(|(_, node)| node.label() == Some(text) || node.value() == Some(text))
+                };
+                for label in tab_labels {
+                    let node = nodes
+                        .iter()
+                        .find_map(|(_, node)| {
+                            (node.role() == egui::accesskit::Role::Button
+                                && node.label() == Some(label))
+                                .then_some(node)
+                        })
+                        .unwrap_or_else(|| panic!("Missing Settings tab: {label}"));
+                    assert_eq!(
+                        node.toggled() == Some(egui::accesskit::Toggled::True),
+                        label == translations::text(locale, tab.label())
+                    );
+                }
+                for text in expected.into_iter().filter(|text| !text.is_empty()) {
+                    assert!(node_text(text), "Settings should expose {text:?} in {locale:?}");
+                }
+                if tab == SettingsTab::Desktop {
+                    let effect_status = translations::text(
+                        locale,
+                        "Theme and language take effect immediately and persist when you exit the desktop. Start at login changes after the operating system confirms the change.",
+                    );
+                    assert!(
+                        node_text(effect_status),
+                        "Settings should expose localized effect status {effect_status:?} in {locale:?}"
+                    );
+                }
+                assert!(node_text(present_content), "Missing selected-tab content {present_content:?}");
+                assert!(!node_text(absent_content_a), "Hidden tab content leaked: {absent_content_a:?}");
+                assert!(!node_text(absent_content_b), "Hidden tab content leaked: {absent_content_b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn restore_defaults_starts_collapsed_and_remains_accessible_in_both_locales() {
+        for (locale, title, explanation, action) in [
+            (
+                settings::Locale::English,
+                "Restore defaults",
+                "Remove configuration overrides and return to the Hub's default settings.",
+                "Reset configuration overrides",
+            ),
+            (
+                settings::Locale::Czech,
+                "Obnovit výchozí nastavení",
+                "Odebere přepsaná nastavení a obnoví výchozí nastavení Hubu.",
+                "Zrušit přepsaná nastavení",
+            ),
+        ] {
+            for width in [800.0, 1200.0] {
+                let mut app = Desktop::new();
+                app.auto_probe = false;
+                app.locale = locale;
+                let (page, view) = view_destination("Settings").unwrap();
+                assert!(app.navigate(page, view));
+                let ctx = egui::Context::default();
+                theme::install(&ctx);
+                ctx.enable_accesskit();
+                ctx.data_mut(|data| {
+                    data.insert_temp(
+                        settings_tab_selection_id(app.scope_id, app.view_id),
+                        SettingsTab::HubSettings.key(),
+                    )
+                });
+                let screen_rect = egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 760.0),
+                );
+                let frame = |app: &mut Desktop, events| {
+                    crate::run_ui_frame(
+                        &ctx,
+                        egui::RawInput {
+                            screen_rect: Some(screen_rect),
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| app.settings(ui, &ctx),
+                    )
+                    .platform_output
+                    .accesskit_update
+                    .unwrap()
+                    .nodes
+                };
+
+                let _ = frame(&mut app, vec![]);
+                let nodes = frame(&mut app, vec![]);
+                let header = nodes
+                    .iter()
+                    .find_map(|(id, node)| {
+                        (node.role() == egui::accesskit::Role::DisclosureTriangle
+                            && node.label() == Some(title))
+                        .then(|| (*id, node.is_expanded()))
+                    })
+                    .unwrap_or_else(|| panic!("Missing accessible restore header in {locale:?}"));
+                assert_eq!(header.1, Some(false));
+                assert!(!nodes.iter().any(|(_, node)| {
+                    node.label() == Some(explanation) || node.value() == Some(explanation)
+                }));
+                assert!(!nodes.iter().any(|(_, node)| {
+                    node.label() == Some(action) || node.value() == Some(action)
+                }));
+
+                let focus = egui::Event::AccessKitActionRequest(
+                    egui::accesskit::ActionRequest {
+                        action: egui::accesskit::Action::Focus,
+                        target_node: header.0,
+                        target_tree: egui::accesskit::TreeId::ROOT,
+                        data: None,
+                    },
+                );
+                let _ = frame(&mut app, vec![focus]);
+                let activate = egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: Some(egui::Key::Enter),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                let _ = frame(&mut app, vec![activate]);
+                let expanded = frame(&mut app, vec![]);
+                assert!(expanded.iter().any(|(_, node)| {
+                    node.label() == Some(explanation) || node.value() == Some(explanation)
+                }));
+                assert!(expanded.iter().any(|(_, node)| {
+                    node.label() == Some(action) || node.value() == Some(action)
+                }));
+            }
+        }
+    }
+
+    #[test]
+    fn desktop_preferences_share_a_left_edge_and_fit_bilingual_widths() {
+        for (locale, labels) in [
+            (
+                settings::Locale::English,
+                [
+                    ("Theme", "System"),
+                    ("Language", "English"),
+                    ("Startup", "Start at login"),
+                ],
+            ),
+            (
+                settings::Locale::Czech,
+                [
+                    ("Motiv", "Systém"),
+                    ("Jazyk", "English"),
+                    ("Spouštění", "Spuštění při přihlášení"),
+                ],
+            ),
+        ] {
+            for width in [1200.0, 800.0, 535.0, 390.0] {
+                let viewport_width = f64::from(width);
+                let mut app = Desktop::new();
+                app.auto_probe = false;
+                app.locale = locale;
+                let (page, view) = view_destination("Settings").unwrap();
+                assert!(app.navigate(page, view));
+                let ctx = egui::Context::default();
+                theme::install(&ctx);
+                ctx.enable_accesskit();
+                ctx.data_mut(|data| {
+                    data.insert_temp(
+                        settings_tab_selection_id(app.scope_id, app.view_id),
+                        SettingsTab::Desktop.key(),
+                    )
+                });
+                let output = crate::run_ui_frame(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 900.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| app.settings(ui, &ctx),
+                );
+                let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+                let tray_status = translations::text(
+                    locale,
+                    "Unavailable. Close keeps this window open; use Exit desktop to quit.",
+                );
+                assert!(nodes.iter().any(|(_, node)| {
+                    node.label() == Some(tray_status) || node.value() == Some(tray_status)
+                }));
+                let bounds = |label: &str| {
+                    nodes
+                        .iter()
+                        .find_map(|(_, node)| {
+                            (node.label() == Some(label) || node.value() == Some(label))
+                                .then(|| node.bounds())
+                                .flatten()
+                        })
+                        .unwrap_or_else(|| panic!("Missing settings control: {label}"))
+                };
+                assert!(nodes.iter().any(|(_, node)| {
+                    node.role() == egui::accesskit::Role::Button
+                        && node.label() == Some(translations::text(locale, "Exit desktop"))
+                }));
+                assert!(nodes.iter().any(|(_, node)| {
+                    node.label()
+                        == Some(translations::text(
+                            locale,
+                            "The Hub service will keep running.",
+                        ))
+                        || node.value()
+                            == Some(translations::text(
+                                locale,
+                                "The Hub service will keep running.",
+                            ))
+                }));
+
+                let mut first_control_left: Option<f64> = None;
+                for (label, control) in labels {
+                    let label_bounds = bounds(label);
+                    let control_bounds = bounds(control);
+                    assert!(
+                        control_bounds.x0 >= 0.0 && control_bounds.x1 <= viewport_width,
+                        "{control} should fit within {width}px in {locale:?}"
+                    );
+                    assert!(
+                        label_bounds.x1 <= control_bounds.x0
+                            || label_bounds.y1 <= control_bounds.y0,
+                        "{control} should sit beside or below {label} at {width}px in {locale:?}"
+                    );
+                    if let Some(first_left) = first_control_left {
+                        assert!(
+                            (first_left - control_bounds.x0).abs() <= 1.5,
+                            "{control} should share the preference-control left edge at {width}px in {locale:?}"
+                        );
+                    } else {
+                        first_control_left = Some(control_bounds.x0);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn startup_row_shows_pending_value_then_reverts_to_confirmed_value() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.start_at_login = false;
+        app.pending_start_at_login = Some(true);
+        let (page, view) = view_destination("Settings").unwrap();
+        app.navigate(page, view);
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                settings_tab_selection_id(app.scope_id, app.view_id),
+                SettingsTab::Desktop.key(),
+            )
+        });
+        let frame = |app: &mut Desktop| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900.0, 800.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.settings(ui, &ctx),
+            )
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+        };
+        let pending_nodes = frame(&mut app);
+        assert!(pending_nodes.iter().any(|(_, node)| {
+            node.label() == Some("Updating startup preference…")
+                || node.value() == Some("Updating startup preference…")
+        }));
+        assert!(pending_nodes.iter().any(|(_, node)| {
+            node.role() == egui::accesskit::Role::CheckBox
+                && node.label() == Some("Start at login")
+                && node.toggled() == Some(egui::accesskit::Toggled::True)
+                && node.is_disabled()
+        }));
+
+        app.pending_start_at_login = None;
+        let confirmed_nodes = frame(&mut app);
+        assert!(!confirmed_nodes.iter().any(|(_, node)| {
+            node.label() == Some("Updating startup preference…")
+                || node.value() == Some("Updating startup preference…")
+        }));
+        assert!(confirmed_nodes.iter().any(|(_, node)| {
+            node.role() == egui::accesskit::Role::CheckBox
+                && node.label() == Some("Start at login")
+                && node.toggled() == Some(egui::accesskit::Toggled::False)
+        }));
+    }
+
+    #[test]
+    fn settings_exit_action_is_not_duplicated_with_tray_warning() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.drafts.tray_unavailable_close_warning = true;
+        let (page, view) = view_destination("Settings").unwrap();
+        assert!(app.navigate(page, view));
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let output = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 800.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.settings(ui, &ctx),
+        );
+        let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+        assert!(!nodes.iter().any(|(_, node)| {
+            node.role() == egui::accesskit::Role::Button
+                && node.label() == Some("Exit desktop")
+        }));
+    }
+
+    #[test]
+    fn settings_selection_resets_for_new_visits_and_scope_changes() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let (page, view) = view_destination("Settings").unwrap();
+        assert!(app.navigate(page, view));
+
+        let initial_id = settings_tab_selection_id(app.scope_id, app.view_id);
+        ctx.data_mut(|data| data.insert_temp(initial_id, SettingsTab::HubSettings.key()));
+        app.view_id = app.view_id.wrapping_add(1);
+
+        let render = |app: &mut Desktop| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 1000.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.settings(ui, &ctx),
+            )
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+        };
+        let nodes = render(&mut app);
+        assert!(nodes.iter().any(|(_, node)| {
+            node.role() == egui::accesskit::Role::Button
+                && node.label() == Some("Desktop")
+                && node.toggled() == Some(egui::accesskit::Toggled::True)
+        }));
+        assert!(!nodes.iter().any(|(_, node)| {
+            node.role() == egui::accesskit::Role::Button
+                && node.label() == Some("Hub settings")
+                && node.toggled() == Some(egui::accesskit::Toggled::True)
+        }));
+
+        let visit_id = settings_tab_selection_id(app.scope_id, app.view_id);
+        ctx.data_mut(|data| data.insert_temp(visit_id, SettingsTab::Telemetry.key()));
+        app.scope_id = app.scope_id.wrapping_add(1);
+        let nodes = render(&mut app);
+        assert!(nodes.iter().any(|(_, node)| {
+            node.role() == egui::accesskit::Role::Button
+                && node.label() == Some("Desktop")
+                && node.toggled() == Some(egui::accesskit::Toggled::True)
+        }));
+        assert!(!nodes.iter().any(|(_, node)| {
+            node.role() == egui::accesskit::Role::Button
+                && node.label() == Some("Telemetry")
+                && node.toggled() == Some(egui::accesskit::Toggled::True)
+        }));
+    }
+
+    #[test]
+    fn telemetry_focus_selects_telemetry_tab_while_read_is_pending() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        let (page, view) = view_destination("Settings").unwrap();
+        app.navigate(page, view);
+        app.shell.telemetry_focus_view = Some(app.view_id);
+        let request_id = 71;
+        app.latest_view_read = Some((app.scope_id, app.view_id, request_id));
+        let (_sender, receiver) = std::sync::mpsc::channel();
+        app.operations.push(RunningOperation {
+            request_id,
+            scope_id: app.scope_id,
+            key: String::new(),
+            conflict_scope: String::new(),
+            label: "Settings".into(),
+            mutating: false,
+            lifecycle_restart: false,
+            receiver,
+        });
+
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let output = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 1000.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.settings(ui, &ctx),
+        );
+        let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+        let telemetry_tab = nodes.iter().find(|(_, node)| {
+            node.role() == egui::accesskit::Role::Button && node.label() == Some("Telemetry")
+        });
+        assert_eq!(
+            telemetry_tab.and_then(|(_, node)| node.toggled()),
+            Some(egui::accesskit::Toggled::True)
+        );
+        assert_eq!(app.shell.telemetry_focus_view, Some(app.view_id));
+
+        app.operations.clear();
+        let _ = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 1000.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.settings(ui, &ctx),
+        );
+        assert_eq!(app.shell.telemetry_focus_view, None);
+    }
+
+    #[test]
+    fn manual_tab_selection_cancels_pending_telemetry_focus() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        let (page, view) = view_destination("Settings").unwrap();
+        app.navigate(page, view);
+        app.shell.telemetry_focus_view = Some(app.view_id);
+        let request_id = 72;
+        app.latest_view_read = Some((app.scope_id, app.view_id, request_id));
+        let (_sender, receiver) = std::sync::mpsc::channel();
+        app.operations.push(RunningOperation {
+            request_id,
+            scope_id: app.scope_id,
+            key: String::new(),
+            conflict_scope: String::new(),
+            label: "Settings".into(),
+            mutating: false,
+            lifecycle_restart: false,
+            receiver,
+        });
+
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1000.0, 1000.0),
+        ));
+        let output = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect,
+                ..Default::default()
+            },
+            |ui| app.settings(ui, &ctx),
+        );
+        let desktop = output
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.role() == egui::accesskit::Role::Button
+                    && node.label() == Some("Desktop"))
+                .then(|| node.bounds())
+                .flatten()
+            })
+            .expect("Desktop tab is accessible while telemetry read is pending");
+        let pos = egui::pos2(
+            ((desktop.x0 + desktop.x1) * 0.5) as f32,
+            ((desktop.y0 + desktop.y1) * 0.5) as f32,
+        );
+        for pressed in [true, false] {
+            let _ = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect,
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| app.settings(ui, &ctx),
+            );
+        }
+        assert_eq!(app.shell.telemetry_focus_view, None);
+        let output = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect,
+                ..Default::default()
+            },
+            |ui| app.settings(ui, &ctx),
+        );
+        assert_eq!(app.shell.telemetry_focus_view, None);
+        let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+        assert!(nodes.iter().any(|(_, node)| {
+            node.role() == egui::accesskit::Role::Button
+                && node.label() == Some("Desktop")
+                && node.toggled() == Some(egui::accesskit::Toggled::True)
+        }));
+        assert!(!nodes.iter().any(|(_, node)| {
+            node.label() == Some("Detailed telemetry may retain sensitive request content")
+                || node.value() == Some("Detailed telemetry may retain sensitive request content")
+        }));
     }
 }

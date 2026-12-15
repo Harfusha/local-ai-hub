@@ -185,6 +185,7 @@ fn filter_keeps_report_totals_and_exact_related_destinations() {
     app.filter = "SERVER IS OFFLINE".into();
     let (text, _) = render(&mut app, 600.0);
     assert!(text.contains("Showing 1 of 1 matching checks · 5 in the report"));
+    assert!(text.contains("Report recorded ·"));
     assert!(text.contains("Passed: 1"));
     assert!(text.contains("Configured server is offline"));
     assert!(!text.contains("4 active databases in state"));
@@ -201,6 +202,26 @@ fn filter_keeps_report_totals_and_exact_related_destinations() {
         assert!(view_destination(related_workspace(component).unwrap().1).is_some());
     }
     assert!(related_workspace("Unknown provider (Ollama)").is_none());
+    let export = view_destination("Project and diagnostics archives")
+        .expect("Canonical diagnostic export destination");
+    assert_eq!(
+        PAGES[export.0].1[export.1],
+        "Project and diagnostics archives"
+    );
+    assert!(view_destination("Export & restore").is_none());
+}
+
+#[test]
+fn log_route_context_carries_failure_and_warning_counts() {
+    let checks = report()["checks"].as_array().cloned().unwrap();
+    assert_eq!(
+        diagnostic_log_context(crate::settings::Locale::English, Some(&checks)),
+        "Diagnostic report · 1 failures · 1 warnings"
+    );
+    assert_eq!(
+        diagnostic_log_context(crate::settings::Locale::English, None),
+        "Diagnostic report"
+    );
 }
 
 #[test]
