@@ -1,4 +1,12 @@
 const CATALOG: &[(&str, &str)] = &[
+    ("Files", "Soubory"),
+    ("Staging", "Příprava"),
+    ("Commits", "Commity"),
+    ("Recovery", "Obnova"),
+    ("Choose project", "Vybrat projekt"),
+    ("Back to changed files", "Zpět na změněné soubory"),
+    ("Choose changed files", "Vybrat změněné soubory"),
+    ("Clear the comparison base in Files before staging changes.", "Před přípravou změn zrušte porovnání se základní revizí na záložce Soubory."),
     ("unknown", "neznámé"),
     ("Changed files", "Změněné soubory"),
     ("files shown", "zobrazených souborů"),

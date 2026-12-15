@@ -12,6 +12,35 @@ enum KnowledgeEnum {
     EditorMode,
 }
 
+fn knowledge_rag_result_path(locale: crate::settings::Locale, root: &str, path: &str) -> String {
+    let path = path.replace('\\', "/");
+    let root = root.replace('\\', "/").trim_end_matches('/').to_owned();
+    if path.split('/').any(|part| part == "..") {
+        return translations::text(locale, "Path is outside the selected project").into();
+    }
+    if path
+        .get(..root.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(&root))
+        && path
+            .as_bytes()
+            .get(root.len())
+            .is_none_or(|separator| *separator == b'/')
+    {
+        let relative = path[root.len()..].trim_start_matches('/');
+        return if relative.is_empty() {
+            translations::text(locale, "Project root").into()
+        } else {
+            relative.into()
+        };
+    }
+    let is_absolute = path.starts_with('/') || path.as_bytes().get(1) == Some(&b':');
+    if is_absolute {
+        translations::text(locale, "Path is outside the selected project").into()
+    } else {
+        path
+    }
+}
+
 fn knowledge_enum_copy(group: KnowledgeEnum, raw: &str) -> Option<&'static str> {
     let pairs: &[(&str, &str)] = match group {
         KnowledgeEnum::RecordKind => &[
@@ -92,7 +121,13 @@ fn knowledge_primary(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Res
         .inner
 }
 
-fn declaration_steps(locale: crate::settings::Locale, ui: &mut egui::Ui, active: usize) {
+fn declaration_steps(
+    locale: crate::settings::Locale,
+    ui: &mut egui::Ui,
+    active: usize,
+    show_back_to_search: bool,
+) -> Option<bool> {
+    let mut back_clicked = None;
     ui.horizontal_wrapped(|ui| {
         for (index, label) in ["Write", "Review", "Save"].into_iter().enumerate() {
             let color = if index == active {
@@ -103,7 +138,34 @@ fn declaration_steps(locale: crate::settings::Locale, ui: &mut egui::Ui, active:
             theme::badge(ui, &(index + 1).to_string(), color);
             ui.label(egui::RichText::new(translations::text(locale, label)).color(color));
         }
+        if show_back_to_search {
+            let label = translations::text(locale, "Back to search results");
+            let text_width = ui
+                .painter()
+                .layout_no_wrap(
+                    label.to_owned(),
+                    egui::TextStyle::Button.resolve(ui.style()),
+                    ui.visuals().text_color(),
+                )
+                .size()
+                .x;
+            let needed_width = text_width
+                + ui.spacing().button_padding.x * 2.0
+                + ui.spacing().item_spacing.x;
+            if ui.available_width() >= needed_width + 16.0 {
+                ui.separator();
+                let response = theme::quiet_button(ui, label).on_hover_text(translations::text(
+                    locale,
+                    "Your draft and edits stay in the Editor.",
+                ));
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
+                });
+                back_clicked = Some(response.clicked());
+            }
+        }
     });
+    back_clicked
 }
 
 fn knowledge_text(
@@ -182,33 +244,19 @@ fn knowledge_sources(
     {
         return;
     }
-    let summary = translations::text(
-        locale,
-        "{sources} source references · {relationships} relationships{freshness}",
-    )
-    .replace("{sources}", &sources.len().to_string())
-    .replace("{relationships}", &links.len().to_string())
-    .replace(
-        "{freshness}",
-        &freshness
-            .map(|state| {
-                format!(
-                    " · {}",
-                    knowledge_enum_label(locale, KnowledgeEnum::Freshness, state)
-                )
-            })
-            .unwrap_or_default(),
-    );
-    ui.small(summary).on_hover_text(
-        freshness
-            .map(|state| knowledge_enum_tooltip(locale, state))
-            .unwrap_or_default(),
-    );
+    let summary = translations::text(locale, "{sources} source references · {relationships} relationships{freshness}")
+        .replace("{sources}", &sources.len().to_string())
+        .replace("{relationships}", &links.len().to_string())
+        .replace("{freshness}", "");
     if !sources.is_empty() || !links.is_empty() || record["payload"]["source_assertion"].is_object()
     {
         ui.collapsing(
             translations::text(locale, "Sources and relationships"),
             |ui| {
+                ui.small(summary);
+                if let Some(state) = freshness {
+                    ui.small(knowledge_enum_label(locale, KnowledgeEnum::Freshness, state));
+                }
                 for source in sources.iter().take(16) {
                     ui.horizontal_wrapped(|ui| {
                         ui.monospace(
@@ -285,16 +333,23 @@ fn handoff_outcome(
                 color,
             );
             ui.add(egui::Label::new(&outcome.message).wrap());
-            egui::CollapsingHeader::new(translations::text(locale, "Response details"))
-                .id_salt(("knowledge_result", scope, "response"))
-                .show(ui, |ui| {
-                    ui.monospace(
-                        serde_json::to_string_pretty(&crate::inspector::sanitized_record(
-                            &outcome.detail,
-                        ))
-                        .unwrap_or_default(),
-                    );
-                });
+            knowledge_response_details(locale, ui, scope, outcome);
+        });
+}
+
+fn knowledge_response_details(
+    locale: crate::settings::Locale,
+    ui: &mut egui::Ui,
+    scope: KnowledgeResultScope,
+    outcome: &crate::knowledge_workflow::Outcome,
+) {
+    egui::CollapsingHeader::new(translations::text(locale, "Response details"))
+        .id_salt(("knowledge_result", scope, "response"))
+        .show(ui, |ui| {
+            ui.monospace(
+                serde_json::to_string_pretty(&crate::inspector::sanitized_record(&outcome.detail))
+                    .unwrap_or_default(),
+            );
         });
 }
 
@@ -339,7 +394,134 @@ fn knowledge_action_disabled_reason(
     }
 }
 
+fn verified_knowledge_initialization<'a>(
+    snapshot_view: &str,
+    current_view: &str,
+    requested_project_id: &str,
+    snapshot: &'a Value,
+) -> Option<&'a Value> {
+    if snapshot_view != "Initialize knowledge"
+        || current_view != "Knowledge"
+        || snapshot["success"] != true
+        || snapshot["exit_code"] != 0
+    {
+        return None;
+    }
+    let report = snapshot.get("report")?;
+    let project_id = report["project_id"].as_str().filter(|id| !id.trim().is_empty())?;
+    let revision = report["file_revision"].as_str()?;
+    let revision_is_sha256 = revision.len() == 64
+        && revision
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase());
+    if report["success"] != true
+        || report["saved"] != true
+        || !revision_is_sha256
+        || (!requested_project_id.trim().is_empty() && requested_project_id.trim() != project_id)
+    {
+        return None;
+    }
+    Some(report)
+}
+
+// Scope-only salts let the window restore each selected flow without a Ui borrow.
+fn knowledge_advanced_panel_id(scope_id: u64) -> egui::Id {
+    egui::Id::unique(("knowledge_advanced_panel", scope_id))
+}
+
+fn knowledge_search_source_id(scope_id: u64) -> egui::Id {
+    egui::Id::unique(("knowledge_search_indexed", scope_id))
+}
+
+fn knowledge_search_query_id(scope_id: u64, indexed: bool) -> egui::Id {
+    egui::Id::unique(("knowledge_search_query", scope_id, indexed))
+}
+
+fn knowledge_search_source_controls(
+    locale: crate::settings::Locale,
+    ui: &mut egui::Ui,
+    indexed: &mut bool,
+    source_changed: &mut bool,
+) {
+    ui.strong(translations::text(locale, "Search in"));
+    for (is_indexed, label) in [
+        (false, "Declarations"),
+        (true, "Indexed files"),
+    ] {
+        if ui
+            .selectable_label(*indexed == is_indexed, translations::text(locale, label))
+            .on_hover_text(translations::text(
+                locale,
+                if is_indexed {
+                    "Find code and documentation passages in indexed project files."
+                } else {
+                    "Search behavior, requirements, and project declarations."
+                },
+            ))
+            .clicked()
+        {
+            *source_changed = *indexed != is_indexed;
+            *indexed = is_indexed;
+        }
+    }
+}
+
+fn knowledge_handoff_flow_id(scope_id: u64) -> egui::Id {
+    egui::Id::unique(("knowledge_handoff_flow", scope_id))
+}
+
+fn knowledge_handoff_readiness_expanded_id(scope_id: u64) -> egui::Id {
+    egui::Id::unique(("knowledge_handoff_readiness_expanded", scope_id))
+}
+
+fn knowledge_change_mode_id(scope_id: u64) -> egui::Id {
+    egui::Id::unique(("knowledge_change_mode", scope_id))
+}
+
+fn knowledge_conflict_fields<'a>(
+    current: &'a Value,
+    reviewed: &'a Value,
+) -> Vec<(&'static str, &'a str, &'a str)> {
+    ["title", "statement", "layer"]
+        .into_iter()
+        .filter_map(|field| {
+            let current_value = current["payload"][field].as_str()?;
+            let reviewed_value = reviewed["payload"][field].as_str()?;
+            (current_value != reviewed_value).then_some((field, current_value, reviewed_value))
+        })
+        .collect()
+}
+
 impl Desktop {
+    pub(crate) fn knowledge_scroll_section_key(&self) -> &'static str {
+        match self.knowledge_workflow.section {
+            Section::Explore | Section::Indexed => "declarations",
+            Section::Records => "editor",
+            Section::Handoffs => "handoffs",
+            Section::Advanced => "advanced",
+        }
+    }
+
+    pub(crate) fn knowledge_scroll_flow_key(&self, ctx: &egui::Context) -> usize {
+        let selected = |key| {
+            ctx.data(|data| data.get_temp::<usize>(key).unwrap_or(0))
+        };
+        match self.knowledge_workflow.section {
+            Section::Handoffs => selected(knowledge_handoff_flow_id(self.scope_id)).min(1),
+            Section::Advanced => {
+                let panel = selected(knowledge_advanced_panel_id(self.scope_id)).min(6);
+                match panel {
+                    5 => {
+                        7 + selected(knowledge_change_mode_id(self.scope_id)).min(1)
+                    }
+                    6 => 9,
+                    value => 2 + value,
+                }
+            }
+            _ => 0,
+        }
+    }
+
     fn run_knowledge_draft(
         &mut self,
         ctx: &egui::Context,
@@ -380,7 +562,11 @@ impl Desktop {
         let busy = self.knowledge_editor_busy();
         let unresolved = self.knowledge_workflow.editor.recovery_ready();
         let ready = !self.repo.trim().is_empty() && !busy;
-        declaration_steps(
+        let can_return_to_search = self
+            .knowledge_workflow
+            .editor
+            .can_return_to_search(&self.knowledge_query, self.knowledge_limit);
+        let back_to_search = declaration_steps(
             self.locale,
             ui,
             if self
@@ -396,8 +582,422 @@ impl Desktop {
             } else {
                 0
             },
+            can_return_to_search,
         );
+        if can_return_to_search {
+            let clicked = if let Some(clicked) = back_to_search {
+                clicked
+            } else {
+                theme::quiet_button(
+                    ui,
+                    translations::text(self.locale, "Back to search results"),
+                )
+                .on_hover_text(translations::text(
+                    self.locale,
+                    "Your draft and edits stay in the Editor.",
+                ))
+                .clicked()
+            };
+            if clicked {
+                self.knowledge_workflow.editor.arm_search_return_focus();
+                self.knowledge_workflow.section = Section::Explore;
+            }
+        }
+        let switching = self.knowledge_workflow.editor.pending_selection_title().is_some();
+        // Once the catalog has been read, the original instruction to refresh
+        // is stale. Keep the receipt and show the field comparison instead.
+        let comparing = self.knowledge_workflow.editor.has_verified_conflict_readback()
+            && self.knowledge_workflow.editor.recovery_ready()
+            && self.knowledge_workflow.editor.conflicting_record.is_some()
+            && self.knowledge_workflow.editor.reviewed_conflict_record().is_some();
+        if !comparing {
+            if let Some(outcome) = &self.knowledge_workflow.editor.outcome {
+                handoff_outcome(self.locale, ui, KnowledgeResultScope::Record, outcome);
+            }
+        }
+        if self.knowledge_workflow.editor.recovery_ready() {
+            if let (Some(current), Some(reviewed)) = (
+                self.knowledge_workflow.editor.conflicting_record.clone(),
+                self.knowledge_workflow.editor.reviewed_conflict_record().cloned(),
+            ) {
+                let definite_conflict = self
+                    .knowledge_workflow
+                    .editor
+                    .conflict_write_was_rejected();
+                ui.strong(translations::text(
+                    self.locale,
+                    if definite_conflict {
+                        "The write was explicitly rejected because the revision changed. Your draft and original revision remain unchanged; nothing was saved or merged."
+                    } else {
+                        "The save result is unknown. Different catalog values do not prove whether your save applied. Recover the exact operation before creating another draft."
+                    },
+                ));
+                ui.label(translations::text(
+                    self.locale,
+                    if comparing {
+                        "Select the fields to keep from your draft. Other fields will use the current catalog values."
+                    } else if definite_conflict {
+                        "Next step: refresh the catalog and compare values below. Current values stay selected until you choose reviewed values."
+                    } else {
+                        "The current catalog values are shown for comparison only. Keep the reviewed draft and recover the same operation."
+                    },
+                ));
+                let changed = knowledge_conflict_fields(&current, &reviewed);
+                if changed.is_empty() {
+                    ui.label(translations::text(self.locale, "No editable fields differ. The catalog revision still changed."));
+                } else {
+                    ui.strong(translations::text(self.locale, "Changed fields"));
+                    let side_by_side = ui.available_width() >= 640.0;
+                    for (field, current_value, reviewed_value) in changed {
+                        ui.separator();
+                        let field_label = match field {
+                            "title" => "Title",
+                            "statement" => "Statement",
+                            "layer" => "Layer",
+                            _ => field,
+                        };
+                        ui.label(translations::text(self.locale, field_label));
+                        let field_index = match field {
+                            "title" => 0,
+                            "statement" => 1,
+                            "layer" => 2,
+                            _ => continue,
+                        };
+                        if definite_conflict
+                            && self.knowledge_workflow.editor.has_verified_conflict_readback()
+                        {
+                            let mut selected = self
+                                .knowledge_workflow
+                                .editor
+                                .conflict_field_selected(field_index);
+                            if ui
+                                .checkbox(
+                                    &mut selected,
+                                    translations::text(
+                                    self.locale,
+                                    match field {
+                                        "title" => "Use reviewed title",
+                                        "statement" => "Use reviewed statement",
+                                        _ => "Use reviewed layer",
+                                    },
+                                    ),
+                                )
+                                .changed()
+                            {
+                                self.knowledge_workflow
+                                    .editor
+                                    .set_conflict_field_selected(field_index, selected);
+                            }
+                        }
+                        if side_by_side {
+                            ui.columns(2, |columns| {
+                                columns[0].small(translations::text(
+                                    self.locale,
+                                    "Current revision in the catalog",
+                                ));
+                                columns[0].add(egui::Label::new(current_value).wrap());
+                                columns[1]
+                                    .small(translations::text(self.locale, "Your reviewed draft"));
+                                columns[1].add(egui::Label::new(reviewed_value).wrap());
+                            });
+                        } else {
+                            ui.small(translations::text(
+                                self.locale,
+                                "Current revision in the catalog",
+                            ));
+                            ui.add(egui::Label::new(current_value).wrap());
+                            ui.small(translations::text(self.locale, "Your reviewed draft"));
+                            ui.add(egui::Label::new(reviewed_value).wrap());
+                        }
+                    }
+                }
+
+                if definite_conflict && self.knowledge_workflow.editor.has_verified_conflict_readback() {
+                    let can_start = self.knowledge_workflow.editor.can_start_conflict_draft();
+                    if ui
+                        .add_enabled(
+                            can_start && !busy,
+                            egui::Button::new(translations::text(
+                                self.locale,
+                                "Start a new draft from current revision",
+                            )),
+                        )
+                        .clicked()
+                    {
+                        if let Err(message) = self.knowledge_workflow.editor.start_conflict_draft() {
+                            self.knowledge_workflow.editor.notice = Some(message.into());
+                        }
+                    }
+                }
+                if self.handoff_button(ui, "Refresh catalog", "Knowledge catalog", true, busy) {
+                    self.run_operator_operation(ctx, "Knowledge catalog", json!({}));
+                }
+                if !definite_conflict
+                    && self.handoff_button(
+                        ui,
+                        "Recover the reviewed save",
+                        "Knowledge batch recovery",
+                        true,
+                        busy,
+                    )
+                {
+                    if let Some(fields) = self.knowledge_workflow.editor.apply_fields(true) {
+                        self.run_knowledge_draft(
+                            ctx,
+                            editor::RECOVER,
+                            "Knowledge batch recovery",
+                            fields,
+                        );
+                    }
+                }
+            } else if self
+                .knowledge_workflow
+                .editor
+                .conflict_write_was_rejected()
+            {
+                ui.label(translations::text(self.locale, "The current record and writable mode are not both verified. Keep the reviewed draft and refresh the catalog."));
+                if self.handoff_button(ui, "Refresh catalog", "Knowledge catalog", true, busy) {
+                    self.run_operator_operation(ctx, "Knowledge catalog", json!({}));
+                }
+                if let Some(draft) = self.knowledge_workflow.editor.draft.as_ref() {
+                    ui.small(translations::text(self.locale, "Your reviewed draft"));
+                    ui.add(egui::Label::new(draft.title.as_str()).wrap());
+                    let statement = draft.statement.as_str();
+                    if statement.chars().nth(240).is_some() {
+                        ui.collapsing(translations::text(self.locale, "Read full statement"), |ui| {
+                            ui.add(egui::Label::new(statement).wrap());
+                        });
+                    } else if !statement.trim().is_empty() {
+                        ui.add(egui::Label::new(statement).wrap());
+                    }
+                }
+            } else if self.handoff_button(
+                ui,
+                "Recover the reviewed save",
+                "Knowledge batch recovery",
+                true,
+                busy,
+            ) {
+                if let Some(fields) = self.knowledge_workflow.editor.apply_fields(true) {
+                    self.run_knowledge_draft(ctx, editor::RECOVER, "Knowledge batch recovery", fields);
+                }
+            }
+            if comparing {
+                if let Some(outcome) = &self.knowledge_workflow.editor.outcome {
+                    knowledge_response_details(self.locale, ui, KnowledgeResultScope::Record, outcome);
+                }
+            }
+            if let Some(path) = self.knowledge_workflow.editor.retained_path() {
+                ui.collapsing(
+                    translations::text(self.locale, "Retained recovery input"),
+                    |ui| {
+                        ui.monospace(path);
+                    },
+                );
+            }
+        }
+        if self.knowledge_workflow.editor.recovery_ready()
+            && self
+                .knowledge_workflow
+                .editor
+                .conflict_write_was_rejected()
+        {
+            return;
+        }
+        if !switching && self.knowledge_workflow.editor.outcome.is_none() {
+            if let Some(preview) = self.knowledge_workflow.editor.preview.clone() {
+                theme::card(ui).show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    knowledge_heading(self.locale, ui, "Reviewed publication", "");
+                    let mut reviewed_values = vec![
+                        ("Project root", self.repo.clone()),
+                        (
+                            "Record",
+                            preview.record["id"].as_str().unwrap_or("—").to_owned(),
+                        ),
+                    ];
+                    if let Some(draft) = self
+                        .knowledge_workflow
+                        .editor
+                        .draft
+                        .as_ref()
+                        .filter(|draft| !draft.new_record)
+                    {
+                        let before = &draft.record["payload"];
+                        if before["title"] != preview.record["payload"]["title"] {
+                            if let Some(value) = before["title"]
+                                .as_str()
+                                .filter(|value| !value.trim().is_empty())
+                            {
+                                reviewed_values.push(("Previous title", value.to_owned()));
+                            }
+                        }
+                    }
+                    reviewed_values.push((
+                        "Title",
+                        preview.record["payload"]["title"]
+                            .as_str()
+                            .unwrap_or("—")
+                            .to_owned(),
+                    ));
+                    if let Some(draft) = self
+                        .knowledge_workflow
+                        .editor
+                        .draft
+                        .as_ref()
+                        .filter(|draft| !draft.new_record)
+                    {
+                        let before = &draft.record["payload"];
+                        if before["statement"] != preview.record["payload"]["statement"] {
+                            if let Some(value) = before["statement"]
+                                .as_str()
+                                .filter(|value| !value.trim().is_empty())
+                            {
+                                reviewed_values.push(("Previous statement", value.to_owned()));
+                            }
+                        }
+                    }
+                    reviewed_values.push((
+                        "Statement",
+                        preview.record["payload"]["statement"]
+                            .as_str()
+                            .unwrap_or("—")
+                            .to_owned(),
+                    ));
+                    if let Some(draft) = self
+                        .knowledge_workflow
+                        .editor
+                        .draft
+                        .as_ref()
+                        .filter(|draft| !draft.new_record)
+                    {
+                        let before = &draft.record["payload"];
+                        if before["layer"] != preview.record["payload"]["layer"] {
+                            let layer = |value: &Value| knowledge_enum_label(
+                                self.locale,
+                                KnowledgeEnum::Layer,
+                                value.as_str().unwrap_or("unknown"),
+                            );
+                            reviewed_values.push((
+                                "Layer",
+                                format!(
+                                    "{} → {}",
+                                    layer(&before["layer"]),
+                                    layer(&preview.record["payload"]["layer"])
+                                ),
+                            ));
+                        }
+                    }
+                    if ui.available_width() > 500.0 {
+                        egui::Grid::new("knowledge_reviewed_values")
+                            .num_columns(2)
+                            .max_col_width(ui.available_width() - 166.0)
+                            .min_row_height(22.0)
+                            .spacing(egui::vec2(12.0, 3.0))
+                            .show(ui, |ui| {
+                                ui.spacing_mut().interact_size.y = 22.0;
+                                for (label, value) in &reviewed_values {
+                                    ui.small(translations::text(self.locale, label));
+                                    let value = egui::RichText::new(value.as_str());
+                                    let value = if matches!(*label, "Project root" | "Record") {
+                                        value.monospace()
+                                    } else {
+                                        value
+                                    };
+                                    ui.add(egui::Label::new(value).wrap());
+                                    ui.end_row();
+                                }
+                            });
+                    } else {
+                        for (label, value) in &reviewed_values {
+                            ui.small(translations::text(self.locale, label));
+                            let value = egui::RichText::new(value.as_str());
+                            let value = if matches!(*label, "Project root" | "Record") {
+                                value.monospace()
+                            } else {
+                                value
+                            };
+                            ui.add(egui::Label::new(value).wrap());
+                            ui.add_space(2.0);
+                        }
+                    }
+                    ui.small(translations::text(
+                        self.locale,
+                        if preview.revision.is_empty() {
+                            "Creates a new declaration in this repository."
+                        } else {
+                            "Updates only the exact revision selected from the catalog."
+                        },
+                    ));
+                    if !preview.writable {
+                        ui.colored_label(
+                            ui.visuals().warn_fg_color,
+                            translations::text(
+                                self.locale,
+                                "Repository knowledge is read only. This preview cannot be saved.",
+                            ),
+                        );
+                    }
+                    handoff_preview_details(
+                        self.locale,
+                        ui,
+                        KnowledgeResultScope::Record,
+                        "Bound review receipt",
+                        &[
+                            ("Expected revision", &preview.revision),
+                            ("Preview digest", &preview.digest),
+                        ],
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.add_enabled(!busy, egui::Button::new(translations::text(self.locale, "Back to editing"))).clicked() {
+                            self.knowledge_workflow.editor.discard_review();
+                            return;
+                        }
+                        if self.handoff_button(
+                            ui,
+                            "Save reviewed record",
+                            "Knowledge batch apply",
+                            self.knowledge_workflow.editor.apply_ready(),
+                            busy,
+                        ) {
+                            if let Some(fields) = self.knowledge_workflow.editor.apply_fields(false) {
+                                self.run_knowledge_draft(
+                                    ctx,
+                                    editor::SAVE,
+                                    "Knowledge batch apply",
+                                    fields,
+                                );
+                            }
+                        }
+                    });
+                });
+                return;
+            }
+        }
         ui.horizontal_wrapped(|ui| {
+            let valid = self
+                .knowledge_workflow
+                .editor
+                .draft
+                .as_ref()
+                .is_some_and(|draft| draft.materialize(self.locale).is_ok());
+            if self.handoff_button(
+                ui,
+                "Review changes",
+                "Knowledge batch preview",
+                valid && !unresolved && !switching && self.knowledge_workflow.editor.outcome.is_none(),
+                busy,
+            ) {
+                match self.knowledge_workflow.editor.begin_preview() {
+                    Ok(fields) => self.run_knowledge_draft(
+                        ctx,
+                        editor::PREVIEW,
+                        "Knowledge batch preview",
+                        fields,
+                    ),
+                    Err(error) => self.knowledge_workflow.editor.notice = Some(error),
+                }
+            }
             if self.handoff_button(ui, "Refresh catalog", "Knowledge catalog", true, busy) {
                 self.run_operator_operation(ctx, "Knowledge catalog", json!({}));
             }
@@ -440,12 +1040,44 @@ impl Desktop {
                 ));
             }
         });
-        if !self.knowledge_workflow.editor.loaded && self.knowledge_workflow.editor.draft.is_none()
-        {
-            theme::empty_state(ui, translations::text(self.locale, "Declarations not loaded"), translations::text(self.locale, "Load the catalog to select or write a declaration. Find repository setup under Advanced."));
+        let editor_notice = self.knowledge_workflow.editor.notice.as_deref();
+        let editor_unloaded = !self.knowledge_workflow.editor.loaded
+            && self.knowledge_workflow.editor.draft.is_none();
+        let missing_catalog = editor_unloaded
+            && editor_notice
+                .is_some_and(|notice| notice.to_ascii_lowercase().contains("filenotfounderror"));
+        if editor_unloaded {
+            theme::empty_state(
+                ui,
+                translations::text(self.locale, "Declarations not loaded"),
+                translations::text(
+                    self.locale,
+                    if missing_catalog {
+                        "The knowledge catalog is not available. Initialize knowledge for this project, then load it again."
+                    } else {
+                        "Load the catalog to select or write a declaration. Find repository setup under Advanced."
+                    },
+                ),
+            );
+            if missing_catalog
+                && ui
+                    .button(translations::text(self.locale, "Open initialization form"))
+                    .clicked()
+            {
+                self.knowledge_workflow.section = Section::Advanced;
+                ui.ctx().data_mut(|data| {
+                    data.insert_temp(knowledge_advanced_panel_id(self.scope_id), 1usize)
+                });
+            }
         }
-        if let Some(notice) = &self.knowledge_workflow.editor.notice {
-            ui.colored_label(ui.visuals().warn_fg_color, notice);
+        if let Some(notice) = editor_notice {
+            if missing_catalog {
+                ui.collapsing(translations::text(self.locale, "Technical details"), |ui| {
+                    ui.add(egui::Label::new(notice).wrap());
+                });
+            } else {
+                ui.colored_label(ui.visuals().warn_fg_color, notice);
+            }
         }
         if self.knowledge_workflow.editor.incomplete {
             ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale, "This catalog is incomplete. Only loaded, valid records can be selected; missing records have not been ruled out."));
@@ -571,11 +1203,6 @@ impl Desktop {
                 });
             });
         }
-        let switching = self
-            .knowledge_workflow
-            .editor
-            .pending_selection_title()
-            .is_some();
         let mut edited = false;
         if let Some(draft) = &mut self.knowledge_workflow.editor.draft {
             ui.add_space(10.0);
@@ -608,7 +1235,7 @@ impl Desktop {
                     edited |= ui.add(egui::TextEdit::singleline(&mut draft.title).desired_width(f32::INFINITY)
                         .hint_text(translations::text(self.locale, "A specific, readable name"))).labelled_by(label.id).changed();
                     let label = ui.label(translations::text(self.locale, "Statement"));
-                    edited |= ui.add(egui::TextEdit::multiline(&mut draft.statement).desired_rows(5)
+                    edited |= ui.add(egui::TextEdit::multiline(&mut draft.statement).desired_rows(3)
                         .desired_width(f32::INFINITY).hint_text(translations::text(self.locale, "Describe the requirement, behavior, or operational knowledge."))).labelled_by(label.id).changed();
                     ui.small(translations::text(self.locale, "{title} / 160 title characters · {statement} / 2,000 statement characters").replace("{title}", &draft.title.chars().count().to_string()).replace("{statement}", &draft.statement.chars().count().to_string()));
                 });
@@ -618,124 +1245,6 @@ impl Desktop {
         }
         if edited {
             self.knowledge_workflow.editor.discard_review();
-        }
-        let valid = self
-            .knowledge_workflow
-            .editor
-            .draft
-            .as_ref()
-            .is_some_and(|draft| draft.materialize(self.locale).is_ok());
-        if self.handoff_button(
-            ui,
-            "Review changes",
-            "Knowledge batch preview",
-            valid && !unresolved && !switching,
-            busy,
-        ) {
-            match self.knowledge_workflow.editor.begin_preview() {
-                Ok(fields) => self.run_knowledge_draft(
-                    ctx,
-                    editor::PREVIEW,
-                    "Knowledge batch preview",
-                    fields,
-                ),
-                Err(error) => self.knowledge_workflow.editor.notice = Some(error),
-            }
-        }
-        if let Some(preview) = self.knowledge_workflow.editor.preview.clone() {
-            theme::card(ui).show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                knowledge_heading(
-                    self.locale,
-                    ui,
-                    "Reviewed publication",
-                    "Check this exact declaration before saving.",
-                );
-                knowledge_text(
-                    self.locale,
-                    ui,
-                    "Title",
-                    &preview.record["payload"]["title"],
-                );
-                knowledge_text(
-                    self.locale,
-                    ui,
-                    "Statement",
-                    &preview.record["payload"]["statement"],
-                );
-                ui.small(translations::text(
-                    self.locale,
-                    if preview.revision.is_empty() {
-                        "Creates a new declaration in this repository."
-                    } else {
-                        "Updates only the exact revision selected from the catalog."
-                    },
-                ));
-                if !preview.writable {
-                    ui.colored_label(
-                        ui.visuals().warn_fg_color,
-                        translations::text(
-                            self.locale,
-                            "Repository knowledge is read only. This preview cannot be saved.",
-                        ),
-                    );
-                }
-                handoff_preview_details(
-                    self.locale,
-                    ui,
-                    KnowledgeResultScope::Record,
-                    "Bound review receipt",
-                    &[
-                        ("Expected revision", &preview.revision),
-                        ("Preview digest", &preview.digest),
-                    ],
-                );
-                if self.handoff_button(
-                    ui,
-                    "Save reviewed record",
-                    "Knowledge batch apply",
-                    self.knowledge_workflow.editor.apply_ready(),
-                    busy,
-                ) {
-                    if let Some(fields) = self.knowledge_workflow.editor.apply_fields(false) {
-                        self.run_knowledge_draft(
-                            ctx,
-                            editor::SAVE,
-                            "Knowledge batch apply",
-                            fields,
-                        );
-                    }
-                }
-            });
-        }
-        if let Some(outcome) = &self.knowledge_workflow.editor.outcome {
-            handoff_outcome(self.locale, ui, KnowledgeResultScope::Record, outcome);
-        }
-        if self.knowledge_workflow.editor.recovery_ready() {
-            if self.handoff_button(
-                ui,
-                "Recover the reviewed save",
-                "Knowledge batch recovery",
-                true,
-                busy,
-            ) {
-                if let Some(fields) = self.knowledge_workflow.editor.apply_fields(true) {
-                    self.run_knowledge_draft(
-                        ctx,
-                        editor::RECOVER,
-                        "Knowledge batch recovery",
-                        fields,
-                    );
-                }
-            }
-            if let Some(path) = self.knowledge_workflow.editor.retained_path() {
-                ui.collapsing(
-                    translations::text(self.locale, "Retained recovery input"),
-                    |ui| {
-                        ui.monospace(path);
-                    },
-                );
-            }
         }
         ui.small(translations::text(self.locale, "Finding reviews and JSON imports are available under Advanced. Generated records keep their original provenance."));
     }
@@ -753,6 +1262,34 @@ impl Desktop {
         })
     }
 
+    fn knowledge_catalog_loading(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if self.operations.iter().any(|operation| {
+            operation.scope_id == self.scope_id
+                && operation.key.starts_with("operator_catalog:")
+        }) {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(translations::text(
+                    self.locale,
+                    "Loading knowledge actions…",
+                ));
+            });
+            return;
+        }
+        ui.label(translations::text(
+            self.locale,
+            "Knowledge actions have not been loaded.",
+        ));
+        if theme::primary_button(
+            ui,
+            translations::text(self.locale, "Load knowledge actions"),
+        )
+        .clicked()
+        {
+            self.refresh(ctx);
+        }
+    }
+
     fn knowledge_catalog_results(&mut self, ui: &mut egui::Ui) {
         if let Some(message) = self.knowledge_browse_pending() {
             ui.horizontal(|ui| {
@@ -761,17 +1298,49 @@ impl Desktop {
             });
             return;
         }
+        let query_matches = ui.ctx().data(|data| {
+            data.get_temp::<String>(knowledge_search_query_id(self.scope_id, false))
+                .is_none_or(|submitted| submitted == self.knowledge_query)
+        });
+        if !query_matches
+            && (self.knowledge_workflow.search_result.is_some()
+                || self.knowledge_workflow.browse_error.is_some())
+        {
+            ui.small(translations::text(
+                self.locale,
+                "The query changed. Search again to refresh these results.",
+            ));
+            return;
+        }
         if let Some(message) = &self.knowledge_workflow.browse_error {
+            let missing_catalog = message.to_ascii_lowercase().contains("filenotfounderror");
             theme::empty_state(
                 ui,
                 translations::text(self.locale, "Could not load declarations"),
                 translations::text(
                     self.locale,
-                    "Run another search or choose Browse all to load the catalog.",
+                    if missing_catalog {
+                        "Catalog unavailable yet. Choose Browse all after initialization."
+                    } else {
+                        "Run another search or choose Browse all to load the catalog."
+                    },
                 ),
             );
+            if missing_catalog {
+                if ui
+                    .button(translations::text(self.locale, "Open initialization form"))
+                    .clicked()
+                {
+                    self.knowledge_workflow.section = Section::Advanced;
+                    ui.ctx().data_mut(|data| {
+                        data.insert_temp(knowledge_advanced_panel_id(self.scope_id), 1usize)
+                    });
+                }
+            }
             if !message.is_empty() {
-                ui.label(message);
+                ui.collapsing(translations::text(self.locale, "Technical details"), |ui| {
+                    ui.add(egui::Label::new(message).wrap());
+                });
             }
             return;
         }
@@ -788,12 +1357,28 @@ impl Desktop {
         } else {
             self.knowledge_workflow.editor.records.clone()
         };
+        let untitled = translations::text(self.locale, "Untitled declaration");
+        let mut title_counts = std::collections::HashMap::<&str, usize>::with_capacity(rows.len());
+        for item in &rows {
+            let title = item["record"]["payload"]["title"]
+                .as_str()
+                .unwrap_or(untitled);
+            *title_counts.entry(title).or_default() += 1;
+        }
+        let return_focus_index = self
+            .knowledge_workflow
+            .editor
+            .pending_search_return_index(
+                &rows,
+                &self.knowledge_query,
+                self.knowledge_limit,
+            );
         if search.is_none() && !self.knowledge_workflow.editor.loaded {
             ui.add_space(8.0);
             ui.label(
                 egui::RichText::new(translations::text(
                     self.locale,
-                    "Search a topic, or browse all declarations in this project.",
+                    "Declarations capture behavior and requirements; indexed files find code and documentation passages.",
                 ))
                 .color(theme::muted(ui)),
             );
@@ -841,16 +1426,75 @@ impl Desktop {
         if let Some(error) = search.and_then(|search| search["error"].as_str()) {
             ui.label(error);
         }
-        for (index, item) in rows.iter().enumerate().take(128) {
+        for (row_index, item) in rows.iter().take(128).enumerate() {
             let record = &item["record"];
+            let record_id = record["id"].as_str().unwrap_or_default();
+            let record_kind = record["kind"].as_str().unwrap_or_default();
+            let revision = item["revision"].as_str().unwrap_or_default();
             let title = record["payload"]["title"]
                 .as_str()
                 .unwrap_or(translations::text(self.locale, "Untitled declaration"));
-            ui.push_id(("knowledge_result", index), |ui| {
-                theme::card(ui).inner_margin(8).show(ui, |ui| {
+            let duplicate_title = title_counts.get(title).is_some_and(|count| *count > 1);
+            let mut focused_return_row = false;
+            let row = ui.push_id(
+                ("knowledge_result", self.scope_id, record_id, record_kind, revision),
+                |ui| {
+                ui.separator();
+                egui::Frame::new().show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = 4.0;
-                    ui.add(egui::Label::new(theme::title(title, 17.0)).wrap());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(egui::Label::new(theme::title(title, 17.0)).wrap());
+                        if self.knowledge_workflow.editor.mode != "read_only"
+                            && self.knowledge_workflow.editor.can_select_record(item)
+                        {
+                            let edit = ui
+                                .add_enabled(
+                                    can_select,
+                                    egui::Button::new(egui::RichText::new(translations::text(
+                                        self.locale,
+                                        "Edit this declaration",
+                                    )).color(theme::accent(ui))).frame(false),
+                                )
+                                .on_hover_text(
+                                    translations::text(self.locale, "{id} · revision {revision}")
+                                        .replace(
+                                            "{id}",
+                                            record["id"].as_str().unwrap_or(translations::text(
+                                                self.locale,
+                                                "Unknown record",
+                                            )),
+                                        )
+                                        .replace(
+                                            "{revision}",
+                                            item["revision"]
+                                                .as_str()
+                                                .unwrap_or(translations::text(self.locale, "Unknown")),
+                                        ),
+                                );
+                            if edit.clicked() {
+                                self.knowledge_workflow.editor.remember_search_result(
+                                    item,
+                                    &self.knowledge_query,
+                                    self.knowledge_limit,
+                                );
+                                self.knowledge_workflow.editor.select_record(item);
+                                self.knowledge_workflow.section = Section::Records;
+                            }
+                            if return_focus_index == Some(row_index)
+                                && self.knowledge_workflow.editor.take_search_return_focus(
+                                record_id,
+                                record_kind,
+                                revision,
+                                &self.knowledge_query,
+                                self.knowledge_limit,
+                            )
+                            {
+                                edit.request_focus();
+                                focused_return_row = true;
+                            }
+                        }
+                    });
                     let statement = record["payload"]["statement"].as_str().unwrap_or_default();
                     let expansion_id = ui.scope_id().with((
                         "statement",
@@ -882,89 +1526,225 @@ impl Desktop {
                         ui.data_mut(|data| data.insert_temp(expansion_id, expanded));
                     }
                     ui.horizontal_wrapped(|ui| {
-                        let color = theme::accent(ui);
-                        theme::badge(
-                            ui,
-                            &knowledge_enum_label(
-                                self.locale,
-                                KnowledgeEnum::RecordKind,
-                                record["kind"].as_str().unwrap_or("unknown"),
-                            ),
-                            color,
-                        )
-                        .on_hover_text(knowledge_enum_tooltip(
-                            self.locale,
-                            record["kind"].as_str().unwrap_or("unknown"),
-                        ));
-                        let color = theme::muted(ui);
-                        theme::badge(
-                            ui,
-                            &knowledge_enum_label(
-                                self.locale,
-                                KnowledgeEnum::Layer,
-                                record["payload"]["layer"].as_str().unwrap_or("unknown"),
-                            ),
-                            color,
-                        )
-                        .on_hover_text(knowledge_enum_tooltip(
-                            self.locale,
-                            record["payload"]["layer"].as_str().unwrap_or("unknown"),
-                        ));
-                        if let Some(freshness) = item["freshness"].as_str() {
-                            let color = theme::state_color(ui, freshness);
-                            theme::badge(
-                                ui,
-                                &translations::text(self.locale, "Sources: {state}").replace(
-                                    "{state}",
-                                    &knowledge_enum_label(
-                                        self.locale,
-                                        KnowledgeEnum::Freshness,
-                                        freshness,
-                                    ),
-                                ),
-                                color,
-                            )
-                            .on_hover_text(knowledge_enum_tooltip(self.locale, freshness));
+                        for (group, value) in [
+                            (KnowledgeEnum::RecordKind, &record["kind"]),
+                            (KnowledgeEnum::Layer, &record["payload"]["layer"]),
+                        ] {
+                            let raw = value.as_str().unwrap_or("unknown");
+                            ui.small(knowledge_enum_label(self.locale, group, raw))
+                                .on_hover_text(knowledge_enum_tooltip(self.locale, raw));
+                        }
+                        if duplicate_title && !record_id.is_empty() {
+                            let identity = format!(
+                                "{}: {record_id}",
+                                translations::text(self.locale, "Record")
+                            );
+                            ui.add(egui::Label::new(egui::RichText::new(identity).small()).wrap());
+                        }
+                        if let Some(state) = item["freshness"].as_str() {
+                            let text = knowledge_enum_label(self.locale, KnowledgeEnum::Freshness, state);
+                            ui.label(egui::RichText::new(text).small().color(theme::state_color(ui, state)))
+                                .on_hover_text(knowledge_enum_tooltip(self.locale, state));
                         }
                     });
                     knowledge_sources(self.locale, ui, record, item["freshness"].as_str());
-                    if self.knowledge_workflow.editor.mode != "read_only"
-                        && self.knowledge_workflow.editor.can_select_record(item)
-                        && ui
-                            .add_enabled(
-                                can_select,
-                                egui::Button::new(translations::text(
-                                    self.locale,
-                                    "Edit this declaration",
-                                )),
-                            )
-                            .on_hover_text(
-                                translations::text(self.locale, "{id} · revision {revision}")
-                                    .replace(
-                                        "{id}",
-                                        record["id"].as_str().unwrap_or(translations::text(
-                                            self.locale,
-                                            "Unknown record",
-                                        )),
-                                    )
-                                    .replace(
-                                        "{revision}",
-                                        item["revision"]
-                                            .as_str()
-                                            .unwrap_or(translations::text(self.locale, "Unknown")),
-                                    ),
-                            )
-                            .clicked()
-                    {
-                        self.knowledge_workflow.editor.select_record(item);
-                        self.knowledge_workflow.section = Section::Records;
-                    }
-                });
-            });
-            ui.add_space(10.0);
+                })
+                .response
+                },
+            );
+            if focused_return_row {
+                ui.scroll_to_rect(row.inner.rect, Some(egui::Align::Center));
+            }
+            ui.add_space(2.0);
         }
         if rows.len() > 128 {
             ui.small(translations::text(self.locale, "Showing 128 of {count} returned declarations. Refine the search to find a specific record.").replace("{count}", &rows.len().to_string()));
+        }
+    }
+
+    fn knowledge_rag_search_results(&self, ui: &mut egui::Ui) {
+        ui.separator();
+        if self
+            .operations
+            .iter()
+            .any(|operation| operation.scope_id == self.scope_id && operation.label == "RAG search")
+        {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(translations::text(
+                    self.locale,
+                    "Searching indexed content…",
+                ));
+            });
+            return;
+        }
+        let query_matches = ui.ctx().data(|data| {
+            data.get_temp::<String>(knowledge_search_query_id(self.scope_id, true))
+                .is_none_or(|submitted| submitted == self.knowledge_query)
+        });
+        if !query_matches {
+            ui.small(translations::text(
+                self.locale,
+                "The query changed. Search again to refresh these results.",
+            ));
+            return;
+        }
+        if self.snapshot_view != "RAG search" {
+            if self.knowledge_query.trim().is_empty() {
+                ui.label(translations::text(self.locale, "Enter a phrase to find passages in indexed project files."));
+            }
+            return;
+        }
+        ui.heading(translations::text(self.locale, "Indexed content results"));
+        let Some(response) = self.snapshot.as_ref() else {
+            ui.label(translations::text(
+                self.locale,
+                "No indexed content result is available.",
+            ));
+            return;
+        };
+        if response["success"] != true {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                translations::text(self.locale, "Indexed content search failed."),
+            );
+            if let Some(error) = response["error"].as_str().filter(|value| !value.is_empty()) {
+                ui.collapsing(translations::text(self.locale, "Technical details"), |ui| {
+                    ui.add(egui::Label::new(error).wrap());
+                });
+            }
+            return;
+        }
+        let mode = response["retrieval_mode"].as_str().unwrap_or_default();
+        if mode == "lexical_fallback"
+            || response["result_source"] == "lexical_fallback"
+            || response["semantic_fallback_used"] == true
+        {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                translations::text(
+                    self.locale,
+                    "Keyword search was used because semantic retrieval was unavailable.",
+                ),
+            );
+            let reason = match response["semantic_fallback"].as_str() {
+                Some("embedding_backend") => {
+                    Some("The embedding runtime could not provide a query vector.")
+                }
+                Some("embedding_qualification_unavailable") => {
+                    Some("The query embedding could not be matched to a verified runtime identity.")
+                }
+                Some("document_embedding_qualification_unavailable") => {
+                    Some("Stored vectors could not be qualified for this query.")
+                }
+                Some("document_embedding_identity_mismatch" | "embedding_space_mismatch") => {
+                    Some("Stored vectors use a different embedding space.")
+                }
+                _ => None,
+            };
+            if let Some(reason) = reason {
+                ui.small(format!(
+                    "{}: {}",
+                    translations::text(self.locale, "Why keyword fallback?"),
+                    translations::text(self.locale, reason),
+                ));
+            }
+        }
+        let mode_label = match mode {
+            "semantic" => "Semantic search",
+            "hybrid" => "Hybrid search",
+            "lexical_fallback" => "Keyword fallback",
+            "lexical" => "Keyword search",
+            _ => "Not reported",
+        };
+        ui.small(format!(
+            "{} · {}",
+            translations::text(self.locale, "Retrieval mode"),
+            translations::text(self.locale, mode_label)
+        ));
+        let provider = response["provider"]
+            .as_str()
+            .or_else(|| response["retrieval_provider"].as_str())
+            .filter(|value| !value.is_empty())
+            .unwrap_or(translations::text(self.locale, "Not reported"));
+        ui.small(format!(
+            "{} · {provider}",
+            translations::text(self.locale, "Provider")
+        ));
+        if response["reindex_required"] == true
+            || response["index_state"] == "stale"
+            || response["stale_reason"].as_str().is_some()
+        {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                translations::text(
+                    self.locale,
+                    "This index needs updating. Select this project under Projects, then use Indexing controls.",
+                ),
+            );
+        }
+        let Some(results) = response["results"].as_array() else {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                translations::text(
+                    self.locale,
+                    "The search response did not include a result list.",
+                ),
+            );
+            return;
+        };
+        if results.is_empty() {
+            ui.label(translations::text(
+                self.locale,
+                "No indexed content matched this query.",
+            ));
+            return;
+        }
+        let shown_count = results.len().min(8);
+        ui.strong(
+            translations::text(self.locale, "Ranked results ({count})")
+                .replace("{count}", &shown_count.to_string()),
+        );
+        if shown_count < results.len() {
+            ui.small(
+                translations::text(
+                    self.locale,
+                    "Showing first {shown} of {count} returned results.",
+                )
+                .replace("{shown}", &shown_count.to_string())
+                .replace("{count}", &results.len().to_string()),
+            );
+        }
+        ui.small(translations::text(
+            self.locale,
+            "Select a result to expand its indexed excerpt.",
+        ));
+        for (index, item) in results.iter().take(shown_count).enumerate() {
+            let path = item["path"]
+                .as_str()
+                .unwrap_or(translations::text(self.locale, "Path not reported"));
+            let path = knowledge_rag_result_path(self.locale, &self.repo, path);
+            let chunk = item["chunk_no"]
+                .as_u64()
+                .map(|value| format!(" · {} {value}", translations::text(self.locale, "Chunk")))
+                .unwrap_or_default();
+            let score = item["score"]
+                .as_f64()
+                .filter(|value| value.is_finite())
+                .map(|value| format!(" · {} {value:.3}", translations::text(self.locale, "Score")))
+                .unwrap_or_default();
+            let title = format!("{}. {}{chunk}{score}", index + 1, path);
+            ui.collapsing(title, |ui| {
+                let text = item["text"].as_str().unwrap_or_default();
+                let excerpt = text.chars().take(700).collect::<String>();
+                ui.add(egui::Label::new(excerpt).wrap());
+                if text.chars().count() > 700 {
+                    ui.small(translations::text(
+                        self.locale,
+                        "Excerpt shortened for display.",
+                    ));
+                }
+            });
         }
     }
 
@@ -1023,8 +1803,17 @@ impl Desktop {
                         || operation.label == "List task handoffs")
             });
         let ready = !self.repo.trim().is_empty() && !busy;
-        ui.label(translations::text(self.locale, "Publish the task's intent and checkpoint, or create a fresh local task from a shared handoff."));
-        ui.small(translations::text(self.locale, "Historical results are context. Every resumed task verifies its own acceptance criteria in this checkout."));
+        let flow_key = knowledge_handoff_flow_id(self.scope_id);
+        let mut flow = ui.data(|data| data.get_temp::<usize>(flow_key).unwrap_or(0).min(1));
+        ui.horizontal_wrapped(|ui| {
+            if theme::tab(ui, translations::text(self.locale, "Hand off"), flow == 0).clicked() {
+                flow = 0;
+            }
+            if theme::tab(ui, translations::text(self.locale, "Take over"), flow == 1).clicked() {
+                flow = 1;
+            }
+        });
+        ui.data_mut(|data| data.insert_temp(flow_key, flow));
         if busy {
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -1038,9 +1827,10 @@ impl Desktop {
             ui.colored_label(ui.visuals().warn_fg_color, notice);
         }
         ui.add_space(10.0);
+        if flow == 0 {
         theme::card(ui).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            knowledge_heading(self.locale, ui, "Publish a task handoff", "1. Choose a task from this repository");
+            knowledge_heading(self.locale, ui, "Hand off a task", "Find a task, review its export, publish after preview.");
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 let label = ui.label(translations::text(self.locale, "Find a task"));
@@ -1146,10 +1936,62 @@ impl Desktop {
             }
             if let Some(outcome) = &self.knowledge_workflow.export_outcome { handoff_outcome(self.locale, ui, KnowledgeResultScope::Export, outcome); }
         });
+        } else {
+        if let Some(preflight) = &self.knowledge_workflow.preflight {
+            ui.add_space(10.0);
+            theme::card(ui).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                let rows = preflight["tasks"]
+                    .as_array()
+                    .or_else(|| preflight["records"].as_array());
+                if let Some(rows) = rows {
+                    let label = translations::text(self.locale, "Readiness report · {count} tasks")
+                        .replace("{count}", &rows.len().to_string());
+                    let expanded_id = knowledge_handoff_readiness_expanded_id(self.scope_id);
+                    let mut expanded = ui.data(|data| data.get_temp::<bool>(expanded_id).unwrap_or(false));
+                    if ui.add(egui::Button::new(label).selected(expanded)).clicked() {
+                        expanded = !expanded;
+                        ui.data_mut(|data| data.insert_temp(expanded_id, expanded));
+                    }
+                    if expanded {
+                        ui.small(translations::text(self.locale, "Every returned task is shown. Readiness is advisory and does not create a task."));
+                        let rows_text = rows
+                            .iter()
+                            .map(|row| {
+                                let mut fields = vec![
+                                    row["state"]
+                                        .as_str()
+                                        .unwrap_or(translations::text(self.locale, "Unknown"))
+                                        .to_owned(),
+                                    row["goal"]
+                                        .as_str()
+                                        .unwrap_or(translations::text(self.locale, "Task"))
+                                        .to_owned(),
+                                ];
+                                if let Some(id) = row["task_id"].as_str().or_else(|| row["id"].as_str()) {
+                                    fields.push(id.to_owned());
+                                }
+                                if let Some(reason) = row["reason"].as_str() {
+                                    fields.push(reason.to_owned());
+                                }
+                                fields.join(" · ")
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        ui.add(egui::Label::new(rows_text).wrap());
+                    }
+                } else {
+                    ui.small(translations::text(self.locale, "No task readiness rows were returned."));
+                }
+                ui.collapsing(translations::text(self.locale, "Technical details"), |ui| {
+                    ui.monospace(serde_json::to_string_pretty(preflight).unwrap_or_default());
+                });
+            });
+        }
         ui.add_space(14.0);
         theme::card(ui).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            knowledge_heading(self.locale, ui, "Resume a shared handoff", "1. Choose a handoff available in this checkout");
+            knowledge_heading(self.locale, ui, "Take over a handoff", "Load a handoff, check its sources, create a local task after preview.");
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 if self.handoff_button(ui, if self.knowledge_workflow.handoffs_loaded { "Refresh handoffs" } else { "Load shared handoffs" },
@@ -1205,14 +2047,20 @@ impl Desktop {
                     ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale, "This preview does not authorize task creation. Review the source checks, resolve any missing or changed dependencies, then preview again."));
                 }
                 if let Some(rows) = preview.detail["dependencies"]["paths"].as_array() {
-                    for row in rows.iter().take(64) {
-                        ui.horizontal_wrapped(|ui| {
-                            let status = row["status"].as_str().unwrap_or(translations::text(self.locale, "Unknown"));
-                            let color = theme::state_color(ui, status);
-                            theme::badge(ui, status, color);
-                            ui.monospace(row["path"].as_str().unwrap_or(translations::text(self.locale, "Source path unavailable")));
+                    let label = translations::text(self.locale, "Source checks · {count} paths")
+                        .replace("{count}", &rows.len().to_string());
+                    egui::CollapsingHeader::new(label)
+                        .id_salt(("knowledge_handoff_source_checks", self.scope_id))
+                        .show(ui, |ui| {
+                            for row in rows {
+                                ui.horizontal_wrapped(|ui| {
+                                    let status = row["status"].as_str().unwrap_or(translations::text(self.locale, "Unknown"));
+                                    let color = theme::state_color(ui, status);
+                                    theme::badge(ui, status, color);
+                                    ui.monospace(row["path"].as_str().unwrap_or(translations::text(self.locale, "Source path unavailable")));
+                                });
+                            }
                         });
-                    }
                 }
                 handoff_preview_details(self.locale, ui, KnowledgeResultScope::Resume, "Bound review receipt", &[
                     ("Shared handoff", &preview.handoff_id), ("Handoff revision", &preview.revision),
@@ -1232,42 +2080,6 @@ impl Desktop {
                 }
             }
         });
-        if let Some(preflight) = &self.knowledge_workflow.preflight {
-            ui.add_space(10.0);
-            theme::card(ui).show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                knowledge_heading(
-                    self.locale,
-                    ui,
-                    "Task handoff readiness report",
-                    "Readiness of the returned tasks",
-                );
-                if let Some(rows) = preflight["tasks"]
-                    .as_array()
-                    .or_else(|| preflight["records"].as_array())
-                {
-                    for row in rows.iter().take(64) {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.strong(
-                                row["state"]
-                                    .as_str()
-                                    .unwrap_or(translations::text(self.locale, "Unknown")),
-                            );
-                            ui.label(
-                                row["goal"]
-                                    .as_str()
-                                    .unwrap_or(translations::text(self.locale, "Task")),
-                            );
-                            if let Some(reason) = row["reason"].as_str() {
-                                ui.label(reason);
-                            }
-                        });
-                    }
-                }
-                ui.collapsing(translations::text(self.locale, "Technical details"), |ui| {
-                    ui.monospace(serde_json::to_string_pretty(preflight).unwrap_or_default());
-                });
-            });
         }
     }
 
@@ -1308,9 +2120,15 @@ impl Desktop {
                 disabled_reason.is_none(),
             )
         } else {
+            let button = egui::Button::new(translations::text(self.locale, label));
+            let button = if operation == "Knowledge catalog" {
+                button.wrap_mode(egui::TextWrapMode::Extend)
+            } else {
+                button
+            };
             ui.add_enabled(
                 disabled_reason.is_none(),
-                egui::Button::new(translations::text(self.locale, label)),
+                button,
             )
         };
         let clicked = response.clicked();
@@ -1329,65 +2147,296 @@ impl Desktop {
         clicked
     }
 
-    fn knowledge_search(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let ready = self.knowledge_browse_pending().is_none() && self.can_navigate();
-        let mut enter = false;
-        let mut clicked = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
-            let label = ui.strong(translations::text(self.locale, "Search"));
-            let query = ui
-                .add(
-                    egui::TextEdit::singleline(&mut self.knowledge_query)
-                        .hint_text(translations::text(
-                            self.locale,
-                            "A behavior, requirement or source…",
-                        ))
-                        .desired_width((ui.available_width() - 190.0).max(80.0)),
+    fn knowledge_search_actions(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, ready: bool) -> bool {
+        let clicked = ui
+            .add_enabled_ui(ready, |ui| {
+                self.knowledge_button(
+                    ui,
+                    ctx,
+                    "Browse all",
+                    "Knowledge catalog",
+                    json!({}),
+                    true,
                 )
-                .labelled_by(label.id);
-            enter = query.enabled()
-                && query.lost_focus()
-                && ui.input(|input| input.key_pressed(egui::Key::Enter));
-            clicked = ui
-                .add_enabled_ui(ready, |ui| {
-                    self.knowledge_button(
-                ui,
-                ctx,
-                "Search knowledge",
-                "Knowledge query",
-                json!({"query":self.knowledge_query,"limit":self.knowledge_limit.to_string()}),
-                !self.knowledge_query.trim().is_empty()
-                    && self.knowledge_query.chars().count() <= 2000,
-            )
-                })
-                .inner;
-        });
-        let query_valid =
-            !self.knowledge_query.trim().is_empty() && self.knowledge_query.chars().count() <= 2000;
-        let root_ready = !self.repo.trim().is_empty();
-        let search_registered = self
-            .operator_catalog
-            .iter()
-            .any(|entry| entry["name"] == "Knowledge query");
-        let search_reason = (query_valid || !root_ready)
-            .then(|| {
-                knowledge_action_disabled_reason(root_ready, query_valid, search_registered, true)
             })
-            .flatten();
+            .inner;
+        ui.menu_button(translations::text(self.locale, "Search options"), |ui| {
+            ui.horizontal(|ui| {
+                let label = ui.label(translations::text(self.locale, "Result limit"));
+                ui.add(egui::DragValue::new(&mut self.knowledge_limit).range(1..=32))
+                    .labelled_by(label.id);
+            });
+            ui.separator();
+            ui.strong(translations::text(self.locale, "Index tools"));
+            for (label, operation) in [
+                ("Validate index", "Knowledge validate"),
+                ("Audit index", "Knowledge audit"),
+                ("Sync status", "Knowledge sync status"),
+            ] {
+                if self.knowledge_button(ui, ctx, label, operation, json!({}), true) {
+                    ui.close();
+                }
+            }
+        });
+        clicked
+    }
+
+    fn knowledge_search(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let source_id = knowledge_search_source_id(self.scope_id);
+        let mut indexed = ctx.data(|data| data.get_temp::<bool>(source_id).unwrap_or(false));
+        let ready = (indexed || self.knowledge_browse_pending().is_none()) && self.can_navigate();
+        let root_ready = !self.repo.trim().is_empty();
         let catalog_registered = self
             .operator_catalog
             .iter()
             .any(|entry| entry["name"] == "Knowledge catalog");
         let browse_reason =
             knowledge_action_disabled_reason(root_ready, true, catalog_registered, true);
+        let mut source_changed = false;
+        let mut browse_clicked = false;
+        let button_font = egui::TextStyle::Button.resolve(ui.style());
+        let text_color = ui.visuals().text_color();
+        let control_labels = [
+            "Search in",
+            "Declarations",
+            "Indexed files",
+            "Browse all",
+            "Search options",
+        ]
+        .map(|label| translations::text(self.locale, label).to_owned());
+        let control_widths = ui.fonts_mut(|fonts| {
+            control_labels.map(|label| {
+                fonts
+                    .layout_no_wrap(label, button_font.clone(), text_color)
+                    .size()
+                    .x
+            })
+        });
+        let button_padding = ui.spacing().button_padding.x * 2.0;
+        let item_spacing = 8.0;
+        let source_width = control_widths[0]
+            + control_widths[1]
+            + control_widths[2]
+            + button_padding * 2.0
+            + item_spacing * 2.0;
+        let actions_width = control_widths[3]
+            + control_widths[4]
+            + button_padding * 2.0
+            + item_spacing;
+        let inline_width = source_width + actions_width + item_spacing + 16.0;
+        let inline_controls = ui.available_width() >= inline_width;
+        if inline_controls {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
+                knowledge_search_source_controls(
+                    self.locale,
+                    ui,
+                    &mut indexed,
+                    &mut source_changed,
+                );
+                if !indexed {
+                    ui.add_space(4.0);
+                    browse_clicked = self.knowledge_search_actions(ui, ctx, ready);
+                }
+            });
+        } else {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
+                knowledge_search_source_controls(
+                    self.locale,
+                    ui,
+                    &mut indexed,
+                    &mut source_changed,
+                );
+            });
+            if !indexed {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
+                    browse_clicked = self.knowledge_search_actions(ui, ctx, ready);
+                });
+            }
+        }
+        ctx.data_mut(|data| data.insert_temp(source_id, indexed));
+        if !indexed {
+            if let Some(reason) = browse_reason {
+                ui.small(translations::text(self.locale, reason));
+            }
+        }
+        let mut enter = false;
+        let mut clicked = false;
+        let rag_pending = self.operations.iter().any(|operation| {
+            operation.scope_id == self.scope_id && operation.label == "RAG search"
+        });
+        let mut rag_clicked = false;
+        let search_registered = self
+            .operator_catalog
+            .iter()
+            .any(|entry| entry["name"] == "Knowledge query");
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+            let label = ui.strong(translations::text(self.locale, "Search"));
+            let stacked = ui.available_width() < 340.0;
+            let field_width = if stacked {
+                (ui.available_width() - 16.0).max(64.0)
+            } else {
+                (ui.available_width() - 238.0).max(110.0)
+            };
+            let query = ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.knowledge_query)
+                        .hint_text(translations::text(
+                            self.locale,
+                            if indexed { "Search project files…" } else { "A behavior, requirement or source…" },
+                        ))
+                        .desired_width(field_width),
+                )
+                .labelled_by(label.id);
+            if self
+                .knowledge_workflow
+                .editor
+                .pending_search_return_target(&self.knowledge_query, self.knowledge_limit)
+                .is_some()
+            {
+                let target_is_selectable = if let Some(result) =
+                    self.knowledge_workflow.search_result.as_ref()
+                {
+                    result["records"].as_array().is_some_and(|rows| {
+                        self.knowledge_workflow
+                            .editor
+                            .pending_search_return_index(
+                                rows,
+                                &self.knowledge_query,
+                                self.knowledge_limit,
+                            )
+                            .is_some()
+                    })
+                } else {
+                    self.knowledge_workflow
+                        .editor
+                        .pending_search_return_index(
+                            &self.knowledge_workflow.editor.records,
+                            &self.knowledge_query,
+                            self.knowledge_limit,
+                        )
+                        .is_some()
+                };
+                let return_link_available = !indexed
+                    && ready
+                    && !self.knowledge_editor_busy()
+                    && !self.knowledge_workflow.editor.recovery_ready()
+                    && self
+                        .knowledge_workflow
+                        .editor
+                        .pending_selection_title()
+                        .is_none()
+                    && self.knowledge_workflow.editor.mode != "read_only"
+                    && target_is_selectable;
+                let user_is_typing = ui.ctx().input(|input| {
+                    input.events.iter().any(|event| match event {
+                        egui::Event::Text(_) | egui::Event::Paste(_) => true,
+                        egui::Event::Key {
+                            key: egui::Key::Backspace | egui::Key::Delete,
+                            pressed: true,
+                            ..
+                        } => true,
+                        _ => false,
+                    })
+                });
+                if !source_changed {
+                    if user_is_typing {
+                        self.knowledge_workflow.editor.clear_search_return_focus();
+                    } else if !indexed && !return_link_available && ready {
+                        query.request_focus();
+                        self.knowledge_workflow.editor.clear_search_return_focus();
+                    }
+                }
+            }
+            if stacked {
+                ui.end_row();
+            }
+            enter = query.enabled()
+                && query.lost_focus()
+                && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            let query_valid = !self.knowledge_query.trim().is_empty()
+                && self.knowledge_query.chars().count() <= 2000;
+            if indexed {
+                let enabled = ready && root_ready && query_valid && !rag_pending;
+                rag_clicked = knowledge_primary(ui, translations::text(self.locale, "Run search"), enabled)
+                    .on_disabled_hover_text(translations::text(self.locale, "Select a project and enter a search query first."))
+                    .clicked() || (enter && enabled);
+                return;
+            }
+            clicked = ui
+                .add_enabled_ui(ready, |ui| {
+                    self.knowledge_button(
+                        ui, ctx, "Run search", "Knowledge query",
+                        json!({"query":self.knowledge_query,"limit":self.knowledge_limit.to_string()}),
+                        query_valid,
+                    )
+                })
+                .inner;
+            let search_reason = (query_valid || !root_ready)
+                .then(|| {
+                    knowledge_action_disabled_reason(
+                        root_ready,
+                        query_valid,
+                        search_registered,
+                        true,
+                    )
+                })
+                .flatten();
+            if let Some(reason) = search_reason.filter(|reason| Some(*reason) != browse_reason) {
+                ui.small(translations::text(self.locale, reason));
+            }
+        });
+        let query_valid =
+            !self.knowledge_query.trim().is_empty() && self.knowledge_query.chars().count() <= 2000;
+        if rag_clicked {
+            ctx.data_mut(|data| {
+                data.insert_temp(
+                    knowledge_search_query_id(self.scope_id, true),
+                    self.knowledge_query.clone(),
+                )
+            });
+            self.submit(
+                ctx,
+                "RAG search".into(),
+                crate::contracts::request(
+                    "read",
+                    json!({
+                        "view":"RAG search",
+                        "root":self.repo.clone(),
+                        "query":self.knowledge_query.clone(),
+                    }),
+                ),
+            );
+        }
+        let search_reason = (query_valid || !root_ready)
+            .then(|| {
+                knowledge_action_disabled_reason(root_ready, query_valid, search_registered, true)
+            })
+            .flatten();
         let can_search = query_valid && search_reason.is_none();
-        if enter && !clicked && can_search && ready {
+        if clicked || (enter && !clicked && can_search && ready) {
+            self.knowledge_workflow
+                .editor
+                .keep_search_return_for(&self.knowledge_query, self.knowledge_limit);
+            ctx.data_mut(|data| {
+                data.insert_temp(
+                    knowledge_search_query_id(self.scope_id, false),
+                    self.knowledge_query.clone(),
+                )
+            });
+        }
+        if !indexed && enter && !clicked && can_search && ready {
             self.run_operator_operation(
                 ctx,
                 "Knowledge query",
                 json!({"query":self.knowledge_query,"limit":self.knowledge_limit.to_string()}),
             );
+        }
+        if browse_clicked {
+            self.knowledge_workflow.editor.clear_search_return();
         }
         if self.knowledge_query.chars().count() > 2000 {
             ui.colored_label(
@@ -1398,80 +2447,61 @@ impl Desktop {
                 ),
             );
         }
-        if let Some(reason) = search_reason {
-            ui.small(translations::text(self.locale, reason));
+        if indexed {
+            return;
         }
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
-            ui.add_enabled_ui(ready, |ui| {
-                self.knowledge_button(ui, ctx, "Browse all", "Knowledge catalog", json!({}), true);
-            });
-            if browse_reason != search_reason {
-                if let Some(reason) = browse_reason {
-                    ui.small(translations::text(self.locale, reason));
-                }
-            }
-            ui.menu_button(translations::text(self.locale, "Search options"), |ui| {
-                ui.horizontal(|ui| {
-                    let label = ui.label(translations::text(self.locale, "Result limit"));
-                    ui.add(egui::DragValue::new(&mut self.knowledge_limit).range(1..=32))
-                        .labelled_by(label.id);
-                });
-            });
-            ui.menu_button(translations::text(self.locale, "Index tools"), |ui| {
-                for (label, operation) in [
-                    ("Validate index", "Knowledge validate"),
-                    ("Audit index", "Knowledge audit"),
-                    ("Sync status", "Knowledge sync status"),
-                ] {
-                    if self.knowledge_button(ui, ctx, label, operation, json!({}), true) {
-                        ui.close();
-                    }
-                }
-            });
-        });
     }
 
     fn knowledge_changes(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let mode_key = knowledge_change_mode_id(self.scope_id);
+        let mut mode = ui.data(|data| data.get_temp::<usize>(mode_key).unwrap_or(0).min(1));
+        ui.horizontal_wrapped(|ui| {
+            if theme::tab(ui, translations::text(self.locale, "Compare revisions"), mode == 0).clicked() {
+                mode = 0;
+            }
+            if theme::tab(ui, translations::text(self.locale, "Inspect file impact"), mode == 1).clicked() {
+                mode = 1;
+            }
+        });
+        ui.data_mut(|data| data.insert_temp(mode_key, mode));
         theme::card(ui).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            knowledge_heading(
-                self.locale,
-                ui,
-                "Repository changes",
-                "Compare revisions or inspect the impact of changed files.",
-            );
             ui.add_space(8.0);
-            ui.horizontal_wrapped(|ui| {
-                let label = ui.label(translations::text(self.locale, "Base revision"));
-                ui.text_edit_singleline(&mut self.knowledge_base)
+            if mode == 0 {
+                knowledge_heading(self.locale, ui, "Compare repository revisions", "Review changes between two revisions.");
+                ui.horizontal_wrapped(|ui| {
+                    let label = ui.label(translations::text(self.locale, "Base revision"));
+                    ui.text_edit_singleline(&mut self.knowledge_base)
+                        .labelled_by(label.id);
+                    let label = ui.label(translations::text(self.locale, "Head revision"));
+                    ui.text_edit_singleline(&mut self.knowledge_head)
+                        .labelled_by(label.id);
+                });
+                self.knowledge_button(
+                    ui,
+                    ctx,
+                    "Compare knowledge revisions",
+                    "Knowledge diff",
+                    json!({"base":self.knowledge_base,"head":self.knowledge_head}),
+                    !self.knowledge_base.trim().is_empty(),
+                );
+            } else {
+                knowledge_heading(self.locale, ui, "Inspect file impact", "Check which records depend on changed paths.");
+                let label = ui.label(translations::text(
+                    self.locale,
+                    "Changed repository-relative paths, one per line",
+                ));
+                ui.text_edit_multiline(&mut self.knowledge_paths)
                     .labelled_by(label.id);
-                let label = ui.label(translations::text(self.locale, "Head revision"));
-                ui.text_edit_singleline(&mut self.knowledge_head)
-                    .labelled_by(label.id);
-            });
-            self.knowledge_button(
-                ui,
-                ctx,
-                "Compare knowledge revisions",
-                "Knowledge diff",
-                json!({"base":self.knowledge_base,"head":self.knowledge_head}),
-                !self.knowledge_base.trim().is_empty(),
-            );
-            let label = ui.label(translations::text(
-                self.locale,
-                "Changed repository-relative paths, one per line",
-            ));
-            ui.text_edit_multiline(&mut self.knowledge_paths)
-                .labelled_by(label.id);
-            self.knowledge_button(
-                ui,
-                ctx,
-                "Inspect impact",
-                "Knowledge impact",
-                json!({"changed-path":self.knowledge_paths}),
-                !self.knowledge_paths.trim().is_empty(),
-            );
+                self.knowledge_button(
+                    ui,
+                    ctx,
+                    "Inspect impact",
+                    "Knowledge impact",
+                    json!({"changed-path":self.knowledge_paths}),
+                    !self.knowledge_paths.trim().is_empty(),
+                );
+            }
         });
     }
 
@@ -1480,33 +2510,13 @@ impl Desktop {
         self.knowledge_workflow.editor.locale = self.locale;
         self.knowledge_workflow
             .ensure_scope(self.scope_id, &self.repo);
-        if self.operator_catalog.is_empty() {
-            if self.operations.iter().any(|operation| {
-                operation.scope_id == self.scope_id
-                    && operation.key.starts_with("operator_catalog:")
-            }) {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(translations::text(
-                        self.locale,
-                        "Loading knowledge actions…",
-                    ));
-                });
-                return;
-            }
-            ui.label(translations::text(
-                self.locale,
-                "Knowledge actions have not been loaded.",
-            ));
-            if theme::primary_button(
-                ui,
-                translations::text(self.locale, "Load knowledge actions"),
-            )
-            .clicked()
-            {
-                self.refresh(ctx);
-            }
-            return;
+        // Keep the former Indexed section as a source preference when an old
+        // in-memory view returns, then route it into the shared search page.
+        if self.knowledge_workflow.section == Section::Indexed {
+            ctx.data_mut(|data| {
+                data.insert_temp(knowledge_search_source_id(self.scope_id), true)
+            });
+            self.knowledge_workflow.section = Section::Explore;
         }
         let root_ready = !self.repo.trim().is_empty();
         if root_ready
@@ -1531,13 +2541,43 @@ impl Desktop {
             ));
         }
 
-        ui.horizontal_wrapped(|ui| {
-            for (section, label) in [
-                (Section::Explore, "Browse"),
-                (Section::Records, "Declarations"),
-                (Section::Handoffs, "Task handoffs"),
-                (Section::Advanced, "Advanced"),
-            ] {
+        let sections = [
+            (Section::Explore, "Search"),
+            (Section::Records, "Editor"),
+            (Section::Handoffs, "Task handoffs"),
+            (Section::Advanced, "Advanced"),
+        ];
+        let compact_sections = ctx.input(|input| input.content_rect().width()) < 520.0
+            || ui.available_width() < 520.0;
+        if compact_sections {
+            let selected = sections
+                .iter()
+                .find_map(|(section, label)| {
+                    (*section == self.knowledge_workflow.section).then_some(*label)
+                })
+                .unwrap_or("Search");
+            let label = ui.label(translations::text(self.locale, "Knowledge section"));
+            egui::ComboBox::from_id_salt(("knowledge_section", self.scope_id))
+                .selected_text(translations::text(self.locale, selected))
+                .width(ui.available_width().min(300.0))
+                .show_ui(ui, |ui| {
+                    for (section, label) in sections {
+                        if ui
+                            .selectable_label(
+                                self.knowledge_workflow.section == section,
+                                translations::text(self.locale, label),
+                            )
+                            .clicked()
+                        {
+                            self.knowledge_workflow.section = section;
+                        }
+                    }
+                })
+                .response
+                .labelled_by(label.id);
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                for (section, label) in sections {
                 if theme::tab(
                     ui,
                     translations::text(self.locale, label),
@@ -1547,38 +2587,61 @@ impl Desktop {
                 {
                     self.knowledge_workflow.section = section;
                 }
-            }
-        });
-        ui.add_space(4.0);
-        let section = self.knowledge_workflow.section;
-        let advanced_key = ui
-            .scope_id()
-            .with(("knowledge_advanced_panel", self.scope_id));
-        let mut advanced_panel = ui.data(|data| data.get_temp::<usize>(advanced_key).unwrap_or(0));
-        if section == Section::Advanced {
-            ui.horizontal_wrapped(|ui| {
-                for (index, label) in [
-                    "Finding remediation",
-                    "Setup, import & reviews",
-                    "Batch operations & projection",
-                    "Repository changes",
-                ]
-                .iter()
-                .enumerate()
-                {
-                    if theme::tab(
-                        ui,
-                        translations::text(self.locale, label),
-                        advanced_panel == index,
-                    )
-                    .clicked()
-                    {
-                        advanced_panel = index;
-                    }
                 }
             });
-            ui.data_mut(|data| data.insert_temp(advanced_key, advanced_panel));
+        }
+        ui.add_space(4.0);
+        let section = self.knowledge_workflow.section;
+        let advanced_key = knowledge_advanced_panel_id(self.scope_id);
+        let mut advanced_panel = ui.data(|data| data.get_temp::<usize>(advanced_key).unwrap_or(0));
+        if section == Section::Advanced {
+            let actions = [
+                    "Finding remediation",
+                    "Initialize this repository",
+                    "Import a knowledge record",
+                    "Review a finding",
+                    "Batch operations & projection",
+                    "Repository changes",
+                    "Agent memory",
+                ];
+            let selected = actions
+                .get(advanced_panel)
+                .copied()
+                .unwrap_or("Finding remediation");
+            let previous_panel = advanced_panel;
+            let label = ui.label(translations::text(self.locale, "Advanced action"));
+            egui::ComboBox::from_id_salt(("knowledge_advanced_action", self.scope_id))
+                .selected_text(translations::text(self.locale, selected))
+                .width(ui.available_width().min(480.0))
+                .show_ui(ui, |ui| {
+                    for (index, label) in actions.iter().enumerate() {
+                        ui.selectable_value(
+                            &mut advanced_panel,
+                            index,
+                            translations::text(self.locale, label),
+                        );
+                    }
+                })
+                .response
+                .labelled_by(label.id);
+            let open_agent_memory = previous_panel != 6 && advanced_panel == 6;
+            if open_agent_memory {
+                advanced_panel = previous_panel;
+                ui.data_mut(|data| data.insert_temp(advanced_key, advanced_panel));
+                if let Some((page, view)) = view_destination("Memory") {
+                    self.open_destination(ctx, page, view);
+                    if (self.page, self.view) == (page, view) {
+                        return;
+                    }
+                }
+            } else {
+                ui.data_mut(|data| data.insert_temp(advanced_key, advanced_panel));
+            }
             ui.add_space(10.0);
+        }
+        if section != Section::Explore && self.operator_catalog.is_empty() {
+            self.knowledge_catalog_loading(ui, ctx);
+            return;
         }
         if section == Section::Handoffs {
             self.knowledge_handoffs(ui, ctx);
@@ -1591,9 +2654,18 @@ impl Desktop {
 
         if section == Section::Explore {
             self.knowledge_search(ui, ctx);
-            self.knowledge_catalog_results(ui);
+            if ctx.data(|data| {
+                data.get_temp::<bool>(knowledge_search_source_id(self.scope_id))
+                    .unwrap_or(false)
+            }) {
+                self.knowledge_rag_search_results(ui);
+            } else if self.operator_catalog.is_empty() {
+                self.knowledge_catalog_loading(ui, ctx);
+            } else {
+                self.knowledge_catalog_results(ui);
+            }
         }
-        if section == Section::Advanced && advanced_panel == 3 {
+        if section == Section::Advanced && advanced_panel == 5 {
             self.knowledge_changes(ui, ctx);
         }
 
@@ -1633,16 +2705,24 @@ impl Desktop {
         });
         }
 
-        if section == Section::Advanced && advanced_panel == 1 {
+        if section == Section::Advanced && (1..=3).contains(&advanced_panel) {
             theme::card(ui).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            knowledge_heading(self.locale, ui, "Initialization, JSON import, and finding decisions", "Set up repository knowledge, import a record or record a review.");
-            ui.add_space(8.0);
-            theme::section(ui, translations::text(self.locale, "Initialize this repository"));
+            if advanced_panel != 1 {
+                let heading = if advanced_panel == 2 {
+                    "Import a knowledge record"
+                } else {
+                    "Review a finding"
+                };
+                knowledge_heading(self.locale, ui, heading, "");
+                ui.add_space(8.0);
+            }
+            if advanced_panel == 1 {
             ui.horizontal_wrapped(|ui| {
-                let label = ui.label(translations::text(self.locale, "Project UUID"));
-                ui.text_edit_singleline(&mut self.knowledge_project_id).labelled_by(label.id);
-                ui.label(translations::text(self.locale, "Mode"));
+                theme::section(ui, translations::text(self.locale, "Project root"));
+                ui.monospace(&self.repo);
+            });
+            ui.horizontal_wrapped(|ui| {
                 let modes = [
                     ("shared", "Shared"),
                     ("review_only", "Review only"),
@@ -1655,7 +2735,7 @@ impl Desktop {
                             .then_some(translations::text(self.locale, label))
                     })
                     .unwrap_or(self.knowledge_mode.as_str());
-                egui::ComboBox::from_label(translations::text(self.locale, "Knowledge mode"))
+                egui::ComboBox::from_label(translations::text(self.locale, "Mode"))
                     .selected_text(selected_mode)
                     .show_ui(ui, |ui| {
                         for (mode, label) in modes {
@@ -1669,10 +2749,22 @@ impl Desktop {
                     .response
                     .on_hover_text(knowledge_enum_tooltip(self.locale, &self.knowledge_mode));
             });
-            ui.horizontal_wrapped(|ui| {
-                let label = ui.label(translations::text(self.locale, "Initialization operation ID (reuse only to retry)"));
-                ui.text_edit_singleline(&mut self.knowledge_init_operation_id).labelled_by(label.id);
-            });
+            egui::CollapsingHeader::new(translations::text(self.locale, "Optional identifiers"))
+                .id_salt(("knowledge_initialization_identifiers", self.scope_id))
+                .default_open(
+                    !self.knowledge_project_id.trim().is_empty()
+                        || !self.knowledge_init_operation_id.trim().is_empty(),
+                )
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let label = ui.label(translations::text(self.locale, "Project UUID"));
+                        ui.text_edit_singleline(&mut self.knowledge_project_id).labelled_by(label.id);
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        let label = ui.label(translations::text(self.locale, "Initialization operation ID (reuse only to retry)"));
+                        ui.text_edit_singleline(&mut self.knowledge_init_operation_id).labelled_by(label.id);
+                    });
+                });
             self.knowledge_button(
                 ui,
                 ctx,
@@ -1681,10 +2773,37 @@ impl Desktop {
                 json!({"project-id":self.knowledge_project_id,"knowledge-mode":self.knowledge_mode,"operation-id":self.knowledge_init_operation_id}),
                 true,
             );
-
-            ui.add_space(14.0);
-            ui.separator();
-            theme::section(ui, translations::text(self.locale, "Import a knowledge record"));
+            if let Some(report) = self.snapshot.as_ref().and_then(|snapshot| {
+                verified_knowledge_initialization(
+                    &self.snapshot_view,
+                    self.current(),
+                    &self.knowledge_project_id,
+                    snapshot,
+                )
+            }) {
+                ui.separator();
+                ui.strong(translations::text(self.locale, "Initialization verified"));
+                ui.small(translations::text(self.locale, "The current operation snapshot confirms the saved project manifest."));
+                ui.horizontal_wrapped(|ui| {
+                    theme::section(ui, translations::text(self.locale, "Manifest path"));
+                    ui.monospace(
+                        std::path::Path::new(&self.repo)
+                            .join(".local-ai-hub/project.json")
+                            .display()
+                            .to_string(),
+                    );
+                });
+                ui.horizontal_wrapped(|ui| {
+                    theme::section(ui, translations::text(self.locale, "Project UUID"));
+                    ui.monospace(report["project_id"].as_str().unwrap_or_default());
+                });
+                ui.horizontal_wrapped(|ui| {
+                    theme::section(ui, translations::text(self.locale, "File revision"));
+                    ui.monospace(report["file_revision"].as_str().unwrap_or_default());
+                });
+            }
+            }
+            if advanced_panel == 2 {
             ui.horizontal_wrapped(|ui| {
                 let label = ui.label(translations::text(self.locale, "Record JSON file"));
                 ui.text_edit_singleline(&mut self.knowledge_record_file).labelled_by(label.id);
@@ -1719,10 +2838,8 @@ impl Desktop {
                 json!({"record-file":self.knowledge_record_file,"expected-revision":self.knowledge_revision,"operation-id":self.knowledge_save_operation_id}),
                 !self.knowledge_record_file.trim().is_empty(),
             );
-
-            ui.add_space(14.0);
-            ui.separator();
-            theme::section(ui, translations::text(self.locale, "Review a finding"));
+            }
+            if advanced_panel == 3 {
             self.knowledge_button(
                 ui,
                 ctx,
@@ -1829,10 +2946,11 @@ impl Desktop {
                     && !self.knowledge_subject.trim().is_empty()
                     && !self.knowledge_reason.trim().is_empty(),
             );
+            }
         });
         }
 
-        if section == Section::Advanced && advanced_panel == 2 {
+        if section == Section::Advanced && advanced_panel == 4 {
             theme::card(ui).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             knowledge_heading(self.locale, ui, "Batch operations and projection", "Apply the reviewed batch, recover a save or rebuild the projection.");
@@ -1886,6 +3004,184 @@ impl Desktop {
 mod tests {
     use super::*;
     use crate::knowledge_workflow::{ExportPreview, Outcome, ResumePreview};
+
+    #[test]
+    fn knowledge_search_sources_share_one_scroll_section() {
+        let mut app = Desktop::new();
+        for (section, expected) in [
+            (Section::Explore, "declarations"),
+            (Section::Indexed, "declarations"),
+            (Section::Records, "editor"),
+            (Section::Handoffs, "handoffs"),
+            (Section::Advanced, "advanced"),
+        ] {
+            app.knowledge_workflow.section = section;
+            assert_eq!(app.knowledge_scroll_section_key(), expected);
+        }
+    }
+
+    #[test]
+    fn knowledge_scroll_flow_keys_follow_scoped_choices() {
+        let mut app = Desktop::new();
+        let ctx = egui::Context::default();
+        app.knowledge_workflow.section = Section::Handoffs;
+        for (flow, expected) in [(0_usize, 0_usize), (1, 1)] {
+            ctx.data_mut(|data| data.insert_temp(knowledge_handoff_flow_id(app.scope_id), flow));
+            assert_eq!(app.knowledge_scroll_flow_key(&ctx), expected);
+        }
+        app.knowledge_workflow.section = Section::Advanced;
+        for (panel, mode, expected) in [
+            (0_usize, 0_usize, 2_usize),
+            (4, 0, 6),
+            (5, 0, 7),
+            (5, 1, 8),
+            (6, 0, 9),
+        ] {
+            ctx.data_mut(|data| {
+                data.insert_temp(knowledge_advanced_panel_id(app.scope_id), panel);
+                data.insert_temp(knowledge_change_mode_id(app.scope_id), mode);
+            });
+            assert_eq!(app.knowledge_scroll_flow_key(&ctx), expected);
+        }
+        app.knowledge_workflow.section = Section::Explore;
+        assert_eq!(app.knowledge_scroll_flow_key(&ctx), 0);
+    }
+
+    #[test]
+    fn revision_conflict_comparison_shows_only_changed_editable_fields() {
+        let current = json!({"payload":{
+            "title":"Current title",
+            "statement":"Same statement",
+            "layer":"observed"
+        }});
+        let reviewed = json!({"payload":{
+            "title":"Reviewed title",
+            "statement":"Same statement",
+            "layer":"intended"
+        }});
+
+        assert_eq!(
+            knowledge_conflict_fields(&current, &reviewed),
+            vec![
+                ("title", "Current title", "Reviewed title"),
+                ("layer", "observed", "intended"),
+            ]
+        );
+    }
+
+    #[test]
+    fn knowledge_conflict_explains_rejection_and_compares_current_with_reviewed_draft() {
+        for locale in [
+            crate::settings::Locale::English,
+            crate::settings::Locale::Czech,
+        ] {
+            for width in [390.0, 800.0] {
+                let mut app = browse_fixture();
+                app.locale = locale;
+                app.knowledge_workflow.section = Section::Records;
+                let ctx = egui::Context::default();
+                theme::install(&ctx);
+                let frame = |app: &mut Desktop| {
+                    crate::run_ui_frame(
+                        &ctx,
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(width, 1000.0),
+                            )),
+                            ..Default::default()
+                        },
+                        |ui| app.knowledge_editor(ui, &ctx),
+                    )
+                };
+                {
+                    let editor = &mut app.knowledge_workflow.editor;
+                    editor.locale = locale;
+                    editor.select(0);
+                    editor.draft.as_mut().unwrap().statement =
+                        "Reviewed statement from my draft".into();
+                    editor.begin_preview().unwrap();
+                    let draft = editor.draft.as_ref().unwrap();
+                    let reviewed = draft.materialize(locale).unwrap();
+                    let original_revision = draft.revision.clone();
+                    editor.observe(
+                        editor::PREVIEW,
+                        &json!({"success":true,"exit_code":0,"report":{
+                            "success":true,"preview":true,"project_id":editor.project_id,
+                            "preview_digest":"a".repeat(64),"writable_mode":true,
+                            "records":[{"record":reviewed,"expected_revision":original_revision}]
+                        }}),
+                    );
+                    assert!(editor.apply_fields(false).is_some());
+                    editor.observe(
+                        editor::SAVE,
+                        &json!({"success":false,"exit_code":1,"report":{
+                            "success":false,"error":"RepoPlanConflictError"
+                        }}),
+                    );
+                    assert!(editor.recovery_ready());
+                    assert!(editor.conflict_write_was_rejected());
+                }
+
+                let pre_readback = rendered_text(&frame(&mut app));
+                assert!(pre_readback.contains("Reviewed statement from my draft"));
+                assert!(pre_readback.contains("Keep source evidence with every decision"));
+                assert!(pre_readback.contains(translations::text(locale, "Your reviewed draft")));
+                assert!(!pre_readback.contains(translations::text(locale, "Review changes")));
+                assert_eq!(
+                    pre_readback
+                        .matches(translations::text(locale, "Refresh catalog"))
+                        .count(),
+                    1,
+                    "definite conflict should offer one catalog refresh before readback"
+                );
+
+                {
+                    let editor = &mut app.knowledge_workflow.editor;
+                    let mut current = editor.records[0]["record"].clone();
+                    current["payload"]["statement"] =
+                        json!("Another author's current statement");
+                    editor.observe(
+                        "Knowledge catalog",
+                        &json!({"success":true,"exit_code":0,"report":{
+                            "project_id":editor.project_id,"mode":"shared","complete":true,
+                            "records":[{"record":current,"revision":"b".repeat(64)}]
+                        }}),
+                    );
+                    assert!(editor.recovery_ready());
+                    assert!(editor.has_verified_conflict_readback());
+                    assert!(!editor.can_start_conflict_draft());
+                }
+
+                let output = frame(&mut app);
+                let visible = rendered_text(&output);
+                assert!(visible.contains(translations::text(
+                    locale,
+                    "The write was explicitly rejected because the revision changed. Your draft and original revision remain unchanged; nothing was saved or merged."
+                )), "missing plain conflict explanation at {width}px: {visible}");
+                assert!(visible.contains(translations::text(
+                    locale,
+                    "Current revision in the catalog"
+                )));
+                assert!(visible.contains(translations::text(locale, "Your reviewed draft")));
+                assert!(visible.contains("Another author's current statement"));
+                assert!(visible.contains(translations::text(
+                    locale,
+                    "Select the fields to keep from your draft. Other fields will use the current catalog values."
+                )));
+                assert!(visible.contains("Reviewed statement from my draft"));
+                assert!(!visible.contains("RepoPlanConflictError"));
+                assert_eq!(
+                    visible
+                        .matches(translations::text(locale, "Refresh catalog"))
+                        .count(),
+                    1,
+                    "definite conflict should offer one catalog refresh after readback"
+                );
+                app.knowledge_workflow.editor.discard_review();
+            }
+        }
+    }
 
     #[test]
     fn knowledge_catalog_shows_loading_only_for_its_current_scope() {
@@ -2013,6 +3309,85 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_knowledge_titles_show_record_ids_without_expanding_unique_rows() {
+        for locale in [
+            crate::settings::Locale::English,
+            crate::settings::Locale::Czech,
+        ] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            let records = &mut app.knowledge_workflow.editor.records;
+            records[0]["record"]["id"] = json!("duplicate-id-a");
+            records[0]["record"]["payload"]["title"] = json!("Repeated title");
+            records[0]["revision"] = json!("a".repeat(64));
+            records[1]["record"]["id"] = json!("duplicate-id-b");
+            records[1]["record"]["payload"]["title"] = json!("Repeated title");
+            records[1]["revision"] = json!("b".repeat(64));
+
+            let mut untitled_a = records[0].clone();
+            untitled_a["record"]["id"] = json!("untitled-id-a");
+            untitled_a["record"]["payload"]
+                .as_object_mut()
+                .unwrap()
+                .remove("title");
+            untitled_a["revision"] = json!("c".repeat(64));
+            let mut untitled_b = untitled_a.clone();
+            untitled_b["record"]["id"] = json!("untitled-id-b");
+            untitled_b["revision"] = json!("d".repeat(64));
+            let mut unique = untitled_a.clone();
+            unique["record"]["id"] = json!("unique-id-hidden");
+            unique["record"]["payload"]["title"] = json!("One unique title");
+            unique["revision"] = json!("e".repeat(64));
+            records.extend([untitled_a, untitled_b, unique]);
+            let search_records = records.clone();
+            app.knowledge_workflow.search_result = Some(json!({
+                "complete":true,
+                "records":search_records
+            }));
+
+            for width in [390.0, 800.0] {
+                let ctx = egui::Context::default();
+                theme::install(&ctx);
+                ctx.enable_accesskit();
+                let output = crate::run_ui_frame(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 1200.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| app.knowledge_catalog_results(ui),
+                );
+                let visible = rendered_text(&output);
+                for id in [
+                    "duplicate-id-a",
+                    "duplicate-id-b",
+                    "untitled-id-a",
+                    "untitled-id-b",
+                ] {
+                    assert!(visible.contains(id), "missing {id} at {width}px: {visible}");
+                }
+                assert!(visible.contains(translations::text(locale, "Untitled declaration")));
+                assert!(!visible.contains("unique-id-hidden"));
+                let tree = output.platform_output.accesskit_update.unwrap();
+                assert_eq!(
+                    tree.nodes
+                        .iter()
+                        .filter(|(_, node)| {
+                            node.role() == egui::accesskit::Role::Button
+                                && node.label() == Some(translations::text(locale, "Edit this declaration"))
+                        })
+                        .count(),
+                    3,
+                    "only the three titled records are editable at {width}px"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn selected_project_missing_has_one_recovery_action_in_knowledge() {
         let mut app = browse_fixture();
         app.repo = "/nonexistent-knowledge-ui-test-root".into();
@@ -2137,37 +3512,52 @@ mod tests {
 
     #[test]
     fn browse_keeps_search_and_first_statement_visible_in_the_compact_window() {
-        for size in [
-            egui::vec2(390.0, 700.0),
-            egui::vec2(800.0, 500.0),
-            egui::vec2(1200.0, 760.0),
+        for (size, compact_sections) in [
+            (egui::vec2(390.0, 700.0), true),
+            (egui::vec2(530.0, 700.0), true),
+            (egui::vec2(800.0, 500.0), false),
+            (egui::vec2(1200.0, 760.0), false),
         ] {
             let mut app = browse_fixture();
             let ctx = egui::Context::default();
             theme::install(&ctx);
             ctx.enable_accesskit();
-            let frame = |app: &mut Desktop| {
+            let frame = |app: &mut Desktop, events: Vec<egui::Event>| {
                 crate::run_ui_frame(
                     &ctx,
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        events,
                         ..Default::default()
                     },
                     |ui| app.render_ui(ui),
                 )
             };
-            let _ = frame(&mut app);
-            let output = frame(&mut app);
+            let _ = frame(&mut app, vec![]);
+            let output = frame(&mut app, vec![]);
             let tree = output.platform_output.accesskit_update.as_ref().unwrap();
-            for label in [
-                "Browse",
-                "Declarations",
-                "Task handoffs",
-                "Advanced",
-                "Search knowledge",
-                "Browse all",
-                "Index tools",
-            ] {
+            let mut required_labels = vec!["Run search", "Browse all", "Search options"];
+            let compact_section_bounds = if compact_sections {
+                let selected_label = translations::text(app.locale, "Search");
+                let section_bounds = rendered_text_bounds(&output, selected_label)
+                    .unwrap_or_else(|| panic!("Missing compact Knowledge section selector"));
+                assert!(
+                    section_bounds.min.x >= 0.0
+                        && section_bounds.max.x <= size.x
+                        && section_bounds.max.y <= size.y,
+                    "Knowledge section: {section_bounds:?}"
+                );
+                Some(section_bounds)
+            } else {
+                required_labels.extend([
+                    "Search",
+                    "Editor",
+                    "Task handoffs",
+                    "Advanced",
+                ]);
+                None
+            };
+            for label in required_labels {
                 let bounds = tree
                     .nodes
                     .iter()
@@ -2190,12 +3580,35 @@ mod tests {
                     .and_then(|(_, node)| node.bounds())
                     .unwrap_or_else(|| panic!("Missing {label}"))
             };
-            let search_bounds = button_bounds("Search knowledge");
+            let search_bounds = button_bounds("Run search");
             let browse_bounds = button_bounds("Browse all");
+            let options_bounds = button_bounds(translations::text(app.locale, "Search options"));
+            let source_bounds = button_bounds(translations::text(app.locale, "Declarations"));
+            if size.x < 520.0 {
+                assert!(
+                    browse_bounds.x1 - browse_bounds.x0 >= 64.0,
+                    "Browse all label must not collapse to a narrow strip: {browse_bounds:?}"
+                );
+            }
             assert!(
-                browse_bounds.y0 >= search_bounds.y1,
-                "Browse all must follow Search: search={search_bounds:?}, browse={browse_bounds:?}"
+                browse_bounds.y1 <= search_bounds.y0
+                    && options_bounds.y1 <= search_bounds.y0
+                    && source_bounds.y1 <= search_bounds.y0,
+                "Source, Browse all and Search options must precede query/Search: source={source_bounds:?}, browse={browse_bounds:?}, options={options_bounds:?}, search={search_bounds:?}"
             );
+            if size.x >= 800.0 {
+                let center_y = |bounds: egui::accesskit::Rect| (bounds.y0 + bounds.y1) * 0.5;
+                assert!(
+                    (center_y(source_bounds) - center_y(browse_bounds)).abs() <= 4.0
+                        && (center_y(browse_bounds) - center_y(options_bounds)).abs() <= 4.0,
+                    "Source and action groups should share the row when available width fits: source={source_bounds:?}, browse={browse_bounds:?}, options={options_bounds:?}"
+                );
+            } else {
+                assert!(
+                    browse_bounds.y0 >= source_bounds.y1,
+                    "Action group should wrap as a unit below source group: source={source_bounds:?}, browse={browse_bounds:?}"
+                );
+            }
             let statement =
                 "Review the declaration and its source before changing the implementation.";
             let statement_layouts: Vec<_> = output
@@ -2216,8 +3629,156 @@ mod tests {
                 visible,
                 "The first statement must be painted inside its clip at {size:?}: {statement_layouts:?}"
             );
+            if let Some(bounds) = compact_section_bounds {
+                let position = bounds.center();
+                let _ = frame(
+                    &mut app,
+                    vec![
+                        egui::Event::PointerMoved(position),
+                        egui::Event::PointerButton {
+                            pos: position,
+                            button: egui::PointerButton::Primary,
+                            pressed: true,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                        egui::Event::PointerButton {
+                            pos: position,
+                            button: egui::PointerButton::Primary,
+                            pressed: false,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+                let menu = frame(&mut app, vec![]);
+                let menu_text = rendered_text(&menu);
+                for section in ["Search", "Editor", "Task handoffs", "Advanced"] {
+                    assert!(menu_text.contains(section), "Missing visible compact section option {section}: {menu_text}");
+                }
+            }
             assert!(!rendered_text(&output).contains("Base revision"));
             assert!(app.operations.is_empty() && app.pending.is_none());
+        }
+    }
+
+    #[test]
+    fn czech_knowledge_actions_keep_full_labels_at_125_percent_zoom() {
+        let mut app = browse_fixture();
+        app.locale = crate::settings::Locale::Czech;
+        let ctx = egui::Context::default();
+        ctx.set_zoom_factor(1.25);
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let output = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(530.0, 700.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.knowledge_search(ui, &ctx),
+        );
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let bounds = |label| {
+            tree.nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.role() == egui::accesskit::Role::Button && node.label() == Some(label)
+                })
+                .and_then(|(_, node)| node.bounds())
+                .unwrap_or_else(|| panic!("Missing {label}"))
+        };
+        let browse = bounds("Procházet vše");
+        let options = bounds("Možnosti hledání");
+        assert!(browse.x1 - browse.x0 >= 90.0, "{browse:?}");
+        assert!(options.x1 - options.x0 >= 100.0, "{options:?}");
+        assert!(app.operations.is_empty() && app.pending.is_none());
+    }
+
+    #[test]
+    fn knowledge_source_switch_localizes_and_preserves_query_without_searching() {
+        for locale in [
+            crate::settings::Locale::English,
+            crate::settings::Locale::Czech,
+        ] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            app.knowledge_query = "preview mesh".into();
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            ctx.enable_accesskit();
+            let frame = |app: &mut Desktop, events| {
+                crate::run_ui_frame(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(390.0, 700.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| app.render_ui(ui),
+                )
+            };
+            let _ = frame(&mut app, vec![]);
+            let closed = frame(&mut app, vec![]);
+            let item = app.knowledge_workflow.editor.records[0].clone();
+            app.knowledge_workflow.editor.remember_search_result(
+                &item,
+                &app.knowledge_query,
+                app.knowledge_limit,
+            );
+            app.knowledge_workflow.editor.arm_search_return_focus();
+            assert!(app
+                .knowledge_workflow
+                .editor
+                .pending_search_return_target("preview mesh", app.knowledge_limit)
+                .is_some(), "fixture must arm an exact declaration return target before switching sources");
+            let label = translations::text(locale, "Knowledge section");
+            let closed_tree = closed.platform_output.accesskit_update.as_ref().unwrap();
+            assert!(closed_tree.nodes.iter().any(|(_, node)| {
+                node.label() == Some(label) || node.value() == Some(label)
+            }), "Missing localized section selector: {label}");
+            let indexed_label = translations::text(locale, "Indexed files");
+            let indexed = rendered_text_bounds(&closed, indexed_label)
+                .expect("Visible localized Indexed files source option bounds");
+            let indexed_pos = indexed.center();
+            let _ = frame(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(indexed_pos),
+                    egui::Event::PointerButton {
+                        pos: indexed_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos: indexed_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            let selected = frame(&mut app, vec![]);
+            assert!(app.knowledge_workflow.section == Section::Explore);
+            assert!(ctx.data(|data| {
+                data.get_temp::<bool>(knowledge_search_source_id(app.scope_id)) == Some(true)
+            }));
+            assert_eq!(app.knowledge_query, "preview mesh");
+            assert!(app
+                .knowledge_workflow
+                .editor
+                .pending_search_return_target("preview mesh", app.knowledge_limit)
+                .is_some(), "switching search source must preserve return focus");
+            assert!(app.operations.is_empty() && app.pending.is_none());
+            let visible = rendered_text(&selected);
+            assert!(visible.contains(translations::text(locale, "Run search")));
+            assert!(!visible.contains(translations::text(locale, "Browse all")));
+            assert!(!visible.contains(translations::text(locale, "Repository declarations")));
         }
     }
 
@@ -2236,7 +3797,7 @@ mod tests {
                     Some("This action is not available in the loaded Hub operator catalog."),
                 ),
                 (
-                    "Search knowledge",
+                    "Run search",
                     vec!["Knowledge catalog"],
                     "exact query",
                     true,
@@ -2251,7 +3812,7 @@ mod tests {
                 ),
                 ("Browse all", vec![], "exact query", false, None),
                 (
-                    "Search knowledge",
+                    "Run search",
                     vec!["Knowledge catalog"],
                     "",
                     true,
@@ -2542,7 +4103,9 @@ mod tests {
             .observe_error(app.scope_id, &app.repo, query, "Read interrupted");
         let failed = frame(&mut app);
         assert!(
-            failed.contains("Could not load declarations") && failed.contains("Read interrupted")
+            failed.contains("Could not load declarations")
+                && failed.contains("Technical details")
+                && !failed.contains("Read interrupted")
         );
         assert!(!failed.contains("Previous search hit"));
         observe(&mut app, query, search(vec![]));
@@ -2556,7 +4119,9 @@ mod tests {
         );
         let failed = frame(&mut app);
         assert!(
-            failed.contains("Catalog unavailable") && !failed.contains("Repository declarations")
+            failed.contains("Could not load declarations")
+                && failed.contains("Technical details")
+                && !failed.contains("Repository declarations")
         );
         let records = app.knowledge_workflow.editor.records.clone();
         observe(
@@ -2666,6 +4231,60 @@ mod tests {
         }
     }
 
+    #[test]
+    fn search_return_focus_waits_for_loading_and_yields_to_user_typing() {
+        let mut app = browse_fixture();
+        let item = app.knowledge_workflow.editor.records[0].clone();
+        let query = "login timeout";
+        let limit = 7;
+        app.knowledge_query = query.into();
+        app.knowledge_limit = limit;
+        app.knowledge_workflow.editor.remember_search_result(&item, query, limit);
+        app.knowledge_workflow.editor.arm_search_return_focus();
+        app.knowledge_workflow.section = Section::Explore;
+        let (_sender, receiver) = std::sync::mpsc::channel();
+        app.operations.push(crate::RunningOperation {
+            request_id: 1,
+            scope_id: app.scope_id,
+            key: "Knowledge query".into(),
+            conflict_scope: app.repo.clone(),
+            label: "Knowledge query".into(),
+            mutating: false,
+            lifecycle_restart: false,
+            receiver,
+        });
+        let ctx = egui::Context::default();
+        let frame = |app: &mut Desktop, events| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 700.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.knowledge_search(ui, &ctx),
+            )
+        };
+
+        let _ = frame(&mut app, vec![]);
+        assert!(app
+            .knowledge_workflow
+            .editor
+            .pending_search_return_target(query, limit)
+            .is_some());
+
+        app.operations.clear();
+        let _ = frame(&mut app, vec![egui::Event::Text("x".into())]);
+        assert!(app
+            .knowledge_workflow
+            .editor
+            .pending_search_return_target(query, limit)
+            .is_none());
+    }
+
     fn assert_equal_title_result_action(search: bool) {
         let mut app = browse_fixture();
         if search {
@@ -2749,8 +4368,6 @@ mod tests {
         let mut app = browse_fixture();
         app.locale = crate::settings::Locale::Czech;
         app.knowledge_workflow.section = Section::Advanced;
-        app.knowledge_mode = "review_only".into();
-        app.knowledge_decision = "confirmed_issue".into();
         app.snapshot_view = "Knowledge audit".into();
         app.snapshot = Some(json!({
             "success":true,
@@ -2768,63 +4385,62 @@ mod tests {
             ("review_only", "Pouze pro kontrolu"),
             ("read_only", "Pouze pro čtení"),
         ] {
-            for (decision, decision_label) in [
-                ("acceptable", "Přijatelné"),
-                ("expected", "Očekávané"),
-                ("confirmed_issue", "Potvrzený problém"),
-                ("false_positive", "Falešně pozitivní"),
-                ("deferred", "Odložené"),
-            ] {
-                app.knowledge_mode = mode.into();
-                app.knowledge_decision = decision.into();
-                let output = crate::run_ui_frame(
-                    &context,
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(1100.0, 1800.0),
-                        )),
-                        ..Default::default()
-                    },
-                    |ui| {
-                        let key = ui
-                            .scope_id()
-                            .with(("knowledge_advanced_panel", app.scope_id));
-                        ui.data_mut(|data| data.insert_temp(key, 1_usize));
-                        app.knowledge(ui, &context);
-                    },
-                );
-
-                let text = rendered_text(&output);
-                for expected in [
-                    "Režim znalostní báze",
-                    mode_label,
-                    "Doručená pošta nálezů",
-                    "Vyberte nález",
-                    "Rozhodnutí o znalostní bázi",
-                    decision_label,
-                ] {
-                    assert!(text.contains(expected), "Missing {expected}: {text}");
-                }
-                assert!(!text.contains(mode), "{text}");
-                assert!(!text.contains(decision), "{text}");
-                assert_eq!(app.knowledge_mode, mode);
-                assert_eq!(app.knowledge_decision, decision);
+            app.knowledge_mode = mode.into();
+            let output = crate::run_ui_frame(
+                &context,
+                egui::RawInput::default(),
+                |ui| {
+                    let key = knowledge_advanced_panel_id(app.scope_id);
+                    ui.data_mut(|data| data.insert_temp(key, 1_usize));
+                    app.knowledge(ui, &context);
+                },
+            );
+            let text = rendered_text(&output);
+            assert!(text.contains("Režim"), "{text}");
+            assert!(text.contains(mode_label), "{text}");
+            assert!(!text.contains(mode), "{text}");
+            assert_eq!(app.knowledge_mode, mode);
+        }
+        for (decision, decision_label) in [
+            ("acceptable", "Přijatelné"),
+            ("expected", "Očekávané"),
+            ("confirmed_issue", "Potvrzený problém"),
+            ("false_positive", "Falešně pozitivní"),
+            ("deferred", "Odložené"),
+        ] {
+            app.knowledge_decision = decision.into();
+            let output = crate::run_ui_frame(
+                &context,
+                egui::RawInput::default(),
+                |ui| {
+                    let key = knowledge_advanced_panel_id(app.scope_id);
+                    ui.data_mut(|data| data.insert_temp(key, 3_usize));
+                    app.knowledge(ui, &context);
+                },
+            );
+            let text = rendered_text(&output);
+            for expected in ["Doručená pošta nálezů", "Vyberte nález", "Rozhodnutí o znalostní bázi", decision_label] {
+                assert!(text.contains(expected), "Missing {expected}: {text}");
             }
+            assert!(!text.contains(decision), "{text}");
+            assert_eq!(app.knowledge_decision, decision);
         }
 
         app.knowledge_mode = "future_mode".into();
-        app.knowledge_decision = "future_decision".into();
         let output = crate::run_ui_frame(&context, Default::default(), |ui| {
-            let key = ui
-                .scope_id()
-                .with(("knowledge_advanced_panel", app.scope_id));
+            let key = knowledge_advanced_panel_id(app.scope_id);
             ui.data_mut(|data| data.insert_temp(key, 1_usize));
             app.knowledge(ui, &context);
         });
-        let text = rendered_text(&output);
-        assert!(text.contains("future_mode") && text.contains("future_decision"));
+        assert!(rendered_text(&output).contains("future_mode"));
         assert_eq!(app.knowledge_mode, "future_mode");
+        app.knowledge_decision = "future_decision".into();
+        let output = crate::run_ui_frame(&context, Default::default(), |ui| {
+            let key = knowledge_advanced_panel_id(app.scope_id);
+            ui.data_mut(|data| data.insert_temp(key, 3_usize));
+            app.knowledge(ui, &context);
+        });
+        assert!(rendered_text(&output).contains("future_decision"));
         assert_eq!(app.knowledge_decision, "future_decision");
     }
 
@@ -2843,88 +4459,271 @@ mod tests {
             .collect();
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
-        let frame = |app: &mut Desktop, events: Vec<egui::Event>| {
-            crate::run_ui_frame(
+        for (panel, selector, change_mode, actions, absent) in [
+            (
+                0_usize,
+                "Finding remediation",
+                None,
+                &["Preview remediation", "Create remediation task"][..],
+                "Initialize knowledge",
+            ),
+            (
+                1_usize,
+                "Initialize this repository",
+                None,
+                &["Initialize knowledge"][..],
+                "Preview record batch",
+            ),
+            (
+                2_usize,
+                "Import a knowledge record",
+                None,
+                &["Preview record batch", "Save knowledge record"][..],
+                "Refresh finding inbox",
+            ),
+            (
+                3_usize,
+                "Review a finding",
+                None,
+                &["Refresh finding inbox", "Record finding review"][..],
+                "Preview record batch",
+            ),
+            (
+                4_usize,
+                "Batch operations & projection",
+                None,
+                &["Apply batch", "Recover batch", "Rebuild projection"][..],
+                "Refresh finding inbox",
+            ),
+            (
+                5_usize,
+                "Repository changes",
+                Some(0_usize),
+                &["Compare knowledge revisions"][..],
+                "Inspect impact",
+            ),
+            (
+                5_usize,
+                "Repository changes",
+                Some(1_usize),
+                &["Inspect impact"][..],
+                "Compare knowledge revisions",
+            ),
+            (
+                6_usize,
+                "Agent memory",
+                None,
+                &[][..],
+                "Initialize knowledge",
+            ),
+        ] {
+            let output = crate::run_ui_frame(
                 &ctx,
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
                         egui::vec2(1100.0, 1800.0),
                     )),
-                    events,
                     ..Default::default()
                 },
-                |ui| app.knowledge(ui, &ctx),
-            )
-        };
-        for (tab, actions) in [
-            (
-                "Finding remediation",
-                &["Preview remediation", "Create remediation task"][..],
-            ),
-            (
-                "Setup, import & reviews",
-                &[
-                    "Initialize knowledge",
-                    "Preview record batch",
-                    "Save knowledge record",
-                    "Refresh finding inbox",
-                    "Record finding review",
-                ][..],
-            ),
-            (
-                "Batch operations & projection",
-                &["Apply batch", "Recover batch", "Rebuild projection"][..],
-            ),
-            (
-                "Repository changes",
-                &["Compare knowledge revisions", "Inspect impact"][..],
-            ),
-        ] {
-            let output = frame(&mut app, vec![]);
+                |ui| {
+                    let key = knowledge_advanced_panel_id(app.scope_id);
+                    ui.data_mut(|data| data.insert_temp(key, panel));
+                    if let Some(mode) = change_mode {
+                        let key = knowledge_change_mode_id(app.scope_id);
+                        ui.data_mut(|data| data.insert_temp(key, mode));
+                    }
+                    app.knowledge(ui, &ctx);
+                },
+            );
             let update = output.platform_output.accesskit_update.unwrap();
-            let bounds = update
+            assert!(update
                 .nodes
                 .iter()
-                .find_map(|(_, node)| {
-                    (node.label() == Some(tab) && node.role() == egui::accesskit::Role::Button)
-                        .then(|| node.bounds())
-                        .flatten()
-                })
-                .unwrap_or_else(|| panic!("Missing panel selector: {tab}"));
-            let pos = egui::pos2(
-                ((bounds.x0 + bounds.x1) / 2.0) as f32,
-                ((bounds.y0 + bounds.y1) / 2.0) as f32,
-            );
-            for pressed in [true, false] {
-                frame(
-                    &mut app,
-                    vec![
-                        egui::Event::PointerMoved(pos),
-                        egui::Event::PointerButton {
-                            pos,
-                            button: egui::PointerButton::Primary,
-                            pressed,
-                            modifiers: egui::Modifiers::NONE,
-                        },
-                    ],
-                );
-            }
-            let output = frame(&mut app, vec![]);
-            let update = output.platform_output.accesskit_update.unwrap();
+                .any(|(_, node)| {
+                    node.label() == Some("Advanced action")
+                        || node.value() == Some("Advanced action")
+                }));
+            assert!(update.nodes.iter().any(|(_, node)| {
+                node.label() == Some(selector) || node.value() == Some(selector)
+            }), "Missing selected action: {selector}");
             for action in actions {
                 assert!(
                     update
                         .nodes
                         .iter()
                         .any(|(_, node)| node.label() == Some(action)),
-                    "Missing operation {action} in {tab}"
+                    "Missing operation {action} in {selector}"
                 );
             }
+            assert!(
+                !update.nodes.iter().any(|(_, node)| {
+                    node.label() == Some(absent) || node.value() == Some(absent)
+                }),
+                "Unselected action is visible: {absent}"
+            );
             assert_eq!(app.knowledge_finding, "finding-to-review");
             assert_eq!(app.knowledge_record_file, "/fixture/reviewed.json");
             assert!(app.operations.is_empty() && app.pending.is_none());
         }
+    }
+
+    #[test]
+    fn knowledge_change_modes_are_separate_localized_and_keep_both_inputs() {
+        for locale in [
+            crate::settings::Locale::English,
+            crate::settings::Locale::Czech,
+        ] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            app.knowledge_workflow.section = Section::Advanced;
+            app.knowledge_base = "base-revision".into();
+            app.knowledge_head = "head-revision".into();
+            app.knowledge_paths = "src/one.rs\nsrc/two.rs".into();
+            app.operator_catalog = KNOWLEDGE_OPERATIONS
+                .iter()
+                .map(|name| json!({"name":name}))
+                .collect();
+            let context = egui::Context::default();
+            context.enable_accesskit();
+            for mode in [0_usize, 1_usize] {
+                for width in [800.0, 1200.0] {
+                    let output = crate::run_ui_frame(
+                        &context,
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(width, 760.0),
+                            )),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            let panel_key = knowledge_advanced_panel_id(app.scope_id);
+                            let mode_key = knowledge_change_mode_id(app.scope_id);
+                            ui.data_mut(|data| {
+                                data.insert_temp(panel_key, 5_usize);
+                                data.insert_temp(mode_key, mode);
+                            });
+                            app.knowledge(ui, &context);
+                        },
+                    );
+                    let text = rendered_text(&output);
+                    let visible = if mode == 0 {
+                        "Compare knowledge revisions"
+                    } else {
+                        "Inspect impact"
+                    };
+                    let hidden = if mode == 0 {
+                        "Changed repository-relative paths, one per line"
+                    } else {
+                        "Base revision"
+                    };
+                    assert!(text.contains(translations::text(locale, visible)), "{text}");
+                    assert!(!text.contains(translations::text(locale, hidden)), "{text}");
+                    assert!(text.contains(translations::text(
+                        locale,
+                        if mode == 0 { "Compare revisions" } else { "Inspect file impact" }
+                    )));
+                    assert_eq!(app.knowledge_base, "base-revision");
+                    assert_eq!(app.knowledge_head, "head-revision");
+                    assert_eq!(app.knowledge_paths, "src/one.rs\nsrc/two.rs");
+                    assert!(app.operations.is_empty() && app.pending.is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn agent_memory_action_opens_existing_view_and_preserves_repository_scope() {
+        let mut app = browse_fixture();
+        app.knowledge_workflow.section = Section::Advanced;
+        let repo = app.repo.clone();
+        let scope_id = app.scope_id;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let frame = |app: &mut Desktop, events: Vec<egui::Event>, panel: Option<usize>| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900.0, 700.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    if let Some(panel) = panel {
+                        let key = knowledge_advanced_panel_id(app.scope_id);
+                        ui.data_mut(|data| data.insert_temp(key, panel));
+                    }
+                    app.knowledge(ui, &ctx);
+                },
+            )
+        };
+        let output = frame(&mut app, vec![], Some(2_usize));
+        let selector_bounds = rendered_text_bounds(&output, "Import a knowledge record")
+            .expect("Advanced action menu");
+        let selector_pos = selector_bounds.center();
+        let _ = frame(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(selector_pos),
+                egui::Event::PointerButton {
+                    pos: selector_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: selector_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            None,
+        );
+        let menu = frame(&mut app, vec![], None);
+        let menu_text = rendered_text(&menu);
+        assert!(menu_text.contains("Agent memory"), "Menu did not display Agent memory: {menu_text}");
+        let agent_memory = rendered_text_bounds(&menu, "Agent memory")
+            .expect("Visible Agent memory menu action bounds");
+        let pos = agent_memory.center();
+        let _ = frame(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            None,
+        );
+        assert_eq!(
+            (app.page, app.view),
+            view_destination("Memory").expect("Agent memory destination")
+        );
+        assert_eq!(app.scope_id, scope_id);
+        assert_eq!(app.repo, repo);
+        assert!(app.navigate_history(crate::history::Direction::Back));
+        let returned = frame(&mut app, vec![], None);
+        let returned_text = rendered_text(&returned);
+        assert!(returned_text.contains("Import a knowledge record"));
+        let returned_accessibility = returned.platform_output.accesskit_update.unwrap();
+        assert!(returned_accessibility
+            .nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("Preview record batch")));
     }
 
     fn rendered_text(output: &egui::FullOutput) -> String {
@@ -2944,6 +4743,23 @@ mod tests {
             collect(&shape.shape, &mut text);
         }
         text.join("\n")
+    }
+
+    fn rendered_text_bounds(output: &egui::FullOutput, target: &str) -> Option<egui::Rect> {
+        fn find(shape: &egui::epaint::Shape, target: &str) -> Option<egui::Rect> {
+            match shape {
+                egui::epaint::Shape::Text(text) if text.galley.text() == target => {
+                    Some(text.galley.rect.translate(text.pos.to_vec2()))
+                }
+                egui::epaint::Shape::Vec(shapes) => {
+                    shapes.iter().find_map(|shape| find(shape, target))
+                }
+                _ => None,
+            }
+        }
+        output.shapes.iter().find_map(|shape| {
+            find(&shape.shape, target).filter(|rect| shape.clip_rect.intersects(*rect))
+        })
     }
 
     fn editor_frame(
@@ -3140,7 +4956,11 @@ mod tests {
                     )),
                     ..Default::default()
                 },
-                |ui| app.knowledge_handoffs(ui, &context),
+                |ui| {
+                    let key = knowledge_handoff_flow_id(app.scope_id);
+                    ui.data_mut(|data| data.insert_temp(key, 0_usize));
+                    app.knowledge_handoffs(ui, &context)
+                },
             );
             let text = rendered_text(&output);
             let task_ordinal = if reverse { 1 } else { 2 };
@@ -3151,13 +4971,30 @@ mod tests {
                 )),
                 "{text}"
             );
+            assert!(text.contains("Source task") && !text.contains("Shared handoff"));
+            let resumed = crate::run_ui_frame(
+                &context,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 1600.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    let key = knowledge_handoff_flow_id(app.scope_id);
+                    ui.data_mut(|data| data.insert_temp(key, 1_usize));
+                    app.knowledge_handoffs(ui, &context)
+                },
+            );
+            let resumed_text = rendered_text(&resumed);
             assert!(
-                text.contains(&format!(
+                resumed_text.contains(&format!(
                     "Continue the review · previously active · option {handoff_ordinal} of 2"
                 )),
-                "{text}"
+                "{resumed_text}"
             );
-            assert!(text.contains("Source task") && text.contains("Shared handoff"));
+            assert!(resumed_text.contains("Shared handoff") && !resumed_text.contains("Source task"));
             assert_eq!(
                 app.knowledge_workflow.begin_export_preview().unwrap()["task-id"],
                 "task-B12345678"
@@ -3171,7 +5008,143 @@ mod tests {
     }
 
     #[test]
-    fn export_and_resume_results_render_together_without_widget_id_clashes() {
+    fn handoff_modes_show_one_procedure_at_800_and_1200_in_both_locales() {
+        for locale in [
+            crate::settings::Locale::English,
+            crate::settings::Locale::Czech,
+        ] {
+            for (flow, visible, hidden) in [
+                (0_usize, "Find a task", "Shared handoff"),
+                (1_usize, "Load shared handoffs", "Find a task"),
+            ] {
+                let mut app = Desktop::new();
+                app.auto_probe = false;
+                app.locale = locale;
+                app.repo = "/fixture-repository".into();
+                app.knowledge_workflow.ensure_scope(app.scope_id, &app.repo);
+                app.knowledge_workflow.task_query = "unfinished draft query".into();
+                app.knowledge_workflow.handoff_selection = Some("handoff-exact-id".into());
+                let context = egui::Context::default();
+                for width in [800.0, 1200.0] {
+                    let output = crate::run_ui_frame(
+                        &context,
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(width, 760.0),
+                            )),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            let key = knowledge_handoff_flow_id(app.scope_id);
+                            ui.data_mut(|data| data.insert_temp(key, flow));
+                            app.knowledge_handoffs(ui, &context)
+                        },
+                    );
+                    let text = rendered_text(&output);
+                    assert!(text.contains(translations::text(locale, visible)), "{text}");
+                    assert!(!text.contains(translations::text(locale, hidden)), "{text}");
+                    assert!(text.contains(translations::text(
+                        locale,
+                        if flow == 0 { "Hand off" } else { "Take over" }
+                    )));
+                    assert_eq!(app.knowledge_workflow.task_query, "unfinished draft query");
+                    assert_eq!(
+                        app.knowledge_workflow.handoff_selection.as_deref(),
+                        Some("handoff-exact-id")
+                    );
+                    assert!(app.operations.is_empty() && app.pending.is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn handoff_readiness_discloses_all_returned_rows_on_request() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.repo = "/fixture-repository".into();
+        app.knowledge_workflow.ensure_scope(app.scope_id, &app.repo);
+        app.knowledge_workflow.preflight = Some(json!({
+            "tasks": (0..70).map(|index| json!({
+                "id":format!("task-{index}"),
+                "state":"blocked",
+                "goal":format!("Readiness row {index}")
+            })).collect::<Vec<_>>()
+        }));
+        let context = egui::Context::default();
+        theme::install(&context);
+        context.enable_accesskit();
+        let frame = |app: &mut Desktop, events| {
+            crate::run_ui_frame(
+                &context,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 2400.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let flow_key = knowledge_handoff_flow_id(app.scope_id);
+                    ui.data_mut(|data| data.insert_temp(flow_key, 1_usize));
+                    app.knowledge_handoffs(ui, &context);
+                },
+            )
+        };
+        let closed = frame(&mut app, vec![]);
+        let closed_text = rendered_text(&closed);
+        assert!(closed_text.contains("Readiness report · 70 tasks"));
+        assert!(!closed_text.contains("Readiness row 69"));
+        let update = closed.platform_output.accesskit_update.unwrap();
+        let bounds = update
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                node.label()
+                    .filter(|label| label.contains("Readiness report · 70 tasks"))
+                    .and_then(|_| node.bounds())
+            })
+            .expect("Readiness disclosure bounds");
+        let position = egui::pos2(
+            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+        );
+        let _ = frame(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(position),
+                egui::Event::PointerButton {
+                    pos: position,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: position,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert_eq!(
+            context.data(|data| {
+                data.get_temp::<bool>(knowledge_handoff_readiness_expanded_id(app.scope_id))
+            }),
+            Some(true),
+            "Readiness disclosure click must persist its expanded state"
+        );
+        let opened = frame(&mut app, vec![]);
+        let opened_text = rendered_text(&opened);
+        assert!(opened_text.contains("Readiness row 0"));
+        assert!(opened_text.contains("Readiness row 69"));
+        assert!(opened_text.contains("task-69"));
+    }
+
+    #[test]
+    fn export_and_resume_results_stay_with_the_selected_flow() {
         let mut app = Desktop::new();
         app.auto_probe = false;
         app.repo = "/fixture-repository".into();
@@ -3217,12 +5190,33 @@ mod tests {
                 )),
                 ..Default::default()
             },
-            |ui| app.knowledge_handoffs(ui, &context),
+            |ui| {
+                let key = knowledge_handoff_flow_id(app.scope_id);
+                ui.data_mut(|data| data.insert_temp(key, 0_usize));
+                app.knowledge_handoffs(ui, &context)
+            },
         );
         let text = rendered_text(&output);
-        assert!(text.contains("Export was confirmed.") && text.contains("Resume was confirmed."));
-        assert_eq!(text.matches("Bound review receipt").count(), 2, "{text}");
-        assert_eq!(text.matches("Response details").count(), 2, "{text}");
+        assert!(text.contains("Export was confirmed.") && !text.contains("Resume was confirmed."));
+        assert_eq!(text.matches("Bound review receipt").count(), 1, "{text}");
+        let resumed = crate::run_ui_frame(
+            &context,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 2200.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                let key = knowledge_handoff_flow_id(app.scope_id);
+                ui.data_mut(|data| data.insert_temp(key, 1_usize));
+                app.knowledge_handoffs(ui, &context)
+            },
+        );
+        let resumed_text = rendered_text(&resumed);
+        assert!(resumed_text.contains("Resume was confirmed.") && !resumed_text.contains("Export was confirmed."));
+        assert_eq!(resumed_text.matches("Bound review receipt").count(), 1, "{resumed_text}");
         assert!(
             !text.contains("use of") || !text.contains(" ID "),
             "egui reported a duplicate ID:\n{text}"
@@ -3245,14 +5239,19 @@ mod tests {
                 )),
                 ..Default::default()
             },
-            |ui| app.knowledge_handoffs(ui, &context),
+            |ui| {
+                let key = knowledge_handoff_flow_id(app.scope_id);
+                ui.data_mut(|data| data.insert_temp(key, 1_usize));
+                app.knowledge_handoffs(ui, &context)
+            },
         );
         let checked_text = rendered_text(&checked);
         assert!(checked_text.contains("Created task checked in this repository."));
         assert!(checked_text.contains("Goal: Continue the desktop review"));
         assert!(checked_text.contains("Current state: Blocked."));
+        assert!(checked_text.contains("Created task checked in this repository."));
         assert!(!checked_text.contains("Resume was confirmed."));
-        assert!(checked_text.contains("Export was confirmed."));
+        assert!(!checked_text.contains("Export was confirmed."));
         assert!(!checked_text.contains("use of") || !checked_text.contains(" ID "));
         assert!(app.operations.is_empty() && app.pending.is_none());
     }
@@ -3331,5 +5330,406 @@ mod tests {
             knowledge_action_disabled_reason(true, true, true, true),
             None
         );
+    }
+
+    #[test]
+    fn initialization_result_requires_a_verified_current_snapshot() {
+        let report = json!({
+            "success":true,
+            "saved":true,
+            "project_id":"3f6b26f1-e8ac-4dcf-a48d-0c54cfe8d214",
+            "file_revision":"a".repeat(64)
+        });
+        let snapshot = json!({
+            "success":true,
+            "exit_code":0,
+            "report":report
+        });
+        assert!(verified_knowledge_initialization(
+            "Initialize knowledge", "Knowledge", "", &snapshot
+        ).is_some());
+        assert!(verified_knowledge_initialization(
+            "Initialize knowledge", "Knowledge", "another-project", &snapshot
+        ).is_none());
+        assert!(verified_knowledge_initialization(
+            "Initialize knowledge", "Projects", "", &snapshot
+        ).is_none());
+        assert!(verified_knowledge_initialization(
+            "Knowledge catalog", "Knowledge", "", &snapshot
+        ).is_none());
+
+        let accepted_without_report = json!({"success":true,"exit_code":0});
+        assert!(verified_knowledge_initialization(
+            "Initialize knowledge", "Knowledge", "", &accepted_without_report
+        ).is_none());
+        let incomplete = json!({
+            "success":true,
+            "exit_code":0,
+            "report":{"success":true,"project_id":"generated-id"}
+        });
+        assert!(verified_knowledge_initialization(
+            "Initialize knowledge", "Knowledge", "", &incomplete
+        ).is_none());
+        let failed = json!({
+            "success":true,
+            "exit_code":0,
+            "report":{"success":false,"saved":true,"project_id":"generated-id",
+                      "file_revision":"a".repeat(64)}
+        });
+        assert!(verified_knowledge_initialization(
+            "Initialize knowledge", "Knowledge", "", &failed
+        ).is_none());
+    }
+
+    #[test]
+    fn rag_search_presentation_separates_lexical_fallback_from_stale_index() {
+        for locale in [
+            crate::settings::Locale::English,
+            crate::settings::Locale::Czech,
+        ] {
+            let mut app = Desktop::new();
+            app.auto_probe = false;
+            app.locale = locale;
+            app.repo = "C:\\repo".into();
+            app.snapshot_view = "RAG search".into();
+            app.snapshot = Some(json!({
+                "success":true,
+                "retrieval_mode":"lexical_fallback",
+                "provider":"Local index",
+                "semantic_fallback_used":true,
+                "semantic_fallback":"document_embedding_qualification_unavailable",
+                "semantic_fallback_reason":"private path C:\\Users\\Adam\\repo\\secret.py",
+                "reindex_required":true,
+                "stale_reason":"chunker_version_mismatch",
+                "results":(0..10).map(|index| json!({
+                    "path":if index == 0 { "C:\\repo\\src\\module.py".to_owned() } else { format!("C:\\repo\\src\\module-{index}.py") },
+                    "chunk_no":3,
+                    "score":0.42,
+                    "text":if index == 0 { "Searchable source excerpt" } else { "Additional result" }
+                })).collect::<Vec<_>>()
+            }));
+            let context = egui::Context::default();
+            crate::theme::install(&context);
+            context.enable_accesskit();
+            let frame = |events| {
+                crate::run_ui_frame(
+                    &context,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(800.0, 800.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| app.knowledge_rag_search_results(ui),
+                )
+            };
+            let output = frame(vec![]);
+            let tree = output.platform_output.accesskit_update.unwrap();
+            let labels = tree
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+                .collect::<Vec<_>>();
+            for expected in [
+                "Indexed content results",
+                "Keyword search was used because semantic retrieval was unavailable.",
+                "Why keyword fallback?",
+                "Stored vectors could not be qualified for this query.",
+                "This index needs updating. Select this project under Projects, then use Indexing controls.",
+                "Retrieval mode",
+                "Keyword fallback",
+                "Provider",
+                "Local index",
+                "src/module.py",
+            ] {
+                assert!(
+                    labels.contains(&translations::text(locale, expected).to_owned())
+                        || labels.iter().any(|label| {
+                            label.contains(translations::text(locale, expected))
+                        }),
+                    "missing {expected} for {locale:?}: {labels:?}"
+                );
+            }
+            let ranked =
+                translations::text(locale, "Ranked results ({count})").replace("{count}", "8");
+            assert!(labels.iter().any(|label| label == &ranked));
+            let truncated =
+                translations::text(locale, "Showing first {shown} of {count} returned results.")
+                    .replace("{shown}", "8")
+                    .replace("{count}", "10");
+            assert!(labels.iter().any(|label| label == &truncated));
+            for expected in [
+                format!("{} 3", translations::text(locale, "Chunk")),
+                format!("{} 0.420", translations::text(locale, "Score")),
+            ] {
+                assert!(labels.iter().any(|label| label.contains(&expected)));
+            }
+            assert!(!labels.iter().any(|label| label.contains("C:\\repo")));
+            assert!(!labels.iter().any(|label| label.contains("private path")));
+            let bounds = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.label()
+                        .is_some_and(|label| label.starts_with("1. src/module.py"))
+                })
+                .and_then(|(_, node)| node.bounds())
+                .expect("ranked indexed result disclosure");
+            let pos = egui::pos2(
+                ((bounds.x0 + bounds.x1) / 2.0) as f32,
+                ((bounds.y0 + bounds.y1) / 2.0) as f32,
+            );
+            let _ = frame(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+            let expanded = frame(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+            assert!(rendered_text(&expanded).contains("Searchable source excerpt"));
+        }
+    }
+
+    #[test]
+    fn indexed_search_uses_shared_source_control_without_declaration_controls() {
+        let mut app = browse_fixture();
+        app.knowledge_workflow.ensure_scope(app.scope_id, &app.repo);
+        app.knowledge_workflow.section = Section::Indexed;
+        app.knowledge_query = "preview mesh".into();
+        app.operator_catalog.clear();
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let output = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        );
+        let visible = rendered_text(&output);
+        assert!(visible.contains("Run search"), "{visible}");
+        assert!(visible.contains("Search in"), "{visible}");
+        assert!(visible.contains("Indexed files"), "{visible}");
+        assert!(!visible.contains("Load knowledge actions"));
+        assert!(!visible.contains("Repository declarations"));
+        assert!(!visible.contains("Browse all"));
+        assert_eq!(app.knowledge_query, "preview mesh");
+        assert!(app.operations.is_empty() && app.pending.is_none());
+    }
+
+    #[test]
+    fn cached_results_are_hidden_when_shared_query_no_longer_matches() {
+        let mut app = browse_fixture();
+        app.knowledge_query = "new query".into();
+        app.knowledge_workflow.search_result = Some(json!({
+            "success":true,
+            "complete":true,
+            "records":[{"id":"old-declaration","payload":{"title":"Old result"}}]
+        }));
+        app.snapshot_view = "RAG search".into();
+        app.snapshot = Some(json!({
+            "success":true,
+            "retrieval_mode":"semantic",
+            "results":[{"text":"Old indexed result","path":"src/old.rs"}]
+        }));
+        let ctx = egui::Context::default();
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                knowledge_search_query_id(app.scope_id, false),
+                "old query".to_owned(),
+            );
+            data.insert_temp(
+                knowledge_search_query_id(app.scope_id, true),
+                "old query".to_owned(),
+            );
+        });
+        let output = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.knowledge_catalog_results(ui),
+        );
+        let declarations = rendered_text(&output);
+        assert!(declarations.contains("The query changed. Search again to refresh these results."));
+        assert!(!declarations.contains("Old result"));
+
+        let output = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.knowledge_rag_search_results(ui),
+        );
+        let indexed = rendered_text(&output);
+        assert!(indexed.contains("The query changed. Search again to refresh these results."));
+        assert!(!indexed.contains("Old indexed result"));
+    }
+
+    #[test]
+    fn indexed_search_uses_shared_search_action_in_english_and_czech() {
+        for (locale, width) in [
+            (crate::settings::Locale::English, 800.0),
+            (crate::settings::Locale::Czech, 1200.0),
+        ] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            app.knowledge_query = "preview mesh".into();
+            let context = egui::Context::default();
+            theme::install(&context);
+            context.enable_accesskit();
+            context.data_mut(|data| {
+                data.insert_temp(knowledge_search_source_id(app.scope_id), true)
+            });
+            let output = crate::run_ui_frame(
+                &context,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 600.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.knowledge_search(ui, &context),
+            );
+            let tree = output.platform_output.accesskit_update.unwrap();
+            assert!(tree.nodes.iter().any(|(_, node)| {
+                node.role() == egui::accesskit::Role::Button
+                    && node.label() == Some(translations::text(locale, "Run search"))
+            }));
+            assert!(app.operations.is_empty());
+        }
+        assert_eq!(
+            knowledge_rag_result_path(
+                crate::settings::Locale::English,
+                "C:\\repo",
+                "C:\\repo\\..\\secret.txt"
+            ),
+            "Path is outside the selected project"
+        );
+        assert_eq!(
+            knowledge_rag_result_path(crate::settings::Locale::English, "/repo", "../outside.txt"),
+            "Path is outside the selected project"
+        );
+    }
+
+    #[test]
+    fn rag_search_distinguishes_empty_failed_and_incomplete_responses() {
+        for (response, expected, absent) in [
+            (
+                json!({"success":true,"results":[]}),
+                "No indexed content matched this query.",
+                "Indexed content search failed.",
+            ),
+            (
+                json!({"success":false,"error":"Hub unavailable"}),
+                "Indexed content search failed.",
+                "No indexed content matched this query.",
+            ),
+            (
+                json!({"success":true}),
+                "The search response did not include a result list.",
+                "No indexed content matched this query.",
+            ),
+        ] {
+            let mut app = Desktop::new();
+            app.auto_probe = false;
+            app.snapshot_view = "RAG search".into();
+            app.snapshot = Some(response);
+            let context = egui::Context::default();
+            theme::install(&context);
+            let output = crate::run_ui_frame(&context, egui::RawInput::default(), |ui| {
+                app.knowledge_rag_search_results(ui)
+            });
+            let text = rendered_text(&output);
+            assert!(
+                text.contains(translations::text(app.locale, expected)),
+                "{text}"
+            );
+            assert!(
+                !text.contains(translations::text(app.locale, absent)),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn knowledge_review_target_shows_full_labeled_root_and_record_id_on_narrow_screen() {
+        for locale in [
+            crate::settings::Locale::English,
+            crate::settings::Locale::Czech,
+        ] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            let root = r"C:\Projects\Customer portal\API gateway integration\service layer\beta\Shared";
+            let record_id = "a".repeat(64);
+            app.repo = root.into();
+            app.knowledge_workflow.editor.preview = Some(editor::Preview {
+                digest: "b".repeat(64),
+                record: json!({
+                    "id": record_id,
+                    "payload": {
+                        "title": "Reviewed declaration",
+                        "statement": "Preserve the exact reviewed target."
+                    }
+                }),
+                revision: "revision-1".into(),
+                writable: true,
+            });
+            let context = egui::Context::default();
+            theme::install(&context);
+            let frame = |app: &mut Desktop| {
+                crate::run_ui_frame(
+                    &context,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(390.0, 620.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| app.knowledge_editor(ui, &context),
+                )
+            };
+            let _ = frame(&mut app);
+            let output = frame(&mut app);
+            let text = rendered_text(&output);
+            assert!(text.contains(translations::text(locale, "Project root")));
+            assert!(text.contains(translations::text(locale, "Record")));
+            assert!(text.contains(root), "full root missing at {locale:?}: {text}");
+            assert!(text.contains(&record_id), "full record ID missing at {locale:?}");
+            assert!(text.contains(translations::text(locale, "Back to editing")));
+            assert!(text.contains(translations::text(locale, "Save reviewed record")));
+            assert!(!text.contains(&format!("{root} · {record_id}")));
+
+            for value in [root, record_id.as_str()] {
+                let bounds = rendered_text_bounds(&output, value)
+                    .unwrap_or_else(|| panic!("missing visible target value at {locale:?}"));
+                assert!(bounds.left() >= 0.0 && bounds.right() <= 390.0, "{bounds:?}");
+                assert!(bounds.height() > 14.0, "full value should wrap instead of truncating: {bounds:?}");
+            }
+        }
     }
 }

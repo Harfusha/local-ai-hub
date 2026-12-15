@@ -19,6 +19,7 @@ pub const RESUMED_TASK_LABEL: &str = "Handoff resumed task";
 pub enum Section {
     #[default]
     Explore,
+    Indexed,
     Handoffs,
     Records,
     Advanced,

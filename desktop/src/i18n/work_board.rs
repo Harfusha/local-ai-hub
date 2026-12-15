@@ -59,9 +59,9 @@ const CATALOG: &[(&str, &str)] = &[
     ("per column. Narrow the search to find another task.", "na sloupec. Zpřesněním hledání najdete další úkoly."),
     ("Distribution of reported states across all loaded tasks. Verification is shown separately on each completed task.", "Rozložení nahlášených stavů ve všech načtených úkolech. Ověření se zobrazuje samostatně u každého dokončeného úkolu."),
     ("No tasks loaded in this board.", "Na této tabuli nejsou načtené žádné úkoly."),
-    ("Create a task or adjust the plan filters above.", "Vytvořte úkol nebo upravte výše uvedené filtry plánu."),
+    ("Use Manage plans above to create a plan or add its first task.", "Pomocí Spravovat plány výše vytvořte plán nebo přidejte první úkol."),
     ("No tasks match these filters.", "Těmto filtrům neodpovídají žádné úkoly."),
-    ("Try another task or plan name, or clear these filters.", "Zkuste jiný název úkolu či plánu nebo filtry vymažte."),
+    ("Change the task status or search, or clear these filters.", "Změňte stav úkolu nebo hledání, případně filtry vymažte."),
     ("Columns {}–{} of {}", "Sloupce {}–{} z {}"),
     ("{}. Counts cover tasks already loaded for the selected plans. Search includes task and plan names, descriptions, blockers and next steps.", "{}. Počty zahrnují již načtené úkoly vybraných plánů. Hledání prochází názvy úkolů a plánů, popisy, překážky a další kroky."),
 ];

@@ -155,6 +155,7 @@ pub(super) struct State {
     enabled: bool,
     generation: u64,
     attempted: Vec<&'static str>,
+    pending_projects_refresh: Option<(u64, u64)>,
     ready: Vec<(InventoryRequest, Value, Instant, usize)>,
     running: Option<Running>,
     watch_initialized: bool,
@@ -195,6 +196,7 @@ impl State {
     pub(super) fn reset_scope(&mut self) {
         self.invalidate();
         self.attempted.clear();
+        self.pending_projects_refresh = None;
         self.watch_initialized = false;
         self.watch_root = None;
         self.watch_last_check = None;
@@ -228,6 +230,7 @@ impl State {
         }
         self.ready.push((request, value, read_at, size));
     }
+
 }
 
 pub(super) fn valid_inventory(view: &str, value: &Value) -> bool {
@@ -235,7 +238,11 @@ pub(super) fn valid_inventory(view: &str, value: &Value) -> bool {
         return false;
     }
     match view {
-        "Projects" => value["projects"].is_array() && !records::preprocessing_status_stale(value),
+        "Projects" => {
+            value["projects"].is_array()
+                && value["snapshot_stale"] != true
+                && !records::preprocessing_status_stale(value)
+        }
         "Search workspaces" => value["workspaces"].is_array(),
         "Tasks" | "Run history" => value["tasks"].is_array(),
         "Updates" => value["check"]["status"]
@@ -284,6 +291,18 @@ impl Desktop {
     pub(super) fn read_after_navigation(&mut self, ctx: &egui::Context) {
         let view = self.current();
         if needs_repository(view) && self.repo.is_empty() {
+            return;
+        }
+        if view == "Overview"
+            && self.snapshot_view == "Overview"
+            && self
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot["snapshot_warming"] == true)
+            && self.can_edit_context()
+            && !self.current_read_is_pending()
+        {
+            self.refresh(ctx);
             return;
         }
         if (PREFETCH_VIEWS.contains(&view) || view == "Updates")
@@ -529,15 +548,33 @@ impl Desktop {
         })
     }
 
-    pub(super) fn home_projects_inventory(&self) -> Option<(&Value, Duration)> {
+    pub(super) fn home_projects_inventory<'a>(
+        &'a self,
+    ) -> Option<(&'a Value, Duration)> {
+        let mut best: Option<(&Value, Duration, (bool, Duration))> = None;
+        let mut consider = |value: &'a Value, age: Duration| {
+            let score = (
+                age >= FRESH_FOR
+                    || value["stale"] == true
+                    || value["snapshot_stale"] == true
+                    || records::preprocessing_status_stale(value),
+                age,
+            );
+            if best
+                .as_ref()
+                .is_none_or(|(_, _, best_score)| score < *best_score)
+            {
+                best = Some((value, age, score));
+            }
+        };
         if self.snapshot_view == "Projects" {
             if let (Some(value), Some(read_at)) = (&self.snapshot, self.inventory_loaded_at) {
                 if valid_inventory("Projects", value) {
-                    return Some((value, read_at.elapsed()));
+                    consider(value, read_at.elapsed());
                 }
             }
         }
-        if let Some((_, _, cached)) = self.view_cache.iter().find(|(scope, view, cached)| {
+        for (_, _, cached) in self.view_cache.iter().filter(|(scope, view, cached)| {
             *scope == self.scope_id
                 && view == "Projects"
                 && cached.snapshot_view == "Projects"
@@ -547,19 +584,19 @@ impl Desktop {
                     .is_some_and(|value| valid_inventory("Projects", value))
                 && cached.inventory_loaded_at.is_some()
         }) {
-            let read_at = cached.inventory_loaded_at?;
-            return Some((cached.snapshot.as_ref()?, read_at.elapsed()));
+            if let (Some(value), Some(read_at)) =
+                (cached.snapshot.as_ref(), cached.inventory_loaded_at)
+            {
+                consider(value, read_at.elapsed());
+            }
         }
         let request = self.inventory_request("Projects", true);
-        self.inventory_prefetch
-            .ready
-            .iter()
-            .find(|(key, value, read_at, _)| {
-                key == &request
-                    && read_at.elapsed() < FRESH_FOR
-                    && valid_inventory("Projects", value)
-            })
-            .map(|(_, value, read_at, _)| (value, read_at.elapsed()))
+        for (_, value, read_at, _) in self.inventory_prefetch.ready.iter().filter(
+            |(key, value, _, _)| key == &request && valid_inventory("Projects", value),
+        ) {
+            consider(value, read_at.elapsed());
+        }
+        best.map(|(value, age, _)| (value, age))
     }
 
     pub(super) fn home_projects_pending(&self) -> bool {
@@ -568,6 +605,74 @@ impl Desktop {
             running.generation == state.generation
                 && running.request == self.inventory_request("Projects", true)
         })
+    }
+
+    pub(super) fn projects_inventory_pending(&self) -> bool {
+        self.home_projects_pending()
+            || self.inventory_prefetch.pending_projects_refresh
+                == Some((self.scope_id, self.view_id))
+            || self
+                .operations
+                .iter()
+                .any(|operation| operation.label == "Projects")
+    }
+
+    pub(super) fn request_projects_inventory(&mut self, ctx: &egui::Context) {
+        if self.projects_inventory_pending()
+            || !self.inventory_prefetch.enabled
+            || self.service != Some(true)
+            || !self.can_edit_context()
+        {
+            return;
+        }
+        self.inventory_prefetch.attempted.retain(|view| *view != "Projects");
+        self.inventory_prefetch.pending_projects_refresh = Some((self.scope_id, self.view_id));
+        self.start_requested_projects_inventory(ctx);
+    }
+
+    pub(super) fn cancel_requested_projects_inventory(&mut self) {
+        if self.inventory_prefetch.pending_projects_refresh == Some((self.scope_id, self.view_id)) {
+            self.inventory_prefetch.pending_projects_refresh = None;
+        }
+    }
+
+    pub(super) fn start_requested_projects_inventory(&mut self, ctx: &egui::Context) {
+        let Some((scope_id, view_id)) = self.inventory_prefetch.pending_projects_refresh else {
+            return;
+        };
+        if scope_id != self.scope_id || view_id != self.view_id {
+            self.inventory_prefetch.pending_projects_refresh = None;
+            return;
+        }
+        if !self.inventory_prefetch.enabled
+            || self.inventory_prefetch.running.is_some()
+            || self.service != Some(true)
+            || !self.operations.is_empty()
+            || !self.can_edit_context()
+        {
+            return;
+        }
+        let request = self.inventory_request("Projects", true);
+        let install = self.install.clone();
+        let payload = request.payload.clone();
+        let (sender, receiver) = mpsc::channel();
+        self.inventory_prefetch.pending_projects_refresh = None;
+        if !self.inventory_prefetch.attempted.contains(&"Projects") {
+            self.inventory_prefetch.attempted.push("Projects");
+        }
+        self.inventory_prefetch.running = Some(Running {
+            generation: self.inventory_prefetch.generation,
+            request,
+            #[cfg(test)]
+            started_at: Instant::now(),
+            receiver,
+            adopted_view: None,
+        });
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let _ = sender.send(install.call(&payload, |_| {}));
+            ctx.request_repaint();
+        });
     }
 
     fn show_prefetched_inventory(&mut self, view: &str, value: Value, read_at: Instant) {
@@ -583,41 +688,49 @@ impl Desktop {
         self.status = "Inventory loaded.".into();
     }
 
-    pub(super) fn prefetch_inventory_when_idle(&mut self, ctx: &egui::Context) {
+    pub(super) fn adopt_ready_project_registry(&mut self, ctx: &egui::Context) {
         let registry_id = egui::Id::unique("registered_project_inventory");
         if std::mem::take(&mut self.inventory_prefetch.clear_registry_cache) {
             ctx.data_mut(|data| {
                 data.remove::<Vec<Value>>(registry_id);
             });
         }
-        let mut chooser_needs_projects = self.shell.project_open
-            && ctx.data(|data| data.get_temp::<Vec<Value>>(registry_id).is_none());
-        if chooser_needs_projects {
-            let request = self.inventory_request("Projects", true);
-            let prefetched =
-                self.inventory_prefetch
-                    .ready
-                    .iter()
-                    .find_map(|(key, value, read_at, _)| {
-                        (key == &request
-                            && read_at.elapsed() < FRESH_FOR
-                            && valid_inventory("Projects", value))
-                        .then(|| (value, read_at.elapsed()))
-                    });
-            let freshest = prefetched
-                .into_iter()
-                .chain(self.home_projects_inventory())
-                .filter(|(value, age)| {
-                    *age < FRESH_FOR && !records::preprocessing_status_stale(value)
-                })
-                .min_by_key(|(_, age)| *age);
-            if let Some((value, _)) = freshest {
-                if let Some(projects) = value["projects"].as_array() {
-                    ctx.data_mut(|data| data.insert_temp(registry_id, projects.clone()));
-                    chooser_needs_projects = false;
-                }
+        if !self.shell.project_open
+            || self.shell.project_folder_mode
+            || ctx.data(|data| data.get_temp::<Vec<Value>>(registry_id).is_some())
+        {
+            return;
+        }
+
+        let request = self.inventory_request("Projects", true);
+        let prefetched = self.inventory_prefetch.ready.iter().find_map(
+            |(key, value, read_at, _)| {
+                (key == &request
+                    && read_at.elapsed() < FRESH_FOR
+                    && valid_inventory("Projects", value))
+                .then(|| (value, read_at.elapsed()))
+            },
+        );
+        let freshest = prefetched
+            .into_iter()
+            .chain(self.home_projects_inventory())
+            .filter(|(value, age)| {
+                *age < FRESH_FOR && !records::preprocessing_status_stale(value)
+            })
+            .min_by_key(|(_, age)| *age);
+        if let Some((value, _)) = freshest {
+            if let Some(projects) = value["projects"].as_array() {
+                ctx.data_mut(|data| data.insert_temp(registry_id, projects.clone()));
             }
         }
+    }
+
+    pub(super) fn prefetch_inventory_when_idle(&mut self, ctx: &egui::Context) {
+        self.adopt_ready_project_registry(ctx);
+        let registry_id = egui::Id::unique("registered_project_inventory");
+        let chooser_needs_projects = self.shell.project_open
+            && !self.shell.project_folder_mode
+            && ctx.data(|data| data.get_temp::<Vec<Value>>(registry_id).is_none());
         let state = &self.inventory_prefetch;
         if !state.enabled
             || state.running.is_some()
@@ -641,7 +754,11 @@ impl Desktop {
                 })
         };
         let prioritize_projects = (chooser_needs_projects
-            || (self.current() == "Overview" && self.repo.is_empty()))
+            || (self.current() == "Overview" && self.repo.is_empty())
+            // Transfers needs one fresh aggregate inventory to offer the
+            // same project choice as the old bundle table. This is one
+            // existing Projects read, never one request per project root.
+            || self.current() == "Project and diagnostics archives")
             && eligible(&"Projects");
         let candidate = if prioritize_projects {
             Some("Projects")
@@ -656,7 +773,9 @@ impl Desktop {
         let payload = request.payload.clone();
         let (sender, receiver) = mpsc::channel();
         let ctx = ctx.clone();
-        self.inventory_prefetch.attempted.push(view);
+        if !self.inventory_prefetch.attempted.contains(&view) {
+            self.inventory_prefetch.attempted.push(view);
+        }
         self.inventory_prefetch.running = Some(Running {
             generation: self.inventory_prefetch.generation,
             request,
@@ -929,6 +1048,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn stale_project_registry_is_not_cached() {
+        assert!(valid_inventory(
+            "Projects",
+            &json!({"projects": [], "snapshot_stale": false}),
+        ));
+        assert!(!valid_inventory(
+            "Projects",
+            &json!({"projects": [], "snapshot_stale": true}),
+        ));
+    }
+
     fn projects(app: &mut Desktop, ctx: &egui::Context) {
         let (page, view) = view_destination("Projects").unwrap();
         app.open_destination(ctx, page, view);
@@ -967,6 +1098,36 @@ mod tests {
     }
 
     #[test]
+    fn returning_to_warming_overview_reads_once_without_replacing_the_snapshot() {
+        let ctx = egui::Context::default();
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.repo = "/selected/project".into();
+        let (page, view) = view_destination("Overview").unwrap();
+        assert!(app.navigate(page, view));
+        let warming = json!({
+            "success": true,
+            "hub_online": true,
+            "snapshot_warming": true,
+        });
+        app.snapshot = Some(warming.clone());
+        app.snapshot_view = "Overview".into();
+
+        app.read_after_navigation(&ctx);
+
+        assert_eq!(app.snapshot.as_ref(), Some(&warming));
+        assert_eq!(app.operations.len(), 1);
+        assert_eq!(app.operations[0].label, "Overview");
+        assert_eq!(
+            app.operations[0].key,
+            request_operation_key(&app.current_read_request()).0
+        );
+
+        app.read_after_navigation(&ctx);
+        assert_eq!(app.operations.len(), 1, "a pending Overview read is not duplicated");
+    }
+
+    #[test]
     fn navigation_joins_the_running_prefetch_and_ignores_a_previous_scope() {
         let ctx = egui::Context::default();
         let mut app = Desktop::new();
@@ -984,6 +1145,35 @@ mod tests {
         sender.send(Ok(data)).unwrap();
         app.receive_inventory_prefetch();
         assert!(app.snapshot.is_none() && app.inventory_prefetch.ready.is_empty());
+    }
+
+    #[test]
+    fn project_inventory_completion_is_adopted_into_picker_cache_without_focus() {
+        let ctx = egui::Context::default();
+        let _ = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                focused: false,
+                ..Default::default()
+            },
+            |_| {},
+        );
+        assert!(!ctx.input(|input| input.focused));
+        let mut app = Desktop::new();
+        (app.page, app.view) = view_destination("Requests").unwrap();
+        app.shell.project_open = true;
+        let sender = pending_projects(&mut app);
+        let data = json!({"projects": [{"root": "/repo/shared", "project": "Shared"}]});
+
+        sender.send(Ok(data.clone())).unwrap();
+        app.receive_inventory_prefetch();
+        app.adopt_ready_project_registry(&ctx);
+
+        let cached = ctx.data(|data| {
+            data.get_temp::<Vec<Value>>(egui::Id::unique("registered_project_inventory"))
+        });
+        assert_eq!(cached, Some(data["projects"].as_array().unwrap().clone()));
+        assert_eq!(app.current(), "Requests");
     }
 
     #[test]

@@ -77,8 +77,18 @@ struct FileDiff {
     error: Option<String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum ChangeTab {
+    Files,
+    Stage,
+    Commits,
+    Recovery,
+}
+
 #[derive(Clone)]
 pub(crate) struct State {
+    tab: ChangeTab,
+    narrow_diff: bool,
     change_page: ChangePage,
     change_next_page: Option<ChangePage>,
     change_mode: String,
@@ -114,6 +124,8 @@ pub(crate) struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
+            tab: ChangeTab::Files,
+            narrow_diff: false,
             change_page: ChangePage::First,
             change_next_page: None,
             change_mode: "details".into(),
@@ -648,12 +660,19 @@ fn file_diff_layers(file: &ChangedFile) -> (bool, bool) {
 }
 
 impl Desktop {
+    pub(crate) fn change_scroll_key(&self, width: f32) -> (u8, bool) {
+        let detail = self.changes.tab == ChangeTab::Files && self.changes.narrow_diff
+            && width < 880.0 && self.changes.inspected_file.is_some();
+        (self.changes.tab as u8, detail)
+    }
+
     fn invalidate_change_preview(&mut self) {
         self.changes.change_preview_digest.clear();
         self.view_id = self.view_id.wrapping_add(1);
     }
 
     fn reset_changes_query(&mut self) {
+        self.changes.narrow_diff = false;
         self.changes.change_page = ChangePage::First;
         self.changes.change_next_page = None;
         self.changes.change_list_fresh = false;
@@ -749,13 +768,58 @@ impl Desktop {
     }
 
     pub(super) fn changes(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let selection_changed = self.change_file_review(ui, ctx);
-        ui.separator();
-        self.change_staging(ui, ctx, selection_changed);
-        ui.collapsing(translations::text(self.locale, "Review options"), |ui| {
-            self.change_review_options(ui, ctx);
+        if self.repo.trim().is_empty() {
+            if theme::primary_button(ui, translations::text(self.locale, "Choose project")).clicked() {
+                self.select_registered_project();
+            }
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            for (tab, key) in [
+                (ChangeTab::Files, "Files"),
+                (ChangeTab::Stage, "Staging"),
+                (ChangeTab::Commits, "Commits"),
+                (ChangeTab::Recovery, "Recovery"),
+            ] {
+                let mut label = translations::text(self.locale, key).to_owned();
+                if tab == ChangeTab::Stage && !self.changes.selected_change_paths.is_empty() {
+                    label.push_str(&format!(" ({})", self.changes.selected_change_paths.len()));
+                }
+                if theme::tab(ui, &label, self.changes.tab == tab).clicked() {
+                    self.changes.tab = tab;
+                    self.changes.narrow_diff = false;
+                }
+            }
         });
-        self.change_advanced(ui, ctx);
+        ui.separator();
+        match self.changes.tab {
+            ChangeTab::Files => {
+                if self.changes.narrow_diff && ui.available_width() < 880.0 && self.changes.inspected_file.is_some() {
+                    if ui.button(translations::text(self.locale, "Back to changed files")).clicked() {
+                        self.changes.narrow_diff = false;
+                    }
+                    self.change_file_diff(ui, ctx);
+                    return;
+                }
+                ui.collapsing(translations::text(self.locale, "Review options"), |ui| {
+                    self.change_review_options(ui, ctx);
+                });
+                if self.change_file_review(ui, ctx) {
+                    self.changes.change_sequence_steps.clear();
+                    self.invalidate_stage_selection();
+                }
+            }
+            ChangeTab::Stage => self.change_staging(ui, ctx),
+            ChangeTab::Commits => self.change_advanced(ui, ctx),
+            ChangeTab::Recovery => self.change_recovery(ui, ctx),
+        }
+    }
+
+    fn invalidate_stage_selection(&mut self) {
+        self.changes.change_stage_preview_ready = false;
+        self.changes.stage_outcome = StageOutcome::Idle;
+        self.changes.change_tree.clear();
+        self.invalidate_change_preview();
     }
 
     fn change_file_review(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> bool {
@@ -838,9 +902,7 @@ impl Desktop {
                 changed
             })
         } else {
-            let changed = self.change_file_list(ui, ctx);
-            self.change_file_diff(ui, ctx);
-            changed
+            self.change_file_list(ui, ctx)
         }
     }
 
@@ -890,38 +952,33 @@ impl Desktop {
                 opened_path = Some(path.to_owned());
             }
         };
-        egui::ScrollArea::vertical()
-            .id_salt("changed_file_list")
-            .max_height(240.0)
-            .show(ui, |ui| {
-                if table {
-                    egui::Grid::new("changed_file_table")
-                        .num_columns(4)
-                        .max_col_width((width - 300.0).max(120.0))
-                        .striped(true)
-                        .show(ui, |ui| {
-                            for heading in ["Stage", "File", "State", "Added / removed"] {
-                                ui.strong(translations::text(locale, heading));
-                            }
-                            ui.end_row();
-                            for (path, file) in catalog {
-                                row_controls(ui, path);
-                                ui.label(translations::text(locale, status_label(&file.status)));
-                                ui.label(line_count_text(locale, combined_line_counts(file)));
-                                ui.end_row();
-                            }
-                        });
-                } else {
-                    for (path, file) in catalog {
-                        ui.horizontal(|ui| row_controls(ui, path));
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(translations::text(locale, status_label(&file.status)));
-                            ui.label(line_count_text(locale, combined_line_counts(file)));
-                        });
-                        ui.separator();
+        if table {
+            egui::Grid::new("changed_file_table")
+                .num_columns(4)
+                .max_col_width((width - 300.0).max(120.0))
+                .striped(true)
+                .show(ui, |ui| {
+                    for heading in ["Stage", "File", "State", "Added / removed"] {
+                        ui.strong(translations::text(locale, heading));
                     }
-                }
-            });
+                    ui.end_row();
+                    for (path, file) in catalog {
+                        row_controls(ui, path);
+                        ui.label(translations::text(locale, status_label(&file.status)));
+                        ui.label(line_count_text(locale, combined_line_counts(file)));
+                        ui.end_row();
+                    }
+                });
+        } else {
+            for (path, file) in catalog {
+                ui.horizontal(|ui| row_controls(ui, path));
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(translations::text(locale, status_label(&file.status)));
+                    ui.label(line_count_text(locale, combined_line_counts(file)));
+                });
+                ui.separator();
+            }
+        }
         if let Some(path) = opened_path {
             let (staged, unstaged) = self
                 .changes
@@ -929,6 +986,7 @@ impl Desktop {
                 .get(&path)
                 .map_or((false, false), file_diff_layers);
             self.changes.inspected_file = Some(path.clone());
+            self.changes.narrow_diff = true;
             self.changes.inspected_diff = None;
             if unstaged || staged {
                 self.load_change_file_diff(
@@ -1042,16 +1100,21 @@ impl Desktop {
         }
     }
 
-    fn change_staging(
-        &mut self,
-        ui: &mut egui::Ui,
-        ctx: &egui::Context,
-        mut selection_changed: bool,
-    ) {
+    fn change_staging(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let mut selection_changed = false;
         ui.heading(translations::text(self.locale, "Stage selected files"));
         let paths: Vec<String> = self.changes.selected_change_paths.iter().cloned().collect();
-        let multiple_paths = paths.len() != 1;
-        if multiple_paths && paths.len() > 1 {
+        if paths.is_empty() {
+            if matches!(self.changes.stage_outcome, StageOutcome::Applied) {
+                ui.label(translations::text(self.locale, "Selection staged. Refresh changes to see the new Git index."));
+            }
+            if ui.button(translations::text(self.locale, "Choose changed files")).clicked() {
+                self.changes.tab = ChangeTab::Files;
+            }
+            return;
+        }
+        let multiple_paths = paths.len() > 1;
+        if multiple_paths {
             ui.small(translations::text(
                 self.locale,
                 "Partial staging selects hunks from one path at a time.",
@@ -1059,7 +1122,7 @@ impl Desktop {
         }
         let unstaged_hunks = self.changes.change_unstaged_hunk_catalog.clone();
         for path in &paths {
-            if let Some(ids) = unstaged_hunks.get(path) {
+            if let Some(ids) = unstaged_hunks.get(path).filter(|ids| !ids.is_empty()) {
                 ui.collapsing(
                     format!(
                         "{} {path}",
@@ -1105,6 +1168,8 @@ impl Desktop {
                         }
                     },
                 );
+            } else {
+                ui.add(egui::Label::new(path.as_str()).wrap().selectable(true));
             }
         }
         if selection_changed {
@@ -1118,10 +1183,7 @@ impl Desktop {
             .changed()
             || selection_changed
         {
-            self.changes.change_stage_preview_ready = false;
-            self.changes.stage_outcome = StageOutcome::Idle;
-            self.changes.change_tree.clear();
-            self.invalidate_change_preview();
+            self.invalidate_stage_selection();
         }
         let hunks = selected_stage_hunks(
             &self.changes.selected_change_paths,
@@ -1159,10 +1221,15 @@ impl Desktop {
             StageOutcome::Idle if can_apply => {
                 "Preview ready. Review the exact selection before updating the Git index."
             }
-            StageOutcome::Idle if !self.changes.change_list_fresh && !paths.is_empty() => {
+            StageOutcome::Idle if !self.changes.change_base.is_empty() => {
+                "Clear the comparison base in Files before staging changes."
+            }
+            StageOutcome::Idle if hunks.is_none() => {
+                "Partial staging selects hunks from one path at a time."
+            }
+            StageOutcome::Idle if !self.changes.change_list_fresh || self.changes.change_revision.len() != 64 => {
                 "Refresh changes before previewing this selection."
             }
-            StageOutcome::Idle if paths.is_empty() => "Select files above to preview staging.",
             StageOutcome::Idle => {
                 "Preview shows what the selected changes will add to the Git index."
             }
@@ -1527,7 +1594,11 @@ impl Desktop {
                 self.confirm(translations::text(self.locale, "Publish exact verified commit sequence (no push)"), request("change_transaction", args));
             }
         });
-        ui.collapsing(translations::text(self.locale, "Commit recovery"), |ui| {
+    }
+
+    fn change_recovery(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.heading(translations::text(self.locale, "Commit recovery"));
+        ui.scope(|ui| {
             if ui.button(translations::text(self.locale, "List recent local operations")).clicked() {
                 self.submit(ctx, translations::text(self.locale, "Commit operations").into(), request("change_transaction",
                     json!({"action":"commit-list", "root": self.repo})));
@@ -1665,6 +1736,7 @@ mod integration_tests {
         });
         app.snapshot = Some(snapshot.clone());
         app.changes.observe("Changes & commits", &snapshot);
+        app.changes.tab = ChangeTab::Stage;
         app.changes
             .selected_change_paths
             .insert("src/lib.rs".into());
@@ -1851,6 +1923,7 @@ mod integration_tests {
             }),
         );
         for width in [390.0, 1_000.0] {
+            app.changes.narrow_diff = width == 390.0;
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
             let tree = crate::run_ui_frame(
@@ -1872,20 +1945,92 @@ mod integration_tests {
                     (node.label().or_else(|| node.value()) == Some(label)).then_some(node)
                 })
             };
-            let file = find("Select for staging src/lib.rs")
-                .expect("staging checkbox has a path-specific accessible name");
             let detail = find("File diff").expect("diff has a separate heading");
-            assert!(find("Unstaged").is_some());
-            assert!(find("+2 / −1").is_some());
             assert!(find("- old text\n+ new text").is_some());
-            let file = file.bounds().unwrap();
             let detail = detail.bounds().unwrap();
             if width == 390.0 {
-                assert!(detail.y0 > file.y0 && detail.x0 <= file.x0);
+                assert!(find("Back to changed files").is_some());
+                assert!(find("Select for staging src/lib.rs").is_none());
                 assert!(detail.x1 < f64::from(width));
             } else {
+                let file = find("Select for staging src/lib.rs")
+                    .expect("staging checkbox has a path-specific accessible name").bounds().unwrap();
+                assert!(find("Unstaged").is_some());
+                assert!(find("+2 / −1").is_some());
                 assert!(detail.x0 > file.x0);
             }
+        }
+    }
+
+    #[test]
+    fn changed_file_inventory_uses_the_main_page_scroll() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.repo = "/repo".into();
+        let changes = (0..50)
+            .map(|index| {
+                json!({
+                    "path": format!("src/file-{index:02}.rs"),
+                    "status": " M",
+                    "unstaged_lines": [index + 1, index]
+                })
+            })
+            .collect::<Vec<_>>();
+        app.changes.observe(
+            "Changes & commits",
+            &json!({
+                "success":true,
+                "observed_change_set_id":"a".repeat(64),
+                "clusters":[{"changes":changes}]
+            }),
+        );
+
+        for (width, font_scale) in [(800.0, 1.0), (1200.0, 1.0), (800.0, 1.25), (1200.0, 1.25)] {
+            let context = egui::Context::default();
+            context.enable_accesskit();
+            if font_scale != 1.0 {
+                for theme in [egui::Theme::Light, egui::Theme::Dark] {
+                    let mut style = context.style_of(theme).as_ref().clone();
+                    for font in style.text_styles.values_mut() {
+                        font.size *= font_scale;
+                    }
+                    context.set_style_of(theme, style);
+                }
+            }
+            let tree = crate::run_ui_frame(
+                &context,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 1800.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.changes(ui, &context),
+            )
+            .platform_output
+            .accesskit_update
+            .unwrap();
+            let bounds = |path: &str| {
+                tree.nodes
+                    .iter()
+                    .find_map(|(_, node)| {
+                        (node.label() == Some(path))
+                            .then(|| node.bounds())
+                            .flatten()
+                    })
+                    .unwrap_or_else(|| panic!("Missing accessible changed-file row {path}"))
+            };
+            let first = bounds("Select for staging src/file-00.rs");
+            let last = bounds("Select for staging src/file-49.rs");
+            assert!(
+                last.y0 > first.y0,
+                "later files stay in page flow at {width}px"
+            );
+            assert!(
+                last.y1 < 1800.0,
+                "main page can reach final row at {width}px"
+            );
         }
     }
 

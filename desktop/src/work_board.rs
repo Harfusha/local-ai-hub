@@ -356,27 +356,14 @@ fn visible_lane_count(width: f32, total: usize) -> usize {
         .min(total.max(1))
 }
 
-fn board_lanes(projection: &Projection, filter: Filter, query: &str) -> Vec<Column> {
-    let mut columns = projection.columns.clone();
-    if query.trim().is_empty() {
-        // Populated states come first so the initial viewport always contains
-        // real work. Quiet empty lanes still explain the workflow's next stages.
-        for state in [
-            State::Planned,
-            State::InProgress,
-            State::Blocked,
-            State::Completed,
-        ] {
-            if filter.includes(state) && !columns.iter().any(|column| column.state == state) {
-                columns.push(Column {
-                    state,
-                    indices: Vec::new(),
-                    loaded: 0,
-                });
-            }
-        }
-    }
-    columns
+fn aligned_lane_start(first: usize, total: usize, visible: usize) -> usize {
+    let visible = visible.max(1);
+    let last = total.saturating_sub(1) / visible * visible;
+    ((first / visible) * visible).min(last)
+}
+
+fn board_lanes(projection: &Projection) -> Vec<Column> {
+    projection.columns.clone()
 }
 
 fn bounded_card_text(
@@ -724,7 +711,7 @@ fn render_contents(
         });
     });
     let projection = board.project(*filter, query);
-    let counts_rendered = !short || projection.matching == 0;
+    let counts_rendered = projection.loaded > 0 && (!short || projection.matching == 0);
     if counts_rendered {
         ui.horizontal_wrapped(|ui| render_counts(ui, snapshot, &projection, locale, short));
     }
@@ -774,28 +761,21 @@ fn render_contents(
             theme::empty_state(
                 ui,
                 translations::text(locale, "No tasks loaded in this board."),
-                translations::text(locale, "Create a task or adjust the plan filters above."),
+                translations::text(locale, "Use Manage plans above to create a plan or add its first task."),
             );
-        } else if !query.trim().is_empty() {
+        } else {
             theme::empty_state(
                 ui,
                 translations::text(locale, "No tasks match these filters."),
                 translations::text(
                     locale,
-                    "Try another task or plan name, or clear these filters.",
+                    "Change the task status or search, or clear these filters.",
                 ),
             );
-            ui.push_id("work_board_empty", |ui| {
-                if theme::quiet_button(ui, translations::text(locale, "Clear filters")).clicked() {
-                    *filter = Filter::All;
-                    response.query_changed = !query.is_empty();
-                    query.clear();
-                }
-            });
             return Some(response);
         }
     }
-    let lanes = board_lanes(&projection, *filter, query);
+    let lanes = board_lanes(&projection);
     if lanes.is_empty() {
         return Some(response);
     }
@@ -813,9 +793,28 @@ fn render_contents(
             states,
         };
     }
-    let last = lanes.len().saturating_sub(visible);
-    viewport.first = viewport.first.min(last);
-    if lanes.len() > visible || !counts_rendered {
+    let last = lanes.len().saturating_sub(1) / visible * visible;
+    // Keep the first visible lane as the anchor when the window changes size,
+    // then snap to the corresponding group for the new page width.
+    viewport.first = aligned_lane_start(viewport.first, lanes.len(), visible);
+    if visible == 1 && lanes.len() > 1 {
+        ui.horizontal_wrapped(|ui| {
+            if !counts_rendered {
+                render_counts(ui, snapshot, &projection, locale, short);
+            }
+            for (index, column) in lanes.iter().enumerate() {
+                let label = format!(
+                    "{} ({})",
+                    translations::text(locale, column.state.label()),
+                    column.indices.len()
+                );
+                if theme::tab(ui, &label, index == viewport.first).clicked() {
+                    viewport.first = index;
+                }
+            }
+        });
+        ui.add_space(if short { 2.0 } else { 6.0 });
+    } else if lanes.len() > visible || !counts_rendered {
         ui.horizontal_wrapped(|ui| {
             if !counts_rendered {
                 render_counts(ui, snapshot, &projection, locale, short);
@@ -858,23 +857,18 @@ fn render_contents(
         ui.add_space(if short { 2.0 } else { 6.0 });
     }
     ui.data_mut(|data| data.insert_temp(viewport_id, viewport.clone()));
-    egui::ScrollArea::vertical()
-        .id_salt(("kanban", viewport.first))
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.x = 16.0;
-            ui.columns(visible, |columns| {
-                for (ui, column) in columns.iter_mut().zip(lanes.iter().skip(viewport.first)) {
-                    ui.push_id(column.state, |ui| {
-                        if let Some(selected) =
-                            render_lane(ui, column, &board, locale, *compact, can_select, short)
-                        {
-                            response.selected = Some(selected);
-                        }
-                    });
+    ui.spacing_mut().item_spacing.x = 16.0;
+    ui.columns(visible, |columns| {
+        for (ui, column) in columns.iter_mut().zip(lanes.iter().skip(viewport.first)) {
+            ui.push_id(column.state, |ui| {
+                if let Some(selected) =
+                    render_lane(ui, column, &board, locale, *compact, can_select, short)
+                {
+                    response.selected = Some(selected);
                 }
             });
-        });
+        }
+    });
     Some(response)
 }
 
@@ -882,6 +876,29 @@ fn render_contents(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn lane_pages_end_at_aligned_partial_page_and_resize_keeps_the_anchor_group() {
+        let total = 5;
+        let visible = 2;
+        let mut first = aligned_lane_start(0, total, visible);
+        let mut pages = vec![first];
+        let last = (total - 1) / visible * visible;
+        while first < last {
+            first = (first + visible).min(last);
+            pages.push(first);
+        }
+        assert_eq!(pages, [0, 2, 4]);
+
+        let mut reverse = vec![first];
+        while first > 0 {
+            first = first.saturating_sub(visible);
+            reverse.push(first);
+        }
+        assert_eq!(reverse, [4, 2, 0]);
+        assert_eq!(aligned_lane_start(4, total, 3), 3);
+        assert_eq!(aligned_lane_start(2, total, 3), 0);
+    }
 
     #[test]
     fn compact_full_window_shows_the_first_task_next_step_inside_its_actual_clip() {
@@ -972,7 +989,103 @@ mod tests {
     }
 
     #[test]
-    fn responsive_lane_navigation_keeps_cards_in_bounds_and_search_returns_to_its_match() {
+    fn plan_board_uses_the_main_page_scroll_for_long_lanes() {
+        let titles: Vec<_> = (0..18)
+            .map(|index| format!("Long board task {index:02}"))
+            .collect();
+        let tasks: Vec<_> = titles
+            .iter()
+            .map(|title| json!({"title":title,"next_action":"Continue the task"}))
+            .collect();
+        let mut app = crate::Desktop::new();
+        app.auto_probe = false;
+        app.install.root = "/nonexistent-board-scroll-test-installation".into();
+        app.repo = "/repo".into();
+        (app.page, app.view) = crate::view_destination("Plan board").unwrap();
+        app.snapshot_view = "Plan board".into();
+        app.snapshot = Some(json!({"success":true,"columns":{"planned":tasks}}));
+
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let frame = |app: &mut crate::Desktop, events| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 500.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            )
+        };
+        let _ = frame(&mut app, vec![]);
+        let top = frame(&mut app, vec![]);
+        let nodes = top
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter();
+        assert!(nodes
+            .clone()
+            .any(|(_, node)| node.label() == Some("Long board task 00")));
+
+        let _ = frame(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(egui::pos2(700.0, 350.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -2_000.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let mut bottom = frame(&mut app, vec![]);
+        for _ in 0..12 {
+            let visible = bottom
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .unwrap()
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.role() == egui::Role::Button && node.label() == Some("Long board task 17")
+                })
+                .and_then(|(_, node)| node.bounds())
+                .is_some_and(|bounds| bounds.y0 >= 0.0 && bounds.y1 <= 444.0);
+            if visible {
+                break;
+            }
+            bottom = frame(&mut app, vec![]);
+        }
+        let last = bottom
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == egui::Role::Button && node.label() == Some("Long board task 17")
+            })
+            .and_then(|(_, node)| node.bounds())
+            .expect("last task remains accessible");
+        assert!(
+            last.y0 >= 0.0 && last.y1 <= 444.0,
+            "last lane card should enter the main page viewport: {last:?}"
+        );
+    }
+
+    #[test]
+    fn responsive_lane_navigation_uses_exact_groups_and_search_returns_to_its_match() {
         let titles = [
             "Task planned",
             "Task ready",
@@ -1023,11 +1136,61 @@ mod tests {
                 )
             };
             let mut seen = std::collections::HashSet::new();
+            let mut page_titles = Vec::new();
+            let mut page_card_widths = Vec::new();
+            if expected_visible == 1 {
+                for (state, title) in [
+                    ("Planned", titles[0]),
+                    ("Ready", titles[1]),
+                    ("In progress", titles[2]),
+                    ("Blocked", titles[3]),
+                    ("Completed", titles[4]),
+                ] {
+                    let output = frame(&mut filter, &mut query, vec![]);
+                    let update = output.platform_output.accesskit_update.unwrap();
+                    let state_button = update
+                        .nodes
+                        .iter()
+                        .find(|(_, node)| {
+                            node.role() == egui::accesskit::Role::Button
+                                && node.label() == Some(format!("{state} (1)").as_str())
+                        })
+                        .map(|(_, node)| node)
+                        .unwrap_or_else(|| panic!("Missing direct state option: {state}"));
+                    let bounds = state_button.bounds().unwrap();
+                    let pos = egui::pos2(
+                        ((bounds.x0 + bounds.x1) / 2.0) as f32,
+                        ((bounds.y0 + bounds.y1) / 2.0) as f32,
+                    );
+                    for pressed in [true, false] {
+                        let _ = frame(
+                            &mut filter,
+                            &mut query,
+                            vec![
+                                egui::Event::PointerMoved(pos),
+                                egui::Event::PointerButton {
+                                    pos,
+                                    button: egui::PointerButton::Primary,
+                                    pressed,
+                                    modifiers: egui::Modifiers::NONE,
+                                },
+                            ],
+                        );
+                    }
+                    let output = frame(&mut filter, &mut query, vec![]);
+                    let update = output.platform_output.accesskit_update.unwrap();
+                    assert!(update.nodes.iter().any(|(_, node)| {
+                        node.role() == egui::accesskit::Role::Button
+                            && node.label() == Some(title)
+                    }));
+                    seen.insert(title.to_owned());
+                }
+            } else {
             for _ in 0..6 {
                 let _ = frame(&mut filter, &mut query, vec![]);
                 let output = frame(&mut filter, &mut query, vec![]);
                 let update = output.platform_output.accesskit_update.unwrap();
-                let cards: Vec<_> = update
+                let mut cards: Vec<_> = update
                     .nodes
                     .iter()
                     .filter(|(_, node)| {
@@ -1035,10 +1198,33 @@ mod tests {
                             && node.label().is_some_and(|label| titles.contains(&label))
                     })
                     .collect();
-                assert_eq!(
-                    cards.len(),
-                    expected_visible,
+                // AccessKit traversal order is not a promise of the visual
+                // left-to-right order across sibling columns. Compare the
+                // page as the user sees it, using each card's x coordinate.
+                cards.sort_by(|(_, a), (_, b)| {
+                    a.bounds()
+                        .unwrap()
+                        .x0
+                        .total_cmp(&b.bounds().unwrap().x0)
+                });
+                assert!(
+                    !cards.is_empty() && cards.len() <= expected_visible,
                     "Wrong lane count at width {width}"
+                );
+                page_titles.push(
+                    cards
+                        .iter()
+                        .map(|(_, node)| node.label().unwrap().to_owned())
+                        .collect::<Vec<_>>(),
+                );
+                page_card_widths.push(
+                    cards
+                        .iter()
+                        .map(|(_, node)| {
+                            let bounds = node.bounds().unwrap();
+                            bounds.x1 - bounds.x0
+                        })
+                        .collect::<Vec<_>>(),
                 );
                 for (_, node) in cards {
                     let bounds = node.bounds().unwrap();
@@ -1081,11 +1267,73 @@ mod tests {
                     );
                 }
             }
+            }
             assert_eq!(
                 seen.len(),
                 titles.len(),
                 "Every state remains reachable at width {width}"
             );
+            if width == 680.0 {
+                assert_eq!(page_titles[0], [titles[0], titles[1]]);
+                assert_eq!(page_titles[1], [titles[2], titles[3]]);
+                assert_eq!(page_titles[2], [titles[4]]);
+                assert!(
+                    (page_card_widths[1][0] - page_card_widths[2][0]).abs() < 0.5,
+                    "Last page should keep the same card width"
+                );
+
+                let output = frame(&mut filter, &mut query, vec![]);
+                let update = output.platform_output.accesskit_update.unwrap();
+                let previous = update
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| {
+                        node.role() == egui::accesskit::Role::Button
+                            && node.label() == Some("Previous columns")
+                    })
+                    .and_then(|(_, node)| node.bounds())
+                    .unwrap();
+                let pos = egui::pos2(
+                    ((previous.x0 + previous.x1) / 2.0) as f32,
+                    ((previous.y0 + previous.y1) / 2.0) as f32,
+                );
+                for pressed in [true, false] {
+                    let _ = frame(
+                        &mut filter,
+                        &mut query,
+                        vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                    );
+                }
+                let output = frame(&mut filter, &mut query, vec![]);
+                let update = output.platform_output.accesskit_update.unwrap();
+                let mut returned: Vec<_> = update
+                    .nodes
+                    .iter()
+                    .filter(|(_, node)| {
+                        node.role() == egui::accesskit::Role::Button
+                            && node.label().is_some_and(|label| titles.contains(&label))
+                    })
+                    .map(|(_, node)| (node.bounds().unwrap().x0, node.label().unwrap()))
+                    .collect();
+                returned.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let returned: Vec<_> = returned.into_iter().map(|(_, label)| label).collect();
+                assert_eq!(returned, [titles[2], titles[3]]);
+            } else if width == 1040.0 {
+                assert_eq!(page_titles[0], [titles[0], titles[1], titles[2]]);
+                assert_eq!(page_titles[1], [titles[3], titles[4]]);
+                assert!(
+                    (page_card_widths[0][0] - page_card_widths[1][0]).abs() < 0.5,
+                    "Last page should preserve the original column width"
+                );
+            }
             query = titles[0].into();
             let output = frame(&mut filter, &mut query, vec![]);
             let update = output.platform_output.accesskit_update.unwrap();
@@ -1102,7 +1350,7 @@ mod tests {
     }
 
     #[test]
-    fn card_titles_wrap_to_two_lines_and_empty_states_explain_the_lane() {
+    fn card_titles_wrap_to_two_lines_without_appending_empty_lanes() {
         let title = "A task title with enough useful words to need two readable lines in a narrow board column";
         let snapshot = json!({"columns": {"planned": [{"title": title,
             "next_action": "Review the evidence and confirm the current project state before continuing"}]}});
@@ -1117,12 +1365,12 @@ mod tests {
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    egui::vec2(1100.0, 700.0),
+                    egui::vec2(400.0, 700.0),
                 )),
                 ..Default::default()
             },
             |ui| {
-                ui.set_width(1000.0);
+                ui.set_width(320.0);
                 render(
                     ui,
                     &snapshot,
@@ -1152,15 +1400,12 @@ mod tests {
             title_bounds.y1 - title_bounds.y0 < 50.0,
             "Title should remain bounded to two lines: {title_bounds:?}"
         );
-        for expected in ["No work in progress", "No blockers reported"] {
-            assert!(
-                update
-                    .nodes
-                    .iter()
-                    .any(|(_, node)| node.value().or_else(|| node.label()) == Some(expected)),
-                "Missing useful empty lane: {expected}"
-            );
-        }
+        assert!(!update.nodes.iter().any(|(_, node)| {
+            matches!(
+                node.value().or_else(|| node.label()),
+                Some("No work in progress" | "No blockers reported")
+            )
+        }));
     }
 
     #[test]
@@ -1323,6 +1568,102 @@ mod tests {
     }
 
     #[test]
+    fn empty_board_points_to_plan_management_without_claiming_zero_counts() {
+        let snapshot = json!({"columns":{
+            "planned":[],"ready":[],"in_progress":[],"blocked":[],"done":[]
+        }});
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let mut filter = Filter::All;
+        let mut query = String::new();
+        let mut compact = false;
+        let output = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                render(
+                    ui,
+                    &snapshot,
+                    Locale::English,
+                    &mut filter,
+                    &mut query,
+                    &mut compact,
+                    false,
+                );
+            },
+        );
+        let labels = output
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .into_iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+            .collect::<Vec<_>>();
+        assert!(labels.contains(&"No tasks loaded in this board.".to_owned()));
+        assert!(labels.contains(
+            &"Use Manage plans above to create a plan or add its first task.".to_owned()
+        ));
+        assert!(!labels.iter().any(|label| {
+            label == "0/0 loaded"
+                || label == "0 complete · 0 verified"
+                || label == "0 marked complete · 0 verified"
+        }));
+    }
+
+    #[test]
+    fn state_filter_with_no_matches_offers_the_clear_path() {
+        let snapshot = json!({
+            "columns":{"planned":[{"title":"Available task","work_status":"planned"}]}
+        });
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut filter = Filter::Blocked;
+        let mut query = String::new();
+        let mut compact = true;
+        let output = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                render(
+                    ui,
+                    &snapshot,
+                    Locale::English,
+                    &mut filter,
+                    &mut query,
+                    &mut compact,
+                    false,
+                );
+            },
+        );
+        let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+        assert!(nodes.iter().any(|(_, node)| {
+            node.label().or_else(|| node.value()) == Some("No tasks match these filters.")
+        }));
+        assert!(nodes.iter().any(|(_, node)| {
+            node.label().or_else(|| node.value())
+                == Some("Change the task status or search, or clear these filters.")
+        }));
+        assert_eq!(nodes.iter().filter(|(_, node)| {
+            node.role() == egui::accesskit::Role::Button
+                && node.label() == Some("Clear filters")
+        }).count(), 1, "single clear action should remain with the filter controls");
+    }
+
+    #[test]
     fn empty_result_clear_action_restores_the_loaded_board() {
         for (height, expected_count) in [
             (500.0, "1/1 loaded"),
@@ -1360,16 +1701,26 @@ mod tests {
                 .nodes
                 .iter()
                 .any(|(_, node)| node.value() == Some("No tasks match these filters.")));
-            let bounds = tree
+            let clear_buttons = tree
                 .nodes
                 .iter()
                 .filter(|(_, node)| {
                     node.role() == egui::accesskit::Role::Button
                         && node.label() == Some("Clear filters")
                 })
-                .map(|(_, node)| node.bounds().unwrap())
-                .max_by(|left, right| left.y0.total_cmp(&right.y0))
+                .collect::<Vec<_>>();
+            assert_eq!(clear_buttons.len(), 1, "one clear action per empty filter result");
+            let bounds = clear_buttons[0].1.bounds().unwrap();
+            let empty_state_bounds = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.label().or_else(|| node.value())
+                        == Some("No tasks match these filters.")
+                })
+                .and_then(|(_, node)| node.bounds())
                 .unwrap();
+            assert!(bounds.y1 <= empty_state_bounds.y0, "clear action stays with filters above empty state");
             let pos = egui::pos2(
                 ((bounds.x0 + bounds.x1) / 2.0) as f32,
                 ((bounds.y0 + bounds.y1) / 2.0) as f32,

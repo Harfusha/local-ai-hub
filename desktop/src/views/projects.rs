@@ -15,6 +15,20 @@ fn missing_folder_count_label(locale: crate::settings::Locale, count: usize) -> 
     }
 }
 
+fn phase_files(project: &Value) -> Option<String> {
+    let field = match project["phase"].as_str()? {
+        "hash" => "hashed_files",
+        "code_index" => "code_index_files",
+        "deterministic" => "deterministic_files",
+        "lexical" => "lexical_files",
+        "rag" => "rag_indexed_files",
+        _ => return None,
+    };
+    let done = project[field].as_u64()?;
+    let total = project["files"].as_u64()?;
+    (total > 0 && done <= total).then(|| format!("{done}/{total}"))
+}
+
 fn project_status_color(ui: &egui::Ui, state: &str) -> egui::Color32 {
     match state {
         "error" | "failed" | "missing" => ui.visuals().error_fg_color,
@@ -25,6 +39,20 @@ fn project_status_color(ui: &egui::Ui, state: &str) -> egui::Color32 {
         }
         _ => theme::muted(ui),
     }
+}
+
+fn project_badge(
+    ui: &mut egui::Ui,
+    label: &str,
+    color: egui::Color32,
+    width: f32,
+) -> egui::Response {
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, 20.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| theme::badge(ui, label, color),
+    )
+    .inner
 }
 
 fn project_status_display(
@@ -54,6 +82,26 @@ fn project_status_display(
                 translations::text(locale, "Reported status")
             )),
         ),
+    }
+}
+
+fn project_root_recovered(project: &Value) -> bool {
+    project_is_missing(project)
+        && project["root"]
+            .as_str()
+            .is_some_and(|root| std::path::Path::new(root).is_dir())
+}
+
+fn project_waiting_reason_summary(
+    locale: crate::settings::Locale,
+    detail: &str,
+) -> Option<&'static str> {
+    if detail.starts_with("Waiting for preprocessing slot") {
+        Some(translations::text(locale, "Preprocessing slot"))
+    } else if detail.starts_with("Queued for worker execution") {
+        Some(translations::text(locale, "Worker queue"))
+    } else {
+        None
     }
 }
 
@@ -110,6 +158,61 @@ fn project_path_preview(root: &str) -> String {
     format!("…{separator}{tail}")
 }
 
+fn project_path_row_preview(root: &str) -> String {
+    const MAX_UNSHORTENED_CHARS: usize = 28;
+    if root.chars().count() <= MAX_UNSHORTENED_CHARS {
+        return root.to_owned();
+    }
+    let separator = if root.contains('\\') { '\\' } else { '/' };
+    let mut tail = root
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .take(2)
+        .collect::<Vec<_>>();
+    if tail.len() < 2 {
+        return project_path_preview(root);
+    }
+    tail.reverse();
+    format!("…{separator}{}", tail.join(&separator.to_string()))
+}
+
+// Compare the entire inventory before filtering or paging. Adjacent reversed
+// paths share the longest suffix, including across sibling worktrees.
+fn project_path_previews(projects: &[Value]) -> BTreeMap<&str, String> {
+    let mut paths = BTreeMap::new();
+    let mut collisions = BTreeMap::<String, Vec<&str>>::new();
+    for root in projects.iter().filter_map(|row| row["root"].as_str()) {
+        let preview = project_path_row_preview(root);
+        collisions.entry(preview).or_default().push(root);
+    }
+    for (preview, roots) in collisions {
+        if roots.len() == 1 {
+            paths.insert(roots[0], preview);
+            continue;
+        }
+        let mut reversed: Vec<_> = roots.into_iter().map(|root| {
+            let parts = root.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).collect::<Vec<_>>();
+            (parts, root)
+        }).collect();
+        reversed.sort_unstable();
+        for (index, (parts, root)) in reversed.iter().enumerate() {
+            let shared = [index.checked_sub(1), Some(index + 1)].into_iter().flatten()
+                .filter_map(|n| reversed.get(n))
+                .map(|(other, _)| parts.iter().zip(other).take_while(|(a, b)| a == b).count())
+                .max().unwrap_or(0);
+            let label = if shared + 1 >= parts.len() {
+                (*root).to_owned()
+            } else {
+                let sep = if root.contains('\\') { "\\" } else { "/" };
+                let suffix = parts[..=shared].iter().rev().copied().collect::<Vec<_>>().join(sep);
+                format!("…{sep}{suffix}")
+            };
+            paths.insert(*root, label);
+        }
+    }
+    paths
+}
+
 impl Desktop {
     pub(super) fn projects(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let locale = self.locale;
@@ -132,13 +235,13 @@ impl Desktop {
             }
             return;
         }
-        self.project_library_toolbar(ui);
         let snapshot = self
             .snapshot
             .as_ref()
             .filter(|_| self.snapshot_view == "Projects")
             .cloned();
         let Some(snapshot) = snapshot else {
+            ui.horizontal_wrapped(|ui| self.project_library_toolbar(ui));
             if self.inventory_prefetch_pending()
                 || self.operations.iter().any(|operation| {
                     operation.scope_id == self.scope_id && operation.label == "Projects"
@@ -165,6 +268,7 @@ impl Desktop {
             return;
         };
         if snapshot["success"] == false {
+            ui.horizontal_wrapped(|ui| self.project_library_toolbar(ui));
             theme::empty_state(
                 ui,
                 translations::text(locale, "Projects could not be loaded"),
@@ -179,6 +283,7 @@ impl Desktop {
             return;
         }
         let Some(projects) = snapshot["projects"].as_array() else {
+            ui.horizontal_wrapped(|ui| self.project_library_toolbar(ui));
             theme::empty_state(
                 ui,
                 translations::text(locale, "Project inventory unavailable"),
@@ -192,6 +297,8 @@ impl Desktop {
             }
             return;
         };
+        let restore_row_id = egui::Id::unique(("restore_project_row", self.scope_id));
+        let restore_target_id = egui::Id::unique(("project_row_return_target", self.scope_id));
         let status_stale =
             self.response_error.is_some() || records::preprocessing_status_stale(&snapshot);
         if !status_stale {
@@ -208,82 +315,104 @@ impl Desktop {
             .count();
         let errors = projects
             .iter()
-            .filter(|project| !status_stale && records::project_state(project) == "error")
+            .filter(|project| matches!(records::project_state(project), "error" | "missing" | "degraded" | "unavailable"))
             .count();
         let missing = projects
             .iter()
             .filter(|project| project_is_missing(project))
             .count();
-        let compact = ui.available_width() < 360.0;
-        let count_label = if projects.len() == 1 {
-            "{projects} project loaded · {running} indexing · {errors} need attention"
-        } else {
-            "{projects} projects loaded · {running} indexing · {errors} need attention"
-        };
-        let summary = translations::text(locale, count_label)
-            .replace("{projects}", &projects.len().to_string())
-            .replace(
-                "{running}",
-                &if status_stale {
-                    "—".into()
-                } else {
-                    running.to_string()
-                },
-            )
-            .replace(
-                "{errors}",
-                &if status_stale {
-                    "—".into()
-                } else {
-                    errors.to_string()
-                },
-            );
+        let missing_status_may_be_stale = projects.iter().any(|project| project_root_recovered(project));
+        let project_width = ui.available_width();
+        let compact_header = project_width < 900.0;
+        let compact = project_width < 360.0;
         let indexing = (snapshot["enabled"].as_bool(), snapshot["paused"].as_bool());
-        ui.horizontal_wrapped(|ui| {
-            if !compact || projects.is_empty() {
-                ui.small(&summary);
-            }
-            if missing > 0
-                && ui
-                    .selectable_label(
-                        self.project_status_filter == "missing",
-                        format!(
-                            "{} {missing} {}",
-                            translations::text(locale, "Show"),
-                            missing_folder_count_label(locale, missing)
-                        ),
-                    )
-                    .clicked()
+        let project_states_unknown = projects
+            .iter()
+            .any(|project| records::project_state(project) == "unknown");
+        let project_count_label = if projects.len() == 1 {
+            "{projects} project loaded"
+        } else {
+            "{projects} projects loaded"
+        };
+        let mut summary = translations::text(locale, project_count_label)
+            .replace("{projects}", &projects.len().to_string());
+        if status_stale {
+            summary.push_str(" · ");
+            summary.push_str(translations::text(locale, "Status counts unavailable"));
+        } else {
+            if running > 0
+                || project_states_unknown
+                || !matches!(
+                    indexing,
+                    (Some(false), _) | (Some(true), Some(true)) | (Some(true), Some(false))
+                )
             {
-                self.project_status_filter = if self.project_status_filter == "missing" {
-                    "all".into()
-                } else {
-                    "missing".into()
-                };
-                self.project_page = 0;
+                summary.push_str(" · ");
+                summary.push_str(
+                    &translations::text(locale, "{running} indexing")
+                        .replace("{running}", &running.to_string()),
+                );
             }
-            if !compact || projects.is_empty() || indexing != (Some(true), Some(false)) {
-                let (label, color) = match indexing {
-                    (Some(false), _) => (
-                        translations::text(locale, "Indexing disabled"),
-                        theme::muted(ui),
-                    ),
-                    (Some(true), Some(true)) => (
-                        translations::text(locale, "Indexing paused"),
-                        ui.visuals().warn_fg_color,
-                    ),
-                    (Some(true), Some(false)) => (
-                        translations::text(locale, "Indexing enabled"),
-                        theme::status_color(ui, Some(true)),
-                    ),
-                    _ => (
-                        translations::text(locale, "Indexing state unknown"),
-                        theme::muted(ui),
-                    ),
-                };
-                theme::badge(ui, label, color);
+            if errors > 0 {
+                summary.push_str(" · ");
+                summary.push_str(
+                    &translations::text(locale, "{errors} need attention")
+                        .replace("{errors}", &errors.to_string()),
+                );
             }
-        });
+            if project_states_unknown {
+                summary.push_str(" · ");
+                summary.push_str(translations::text(locale, "Some project statuses unknown"));
+            }
+        }
+        if compact_header {
+            ui.horizontal_wrapped(|ui| self.project_library_toolbar(ui));
+            ui.horizontal_wrapped(|ui| {
+                self.project_inventory_summary(
+                    ui,
+                    locale,
+                    &summary,
+                    missing,
+                    compact,
+                    projects.is_empty(),
+                    status_stale,
+                    project_states_unknown,
+                    running,
+                    indexing,
+                );
+            });
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                self.project_library_toolbar(ui);
+                self.project_inventory_summary(
+                    ui,
+                    locale,
+                    &summary,
+                    missing,
+                    compact,
+                    projects.is_empty(),
+                    status_stale,
+                    project_states_unknown,
+                    running,
+                    indexing,
+                );
+            });
+        }
+        if status_stale && missing == 0 {
+            let refresh_in_flight = self.inventory_prefetch_pending()
+                || self.operations.iter().any(|operation| {
+                    operation.scope_id == self.scope_id && operation.label == "Projects"
+                });
+            if ui
+                .add_enabled_ui(!refresh_in_flight, |ui| {
+                    theme::quiet_button(ui, translations::text(locale, "Reload projects"))
+                })
+                .inner
+                .clicked()
+            {
+                self.refresh(ctx);
+            }
+        }
         if projects.is_empty() {
             theme::empty_state(
                 ui,
@@ -315,6 +444,7 @@ impl Desktop {
             self.project_sort.clone(),
             self.project_group_worktrees,
         );
+        let mut search_has_focus = false;
         ui.horizontal_wrapped(|ui| {
             let search_label = translations::text(locale, "Find project");
             let label = (!compact).then(|| ui.label(search_label));
@@ -328,6 +458,7 @@ impl Desktop {
                     })
                     .desired_width(width),
             );
+            search_has_focus = search.has_focus();
             if let Some(label) = label {
                 search.labelled_by(label.id);
             } else {
@@ -381,15 +512,37 @@ impl Desktop {
                 );
             });
         });
-        if previous
+        let filters_changed = previous
             != (
                 self.filter.clone(),
                 self.project_status_filter.clone(),
                 self.project_sort.clone(),
                 self.project_group_worktrees,
-            )
-        {
+            );
+        if filters_changed {
             self.project_page = 0;
+        }
+        let restore_pending = ctx.data(|data| data.get_temp::<bool>(restore_row_id).unwrap_or(false));
+        let inventory_loading = self.inventory_prefetch_pending()
+            || self.operations.iter().any(|operation| {
+                operation.scope_id == self.scope_id && operation.label == "Projects"
+            });
+        let restore_requested = restore_pending && !inventory_loading && !filters_changed && !search_has_focus;
+        let pending_target = restore_requested
+            .then(|| ctx.data(|data| data.get_temp::<(String, String)>(restore_target_id)))
+            .flatten();
+        if restore_pending && filters_changed {
+            ctx.data_mut(|data| {
+                data.remove::<(String, String)>(restore_target_id);
+                if !inventory_loading {
+                    data.remove::<bool>(restore_row_id);
+                }
+            });
+        } else if restore_pending && restore_requested {
+            ctx.data_mut(|data| {
+                data.remove::<bool>(restore_row_id);
+                data.remove::<(String, String)>(restore_target_id);
+            });
         }
         let query = self.filter.trim().to_lowercase();
         let visible_projects = projects
@@ -403,7 +556,8 @@ impl Desktop {
                     || (self.project_status_filter == "unknown"
                         && status_stale
                         && records::project_state(project) == "error")
-                    || records::project_state(project) == self.project_status_filter
+                    || (self.project_status_filter != "error"
+                        && records::project_state(project) == self.project_status_filter)
             })
             .cloned()
             .collect();
@@ -428,6 +582,28 @@ impl Desktop {
                 })
         });
         records::sort_project_groups(&mut matching, &self.project_sort);
+        let restore_target = pending_target.filter(|(target_root, action)| {
+            matches!(action.as_str(), "Open project" | "Project knowledge")
+                && projects
+                    .iter()
+                    .filter(|project| project["root"].as_str() == Some(target_root.as_str()))
+                    .count()
+                    == 1
+                && self.can_navigate()
+                && matching.iter().flatten().any(|project| {
+                    project["root"].as_str() == Some(target_root.as_str())
+                        && (!project_is_missing(project) || project_root_recovered(project))
+                })
+        });
+        if let Some((target_root, _)) = restore_target.as_ref() {
+            if let Some(target_index) = matching.iter().position(|group| {
+                group
+                    .iter()
+                    .any(|project| project["root"].as_str() == Some(target_root.as_str()))
+            }) {
+                self.project_page = target_index / PROJECT_PAGE_SIZE;
+            }
+        }
         let project_count: usize = matching.iter().map(Vec::len).sum();
         let group_count = matching.len();
         if group_count == 0 {
@@ -496,6 +672,7 @@ impl Desktop {
                 }
             });
         }
+        let previews = project_path_previews(projects);
         let page_groups = matching[page_range].to_vec();
         let page_projects = page_groups.into_iter().flatten().collect::<Vec<_>>();
         let (available_projects, missing_projects): (Vec<_>, Vec<_>) = page_projects
@@ -509,7 +686,16 @@ impl Desktop {
         records::sort_project_groups(&mut missing_groups, &self.project_sort);
         ui.add_space(4.0);
         for group in &page_groups {
-            render_project_group(self, ui, ctx, group, locale);
+            render_project_group(
+                self,
+                ui,
+                ctx,
+                group,
+                locale,
+                &previews,
+                restore_target.as_ref(),
+                !search_has_focus,
+            );
         }
         let missing_count = missing_groups.iter().map(Vec::len).sum::<usize>();
         if missing_count > 0 {
@@ -528,96 +714,209 @@ impl Desktop {
                     locale,
                     if refresh_in_flight {
                         "Loading your projects…"
-                    } else if status_stale {
-                        "Reload projects to check the last reported missing folders."
+                    } else if status_stale || missing_status_may_be_stale {
+                        "Missing-folder status may be stale. Reload to check again, or choose another project."
                     } else {
-                        "Restore the folders at their registered paths, then reload projects. If a folder moved, open its current location."
+                        "Registered folders are missing. Restore and reload them, or choose another project."
                     },
                 ));
-                if ui
-                    .add_enabled_ui(!refresh_in_flight, |ui| {
-                        theme::primary_button(ui, translations::text(locale, "Reload projects"))
-                    })
-                    .inner
-                    .clicked()
-                {
+                let mut choose_another = false;
+                let mut reload_projects = false;
+                ui.horizontal_wrapped(|ui| {
+                    choose_another = theme::primary_button(
+                        ui,
+                        translations::text(locale, "Choose another project"),
+                    )
+                    .clicked();
+                    reload_projects = ui
+                        .add_enabled_ui(!refresh_in_flight, |ui| {
+                            theme::quiet_button(ui, translations::text(locale, "Reload projects"))
+                        })
+                        .inner
+                        .clicked();
+                });
+                if choose_another {
+                    self.select_registered_project();
+                }
+                if reload_projects {
                     self.refresh(ctx);
                 }
                 for group in &missing_groups {
-                    render_project_group(self, ui, ctx, group, locale);
+                    render_project_group(
+                        self,
+                        ui,
+                        ctx,
+                        group,
+                        locale,
+                        &previews,
+                        restore_target.as_ref(),
+                        !search_has_focus,
+                    );
                 }
             });
         }
     }
 
     fn project_library_toolbar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            if theme::quiet_button(ui, translations::text(self.locale, "Open folder…")).clicked() {
-                self.choose_repository();
+        if theme::quiet_button(ui, translations::text(self.locale, "Open folder…")).clicked() {
+            self.choose_repository();
+        }
+        ui.menu_button(translations::text(self.locale, "Indexing controls"), |ui| {
+            ui.set_max_width(440.0);
+            ui.label(theme::title(
+                translations::text(self.locale, "Selected project"),
+                14.0,
+            ));
+            if self.repo.trim().is_empty() {
+                ui.small(translations::text(
+                    self.locale,
+                    "Choose a project to use these actions.",
+                ));
+            } else {
+                ui.add(egui::Label::new(egui::RichText::new(&self.repo).small()).wrap());
             }
-            ui.menu_button(translations::text(self.locale, "Indexing controls"), |ui| {
-                ui.set_max_width(440.0);
-                ui.label(theme::title(translations::text(self.locale, "Selected project"), 14.0));
-                if self.repo.trim().is_empty() {
-                    ui.small(translations::text(self.locale, "Choose a project to use these actions."));
-                } else {
-                    ui.add(egui::Label::new(egui::RichText::new(&self.repo).small()).wrap());
-                }
-                ui.add_enabled_ui(!self.repo.trim().is_empty(), |ui| {
-                    for (title, action) in [
-                        ("Register", "register"),
-                        ("Reindex", "refresh"),
-                        ("Pause", "pause"),
-                        ("Resume", "resume"),
-                        ("Unregister (keep data)", "unregister"),
-                    ] {
-                        let title = translations::text(self.locale, title);
-                        if ui.button(title).clicked() {
-                            self.confirm(
-                                title,
-                                request(
-                                    "project",
-                                    json!({"root":self.repo, "action":action, "confirmed":true}),
-                                ),
-                            );
-                            ui.close();
-                        }
-                    }
-                    if ui.button(translations::text(self.locale, "Unregister and purge project data")).clicked() {
-                        self.confirm(
-                            translations::text(self.locale, "Unregister and permanently purge selected project data"),
-                            request(
-                                "project",
-                                json!({"root":self.repo, "action":"unregister", "purge_data":true, "confirmed":true}),
-                            ),
-                        );
-                        ui.close();
-                    }
-                });
-                ui.separator();
-                ui.label(theme::title(translations::text(self.locale, "All projects"), 14.0));
+            ui.add_enabled_ui(!self.repo.trim().is_empty(), |ui| {
                 for (title, action) in [
-                    ("Pause all", "pause"),
-                    ("Resume all", "resume"),
-                    ("Cleanup missing", "cleanup_deleted"),
+                    ("Register", "register"),
+                    ("Reindex", "refresh"),
+                    ("Pause", "pause"),
+                    ("Resume", "resume"),
+                    ("Unregister (keep data)", "unregister"),
                 ] {
                     let title = translations::text(self.locale, title);
                     if ui.button(title).clicked() {
                         self.confirm(
                             title,
                             request(
-                                "global_preprocess",
-                                json!({"action":action, "confirmed":true}),
+                                "project",
+                                json!({"root":self.repo, "action":action, "confirmed":true}),
                             ),
                         );
                         ui.close();
                     }
                 }
+                if ui
+                    .button(translations::text(
+                        self.locale,
+                        "Unregister and purge project data",
+                    ))
+                    .clicked()
+                {
+                    self.confirm(
+                        translations::text(
+                            self.locale,
+                            "Unregister and permanently purge selected project data",
+                        ),
+                        request(
+                            "project",
+                            json!({"root":self.repo, "action":"unregister", "purge_data":true, "confirmed":true}),
+                        ),
+                    );
+                    ui.close();
+                }
             });
+            ui.separator();
+            ui.label(theme::title(
+                translations::text(self.locale, "All projects"),
+                14.0,
+            ));
+            for (title, action) in [
+                ("Pause all", "pause"),
+                ("Resume all", "resume"),
+                ("Cleanup missing", "cleanup_deleted"),
+            ] {
+                let title = translations::text(self.locale, title);
+                if ui.button(title).clicked() {
+                    self.confirm(
+                        title,
+                        request(
+                            "global_preprocess",
+                            json!({"action":action, "confirmed":true}),
+                        ),
+                    );
+                    ui.close();
+                }
+            }
         });
     }
 
-    fn project_entry(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, project: &Value) {
+    fn project_inventory_summary(
+        &mut self,
+        ui: &mut egui::Ui,
+        locale: crate::settings::Locale,
+        summary: &str,
+        missing: usize,
+        compact: bool,
+        projects_empty: bool,
+        status_stale: bool,
+        project_states_unknown: bool,
+        running: usize,
+        indexing: (Option<bool>, Option<bool>),
+    ) {
+        if !compact || projects_empty {
+            ui.small(summary);
+        }
+        if missing > 0
+            && ui
+                .selectable_label(
+                    self.project_status_filter == "missing",
+                    format!(
+                        "{} {missing} {}",
+                        translations::text(locale, "Show"),
+                        missing_folder_count_label(locale, missing)
+                    ),
+                )
+                .clicked()
+        {
+            self.project_status_filter = if self.project_status_filter == "missing" {
+                "all".into()
+            } else {
+                "missing".into()
+            };
+            self.project_page = 0;
+        }
+        if status_stale {
+            theme::badge(
+                ui,
+                translations::text(locale, "Indexing state unknown"),
+                theme::muted(ui),
+            );
+        } else if !compact || projects_empty || indexing != (Some(true), Some(false)) {
+            let (label, color) = match indexing {
+                (Some(false), _) => (
+                    translations::text(locale, "Indexing disabled"),
+                    theme::muted(ui),
+                ),
+                (Some(true), Some(true)) => (
+                    translations::text(locale, "Indexing paused"),
+                    ui.visuals().warn_fg_color,
+                ),
+                (Some(true), Some(false)) => (
+                    if running == 0 && !project_states_unknown {
+                        translations::text(locale, "Indexing idle")
+                    } else {
+                        translations::text(locale, "Indexing enabled")
+                    },
+                    theme::status_color(ui, Some(true)),
+                ),
+                _ => (
+                    translations::text(locale, "Indexing state unknown"),
+                    theme::muted(ui),
+                ),
+            };
+            theme::badge(ui, label, color);
+        }
+    }
+
+    fn project_entry(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        project: &Value,
+        previews: &BTreeMap<&str, String>,
+        restore_target: Option<&(String, String)>,
+        restore_focus: bool,
+    ) {
         let root = project["root"].as_str().unwrap_or("").to_owned();
         if root.is_empty() {
             theme::empty_state(ui, translations::text(self.locale, "Project path unavailable"), translations::text(self.locale, "The Hub did not report this project's path. Reload the inventory before opening it."));
@@ -628,16 +927,14 @@ impl Desktop {
             .filter(|name| !name.is_empty())
             .unwrap_or(translations::text(self.locale, "Project"));
         let reported_state = records::project_state(project);
-        let status_stale = self.response_error.is_some()
+        let root_recovered = project_root_recovered(project);
+        let status_stale = root_recovered
+            || self.response_error.is_some()
             || self
                 .snapshot
                 .as_ref()
                 .is_some_and(records::preprocessing_status_stale);
-        let state = if status_stale {
-            "stale"
-        } else {
-            reported_state
-        };
+        let state = if status_stale { "stale" } else { reported_state };
         let phase = project["phase"]
             .as_str()
             .unwrap_or(translations::text(self.locale, "Phase not reported"));
@@ -645,83 +942,334 @@ impl Desktop {
             && project["phase_progress_measured"].as_bool() == Some(true))
         .then(|| project["overall_progress_pct"].as_f64())
         .flatten()
-        .filter(|value| value.is_finite() && (0.0..=100.0).contains(value));
+        .filter(|value| value.is_finite() && (0.0..=100.0).contains(value))
+        .filter(|_| state != "missing");
+        let current_detail = (!status_stale)
+            .then(|| records::project_current_detail(project))
+            .flatten();
+        let waiting_summary = current_detail
+            .filter(|(label, _)| *label == "Waiting")
+            .and_then(|(_, detail)| project_waiting_reason_summary(self.locale, detail));
         ui.push_id(&root, |ui| {
-            theme::card(ui).inner_margin(9).show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 5.0;
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(theme::title(name, 15.0));
-                    let (label, detail) = project_status_display(self.locale, state);
-                    let badge = theme::badge(ui, &label, project_status_color(ui, state));
-                    if let Some(detail) = detail {
-                        badge.on_hover_text(detail);
-                    }
-                    if !status_stale && project["paused"] == true && state != "paused" {
-                        theme::badge(
-                            ui,
-                            translations::text(self.locale, "Paused"),
-                            ui.visuals().warn_fg_color,
-                        );
-                    }
-                    if !status_stale && project["waiting"] == true && state != "waiting" {
-                        theme::badge(
-                            ui,
-                            translations::text(self.locale, "Waiting"),
-                            ui.visuals().warn_fg_color,
-                        );
-                    }
-                    if root == self.repo {
-                        theme::badge(
-                            ui,
-                            translations::text(self.locale, "Current"),
-                            theme::accent(ui),
-                        );
-                    }
-                });
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(project_path_preview(&root))
-                            .size(12.0)
-                            .color(theme::muted(ui)),
-                    )
-                    .wrap(),
-                )
-                .on_hover_text(&root)
-                .widget_info(|| {
-                    egui::WidgetInfo::labeled(
-                        egui::Role::Label,
-                        ui.is_enabled(),
-                        format!(
-                            "{}: {root}",
-                            translations::text(self.locale, "Project root")
-                        ),
-                    )
-                });
-                self.project_entry_actions(ui, ctx, project, name, &root);
-                if let Some(progress) = progress {
+                let actions_inline = ui.available_width() >= 620.0;
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let full_root_id = ui.make_persistent_id("full_root");
+                let locale = self.locale;
+                let is_current = root == self.repo;
+                let preview = previews.get(root.as_str()).map(String::as_str).unwrap_or(&root);
+                let identity = |ui: &mut egui::Ui| {
                     ui.horizontal_wrapped(|ui| {
-                        let (phase_label, detail) = preprocessing_phase_display(self.locale, phase);
-                        let phase_response = ui.label(
-                            egui::RichText::new(format!("{phase_label} · {progress:.0}%")).strong(),
-                        );
-                        if let Some(detail) = detail {
-                            phase_response.on_hover_text(detail);
+                        let identity_width = ui.available_width();
+                        // Keep identity columns fixed across wide inventory rows. The compact
+                        // layout below keeps its existing wrapping behavior on narrow windows.
+                        let aligned_columns = identity_width >= 560.0;
+                        let name_width = if aligned_columns {
+                            (identity_width * 0.18).clamp(100.0, 150.0)
+                        } else {
+                            (identity_width * 0.28).clamp(110.0, 150.0)
+                        };
+                        let name_response = if is_current {
+                            let accent = theme::accent(ui);
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(name_width, 22.0),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    let (marker, _) = ui.allocate_exact_size(
+                                        egui::vec2(3.0, 14.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    ui.painter().rect_filled(marker, 1.5, accent);
+                                    ui.add_sized(
+                                        egui::vec2((name_width - 7.0).max(0.0), 22.0),
+                                        egui::Label::new(theme::title(name, 15.0).color(accent))
+                                            .truncate(),
+                                    )
+                                },
+                            )
+                            .inner
+                        } else {
+                            ui.add_sized(
+                                egui::vec2(name_width, 22.0),
+                                egui::Label::new(theme::title(name, 15.0)).truncate(),
+                            )
+                        };
+                        let accessible_name = if is_current {
+                            format!("{}: {name}", translations::text(locale, "Current"))
+                        } else {
+                            name.to_owned()
+                        };
+                        name_response
+                            .on_hover_text(name)
+                            .widget_info(|| egui::WidgetInfo::labeled(
+                                egui::Role::Label,
+                                ui.is_enabled(),
+                                accessible_name.clone(),
+                            ));
+                        let expanded = ui.data_mut(|d| d.get_temp::<bool>(full_root_id).unwrap_or(false));
+                        let path = if expanded { root.as_str() } else { preview };
+                        let (status_label, _) = project_status_display(locale, state);
+                        let compact_progress = if actions_inline && !aligned_columns {
+                            progress.map(|progress| {
+                                let (phase_label, detail) =
+                                    preprocessing_phase_display(locale, phase);
+                                let percent = progress.floor() as u32;
+                                let visible = format!("{status_label} · {percent}%");
+                                let accessible = format!("{status_label} · {phase_label} · {percent}%");
+                                let hover = phase_files(project)
+                                    .map(|files| format!("{accessible} · {files}"))
+                                    .unwrap_or_else(|| detail.unwrap_or(accessible.clone()));
+                                let hover = current_detail
+                                    .filter(|(label, _)| *label == "Waiting")
+                                    .map(|(_, reason)| format!("{hover}\n{reason}"))
+                                    .unwrap_or(hover);
+                                (visible, accessible, hover)
+                            })
+                        } else {
+                            None
+                        };
+                        let display_status_label = compact_progress
+                            .as_ref()
+                            .map(|(visible, _, _)| visible.as_str())
+                            .unwrap_or(&status_label);
+                        let status_width = if aligned_columns {
+                            112.0
+                        } else {
+                            ((display_status_label.chars().count() as f32 * 7.0) + 18.0)
+                                .clamp(64.0, 130.0)
+                        };
+                        let base_gaps = ui.spacing().item_spacing.x * 3.0;
+                        let path_without_reason = identity_width - name_width - status_width - base_gaps;
+                        let visible_waiting_summary = waiting_summary
+                            .filter(|_| path_without_reason >= 280.0);
+                        let trailing_width = if aligned_columns {
+                            184.0
+                        } else if visible_waiting_summary.is_some() {
+                            124.0
+                        } else {
+                            0.0
+                        };
+                        let gaps = base_gaps
+                            + if visible_waiting_summary.is_some() && !aligned_columns {
+                                ui.spacing().item_spacing.x
+                            } else {
+                                0.0
+                            };
+                        let path_width = if aligned_columns {
+                            (identity_width - name_width - status_width - trailing_width - gaps)
+                                .clamp(80.0, 280.0)
+                        } else {
+                            (identity_width - name_width - status_width - trailing_width - gaps)
+                                .max(48.0)
+                        };
+                        let shortened = preview != root;
+                        let path_label = egui::Label::new(
+                            egui::RichText::new(path)
+                                .monospace()
+                                .size(12.0)
+                                .color(theme::muted(ui)),
+                        )
+                        .truncate();
+                        let response = ui
+                            .add_sized(
+                                egui::vec2(path_width, 20.0),
+                                if shortened {
+                                    path_label.sense(egui::Sense::click())
+                                } else {
+                                    path_label
+                                },
+                            )
+                            .on_hover_text(&root);
+                        if shortened && response.clicked() {
+                            ui.data_mut(|d| d.insert_temp(full_root_id, !expanded));
                         }
-                        ui.add(
-                            egui::ProgressBar::new(progress as f32 / 100.0)
-                                .desired_width(ui.available_width())
-                                .fill(project_status_color(ui, state)),
+                        response.widget_info(|| egui::WidgetInfo::labeled(
+                            if shortened { egui::Role::Button } else { egui::Role::Label },
+                            ui.is_enabled(),
+                            format!("{}: {root}", translations::text(locale, "Project root")),
+                        ));
+                        let (_, detail) = project_status_display(locale, state);
+                        let badge = project_badge(
+                            ui,
+                            display_status_label,
+                            project_status_color(ui, state),
+                            status_width,
+                        );
+                        if let Some((_, accessible, hover)) = compact_progress.as_ref() {
+                            badge.widget_info(|| egui::WidgetInfo::labeled(
+                                egui::Role::Label,
+                                ui.is_enabled(),
+                                accessible.clone(),
+                            ));
+                            badge.on_hover_text(hover.clone());
+                        } else if let Some(("Waiting", detail)) = current_detail {
+                            badge.on_hover_text(detail);
+                        } else if let Some(detail) = detail {
+                            badge.on_hover_text(detail);
+                        } else if root_recovered {
+                            badge.on_hover_text(translations::text(
+                                locale,
+                                "Folder was last reported missing. Refresh projects to check again.",
+                            ));
+                        }
+                        if aligned_columns {
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(trailing_width, 20.0),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    if let Some(reason) = visible_waiting_summary {
+                                        let detail = current_detail
+                                            .map(|(_, detail)| detail)
+                                            .unwrap_or(reason);
+                                        let response = ui.add_sized(
+                                            egui::vec2(trailing_width, 18.0),
+                                            egui::Label::new(
+                                                egui::RichText::new(reason)
+                                                    .size(12.0)
+                                                    .color(theme::muted(ui)),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(detail);
+                                        response.widget_info(|| egui::WidgetInfo::labeled(
+                                            egui::Role::Label,
+                                            ui.is_enabled(),
+                                            format!("{reason}: {detail}"),
+                                        ));
+                                    } else if let Some(progress) = progress {
+                                        let (phase_label, detail) =
+                                            preprocessing_phase_display(locale, phase);
+                                        let percent = progress.floor() as u32;
+                                        let accessible = format!("{phase_label} · {percent}%");
+                                        let hover = phase_files(project)
+                                            .map(|files| format!("{accessible} · {files}"))
+                                            .unwrap_or_else(|| detail.unwrap_or(accessible.clone()));
+                                        let response = ui.label(
+                                            egui::RichText::new(format!("{percent}%")).strong(),
+                                        );
+                                        response.widget_info(|| egui::WidgetInfo::labeled(
+                                            egui::Role::Label,
+                                            ui.is_enabled(),
+                                            accessible.clone(),
+                                        ));
+                                        response.on_hover_text(hover);
+                                        ui.add(
+                                            egui::ProgressBar::new(progress as f32 / 100.0)
+                                                .desired_width(72.0)
+                                                .desired_height(6.0)
+                                                .fill(project_status_color(ui, state)),
+                                        );
+                                    } else if state == "running" {
+                                        let (label, _) =
+                                            preprocessing_phase_display(locale, phase);
+                                        let detail = phase_files(project)
+                                            .map(|count| format!("{label} · {count}"))
+                                            .unwrap_or(label);
+                                        ui.label(detail);
+                                    }
+                                },
+                            );
+                        } else if trailing_width > 0.0 {
+                            if let Some(reason) = visible_waiting_summary {
+                                let detail = current_detail.map(|(_, detail)| detail).unwrap_or(reason);
+                                let reason_response = ui.add_sized(
+                                    egui::vec2(trailing_width, 18.0),
+                                    egui::Label::new(
+                                        egui::RichText::new(reason).size(12.0).color(theme::muted(ui)),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(detail);
+                                reason_response.widget_info(|| egui::WidgetInfo::labeled(
+                                    egui::Role::Label,
+                                    ui.is_enabled(),
+                                    format!("{reason}: {detail}"),
+                                ));
+                            }
+                        }
+                        if !status_stale && project["paused"] == true && state != "paused" {
+                            let label = translations::text(locale, "Paused");
+                            let width = ((label.chars().count() as f32 * 7.0) + 18.0)
+                                .clamp(64.0, 130.0);
+                            project_badge(
+                                ui,
+                                label,
+                                ui.visuals().warn_fg_color,
+                                width,
+                            );
+                        }
+                        if !status_stale && project["waiting"] == true && state != "waiting" {
+                            let label = translations::text(locale, "Waiting");
+                            let width = ((label.chars().count() as f32 * 7.0) + 18.0)
+                                .clamp(64.0, 130.0);
+                            project_badge(
+                                ui,
+                                label,
+                                ui.visuals().warn_fg_color,
+                                width,
+                            );
+                        }
+                        if !aligned_columns && !(actions_inline && progress.is_some()) {
+                            if let Some(progress) = progress {
+                                let (phase_label, detail) =
+                                    preprocessing_phase_display(locale, phase);
+                                let phase_response = ui.label(
+                                    egui::RichText::new(format!(
+                                        "{phase_label} · {}%",
+                                        progress.floor() as u32
+                                    ))
+                                    .strong(),
+                                );
+                                if let Some(detail) = detail {
+                                    phase_response.on_hover_text(detail);
+                                }
+                                if ui.available_size_before_wrap().x >= 78.0 {
+                                    ui.add(
+                                        egui::ProgressBar::new(progress as f32 / 100.0)
+                                            .desired_width(72.0)
+                                            .desired_height(6.0)
+                                            .fill(project_status_color(ui, state)),
+                                    );
+                                }
+                            } else if state == "running" {
+                                let (label, _) = preprocessing_phase_display(locale, phase);
+                                if let Some(count) = phase_files(project) {
+                                    ui.small(format!("{label} · {count}"));
+                                } else if project["phase"].as_str().is_some() {
+                                    ui.small(label);
+                                } else {
+                                    ui.small(translations::text(locale, "Phase not reported"));
+                                }
+                            }
+                        }
+                    });
+                };
+                if actions_inline {
+                    ui.horizontal_top(|ui| {
+                        let space = ui.available_width() - 318.0 - ui.spacing().item_spacing.x;
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(space, 0.0),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.set_width(space);
+                                identity(ui);
+                            },
+                        );
+                        self.project_entry_actions(
+                            ui, ctx, project, name, &root, restore_target, restore_focus,
                         );
                     });
-                } else if matches!(state, "running" | "indexing") {
-                    ui.small(translations::text(
-                        self.locale,
-                        "Indexing is active; progress has not been reported yet.",
-                    ));
+                } else {
+                    identity(ui);
+                    self.project_entry_actions(
+                        ui, ctx, project, name, &root, restore_target, restore_focus,
+                    );
+                }
+                if ui.data_mut(|d| d.get_temp::<bool>(full_root_id).unwrap_or(false)) {
+                    ui.small(&root).on_hover_text(&root);
                 }
                 if !status_stale {
-                    if let Some((label, detail)) = records::project_current_detail(project) {
+                    if let Some((label, detail)) = current_detail.filter(|(label, _)| *label != "Waiting") {
                         let text = if matches!(label, "" | "Waiting") {
                             detail.to_owned()
                         } else {
@@ -732,10 +1280,20 @@ impl Desktop {
                             "Last indexing error" => ui.visuals().error_fg_color,
                             _ => theme::muted(ui),
                         };
-                        ui.add(egui::Label::new(egui::RichText::new(text).color(color)).wrap());
+                        let color = if label == "Waiting" {
+                            theme::muted(ui)
+                        } else {
+                            color
+                        };
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(text).size(12.0).color(color),
+                            )
+                            .wrap(),
+                        );
                     }
                 }
-            });
+                ui.add_space(2.0);
         });
     }
 
@@ -746,28 +1304,51 @@ impl Desktop {
         project: &Value,
         name: &str,
         root: &str,
+        restore_target: Option<&(String, String)>,
+        restore_focus: bool,
     ) {
         let compact = ui.available_width() < 340.0;
         ui.horizontal_wrapped(|ui| {
-            let available = !project_is_missing(project);
-            let status_stale = self.response_error.is_some()
+            let root_recovered = project_root_recovered(project);
+            let status_stale = root_recovered
+                || self.response_error.is_some()
                 || self
                     .snapshot
                     .as_ref()
                     .is_some_and(records::preprocessing_status_stale);
+            let available = if status_stale {
+                std::path::Path::new(root).is_dir()
+            } else {
+                !project_is_missing(project) || root_recovered
+            };
+            let root_hint = if root_recovered {
+                format!(
+                    "{root}\n{}",
+                    translations::text(
+                        self.locale,
+                        "Folder was last reported missing. Refresh projects to check again.",
+                    )
+                )
+            } else {
+                root.to_owned()
+            };
             let can_select = available && self.can_navigate();
             let response = ui
                 .add_enabled_ui(can_select, |ui| {
-                    theme::primary_button(ui, translations::text(self.locale, "Open project"))
+                    ui.button(translations::text(self.locale, "Open project"))
                 })
                 .inner
-                .on_hover_text(root)
+                .on_hover_text(&root_hint)
                 .on_disabled_hover_text(translations::text(
                     self.locale,
                     if available {
                         "Resolve the open prompt before switching projects."
                     } else if status_stale {
-                        "Folder was last reported missing. Refresh projects to check again."
+                        if project_is_missing(project) {
+                            "Folder was last reported missing. Refresh projects to check again."
+                        } else {
+                            "Indexing status stale"
+                        }
                     } else {
                         "This registered folder is missing."
                     },
@@ -782,8 +1363,25 @@ impl Desktop {
                     ),
                 )
             });
+            if can_select
+                && restore_focus
+                && restore_target.is_some_and(|(target_root, action)| {
+                    target_root == root && action == "Open project"
+                })
+            {
+                response.scroll_to_me(Some(egui::Align::Center));
+                response.request_focus();
+            }
             if response.clicked() {
                 self.open_project_view(ctx, root.to_owned(), "Overview");
+                if self.current() != "Projects" {
+                    ctx.data_mut(|data| {
+                        data.insert_temp(
+                            egui::Id::unique(("project_row_return_target", self.scope_id)),
+                            (root.to_owned(), "Open project".to_owned()),
+                        );
+                    });
+                }
             }
             let can_open_knowledge = available && self.can_navigate();
             let knowledge_label = translations::text(self.locale, "Project knowledge");
@@ -797,11 +1395,15 @@ impl Desktop {
                     can_open_knowledge,
                     egui::Button::new(knowledge_button).frame(false),
                 )
-                .on_hover_text(root)
+                .on_hover_text(&root_hint)
                 .on_disabled_hover_text(translations::text(
                     self.locale,
                     if available {
                         "Resolve the open prompt before switching projects."
+                    } else if status_stale && project_is_missing(project) {
+                        "Folder was last reported missing. Refresh projects to check again."
+                    } else if status_stale {
+                        "Indexing status stale"
                     } else {
                         "This registered folder is missing."
                     },
@@ -813,8 +1415,25 @@ impl Desktop {
                     format!("{knowledge_label}: {name} — {root}"),
                 )
             });
+            if can_open_knowledge
+                && restore_focus
+                && restore_target.is_some_and(|(target_root, action)| {
+                    target_root == root && action == "Project knowledge"
+                })
+            {
+                knowledge.scroll_to_me(Some(egui::Align::Center));
+                knowledge.request_focus();
+            }
             if knowledge.clicked() {
                 self.open_project_view(ctx, root.to_owned(), "Knowledge");
+                if self.current() != "Projects" {
+                    ctx.data_mut(|data| {
+                        data.insert_temp(
+                            egui::Id::unique(("project_row_return_target", self.scope_id)),
+                            (root.to_owned(), "Project knowledge".to_owned()),
+                        );
+                    });
+                }
             }
             ui.menu_button(translations::text(self.locale, "More"), |ui| {
                 for (label, target) in [
@@ -836,6 +1455,10 @@ impl Desktop {
                             self.locale,
                             if available {
                                 "Resolve the open prompt before switching projects."
+                            } else if status_stale && project_is_missing(project) {
+                                "Folder was last reported missing. Refresh projects to check again."
+                            } else if status_stale {
+                                "Indexing status stale"
                             } else {
                                 "This registered folder is missing."
                             },
@@ -849,7 +1472,8 @@ impl Desktop {
                 ui.separator();
                 ui.menu_button(translations::text(self.locale, "Indexing details"), |ui| {
                     ui.set_max_width(480.0);
-                    if self.response_error.is_some()
+                    if root_recovered
+                        || self.response_error.is_some()
                         || self
                             .snapshot
                             .as_ref()
@@ -870,8 +1494,15 @@ impl Desktop {
                                 ))
                                 .wrap(),
                             );
+                            if let Some(phase) = project["phase"].as_str() {
+                                let (label, _) = preprocessing_phase_display(self.locale, phase);
+                                if let Some(count) = phase_files(project) {
+                                    ui.label(format!("{label} · {count}"));
+                                } else {
+                                    ui.label(label);
+                                }
+                            }
                             for (label, key) in [
-                                ("Phase", "phase"),
                                 ("Files", "files"),
                                 ("File summaries", "file_cards"),
                                 ("Hashed files", "hashed_files"),
@@ -1159,6 +1790,9 @@ fn render_project_group(
     ctx: &egui::Context,
     group: &[Value],
     locale: crate::settings::Locale,
+    previews: &BTreeMap<&str, String>,
+    restore_target: Option<&(String, String)>,
+    restore_focus: bool,
 ) {
     if group.len() > 1 {
         let name = group[0]["project"]
@@ -1169,21 +1803,28 @@ fn render_project_group(
             .or_else(|| group[0]["canonical_root"].as_str())
             .or_else(|| group[0]["root"].as_str())
             .unwrap_or("unknown");
+        let restore_group_open = restore_focus
+            && restore_target.is_some_and(|(target_root, _)| {
+                group
+                    .iter()
+                    .any(|project| project["root"].as_str() == Some(target_root))
+            });
         egui::CollapsingHeader::new(format!(
             "{name} · {} {}",
             group.len(),
             translations::text(locale, "related folders")
         ))
         .id_salt(identity)
+        .open(restore_group_open.then_some(true))
         .show(ui, |ui| {
             for project in group {
-                app.project_entry(ui, ctx, project);
+                app.project_entry(ui, ctx, project, previews, restore_target, restore_focus);
             }
         })
         .header_response
         .on_hover_text(identity);
     } else if let Some(project) = group.first() {
-        app.project_entry(ui, ctx, project);
+        app.project_entry(ui, ctx, project, previews, restore_target, restore_focus);
     }
 }
 
@@ -1239,6 +1880,7 @@ fn project_filter_label(locale: crate::settings::Locale, value: &str) -> &'stati
 #[cfg(test)]
 mod project_context_tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn missing_folder_summary_uses_czech_plural_forms() {
@@ -1368,22 +2010,26 @@ mod project_context_tests {
     }
 
     #[test]
-    fn index_inventory_has_one_control_and_preserves_the_selected_scope() {
+    fn index_inventory_command_route_preserves_the_selected_project_scope() {
         let mut app = fixture();
         let ctx = egui::Context::default();
+        ctx.enable_accesskit();
         theme::install(&ctx);
         ctx.enable_accesskit();
         let size = egui::vec2(800.0, 500.0);
+        app.shell.command_open = true;
+        app.shell.command_query = "Index inventory".into();
         let _ = frame(&mut app, &ctx, size, true, vec![]);
         let output = frame(&mut app, &ctx, size, true, vec![]);
         let tree = output.platform_output.accesskit_update.unwrap();
         let mut inventory_buttons = tree.nodes.iter().filter(|(_, node)| {
-            node.role() == egui::accesskit::Role::Button && node.label() == Some("Index inventory")
+            node.role() == egui::accesskit::Role::Button
+                && node.label().is_some_and(|label| label.ends_with("Index inventory"))
         });
         let bounds = inventory_buttons
             .next()
             .and_then(|(_, node)| node.bounds())
-            .expect("Index inventory button is accessible");
+            .expect("The current navigation route is accessible in view search");
         assert!(inventory_buttons.next().is_none());
         let pos = egui::pos2(
             ((bounds.x0 + bounds.x1) / 2.0) as f32,
@@ -1533,6 +2179,189 @@ mod project_context_tests {
     }
 
     #[test]
+    fn project_knowledge_back_restores_only_global_query_in_new_scope() {
+        let mut app = fixture();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::install(&ctx);
+        app.filter = "beta".into();
+        let beta = "/repo/beta/workspace/src/Shared";
+        let rows = &mut app.snapshot.as_mut().unwrap()["projects"];
+        rows[0]["root"] = json!("/repo/alpha/workspace/src/Shared");
+        rows[1]["root"] = json!(beta);
+        app.history.record(view_destination("Overview").unwrap(), (app.page, app.view));
+        click_project_button(
+            &mut app,
+            &ctx,
+            egui::vec2(800.0, 600.0),
+            &format!("Project knowledge: Shared — {beta}"),
+        );
+        assert_eq!(app.current(), "Knowledge");
+        assert_eq!(app.repo, beta);
+        assert!(app.filter.is_empty());
+        assert!(app.navigate_history(crate::history::Direction::Back));
+        assert_eq!(app.current(), "Projects");
+        assert_eq!(app.filter, "beta");
+        assert_eq!(app.repo, beta);
+        assert!(app.snapshot.is_none());
+        app.snapshot_view = "Projects".into();
+        app.snapshot = Some(json!({
+            "success":true,"enabled":true,"paused":false,
+            "projects":[{"project":"Shared","root":beta,"root_available":true,
+                "status":"complete","phase":"complete"}]
+        }));
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique(("restore_project_row", app.scope_id)),
+                true,
+            );
+        });
+        let output = frame(&mut app, &ctx, egui::vec2(800.0, 600.0), false, vec![]);
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let focused = tree
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == tree.focus)
+            .map(|(_, node)| node)
+            .expect("return should focus exact project action");
+        assert_eq!(
+            focused.label(),
+            Some("Project knowledge: Shared — /repo/beta/workspace/src/Shared")
+        );
+        assert!(!app.navigate_history(crate::history::Direction::Back));
+    }
+
+    #[test]
+    fn project_return_restores_exact_group_after_page_and_collapsed_group_change() {
+        let mut app = fixture();
+        app.project_group_worktrees = true;
+        app.project_sort = "name".into();
+        app.project_page = 0;
+        let mut projects: Vec<_> = (0..100)
+            .map(|index| {
+                json!({
+                    "project":format!("A Project {index:03}"),
+                    "root":format!("/repo/projects/{index:03}"),
+                    "status":"complete",
+                    "root_available":true
+                })
+            })
+            .collect();
+        projects.extend([
+            json!({
+                "project":"Zeta Shared",
+                "root":"/repo/alpha/shared",
+                "root_available":true,
+                "status":"complete",
+                "is_worktree":true,
+                "git_common_dir":"/repo/shared.git"
+            }),
+            json!({
+                "project":"Zeta Shared",
+                "root":"/repo/beta/shared",
+                "root_available":true,
+                "status":"complete",
+                "is_worktree":true,
+                "git_common_dir":"/repo/shared.git"
+            }),
+        ]);
+        app.snapshot = Some(json!({
+            "success":true,"enabled":true,"paused":false,"projects":projects
+        }));
+        app.snapshot_view = "Projects".into();
+
+        let target_root = "/repo/beta/shared";
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique(("restore_project_row", app.scope_id)),
+                true,
+            );
+            data.insert_temp(
+                egui::Id::unique(("project_row_return_target", app.scope_id)),
+                (target_root.to_owned(), "Project knowledge".to_owned()),
+            );
+        });
+        let output = frame(&mut app, &ctx, egui::vec2(1000.0, 700.0), false, vec![]);
+        let tree = output.platform_output.accesskit_update.unwrap();
+        assert_eq!(app.project_page, 1);
+        let focused = tree
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == tree.focus)
+            .map(|(_, node)| node)
+            .expect("the restored action should receive focus");
+        assert_eq!(
+            focused.label(),
+            Some("Project knowledge: Zeta Shared — /repo/beta/shared")
+        );
+    }
+
+    #[test]
+    fn project_return_waits_for_inventory_and_skips_duplicate_exact_roots() {
+        let mut app = fixture();
+        let duplicate_root = "/repo/alpha/shared";
+        app.snapshot.as_mut().unwrap()["projects"].as_array_mut().unwrap()[1]["root"] =
+            json!(duplicate_root);
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let restore_row_id = egui::Id::unique(("restore_project_row", app.scope_id));
+        let restore_target_id = egui::Id::unique(("project_row_return_target", app.scope_id));
+        ctx.data_mut(|data| {
+            data.insert_temp(restore_row_id, true);
+            data.insert_temp(
+                restore_target_id,
+                (duplicate_root.to_owned(), "Project knowledge".to_owned()),
+            );
+        });
+
+        let loaded_snapshot = app.snapshot.take();
+        let _ = frame(&mut app, &ctx, egui::vec2(900.0, 700.0), false, vec![]);
+        assert!(ctx.data(|data| data.get_temp::<bool>(restore_row_id).unwrap_or(false)));
+
+        app.snapshot = loaded_snapshot;
+        let _ = frame(&mut app, &ctx, egui::vec2(900.0, 700.0), false, vec![]);
+        let output = frame(&mut app, &ctx, egui::vec2(900.0, 700.0), false, vec![]);
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let focused = tree
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == tree.focus)
+            .map(|(_, node)| node);
+        assert!(!focused.is_some_and(|node| {
+            node.label() == Some("Project knowledge: Shared — /repo/alpha/shared")
+        }));
+        assert_eq!(
+            tree.nodes
+                .iter()
+                .filter(|(_, node)| {
+                    node.label() == Some("Project knowledge: Shared — /repo/alpha/shared")
+                })
+                .count(),
+            2,
+            "Same-name rows with an identical root stay visible without arbitrary restoration"
+        );
+        assert!(!ctx.data(|data| data.get_temp::<bool>(restore_row_id).unwrap_or(false)));
+        assert!(ctx
+            .data(|data| data.get_temp::<(String, String)>(restore_target_id))
+            .is_none());
+    }
+
+    #[test]
+    fn project_phase_files_need_matching_counts_and_never_estimate_completion() {
+        let mut row = json!({"phase":"code_index","files":5695,"code_index_files":5694,
+                             "overall_progress_pct":65,"hashed_files":5695});
+        assert_eq!(phase_files(&row).as_deref(), Some("5694/5695"));
+        row["code_index_files"] = Value::Null;
+        assert_eq!(phase_files(&row), None);
+        row["code_index_files"] = json!(5696);
+        assert_eq!(phase_files(&row), None);
+    }
+
+    #[test]
     fn selected_project_missing_shows_recovery_action_and_preserves_error_details() {
         let mut app = fixture();
         app.repo = "/nonexistent-project-ui-test-root".into();
@@ -1660,7 +2489,6 @@ mod project_context_tests {
         let output = frame(&mut app, &ctx, size, true, vec![]);
         let tree = output.platform_output.accesskit_update.as_ref().unwrap();
         for label in [
-            "Index inventory",
             "Open project: Shared — /repo/alpha/shared",
             "Project knowledge: Shared — /repo/alpha/shared",
         ] {
@@ -1703,16 +2531,375 @@ mod project_context_tests {
                 .any(|(_, node)| node.label() == Some("Previous page")),
             "One-page inventories should not spend space on pagination"
         );
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.label().or_else(|| node.value()) == Some("Indexing · File processing · 40%")
+        }), "Compact measured phase remains available to assistive technology");
         assert!(output.shapes.iter().any(|clipped| {
             matches!(&clipped.shape, egui::Shape::Text(text)
-                if text.galley.job.text == "File processing · 40%"
+                if text.galley.job.text == "Indexing · 40%"
                     && clipped.clip_rect.contains_rect(text.galley.rect.translate(text.pos.to_vec2())))
         }));
         assert!(app.operations.is_empty());
     }
 
     #[test]
-    fn narrow_project_card_keeps_identity_status_and_primary_actions_accessible() {
+    fn project_toolbar_shows_open_search_and_summary_without_extra_header_rows() {
+        let mut app = fixture();
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let size = egui::vec2(1200.0, 760.0);
+        let output = frame(&mut app, &ctx, size, true, vec![]);
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let bounds = |label: &str| {
+            tree.nodes
+                .iter()
+                .find(|(_, node)| node.label().or_else(|| node.value()) == Some(label))
+                .and_then(|(_, node)| node.bounds())
+                .unwrap_or_else(|| panic!("Missing Projects control or summary: {label}"))
+        };
+        let open = bounds("Open folder…");
+        let controls = bounds("Indexing controls");
+        let summary = bounds("2 projects loaded · 1 indexing");
+        let indexing = bounds("Indexing enabled");
+        let search = bounds("Find project");
+        for header in [controls, summary, indexing] {
+            assert!(
+                (((header.y0 + header.y1) - (open.y0 + open.y1)) / 2.0).abs() <= 24.0,
+                "Summary and controls should share compact header row: {open:?}, {header:?}"
+            );
+        }
+        assert!(search.y0 > open.y0, "Search remains visible below header row");
+    }
+
+    #[test]
+    fn project_toolbar_separates_actions_status_and_search_at_compact_width() {
+        let mut app = fixture();
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let size = egui::vec2(800.0, 600.0);
+        let _ = frame(&mut app, &ctx, size, true, vec![]);
+        let output = frame(&mut app, &ctx, size, true, vec![]);
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let bounds = |label: &str| {
+            tree.nodes
+                .iter()
+                .find(|(_, node)| node.label().or_else(|| node.value()) == Some(label))
+                .and_then(|(_, node)| node.bounds())
+                .unwrap_or_else(|| panic!("Missing Projects control or summary: {label}"))
+        };
+        let open = bounds("Open folder…");
+        let controls = bounds("Indexing controls");
+        let summary = bounds("2 projects loaded · 1 indexing");
+        let indexing = bounds("Indexing enabled");
+        let search = bounds("Find project");
+        assert!(
+            (((controls.y0 + controls.y1) - (open.y0 + open.y1)) / 2.0).abs() <= 24.0,
+            "Project actions stay together: {open:?}, {controls:?}"
+        );
+        assert!(
+            summary.y0 >= controls.y1,
+            "Counts start below the project actions: {controls:?}, {summary:?}"
+        );
+        assert!(
+            indexing.y0 >= summary.y0 - 4.0,
+            "Indexing state stays with the count summary: {summary:?}, {indexing:?}"
+        );
+        assert!(
+            search.y0 > summary.y0 && search.y0 > indexing.y0,
+            "Search has its own row below status: {summary:?}, {indexing:?}, {search:?}"
+        );
+        assert!(app.operations.is_empty());
+    }
+
+    #[test]
+    fn project_toolbar_suppresses_known_zero_counts_and_keeps_idle_states_explicit() {
+        let mut app = fixture();
+        let projects = app.snapshot.as_mut().unwrap()["projects"].as_array_mut().unwrap();
+        for project in projects {
+            project["status"] = json!("complete");
+            project["phase"] = json!("complete");
+        }
+        app.snapshot.as_mut().unwrap()["paused"] = json!(true);
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let output = frame(&mut app, &ctx, egui::vec2(800.0, 600.0), true, vec![]);
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let labels = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect::<Vec<_>>();
+        assert!(labels.contains(&"2 projects loaded"));
+        assert!(labels.contains(&"Indexing paused"));
+        assert!(!labels.iter().any(|label| {
+            label.contains("0 indexing") || label.contains("0 need attention")
+        }));
+        assert!(app.operations.is_empty());
+    }
+
+    #[test]
+    fn project_toolbar_marks_stale_status_counts_unavailable() {
+        let mut app = fixture();
+        app.snapshot.as_mut().unwrap()["snapshot_stale"] = json!(true);
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let output = frame(&mut app, &ctx, egui::vec2(800.0, 600.0), true, vec![]);
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let labels = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect::<Vec<_>>();
+        assert!(labels.contains(&"2 projects loaded · Status counts unavailable"));
+        assert!(labels.contains(&"Indexing state unknown"));
+        assert!(!labels.iter().any(|label| {
+            label.contains("0 indexing") || label.contains("0 need attention")
+        }));
+        assert!(app.operations.is_empty());
+    }
+
+    #[test]
+    fn waiting_project_keeps_single_status_and_reason_visible() {
+        let mut app = fixture();
+        app.snapshot.as_mut().unwrap()["projects"][0] = json!({
+            "project":"Shared",
+            "root":"/repo/alpha/shared",
+            "status":"running",
+            "waiting":true,
+            "waiting_reason":"Waiting for preprocessing slot (max 6)"
+        });
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let output = frame(&mut app, &ctx, egui::vec2(1200.0, 760.0), false, vec![]);
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let labels: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        let name_top = output.shapes.iter().find_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) if text.galley.job.text == "Shared" => {
+                Some(text.galley.rect.translate(text.pos.to_vec2()).top())
+            }
+            _ => None,
+        }).expect("Project name remains visible");
+        let reason_tops: Vec<_> = output.shapes.iter().filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) if text.galley.job.text == "Preprocessing slot" => {
+                Some(text.galley.rect.translate(text.pos.to_vec2()).top())
+            }
+            _ => None,
+        }).collect();
+        assert!(labels.contains(&"Waiting"));
+        assert!(labels.iter().any(|label| label.contains("Waiting for preprocessing slot (max 6)")));
+        assert_eq!(reason_tops.len(), 1, "Concise waiting reason appears once");
+        assert!((reason_tops[0] - name_top).abs() <= 4.0,
+            "Name and concise waiting reason share one row: {name_top:?}, {reason_tops:?}");
+    }
+
+    #[test]
+    fn compact_project_rows_show_five_wide_and_three_at_800_pixels() {
+        for (size, expected) in [(egui::vec2(1200.0, 760.0), 5), (egui::vec2(800.0, 600.0), 3)] {
+            let mut app = fixture();
+            let projects: Vec<_> = (0..10)
+                .map(|index| {
+                    json!({
+                        "project":format!("Project {index}"),
+                        "root":format!("/repo/projects/project-{index}"),
+                        "root_available":true,
+                        "status":"complete",
+                        "phase":"complete"
+                    })
+                })
+                .collect();
+            app.snapshot = Some(json!({
+                "success":true,"enabled":true,"paused":false,"projects":projects
+            }));
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            ctx.enable_accesskit();
+            let _ = frame(&mut app, &ctx, size, true, vec![]);
+            let output = frame(&mut app, &ctx, size, true, vec![]);
+            let tree = output.platform_output.accesskit_update.unwrap();
+            let visible = tree
+                .nodes
+                .iter()
+                .filter(|(_, node)| {
+                    node.role() == egui::accesskit::Role::Button
+                        && node
+                            .label()
+                            .is_some_and(|label| label.starts_with("Open project: Project "))
+                        && node
+                            .bounds()
+                            .is_some_and(|bounds| bounds.y1 <= f64::from(size.y - 56.0))
+                })
+                .count();
+            assert!(
+                visible >= expected,
+                "Expected at least {expected} compact project rows at {:?}, got {visible}",
+                size
+            );
+        }
+    }
+
+    #[test]
+    fn wide_project_row_keeps_measured_summary_together_and_visible() {
+        let mut app = fixture();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::install(&ctx);
+        let size = egui::vec2(1200.0, 700.0);
+        let _ = frame(&mut app, &ctx, size, true, vec![]);
+        let output = frame(&mut app, &ctx, size, true, vec![]);
+        let text_bounds = |expected: &str| {
+            output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.job.text == expected => {
+                        let bounds = text.galley.rect.translate(text.pos.to_vec2());
+                        clipped.clip_rect.contains_rect(bounds).then_some(bounds)
+                    }
+                    _ => None,
+                })
+                .min_by(|left, right| left.top().total_cmp(&right.top()))
+                .unwrap_or_else(|| panic!("Missing visible project summary {expected}"))
+        };
+
+        let name = text_bounds("Shared");
+        let status = text_bounds("Indexing");
+        let ready = text_bounds("Ready");
+        let phase = text_bounds("40%");
+        let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+        let root_bounds = |root: &str| {
+            let expected = format!("Project root: {root}");
+            tree.nodes
+                .iter()
+                .find(|(_, node)| node.label().or_else(|| node.value()) == Some(expected.as_str()))
+                .and_then(|(_, node)| node.bounds())
+                .unwrap_or_else(|| panic!("Missing accessible project root: {root}"))
+        };
+        let alpha_path = root_bounds("/repo/alpha/shared");
+        let beta_path = root_bounds("/repo/beta/shared");
+        assert!(
+            (alpha_path.x0 - beta_path.x0).abs() <= 1.0,
+            "Folder column should align across rows: {alpha_path:?}, {beta_path:?}"
+        );
+        assert!(
+            (status.left() - ready.left()).abs() <= 1.0,
+            "Status column should align across rows: {status:?}, {ready:?}"
+        );
+        assert!(
+            [status, phase]
+                .iter()
+                .all(|bounds| (bounds.top() - name.top()).abs() <= 6.0),
+            "Project name, status and measured phase should share the wide summary row: {name:?}, {status:?}, {phase:?}"
+        );
+        let labels: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        assert!(
+            labels.contains(&"File processing · 40%"),
+            "Measured phase remains available to assistive technology: {labels:?}"
+        );
+        assert!(app.operations.is_empty());
+    }
+
+    #[test]
+    fn medium_project_row_keeps_measured_progress_with_status_and_full_actions() {
+        let mut app = fixture();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::install(&ctx);
+        let size = egui::vec2(695.0, 700.0);
+        let _ = frame(&mut app, &ctx, size, false, vec![]);
+        let output = frame(&mut app, &ctx, size, false, vec![]);
+        let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+        let bounds = |label: &str| {
+            tree.nodes
+                .iter()
+                .find(|(_, node)| node.label().or_else(|| node.value()) == Some(label))
+                .and_then(|(_, node)| node.bounds())
+                .unwrap_or_else(|| panic!("Missing accessible project detail: {label}"))
+        };
+        let status_progress = bounds("Indexing · File processing · 40%");
+        for label in [
+            "Open project: Shared — /repo/alpha/shared",
+            "Project knowledge: Shared — /repo/alpha/shared",
+        ] {
+            let action = bounds(label);
+            assert!(
+                action.x0 >= 0.0 && action.x1 <= f64::from(size.x),
+                "Project actions keep full labels and fit at 695pt: {label} {action:?}"
+            );
+            let action_center = (action.y0 + action.y1) / 2.0;
+            let status_center = (status_progress.y0 + status_progress.y1) / 2.0;
+            assert!(
+                (action_center - status_center).abs() <= 6.0,
+                "Project actions, state and measured percent share one row: {label} {action:?}, {status_progress:?}"
+            );
+        }
+        let visible_status_progress_labels = output
+            .shapes
+            .iter()
+            .filter(|clipped| matches!(&clipped.shape, egui::Shape::Text(text)
+                if text.galley.job.text == "Indexing · 40%"
+                    && clipped.clip_rect.contains_rect(text.galley.rect.translate(text.pos.to_vec2()))))
+            .count();
+        assert_eq!(visible_status_progress_labels, 1, "State badge shows measured percent once");
+        assert!(app.operations.is_empty());
+    }
+
+    #[test]
+    fn selected_project_has_localized_name_indicator_without_wrapped_badge() {
+        let mut app = fixture();
+        app.locale = crate::settings::Locale::Czech;
+        app.repo = "/repo/alpha/shared".into();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::install(&ctx);
+        let size = egui::vec2(696.0, 600.0);
+        let _ = frame(&mut app, &ctx, size, true, vec![]);
+        let output = frame(&mut app, &ctx, size, true, vec![]);
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let labels: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        assert!(labels.contains(&"Aktuální: Shared"));
+        assert!(!labels.contains(&"Aktuální"));
+        assert!(labels.contains(&"Otevřít projekt: Shared — /repo/alpha/shared"));
+        let selected_name_bounds = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.label().or_else(|| node.value()) == Some("Aktuální: Shared")
+            })
+            .and_then(|(_, node)| node.bounds())
+            .expect("Selected project name keeps its localized accessible label");
+
+        let status_bounds = output.shapes.iter().find_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) if text.galley.job.text == "Indexuje se" => {
+                Some(text.galley.rect.translate(text.pos.to_vec2()))
+            }
+            _ => None,
+        }).expect("Localized project status remains visible");
+        assert!(status_bounds.width() >= 48.0 && status_bounds.height() <= 20.0,
+            "Status badge text must stay horizontal: {status_bounds:?}");
+        assert!((f64::from(status_bounds.top()) - selected_name_bounds.y0).abs() <= 6.0,
+            "Selection marker stays on project row: {status_bounds:?}, {selected_name_bounds:?}");
+        assert!(app.operations.is_empty());
+    }
+
+    #[test]
+    fn narrow_project_row_keeps_identity_status_and_primary_actions_accessible() {
         let mut app = fixture();
         let ctx = egui::Context::default();
         theme::install(&ctx);
@@ -1743,18 +2930,19 @@ mod project_context_tests {
                 "Project action must remain visible at 390px: {label} {bounds:?}"
             );
         }
-        let text_top = |expected: &str| {
+        let text_bounds = |expected: &str| {
             output
                 .shapes
                 .iter()
                 .filter_map(|clipped| match &clipped.shape {
-                    egui::Shape::Text(text) if text.galley.job.text == expected => Some(f64::from(
-                        text.galley.rect.translate(text.pos.to_vec2()).top(),
-                    )),
+                    egui::Shape::Text(text) if text.galley.job.text == expected => {
+                        let bounds = text.galley.rect.translate(text.pos.to_vec2());
+                        let painted = bounds.intersect(clipped.clip_rect);
+                        painted.is_positive().then_some(painted)
+                    }
                     _ => None,
                 })
-                .min_by(f64::total_cmp)
-                .unwrap_or_else(|| panic!("Missing painted text {expected}"))
+                .collect::<Vec<_>>()
         };
         let button_top = |label: &str| {
             tree.nodes
@@ -1766,15 +2954,36 @@ mod project_context_tests {
                 .map(|bounds| bounds.y0)
                 .unwrap_or_else(|| panic!("Missing button {label}"))
         };
-        let name_top = text_top("Shared");
-        let status_top = text_top("Indexing");
-        let path_top = text_top("/repo/alpha/shared");
+        let name_bounds = text_bounds("Shared");
+        let path_bounds = text_bounds("/repo/alpha/shared");
+        let status_bounds = text_bounds("Indexing");
+        let path_center = path_bounds
+            .iter()
+            .map(|bounds| bounds.center().y)
+            .min_by(f32::total_cmp)
+            .expect("Project row paints its disambiguating path");
+        let nearest_center = |bounds: &[egui::Rect]| {
+            bounds
+                .iter()
+                .min_by(|left, right| {
+                    (left.center().y - path_center)
+                        .abs()
+                        .total_cmp(&(right.center().y - path_center).abs())
+                })
+                .map(|bounds| bounds.center().y)
+        };
+        let name_center = nearest_center(&name_bounds).expect("Project name remains painted");
+        let status_center = nearest_center(&status_bounds)
+            .expect("Project row paints its state beside the identity");
         let open_top = button_top("Open project: Shared — /repo/alpha/shared");
         let knowledge_top = button_top("Project knowledge: Shared — /repo/alpha/shared");
-        assert!(name_top <= status_top, "Name must lead status row");
-        assert!(status_top < path_top, "Path must follow project status");
         assert!(
-            path_top < open_top,
+            (name_center - status_center).abs() <= 8.0,
+            "Name and state share a visual row: name={name_center}, status={status_center}"
+        );
+        assert!(path_bounds.iter().any(|bounds| bounds.is_positive()));
+        assert!(
+            f64::from(path_center) <= open_top,
             "Primary action must follow project identity"
         );
         assert!(
@@ -1816,6 +3025,61 @@ mod project_context_tests {
                 .filter_map(|(_, node)| node.label().or_else(|| node.value()))
                 .collect::<Vec<_>>()
         );
+        assert!(!tree.nodes.iter().any(|(_, node)| {
+            node.label()
+                .or_else(|| node.value())
+                .is_some_and(|label| label.starts_with("Folder missing · "))
+        }), "Missing-folder state must not claim current progress");
+    }
+
+    #[test]
+    fn missing_project_offers_direct_registered_project_picker() {
+        let mut app = fixture();
+        app.snapshot.as_mut().unwrap()["projects"][0]["root_available"] = json!(false);
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let size = egui::vec2(800.0, 720.0);
+        let _ = frame(&mut app, &ctx, size, true, vec![]);
+        let output = frame(&mut app, &ctx, size, true, vec![]);
+        let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+        let choose = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == egui::accesskit::Role::Button
+                    && node.label() == Some("Choose another project")
+            })
+            .and_then(|(_, node)| node.bounds())
+            .expect("Missing projects expose a direct project-switch action");
+        let pos = egui::pos2(
+            ((choose.x0 + choose.x1) / 2.0) as f32,
+            ((choose.y0 + choose.y1) / 2.0) as f32,
+        );
+        for pressed in [true, false] {
+            let _ = frame(
+                &mut app,
+                &ctx,
+                size,
+                true,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        let output = frame(&mut app, &ctx, size, true, vec![]);
+        let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+        assert!(app.shell.project_open);
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.label().or_else(|| node.value()) == Some("Select a registered project")
+        }));
+        assert!(app.operations.is_empty(), "Opening the picker must not trigger an inventory read");
     }
 
     #[test]
@@ -1839,7 +3103,7 @@ mod project_context_tests {
             .and_then(|(_, node)| node.bounds())
             .expect("Missing projects expose an accessible reload action");
         assert!(tree.nodes.iter().any(|(_, node)| {
-            node.label().or_else(|| node.value()) == Some("Restore the folders at their registered paths, then reload projects. If a folder moved, open its current location.")
+            node.label().or_else(|| node.value()) == Some("Registered folders are missing. Restore and reload them, or choose another project.")
         }));
         let pos = egui::pos2(
             ((reload.x0 + reload.x1) / 2.0) as f32,
@@ -2058,10 +3322,10 @@ mod project_context_tests {
         let mut app = fixture();
         let root = r"C:\Users\FixtureUser\资料\非常長いプロジェクト名\nested-checkout-location-name\Répô\東京\repo";
         app.snapshot.as_mut().unwrap()["projects"][0]["root"] = json!(root);
-        let preview = project_path_preview(root);
+        let preview = project_path_row_preview(root);
         assert!(preview.starts_with("…\\"));
-        assert!(preview.chars().count() <= 56);
-        assert!(preview.ends_with("Répô\\東京\\repo"));
+        assert!(preview.chars().count() <= 28);
+        assert!(preview.ends_with("東京\\repo"));
 
         let ctx = egui::Context::default();
         theme::install(&ctx);

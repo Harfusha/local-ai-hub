@@ -1,4 +1,27 @@
 use super::super::*;
+
+fn approved_operation_label(locale: crate::settings::Locale, name: &str) -> String {
+    let key = match name {
+        "Supervisor status" => Some("Supervisor status"),
+        "Agent storage inventory" => Some("Agent storage inventory"),
+        "Compact memory records" => Some("Compact memory records"),
+        "Client status" => Some("Client status"),
+        _ => None,
+    };
+    key.map_or_else(
+        || name.to_owned(),
+        |key| translations::text(locale, key).to_owned(),
+    )
+}
+
+fn approved_field_label(locale: crate::settings::Locale, raw_label: &str) -> String {
+    match raw_label {
+        "Agent client (empty = auto-detect)" => {
+            translations::text(locale, "Agent client (empty = auto-detect)").into()
+        }
+        _ => raw_label.to_owned(),
+    }
+}
 #[path = "i18n/commands.rs"]
 mod translations;
 use std::collections::BTreeMap;
@@ -140,47 +163,122 @@ fn command_blocked_reasons(snapshot: &Value) -> Option<Vec<String>> {
     )
 }
 
-fn command_recent_rows(snapshot: &Value, locale: crate::settings::Locale) -> Option<Vec<String>> {
-    let recent = snapshot.get("commands")?.get("recent")?.as_array()?;
-    Some(
-        recent
-            .iter()
-            .take(24)
-            .map(|entry| {
-                let class: String = entry
-                    .get("class")
-                    .and_then(Value::as_str)
-                    .unwrap_or(translations::text(locale, "command"))
-                    .chars()
-                    .take(40)
-                    .collect();
-                let outcome = match entry.get("outcome").and_then(Value::as_str) {
-                    Some("succeeded") => "succeeded",
-                    Some("failed") => "failed",
-                    Some("cancelled") => "cancelled",
-                    Some("timed_out") => "timed out",
-                    _ => "unknown",
-                };
-                let duration = entry
-                    .get("duration_ms")
-                    .and_then(Value::as_u64)
-                    .map(|ms| format!("{ms} ms"))
-                    .unwrap_or_else(|| translations::text(locale, "duration unavailable").into());
-                let age = entry
-                    .get("age_ms")
-                    .and_then(Value::as_u64)
-                    .map(|ms| {
-                        if locale == crate::settings::Locale::Czech {
-                            format!("před {ms} ms")
-                        } else {
-                            format!("{ms} ms ago")
-                        }
-                    })
-                    .unwrap_or_else(|| translations::text(locale, "age unavailable").into());
-                format!("{class} · {outcome} · {duration} · {age}")
-            })
-            .collect(),
-    )
+struct CommandRow {
+    name: Option<String>,
+    class: String,
+    outcome: &'static str,
+    duration: String,
+    duration_ms: Option<u64>,
+    age: String,
+    age_ms: Option<u64>,
+    cwd: String,
+    timeout: String,
+    execution_id: Option<String>,
+    exit_code: Option<i64>,
+    output_truncated: Option<bool>,
+}
+
+struct CommandRows {
+    rows: Vec<CommandRow>,
+    returned_count: usize,
+}
+
+const COMMAND_DETAILS_WIDTH: f32 = 104.0;
+
+fn command_rows(snapshot: &Value, active: bool, locale: crate::settings::Locale) -> Option<CommandRows> {
+    let source = if active { "active" } else { "recent" };
+    let entries = snapshot.get("commands")?.get(source)?.as_array()?;
+    let missing = translations::text(locale, "Not reported");
+    let rows = entries.iter().take(24).map(|entry| {
+        // The broker's command field can contain arguments. Only expose metadata.
+        let text = |key: &str| entry[key].as_str().filter(|value| !value.trim().is_empty());
+        let outcome = if active {
+            "running"
+        } else {
+            match text("outcome") {
+                Some("succeeded") => "succeeded",
+                Some("failed") => "failed",
+                Some("cancelled") => "cancelled",
+                Some("timed_out") => "timed out",
+                _ => "unknown",
+            }
+        };
+        let age_ms = entry["age_ms"].as_u64();
+        let age = age_ms.map(|ms| {
+            if active {
+                format_age(ms)
+            } else if locale == crate::settings::Locale::Czech {
+                format!("před {}", format_age(ms))
+            } else {
+                format!("{} ago", format_age(ms))
+            }
+        }).unwrap_or_else(|| translations::text(locale, "age unavailable").into());
+        let duration_ms = entry["duration_ms"].as_u64();
+        let timeout = entry["timeout_seconds"].as_f64()
+            .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
+            .map(|seconds| format!("{seconds} s"))
+            .or_else(|| entry["timeout_ms"].as_u64().map(|ms| format!("{} s", ms as f64 / 1000.0)))
+            .unwrap_or_else(|| missing.into());
+        CommandRow {
+            name: text("name").filter(|name| {
+                *name != "unknown" && name.chars().count() <= 80
+                    && !name.contains(['/', '\\']) && !name.chars().any(char::is_control)
+            }).map(str::to_owned),
+            class: text("class").unwrap_or(translations::text(locale, "command")).chars().take(80).collect(),
+            outcome,
+            duration: duration_ms.map(|ms| format_duration(ms, locale))
+                .unwrap_or_else(|| translations::text(locale, "duration unavailable").into()),
+            duration_ms,
+            age,
+            age_ms,
+            cwd: text("cwd").unwrap_or(missing).into(),
+            timeout,
+            execution_id: text("execution_id").map(str::to_owned),
+            exit_code: if active { None } else { entry["exit_code"].as_i64() },
+            output_truncated: if active { None } else { entry["output_truncated"].as_bool() },
+        }
+    }).collect();
+    Some(CommandRows { rows, returned_count: entries.len() })
+}
+
+fn format_age(ms: u64) -> String {
+    if ms < 1_000 {
+        format!("{ms} ms")
+    } else if ms < 60_000 {
+        format!("{} s", ms / 1_000)
+    } else if ms < 3_600_000 {
+        format!("{} min", ms / 60_000)
+    } else if ms < 86_400_000 {
+        let hours = ms / 3_600_000;
+        let minutes = (ms % 3_600_000) / 60_000;
+        if minutes == 0 { format!("{hours} h") } else { format!("{hours} h {minutes} min") }
+    } else {
+        let days = ms / 86_400_000;
+        let hours = (ms % 86_400_000) / 3_600_000;
+        if hours == 0 { format!("{days} d") } else { format!("{days} d {hours} h") }
+    }
+}
+
+fn format_duration(ms: u64, locale: crate::settings::Locale) -> String {
+    if ms < 1_000 {
+        format!("{ms} ms")
+    } else if ms < 60_000 {
+        let tenths = (ms + 50) / 100;
+        let decimal = if locale == crate::settings::Locale::Czech { ',' } else { '.' };
+        if tenths % 10 == 0 {
+            format!("{} s", tenths / 10)
+        } else {
+            format!("{}{decimal}{} s", tenths / 10, tenths % 10)
+        }
+    } else {
+        let minutes = ms / 60_000;
+        let seconds = (ms % 60_000) / 1_000;
+        if seconds == 0 { format!("{minutes} min") } else { format!("{minutes} min {seconds} s") }
+    }
+}
+
+fn command_recent_rows(snapshot: &Value, locale: crate::settings::Locale) -> Option<CommandRows> {
+    command_rows(snapshot, false, locale)
 }
 
 fn path_picker_label(kind: &str, locale: crate::settings::Locale) -> Option<&'static str> {
@@ -191,274 +289,373 @@ fn path_picker_label(kind: &str, locale: crate::settings::Locale) -> Option<&'st
     }
 }
 
-fn command_feed(
-    ui: &mut egui::Ui,
-    title: &str,
-    subtitle: &str,
-    rows: Option<Vec<String>>,
-    empty: &str,
-    unavailable: &str,
-    locale: crate::settings::Locale,
-) {
-    theme::card(ui).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        theme::section_heading(ui, title, subtitle);
-        match rows {
-            Some(rows) if rows.is_empty() => {
-                ui.small(empty);
-            }
-            Some(rows) => {
-                for (index, row) in rows.iter().enumerate() {
-                    if index > 0 {
-                        ui.separator();
-                    }
-                    let parts: Vec<_> = row.split(" · ").collect();
-                    ui.horizontal_wrapped(|ui| {
-                        ui.strong(parts.first().copied().unwrap_or(row));
-                        if let Some(status) = parts.get(1) {
-                            let color = match *status {
-                                "succeeded" => theme::status_color(ui, Some(true)),
-                                "failed" | "timed out" => ui.visuals().error_fg_color,
-                                "running" => theme::accent(ui),
-                                _ => theme::muted(ui),
-                            };
-                            let label = match *status {
-                                "succeeded" => translations::text(locale, "succeeded"),
-                                "failed" => translations::text(locale, "failed"),
-                                "cancelled" => translations::text(locale, "cancelled"),
-                                "timed out" => translations::text(locale, "timed out"),
-                                "running" => translations::text(locale, "running"),
-                                _ => *status,
-                            };
-                            theme::badge(ui, label, color);
-                        }
-                        for detail in parts.iter().skip(2) {
-                            ui.small(*detail);
-                        }
-                    });
-                }
-            }
-            None => {
-                ui.small(unavailable);
-            }
+fn command_detail(ui: &mut egui::Ui, row: &CommandRow, locale: crate::settings::Locale) {
+    let tr = |key| translations::text(locale, key);
+    if let Some(name) = &row.name {
+        ui.strong(name);
+    }
+    for (label, value) in [
+        ("Execution class", row.class.as_str()),
+        ("Status", tr(row.outcome)),
+        ("Age", &row.age),
+        ("Timeout", &row.timeout),
+        ("Working directory", &row.cwd),
+    ] {
+        ui.add(egui::Label::new(format!("{}: {value}", tr(label))).wrap());
+    }
+    if let Some(ms) = row.age_ms {
+        ui.small(format!("{}: {ms}", tr("Age in milliseconds")));
+    }
+    if row.outcome != "running" {
+        ui.label(format!("{}: {}", tr("Duration"), row.duration));
+        if let Some(ms) = row.duration_ms {
+            ui.small(format!("{}: {ms}", tr("Duration in milliseconds")));
         }
+        let code = row.exit_code.map(|code| code.to_string()).unwrap_or_else(|| tr("Not reported").into());
+        ui.label(format!("{}: {code}", tr("Exit code")));
+        if row.output_truncated == Some(true) {
+            ui.colored_label(ui.visuals().warn_fg_color, tr("The command output was truncated."));
+        }
+        ui.small(tr("Command history does not include output."));
+    }
+    if let Some(id) = &row.execution_id {
+        ui.label(format!("{}: {id}", tr("Execution ID")));
+    }
+    ui.small(tr("Command text and arguments stay hidden; the working directory is shown for context."));
+}
+
+fn command_column_widths(available_width: f32, item_spacing: f32, details_width: f32) -> [f32; 6] {
+    let columns_width = (available_width - item_spacing * 6.0 - details_width).max(0.0);
+    [21.0, 24.0, 12.0, 12.0, 12.0, 19.0]
+        .map(|weight| columns_width * weight / 100.0)
+}
+
+fn command_cells(
+    ui: &mut egui::Ui,
+    row: Option<&CommandRow>,
+    locale: crate::settings::Locale,
+    column_widths: [f32; 6],
+) {
+    let tr = |key| translations::text(locale, key);
+    let labels = ["Command", "Status", "Age", "Duration", "Timeout", "Working directory"];
+    // Status has stable geometry; long names and paths truncate inside fixed cells.
+    for (index, width) in column_widths.into_iter().enumerate() {
+        let (value, color) = if let Some(row) = row {
+            let result = row.exit_code.map(|code| format!("{} · {code}", tr(row.outcome)));
+            let value = match index {
+                0 => row.name.as_deref().unwrap_or(&row.class),
+                1 => result.as_deref().unwrap_or_else(|| tr(row.outcome)),
+                2 => &row.age,
+                3 if row.outcome == "running" => "—",
+                3 => &row.duration,
+                4 => &row.timeout,
+                _ => &row.cwd,
+            };
+            let color = match (index, row.outcome) {
+                (1, "succeeded") => theme::status_color(ui, Some(true)),
+                (1, "failed" | "timed out") => ui.visuals().error_fg_color,
+                (1, "running") => theme::accent(ui),
+                _ => ui.visuals().text_color(),
+            };
+            (value.to_owned(), color)
+        } else {
+            (tr(labels[index]).to_owned(), theme::muted(ui))
+        };
+        let mut text = egui::RichText::new(&value).color(color);
+        if index == 5 {
+            text = text.monospace();
+        }
+        if index == 5 {
+            ui.allocate_ui_with_layout(egui::vec2(width, 22.0),
+                egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.set_width(width);
+                    ui.add_space(8.0);
+                    ui.add(egui::Label::new(text).truncate()).on_hover_text(value);
+                });
+        } else {
+            ui.allocate_ui_with_layout(egui::vec2(width, 22.0),
+                egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_width(width);
+                    ui.add(egui::Label::new(text).truncate()).on_hover_text(value);
+                });
+        }
+    }
+}
+
+fn command_table_header(ui: &mut egui::Ui, locale: crate::settings::Locale,
+    column_widths: [f32; 6], details_width: f32) {
+    let tr = |key| translations::text(locale, key);
+    ui.horizontal(|ui| {
+        command_cells(ui, None, locale, column_widths);
+        ui.allocate_ui_with_layout(egui::vec2(details_width, 22.0),
+            egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.set_width(details_width);
+                ui.label(egui::RichText::new(tr("Details")).color(theme::muted(ui)));
+            });
     });
 }
 
-fn command_active_feed(
-    ui: &mut egui::Ui,
-    snapshot: Option<&Value>,
-    locale: crate::settings::Locale,
-) {
-    theme::card(ui).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        theme::section_heading(
-            ui,
-            translations::text(locale, "Running commands"),
-            translations::text(locale, "Commands currently executing"),
-        );
-        match snapshot
-            .and_then(|snapshot| snapshot.get("commands")?.get("active")?.as_array())
-        {
-            Some(commands) if commands.is_empty() => {
-                ui.small(translations::text(locale, "No commands running."));
-            }
-            Some(commands) => {
-                for (index, command) in commands.iter().enumerate() {
-                    let class: String = command
-                        .get("class")
-                        .and_then(Value::as_str)
-                        .unwrap_or(translations::text(locale, "command"))
-                        .chars()
-                        .take(40)
-                        .collect();
-                    let age = command
-                        .get("age_ms")
-                        .and_then(Value::as_u64)
-                        .map(|age| format!("{age} ms"))
-                        .unwrap_or_else(|| translations::text(locale, "age unavailable").into());
-                    let timeout = command
-                        .get("timeout_seconds")
-                        .and_then(Value::as_u64)
-                        .map(|seconds| format!("{seconds} s"))
-                        .or_else(|| {
-                            command
-                                .get("timeout_ms")
-                                .and_then(Value::as_u64)
-                                .map(|milliseconds| format!("{milliseconds} ms"))
-                        })
-                        .unwrap_or_else(|| translations::text(locale, "Not reported").into());
-                    if index > 0 {
-                        ui.separator();
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        ui.strong(&class);
-                        let accent = theme::accent(ui);
-                        theme::badge(
-                            ui,
-                            translations::text(locale, "running"),
-                            accent,
-                        );
-                        ui.small(&age);
-                    });
-                    egui::CollapsingHeader::new(translations::text(locale, "Details"))
-                        .id_salt(("active_command_details", index))
-                        .show(ui, |ui| {
-                            for (label, value) in [
-                                ("Execution class", class.as_str()),
-                                ("Status", translations::text(locale, "running")),
-                                ("Age", age.as_str()),
-                                ("Timeout", timeout.as_str()),
-                            ] {
-                                ui.label(format!(
-                                    "{}: {value}",
-                                    translations::text(locale, label)
-                                ));
-                            }
-                            ui.small(translations::text(
-                                locale,
-                                "Command text and working directory are hidden because they may contain secrets.",
-                            ));
-                        });
+fn command_details_toggle(ui: &mut egui::Ui, is_open: bool,
+    locale: crate::settings::Locale, width: f32) -> bool {
+    let response = ui.allocate_ui_with_layout(egui::vec2(width, 22.0),
+        egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_width(width);
+            ui.selectable_label(is_open, translations::text(locale, "Details"))
+        });
+    response.inner.clicked()
+}
+
+fn command_compact_row(ui: &mut egui::Ui, row: &CommandRow, active: bool,
+    locale: crate::settings::Locale, is_open: bool) -> bool {
+    let tr = |key| translations::text(locale, key);
+    let available = ui.available_width();
+    let spacing = ui.spacing().item_spacing.x;
+    let details_width = COMMAND_DETAILS_WIDTH;
+    let status_width = 104.0;
+    let age_width = 112.0;
+    let duration_width = 140.0;
+    let status = row.exit_code.map(|code| format!("{} · {code}", tr(row.outcome)))
+        .unwrap_or_else(|| tr(row.outcome).to_owned());
+    let status_color = match row.outcome {
+        "succeeded" => theme::status_color(ui, Some(true)),
+        "failed" | "timed out" => ui.visuals().error_fg_color,
+        "running" => theme::accent(ui),
+        _ => theme::muted(ui),
+    };
+    let name = row.name.as_deref().unwrap_or(&row.class);
+    let name_cell = |ui: &mut egui::Ui, width: f32| {
+        ui.allocate_ui_with_layout(egui::vec2(width, 22.0),
+            egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.set_width(width);
+                ui.add(egui::Label::new(egui::RichText::new(name).strong()).truncate())
+                    .on_hover_text(name);
+            });
+    };
+    let status_cell = |ui: &mut egui::Ui| {
+        ui.allocate_ui_with_layout(egui::vec2(status_width, 22.0),
+            egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.set_width(status_width);
+                ui.add(egui::Label::new(egui::RichText::new(&status).color(status_color)).truncate())
+                    .on_hover_text(&status);
+            });
+    };
+    let value_cell = |ui: &mut egui::Ui, value: &str, width: f32| {
+        ui.allocate_ui_with_layout(egui::vec2(width, 22.0),
+            egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.set_width(width);
+                ui.add(egui::Label::new(value).truncate()).on_hover_text(value);
+            });
+    };
+    let age = format!("{}: {}", tr("Age"), row.age);
+    let duration = if active { format!("{}: —", tr("Duration")) }
+        else { format!("{}: {}", tr("Duration"), row.duration) };
+    let timeout = format!("{}: {}", tr("Timeout"), row.timeout);
+    let working_directory = format!("{}: {}", tr("Working directory"), row.cwd);
+    let compact = available >= 620.0;
+    if compact {
+        let name_width = (available - status_width - age_width - duration_width
+            - details_width - spacing * 4.0).max(0.0);
+        ui.horizontal(|ui| {
+            name_cell(ui, name_width);
+            status_cell(ui);
+            value_cell(ui, &age, age_width);
+            value_cell(ui, &duration, duration_width);
+            command_details_toggle(ui, is_open, locale, details_width)
+        }).inner
+    } else {
+        let toggle_width = details_width;
+        ui.vertical(|ui| {
+            let clicked = ui.horizontal(|ui| {
+                let name_width = (available - status_width - toggle_width - spacing * 2.0).max(0.0);
+                name_cell(ui, name_width);
+                status_cell(ui);
+                command_details_toggle(ui, is_open, locale, toggle_width)
+            }).inner;
+            ui.horizontal_wrapped(|ui| {
+                for detail in [&age, &duration, &timeout, &working_directory] {
+                    ui.add(egui::Label::new(detail).wrap());
                 }
-            }
-            None => {
-                ui.small(translations::text(
-                    locale,
-                    "Running command details unavailable in the current snapshot.",
-                ));
+            });
+            clicked
+        }).inner
+    }
+}
+
+fn command_feed(ui: &mut egui::Ui, rows: Option<CommandRows>, active: bool,
+    reported: Option<u64>, locale: crate::settings::Locale, columns: Option<[f32; 6]>) {
+    let tr = |key| translations::text(locale, key);
+    let Some(rows) = rows else {
+        ui.small(tr(if active { "Running command details unavailable in the current snapshot." }
+            else { "Command execution history unavailable in the current snapshot." }));
+        return;
+    };
+    let shown = rows.rows.len();
+    let count = reported.unwrap_or_default().max(rows.returned_count as u64);
+    if count > shown as u64 {
+        let template = if !active {
+            "Showing first {shown} of {count} returned command results."
+        } else if reported == Some(count) {
+            "Showing first {shown} of {count} active commands reported."
+        } else {
+            "Showing first {shown} of {count} returned active command rows."
+        };
+        ui.small(tr(template).replace("{shown}", &shown.to_string()).replace("{count}", &count.to_string()));
+    }
+    if count == 0 {
+        ui.small(tr(if active { "No commands running." } else { "No recent command executions." }));
+    }
+    for (index, row) in rows.rows.iter().enumerate() {
+        let identity = row.execution_id.clone().unwrap_or_else(|| {
+            format!("unidentified-{index}-{}-{}-{}", row.class, row.cwd, row.age)
+        });
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 3.5;
+            ui.separator();
+            ui.push_id((active, identity), |ui| {
+                let details_id = ui.scope_id().with("command_details");
+                let mut details_open = ui.data(|data| data.get_temp::<bool>(details_id).unwrap_or(false));
+                let details_width = COMMAND_DETAILS_WIDTH;
+                let clicked = if let Some(column_widths) = columns {
+                    ui.horizontal(|ui| {
+                        command_cells(ui, Some(row), locale, column_widths);
+                        command_details_toggle(ui, details_open, locale, details_width)
+                    }).inner
+                } else {
+                    command_compact_row(ui, row, active, locale, details_open)
+                };
+                if clicked {
+                    details_open = !details_open;
+                    ui.data_mut(|data| data.insert_temp(details_id, details_open));
+                }
+                if details_open {
+                    ui.scope(|ui| command_detail(ui, row, locale));
+                }
+            });
+        });
+    }
+}
+
+fn blocked_commands(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings::Locale) {
+    let tr = |key| translations::text(locale, key);
+    ui.label(theme::title(tr("Blocked command reasons"), 17.0));
+    let Some(rows) = command_blocked_reasons(snapshot) else {
+        ui.small(tr("Blocked command reasons unavailable in the current snapshot."));
+        return;
+    };
+    let total = snapshot["commands"]["blocked"].as_u64();
+    if rows.is_empty() {
+        ui.small(tr(if total == Some(0) { "No blocked commands reported." }
+            else { "Blocked command reasons unavailable in the current snapshot." }));
+        return;
+    }
+    for row in rows {
+        let Some((reason, count)) = row.rsplit_once(": ") else { continue };
+        let label = match reason {
+            "command policy denied execution" | "command not in safe broker allowlist" => tr("This command is not allowed by the current policy."),
+            "unknown command requires explicit unknown and mutation authorization" => tr("The project does not allow this unrecognized command."),
+            _ => reason,
+        };
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            theme::badge(ui, count, ui.visuals().warn_fg_color);
+            ui.add(egui::Label::new(label).wrap());
+        });
+        if let (Ok(value), Some(total)) = (count.parse::<u64>(), total) {
+            if total > 0 && value <= total {
+                ui.add(egui::ProgressBar::new(value as f32 / total as f32)
+                    .desired_width(ui.available_width()).desired_height(5.0)
+                    .fill(ui.visuals().warn_fg_color));
             }
         }
-    });
+    }
 }
 
 impl Desktop {
     pub(super) fn commands(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.current() == "Commands" {
-            theme::section_heading(
-                ui,
-                translations::text(self.locale, "Command broker activity"),
-                translations::text(
-                    self.locale,
-                    "Running work, execution history and the reasons commands were blocked.",
-                ),
-            );
-            if catalog_has_operation(&self.operator_catalog, "Supervisor status")
-                && ui
-                    .button(translations::text(self.locale, "Read supervisor status"))
-                    .clicked()
-            {
-                self.run_operator_operation(
-                    ctx,
-                    "Supervisor status",
-                    Value::Object(Default::default()),
-                );
-            }
-            let snapshot = self
-                .snapshot
-                .as_ref()
-                .filter(|_| self.snapshot_view == "Commands");
-            let metrics = snapshot.map(command_metrics).unwrap_or_default();
-            if metrics.is_empty() {
-                theme::empty_state(
-                    ui,
-                    translations::text(self.locale, "Waiting for command counters"),
-                    translations::text(
-                        self.locale,
-                        "Command counters unavailable in the current snapshot.",
-                    ),
-                );
-            } else {
-                let metric_columns = if ui.available_width() >= 600.0 {
-                    metrics.len()
-                } else {
-                    1
-                };
-                ui.columns(metric_columns, |columns| {
-                    for (index, (label, count)) in metrics.into_iter().enumerate() {
-                        let ui = &mut columns[index % metric_columns];
-                        let color = if label == "Blocked" {
-                            ui.visuals().warn_fg_color
-                        } else {
-                            theme::accent(ui)
-                        };
-                        theme::metric(
-                            ui,
-                            translations::text(self.locale, label),
-                            &count,
-                            translations::text(self.locale, "Reported by the command broker"),
-                            color,
-                        );
-                    }
-                });
-            }
-            command_active_feed(ui, snapshot, self.locale);
-            theme::card(ui).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                theme::section_heading(
-                    ui,
-                    translations::text(self.locale, "Blocked command reasons"),
-                    translations::text(
-                        self.locale,
-                        "Share of the reported blocked commands, grouped by reason.",
-                    ),
-                );
-                match snapshot.and_then(command_blocked_reasons) {
-                    Some(rows) if rows.is_empty() => {
-                        ui.small(translations::text(
-                            self.locale,
-                            "No blocked commands reported.",
-                        ));
-                    }
-                    Some(rows) => {
-                        let counts: Vec<_> = rows
-                            .iter()
-                            .filter_map(|row| {
-                                row.rsplit_once(": ").and_then(|(reason, count)| {
-                                    count.parse::<u64>().ok().map(|count| (reason, count))
-                                })
-                            })
-                            .collect();
-                        let total: f64 = counts.iter().map(|(_, count)| *count as f64).sum();
-                        for (reason, count) in counts {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(reason);
-                                let presentation_color = ui.visuals().warn_fg_color;
-                                theme::badge(ui, &count.to_string(), presentation_color);
-                            });
-                            let fraction = if total > 0.0 {
-                                count as f64 / total
-                            } else {
-                                0.0
-                            };
-                            ui.add(
-                                egui::ProgressBar::new(fraction as f32)
-                                    .desired_width(ui.available_width())
-                                    .desired_height(7.0)
-                                    .fill(ui.visuals().warn_fg_color),
-                            );
-                        }
-                    }
-                    None => {
-                        ui.small(translations::text(
-                            self.locale,
-                            "Blocked command reasons unavailable in the current snapshot.",
-                        ));
+            let locale = self.locale;
+            let tr = |key| translations::text(locale, key);
+            let key = ui.scope_id().with(("command_scope", self.scope_id));
+            let mut scope = ui.data(|data| data.get_temp::<usize>(key).unwrap_or_default());
+            let mut catalog = false;
+            ui.horizontal_wrapped(|ui| {
+                for (index, label) in ["All runs", "Running", "Recent executions", "Blocked"].iter().enumerate() {
+                    if theme::tab(ui, tr(label), scope == index).clicked() {
+                        scope = index;
                     }
                 }
+                catalog = theme::quiet_button(ui, tr("Approved actions")).clicked();
+                if catalog_has_operation(&self.operator_catalog, "Supervisor status")
+                    && theme::quiet_button(ui, tr("Read supervisor status")).clicked()
+                {
+                    self.run_operator_operation(ctx, "Supervisor status", Value::Object(Default::default()));
+                }
             });
-            command_feed(
-                ui,
-                translations::text(self.locale, "Recent executions"),
-                translations::text(self.locale, "Latest retained command results"),
-                snapshot.and_then(|snapshot| command_recent_rows(snapshot, self.locale)),
-                translations::text(self.locale, "No recent command executions."),
-                translations::text(
-                    self.locale,
-                    "Command execution history unavailable in the current snapshot.",
-                ),
-                self.locale,
-            );
+            if catalog {
+                if let Some((page, view)) = view_destination("Approved actions") {
+                    self.open_destination(ctx, page, view);
+                }
+                return;
+            }
+            ui.data_mut(|data| data.insert_temp(key, scope));
+            let Some(status) = self.snapshot.as_ref().filter(|_| self.snapshot_view == "Commands") else {
+                ui.small(tr("Command counters unavailable in the current snapshot."));
+                return;
+            };
+            // /api/live/status exposes broker metadata only in the full response.
+            // Never interpret the feature flag or a light response as an empty history.
+            let snapshot = &status["runtime_stats"];
+            if !snapshot["commands"].as_object().is_some_and(|stats| !stats.is_empty()) {
+                let message = if status.pointer("/debug_traces/enabled") == Some(&Value::Bool(false)) {
+                    "Detailed diagnostics are off. Command history is unavailable."
+                } else {
+                    "The Hub did not return command history. Check detailed diagnostics or refresh."
+                };
+                ui.label(tr(message));
+                if ui.add_enabled(self.can_navigate(), egui::Button::new(tr("Telemetry settings"))).clicked() {
+                    self.open_telemetry_settings(ctx);
+                }
+                return;
+            }
+            if status["snapshot_stale"] == true
+                || status["dependency_status"]["runtime_stats.commands"]["stale"] == true
+                || status["dependency_status"]["runtime_stats.commands"]["degraded"] == true
+            {
+                ui.colored_label(ui.visuals().warn_fg_color, tr("Last reported commands. Refresh before relying on these states."));
+            }
+            ui.horizontal_wrapped(|ui| {
+                for (label, count) in command_metrics(snapshot) {
+                    ui.small(tr(label));
+                    ui.strong(count);
+                    ui.add_space(8.0);
+                }
+            });
+            if scope == 3 {
+                blocked_commands(ui, snapshot, locale);
+                return;
+            }
+            let wide = ui.available_width() >= 840.0;
+            let columns = if wide {
+                Some(command_column_widths(
+                    ui.available_width(),
+                    ui.spacing().item_spacing.x,
+                    COMMAND_DETAILS_WIDTH,
+                ))
+            } else {
+                None
+            };
+            if let Some(column_widths) = columns {
+                command_table_header(ui, locale, column_widths, COMMAND_DETAILS_WIDTH);
+            }
+            ui.push_id(self.scope_id, |ui| {
+                if scope != 2 {
+                    command_feed(ui, command_rows(snapshot, true, locale), true,
+                        snapshot["commands"]["active_count"].as_u64(), locale, columns);
+                }
+                if scope != 1 {
+                    command_feed(ui, command_recent_rows(snapshot, locale), false, None, locale, columns);
+                }
+            });
         }
         if self.current() == "Worktrees" {
             self.worktrees(ui);
@@ -469,23 +666,26 @@ impl Desktop {
     }
 
     fn approved_actions(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        theme::card(ui).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            theme::section_heading(
-                ui,
-                translations::text(self.locale, "Run an action"),
-                translations::text(
-                    self.locale,
-                    "Choose an operation, fill its inputs and review the result.",
-                ),
-            );
-            self.approved_action_form(ui, ctx);
-        });
+        if theme::quiet_button(ui, translations::text(self.locale, "Command history")).clicked() {
+            if let Some((page, view)) = view_destination("Commands") {
+                self.open_destination(ctx, page, view);
+            }
+            return;
+        }
+        self.approved_action_form(ui, ctx);
     }
 
     fn approved_action_form(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.small(translations::text(self.locale, "Run named local operator actions from the fixed catalog. No shell or executable input."));
         if self.operator_catalog.is_empty() {
+            if self.operations.iter().any(|operation| {
+                operation.scope_id == self.scope_id && operation.label == "Operator catalog"
+            }) {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(translations::text(self.locale, "Loading approved actions…"));
+                });
+                return;
+            }
             let catalog_response = self
                 .snapshot
                 .as_ref()
@@ -524,7 +724,8 @@ impl Desktop {
             return;
         }
 
-        let operations = self.operator_catalog.clone();
+        let operations = &self.operator_catalog;
+        let previous_operation = self.operator_operation.clone();
         if !operations
             .iter()
             .any(|operation| operation["name"].as_str() == Some(&self.operator_operation))
@@ -535,16 +736,71 @@ impl Desktop {
                 .unwrap_or_default()
                 .to_owned();
         }
-        let previous_operation = self.operator_operation.clone();
-        egui::ComboBox::from_label(translations::text(self.locale, "Approved operation"))
-            .selected_text(&self.operator_operation)
-            .show_ui(ui, |ui| {
-                for operation in &operations {
-                    if let Some(name) = operation["name"].as_str() {
-                        ui.selectable_value(&mut self.operator_operation, name.to_owned(), name);
+        let filter_key = ui.scope_id().with(("operation_filter", self.scope_id));
+        let mut filter = ui.data(|data| data.get_temp::<String>(filter_key).unwrap_or_default());
+        let filter_input_id = ui.scope_id().with(("operation_filter_input", self.scope_id));
+        let mut render_selector = |ui: &mut egui::Ui| {
+            let action_label = ui.strong(translations::text(self.locale, "Approved operation"));
+            let selected_label = approved_operation_label(self.locale, &self.operator_operation);
+            let combo_width = (ui.available_width() - 12.0).clamp(0.0, 480.0);
+            let mut popup_open = false;
+            let mut filter_has_focus = false;
+            let combo = egui::ComboBox::from_id_salt("approved_operation")
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .width(combo_width)
+                .selected_text(selected_label)
+                .show_ui(ui, |ui| {
+                    popup_open = true;
+                    let label = ui.small(translations::text(self.locale, "Find an action"));
+                    let filter_response = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut filter)
+                                .id(filter_input_id)
+                                .desired_width(f32::INFINITY),
+                        )
+                        .labelled_by(label.id);
+                    filter_has_focus = filter_response.has_focus();
+                    let query = filter.trim().to_lowercase();
+                    let mut found = false;
+                    for name in operations.iter().filter_map(|entry| entry["name"].as_str()) {
+                        let display_label = approved_operation_label(self.locale, name);
+                        if name.to_lowercase().contains(&query)
+                            || display_label.to_lowercase().contains(&query)
+                        {
+                            found = true;
+                            if ui
+                                .selectable_value(
+                                    &mut self.operator_operation,
+                                    name.to_owned(),
+                                    display_label,
+                                )
+                                .clicked()
+                            {
+                                filter.clear();
+                                ui.close();
+                            }
+                        }
                     }
-                }
-            });
+                    if !found {
+                        ui.label(translations::text(self.locale, "No actions match this filter."));
+                    }
+                });
+            if combo.response.clicked() && popup_open {
+                ctx.memory_mut(|memory| memory.request_focus(filter_input_id));
+            }
+            if filter_has_focus {
+                ctx.input_mut(|input| {
+                    input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                });
+            }
+            combo.response.labelled_by(action_label.id);
+        };
+        if ui.available_width() >= 400.0 {
+            ui.horizontal(&mut render_selector);
+        } else {
+            ui.horizontal_wrapped(&mut render_selector);
+        }
+        ui.data_mut(|data| data.insert_temp(filter_key, filter));
         if self.operator_operation != previous_operation {
             self.operator_values.clear();
         }
@@ -559,6 +815,9 @@ impl Desktop {
             return;
         };
         let required_root = operation["requires_root"].as_bool().unwrap_or(false);
+        if required_root && !self.repo.trim().is_empty() {
+            ui.add(egui::Label::new(format!("{}: {}", translations::text(self.locale, "Project"), self.repo)).wrap());
+        }
         if required_root && self.repo.trim().is_empty() {
             ui.label(translations::text(
                 self.locale,
@@ -571,7 +830,10 @@ impl Desktop {
             let Some(name) = field["name"].as_str() else {
                 continue;
             };
-            let label = field["label"].as_str().unwrap_or(name);
+            let label = approved_field_label(
+                self.locale,
+                field["label"].as_str().unwrap_or(name),
+            );
             let required = field["required"].as_bool().unwrap_or(false);
             let label = if required {
                 format!("{label} *")
@@ -714,12 +976,64 @@ impl Desktop {
 mod tests {
     use super::{
         approved_operation_fields, approved_operation_fields_complete, catalog_has_operation,
-        command_active_rows, command_blocked_reasons, command_metrics, command_recent_rows,
-        path_picker_label, view_destination, Desktop,
+        command_active_rows, command_blocked_reasons, command_cells, command_column_widths,
+        command_metrics, command_recent_rows, path_picker_label, view_destination, CommandRow,
+        Desktop, COMMAND_DETAILS_WIDTH,
     };
     use eframe::egui;
     use serde_json::json;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn wide_command_status_column_starts_at_same_x_for_long_and_short_names() {
+        let make_row = |name: &str, outcome, exit_code| CommandRow {
+            name: Some(name.into()),
+            class: "validation".into(),
+            outcome,
+            duration: "2.5 s".into(),
+            duration_ms: Some(2483),
+            age: "1 d ago".into(),
+            age_ms: Some(86_400_000),
+            cwd: "C:/repo".into(),
+            timeout: "45 s".into(),
+            execution_id: None,
+            exit_code: Some(exit_code),
+            output_truncated: Some(false),
+        };
+        let long = make_row(
+            "windows_terminal_command_runner_with_a_deliberately_long_basename_preview",
+            "failed",
+            2,
+        );
+        let short = make_row("git.exe", "succeeded", 0);
+        let columns = command_column_widths(1120.0, 8.0, COMMAND_DETAILS_WIDTH);
+        let context = egui::Context::default();
+        super::super::theme::install(&context);
+        context.enable_accesskit();
+        let output = crate::run_ui_frame(
+            &context,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 300.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                ui.horizontal(|ui| command_cells(ui, Some(&long), crate::settings::Locale::English, columns));
+                ui.horizontal(|ui| command_cells(ui, Some(&short), crate::settings::Locale::English, columns));
+            },
+        );
+        let update = output.platform_output.accesskit_update.unwrap();
+        let status_x = |label| {
+            update.nodes.iter()
+                .find(|(_, node)| node.label().or_else(|| node.value()) == Some(label))
+                .and_then(|(_, node)| node.bounds())
+                .map(|bounds| bounds.x0)
+                .unwrap_or_else(|| panic!("missing status label {label}"))
+        };
+        assert_eq!(status_x("failed · 2"), status_x("succeeded · 0"));
+    }
 
     fn approved_actions_text(app: &mut Desktop, ctx: &egui::Context) -> String {
         crate::run_ui_frame(
@@ -823,6 +1137,88 @@ mod tests {
     }
 
     #[test]
+    fn approved_actions_refresh_requests_the_typed_catalog_instead_of_an_unknown_view() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.install.root = "/nonexistent-approved-actions-fixture".into();
+        app.install.python = "/nonexistent-approved-actions-python".into();
+        (app.page, app.view) = view_destination("Approved actions").unwrap();
+        let ctx = egui::Context::default();
+        app.refresh(&ctx);
+        assert_eq!(app.operations.len(), 1);
+        assert_eq!(app.operations[0].label, "Operator catalog");
+        assert!(app.operations[0].key.starts_with("operator_catalog:"));
+        assert!(!app.operations[0].mutating);
+        assert!(app.pending.is_none());
+    }
+
+    #[test]
+    fn commands_history_opens_approved_actions_and_shows_catalog_loading() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.install.root = "/nonexistent-command-history-fixture".into();
+        (app.page, app.view) = view_destination("Commands").unwrap();
+        app.snapshot_view = "Commands".into();
+        app.snapshot = Some(json!({"runtime_stats":{"commands":{"active":[],"recent":[]}}}));
+        let ctx = egui::Context::default();
+        super::super::theme::install(&ctx);
+        ctx.enable_accesskit();
+
+        let frame = |app: &mut Desktop, events| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 600.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.commands(ui, &ctx),
+            )
+        };
+        let initial = frame(&mut app, vec![]);
+        let tree = initial
+            .platform_output
+            .accesskit_update
+            .expect("accessible command history");
+        let bounds = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == egui::accesskit::Role::Button
+                    && node.label() == Some("Approved actions")
+            })
+            .and_then(|(_, node)| node.bounds())
+            .expect("Approved actions is a direct command-history action");
+        let position = egui::pos2(
+            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+        );
+        for pressed in [true, false] {
+            let _ = frame(
+                &mut app,
+                vec![egui::Event::PointerButton {
+                    pos: position,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+
+        assert_eq!(app.current(), "Approved actions");
+        assert_eq!(app.operations.len(), 1);
+        assert_eq!(app.operations[0].label, "Operator catalog");
+        assert!(app.operations[0].key.starts_with("operator_catalog:"));
+        assert!(!app.operations[0].mutating);
+        let loading = approved_actions_text(&mut app, &ctx);
+        assert!(loading.contains("Loading approved actions…"));
+        assert!(!loading.contains("Load approved actions"));
+    }
+
+    #[test]
     fn approved_actions_distinguish_unloaded_from_loaded_empty_catalog() {
         let mut app = Desktop::new();
         app.auto_probe = false;
@@ -891,16 +1287,16 @@ mod tests {
     }
 
     #[test]
-    fn active_command_details_are_reachable_and_redact_command_and_path() {
+    fn active_command_details_show_working_directory_and_redact_command_arguments() {
         let mut app = Desktop::new();
         app.auto_probe = false;
         (app.page, app.view) = view_destination("Commands").unwrap();
         app.snapshot_view = "Commands".into();
-        app.snapshot = Some(json!({"commands": {"active": [{
+        app.snapshot = Some(json!({"runtime_stats":{"commands": {"active": [{
             "class": "write", "age_ms": 1200, "timeout_ms": 30000,
             "command": "secret --token value", "args": ["--password", "private-arg-7d"],
             "cwd": "C:/private/worktree"
-        }]}}));
+        }]}}}));
         let ctx = egui::Context::default();
         super::super::theme::install(&ctx);
         ctx.enable_accesskit();
@@ -926,16 +1322,17 @@ mod tests {
                 )
             })
             .collect::<Vec<_>>();
+        assert!(
+            !tree.iter().any(|(_, label)| label.is_some_and(|label| label.contains("Execution class:"))),
+            "collapsed command details rendered early: {tree:?}"
+        );
         let details = update
             .nodes
             .iter()
-            .find(|(_, node)| {
-                node.role() == egui::accesskit::Role::DisclosureTriangle
-                    && node.label() == Some("Details")
-            })
+            .find(|(_, node)| node.label().or_else(|| node.value()) == Some("Details"))
             .and_then(|(_, node)| node.bounds())
             .unwrap_or_else(|| {
-                panic!("running command has no accessible Details control: {tree:?}")
+                panic!("running command has no accessible Details toggle: {tree:?}")
             });
         let position = egui::pos2(
             ((details.x0 + details.x1) / 2.0) as f32,
@@ -962,18 +1359,21 @@ mod tests {
             .iter()
             .filter_map(|(_, node)| node.label().or_else(|| node.value()))
             .collect();
-        for expected in ["write", "running", "Execution class:", "Age:", "Timeout:"] {
+        for expected in [
+            "write",
+            "running",
+            "Execution class:",
+            "Age:",
+            "Timeout:",
+            "Working directory:",
+            "C:/private/worktree",
+        ] {
             assert!(
                 labels.iter().any(|label| label.contains(expected)),
                 "missing safe detail {expected}: {labels:?}"
             );
         }
-        for secret in [
-            "secret --token value",
-            "--password",
-            "private-arg-7d",
-            "C:/private/worktree",
-        ] {
+        for secret in ["secret --token value", "--password", "private-arg-7d"] {
             assert!(
                 !labels.iter().any(|label| label.contains(secret)),
                 "leaked {secret}"
@@ -982,17 +1382,159 @@ mod tests {
     }
 
     #[test]
-    fn command_snapshot_displays_redacted_recent_execution_history() {
+    fn broker_metadata_preserves_safe_names_fractional_limits_and_output_state() {
+        let snapshot = json!({"commands":{"recent":[
+            {"name":"git","command":"git status --secret","class":"read","exit_code":0,
+             "timeout_seconds":2.5,"output_truncated":true,"outcome":"succeeded"},
+            {"name":"C:/private/tool.exe","outcome":"timed_out","command":"secret --password"},
+            {"name":"unknown","class":"validation","output_truncated":false}
+        ]}});
+        let data = command_recent_rows(&snapshot, crate::settings::Locale::English).unwrap();
+        assert_eq!(data.rows[0].name.as_deref(), Some("git"));
+        assert_eq!(data.rows[0].timeout, "2.5 s");
+        assert_eq!(data.rows[0].output_truncated, Some(true));
+        assert_eq!(data.rows[1].outcome, "timed out");
+        assert!(data.rows[1].name.is_none() && data.rows[1].output_truncated.is_none());
+        assert!(data.rows[2].name.is_none());
+        assert_eq!(data.rows[2].output_truncated, Some(false));
+    }
+
+    #[test]
+    fn history_keeps_exit_codes_independent_from_outcomes_and_timeout_units() {
+        let snapshot = json!({"commands":{"recent":[
+            {"execution_id":"first","outcome":"failed","exit_code":0,"timeout_ms":1500},
+            {"execution_id":"second","outcome":"succeeded","exit_code":7,"timeout_seconds":2},
+            {"execution_id":"third","outcome":"succeeded"},
+            {"outcome":"outcome_unknown","exit_code":"0"}
+        ]}});
+        let data = command_recent_rows(&snapshot, crate::settings::Locale::English).unwrap();
+        assert_eq!(data.rows[0].exit_code, Some(0));
+        assert_eq!(data.rows[0].outcome, "failed");
+        assert_eq!(data.rows[0].timeout, "1.5 s");
+        assert_eq!(data.rows[1].timeout, "2 s");
+        assert_eq!(data.rows[1].exit_code, Some(7));
+        assert_eq!(data.rows[2].exit_code, None);
+        assert_eq!(data.rows[2].execution_id.as_deref(), Some("third"));
+        assert_eq!(data.rows[3].outcome, "unknown");
+        assert_eq!(data.rows[3].exit_code, None);
+    }
+
+    #[test]
+    fn switching_approved_operation_after_catalog_update_clears_previous_fields() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.operator_operation = "Removed".into();
+        app.operator_values.insert("path".into(), json!("old"));
+        app.operator_catalog = vec![json!({"name":"New","fields":[]})];
+        let ctx = egui::Context::default();
+        super::super::theme::install(&ctx);
+        approved_actions_text(&mut app, &ctx);
+        assert_eq!(app.operator_operation, "New");
+        assert!(app.operator_values.is_empty());
+        assert!(app.operations.is_empty() && app.pending.is_none());
+    }
+
+    #[test]
+    fn command_snapshot_displays_recent_execution_directory_and_summary() {
         let snapshot = json!({"commands": {"recent": [{
             "class": "validation", "outcome": "succeeded", "execution_id": "1234567890abcdef",
-            "duration_ms": 83, "age_ms": 2300, "command": "secret --token value"
+            "duration_ms": 83, "age_ms": 2300, "cwd": "C:/repo", "command": "secret --token value"
         }]}});
-        assert_eq!(
-            command_recent_rows(&snapshot, crate::settings::Locale::English),
-            Some(vec![
-                "validation · succeeded · 83 ms · 2300 ms ago".to_owned()
-            ])
-        );
+        let rows = command_recent_rows(&snapshot, crate::settings::Locale::English).unwrap();
+        assert_eq!(rows.returned_count, 1);
+        assert_eq!(rows.rows.len(), 1);
+        assert_eq!(rows.rows[0].class, "validation");
+        assert_eq!(rows.rows[0].outcome, "succeeded");
+        assert_eq!(rows.rows[0].duration, "83 ms");
+        assert_eq!(rows.rows[0].age, "2 s ago");
+        assert_eq!(rows.rows[0].age_ms, Some(2300));
+        assert_eq!(rows.rows[0].duration_ms, Some(83));
+        assert_eq!(rows.rows[0].cwd, "C:/repo");
+    }
+
+    #[test]
+    fn command_page_discloses_active_and_recent_result_limits() {
+        for locale in [
+            crate::settings::Locale::English,
+            crate::settings::Locale::Czech,
+        ] {
+            let active = (0..30)
+                .map(|index| {
+                    json!({
+                        "class":format!("active-{index}"),
+                        "age_ms":index,
+                        "timeout_seconds":30,
+                        "cwd":"C:/repo"
+                    })
+                })
+                .collect::<Vec<_>>();
+            let recent = (0..30)
+                .map(|index| {
+                    json!({
+                        "class":format!("recent-{index}"),
+                        "outcome":"succeeded",
+                        "duration_ms":index,
+                        "age_ms":index,
+                        "cwd":"C:/repo"
+                    })
+                })
+                .collect::<Vec<_>>();
+            let mut app = Desktop::new();
+            app.auto_probe = false;
+            app.locale = locale;
+            (app.page, app.view) = view_destination("Commands").unwrap();
+            app.snapshot_view = "Commands".into();
+            app.snapshot = Some(json!({"runtime_stats":{"commands": {
+                "executed":30,
+                "blocked":0,
+                "active_count":30,
+                "active":active,
+                "recent":recent
+            }}}));
+            let context = egui::Context::default();
+            super::super::theme::install(&context);
+            context.enable_accesskit();
+            let output = crate::run_ui_frame(
+                &context,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 1200.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.commands(ui, &context),
+            );
+            let labels = output
+                .platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+                .collect::<Vec<_>>();
+            for (template, shown, count) in [
+                (
+                    "Showing first {shown} of {count} active commands reported.",
+                    "24",
+                    "30",
+                ),
+                (
+                    "Showing first {shown} of {count} returned command results.",
+                    "24",
+                    "30",
+                ),
+            ] {
+                let expected = super::translations::text(locale, template)
+                    .replace("{shown}", shown)
+                    .replace("{count}", count);
+                assert!(labels.contains(&expected), "missing {expected}: {labels:?}");
+            }
+            assert!(labels.iter().any(|label| label == "active-0"));
+            assert!(labels.iter().any(|label| label == "recent-0"));
+            assert!(!labels.iter().any(|label| label == "active-29"));
+            assert!(!labels.iter().any(|label| label == "recent-29"));
+        }
     }
 
     #[test]

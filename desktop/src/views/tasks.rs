@@ -5,7 +5,7 @@ use crate::drafts::TaskContractLists;
 mod translations;
 
 fn memory_record_enabled(scope: &str, repository_root: &str) -> bool {
-    scope != "repository" && !repository_root.trim().is_empty()
+    !matches!(scope, "repository" | "worktree") && !repository_root.trim().is_empty()
 }
 
 fn memory_status_label(locale: crate::settings::Locale, status: &str) -> &'static str {
@@ -21,6 +21,54 @@ fn memory_status_label(locale: crate::settings::Locale, status: &str) -> &'stati
         _ => "Unknown",
     };
     translations::text(locale, label)
+}
+
+fn verified_incident<'a>(response: &'a Value, id: &str) -> Option<&'a Value> {
+    if id.trim().is_empty()
+        || response["success"] != true
+        || response["outcome_unknown"] == true
+        || response["snapshot_stale"] == true
+    {
+        return None;
+    }
+    let mut matches = response["incidents"]
+        .as_array()?
+        .iter()
+        .filter(|item| item["incident_id"].as_str() == Some(id));
+    let item = matches.next()?;
+    matches.next().is_none().then_some(item)
+}
+
+fn incident_status(item: &Value) -> &str {
+    if item["ignored"] == true {
+        return "ignored";
+    }
+    match item["resolved"].as_bool() {
+        Some(true) => "resolved",
+        Some(false) => "unresolved",
+        None => item["status"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("unknown"),
+    }
+}
+
+pub(crate) fn incident_cell(
+    locale: crate::settings::Locale,
+    field: &str,
+    item: &Value,
+) -> Option<String> {
+    match field {
+        "status" => Some(incident_status_label(locale, incident_status(item)).to_owned()),
+        "operation_class" => Some(
+            translations::incident_operation_label(
+                locale,
+                item["operation_class"].as_str().unwrap_or(""),
+            )
+            .to_owned(),
+        ),
+        _ => None,
+    }
 }
 
 fn incident_status_label(locale: crate::settings::Locale, status: &str) -> &'static str {
@@ -69,6 +117,27 @@ fn task_event_stream(task_id: &str) -> String {
     format!("task:{task_id}")
 }
 
+fn task_context_disclosure_label(
+    locale: crate::settings::Locale,
+    scope: &str,
+    risk: &str,
+) -> String {
+    format!(
+        "{} · {} · {}",
+        translations::text(locale, "Task settings"),
+        translations::scope_label(locale, scope),
+        translations::risk_profile_label(locale, risk),
+    )
+}
+
+fn append_task_criterion_prefix(criteria: &mut String, prefix: &str) {
+    if !criteria.is_empty() && !criteria.ends_with('\n') {
+        criteria.push('\n');
+    }
+    criteria.push_str(prefix);
+    criteria.push(' ');
+}
+
 fn task_run_events_request(root: &str, task_id: &str, after: i64) -> Value {
     request(
         "event_page",
@@ -88,6 +157,138 @@ fn plan_binding_request(
         json!({"root": root, "id": plan_id, "task_id": plan_task_id,
             "execution_id": execution_task_id, "revision": revision, "confirmed": true}),
     )
+}
+
+fn local_image_pixels(preview: &Value) -> Option<egui::ColorImage> {
+    let width = preview["width"].as_u64().filter(|n| (1..=256).contains(n))? as usize;
+    let height = preview["height"].as_u64().filter(|n| (1..=160).contains(n))? as usize;
+    let rgba = preview["rgba"].as_str()?;
+    if rgba.len() != width * height * 8 || !rgba.is_ascii() {
+        return None;
+    }
+    let bytes = (0..rgba.len()).step_by(2)
+        .map(|i| u8::from_str_radix(&rgba[i..i+2], 16).ok())
+        .collect::<Option<Vec<_>>>()?;
+    Some(egui::ColorImage::from_rgba_unmultiplied([width, height], &bytes))
+}
+
+impl Desktop {
+    fn memory_panel_state_id(&self) -> egui::Id {
+        egui::Id::unique(("memory_panel_key", self.scope_id))
+    }
+
+    pub(crate) fn memory_panel_key(&self, ctx: &egui::Context) -> &'static str {
+        match ctx.data_mut(|data| data.get_temp::<&'static str>(self.memory_panel_state_id())) {
+            Some("create") => "create",
+            Some("manage") => "manage",
+            _ => "search",
+        }
+    }
+
+    pub(crate) fn set_memory_panel_key(&mut self, ctx: &egui::Context, key: &'static str) {
+        let key = match key {
+            "create" => "create",
+            "manage" => "manage",
+            _ => "search",
+        };
+        if self.memory_panel_key(ctx) == key {
+            return;
+        }
+        ctx.data_mut(|data| data.insert_temp(self.memory_panel_state_id(), key));
+        advance_view_epoch(&mut self.view_id);
+        self.clear_response();
+    }
+
+    fn clear_vision_selection(&mut self) {
+        self.view_id = self.view_id.wrapping_add(1);
+        self.vision_pixels = None;
+        self.vision_texture = None;
+        self.vision_selected_bundle = None;
+        self.clear_response();
+    }
+
+    pub(crate) fn inspect_vision_file(&mut self, ctx: &egui::Context) {
+        self.clear_vision_selection();
+        self.submit(ctx, "Image inspection".into(), request("vision_inspect", json!({
+            "file": self.vision_path.trim(), "local_preview": true,
+        })));
+    }
+
+    fn vision_question(&mut self, ui: &mut egui::Ui) {
+        let label = ui.label(translations::text(self.locale, "Review prompt"));
+        ui.add(egui::TextEdit::multiline(&mut self.prompt)
+            .desired_width(f32::INFINITY).desired_rows(3))
+            .labelled_by(label.id);
+    }
+
+    fn local_vision_form(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let locale = self.locale;
+        let t = |key| translations::text(locale, key);
+        let label = ui.label(t("Image file (PNG, JPEG or WebP, maximum 8 MiB)"));
+        if ui.add(egui::TextEdit::singleline(&mut self.vision_path)
+            .desired_width(f32::INFINITY)).labelled_by(label.id).changed() {
+            self.clear_vision_selection();
+        }
+        let mut inspect = false;
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(t("Browse…")).clicked() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Images", &["png", "jpg", "jpeg", "webp"]).pick_file() {
+                    self.vision_path = path.to_string_lossy().into_owned();
+                    inspect = true;
+                }
+            }
+            if !self.vision_path.trim().is_empty() {
+                inspect |= ui.button(t("Inspect local image")).clicked();
+                if theme::quiet_button(ui, t("Remove image")).clicked() {
+                    self.vision_path.clear();
+                    self.clear_vision_selection();
+                    inspect = false;
+                }
+            }
+        });
+        if inspect {
+            self.inspect_vision_file(ctx);
+        }
+        let receipt = self.snapshot.as_ref().filter(|value| {
+            self.snapshot_view == "Image inspection" && value["success"] == true
+                && value["file"].as_str() == Some(self.vision_path.trim())
+        });
+        let digest = receipt.and_then(|v| v["image_sha256"].as_str())
+            .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .map(str::to_owned);
+        if let (Some(value), Some(digest)) = (receipt, digest.as_ref()) {
+            if let Some(pixels) = self.vision_pixels.take() {
+                self.vision_texture = local_image_pixels(&pixels)
+                    .map(|image| ctx.load_texture("local image preview", image, egui::TextureOptions::LINEAR));
+            }
+            if let Some(texture) = self.vision_texture.as_ref() {
+                let size = texture.size_vec2();
+                let scale = (ui.available_width() / size.x).min(1.0);
+                ui.image((texture.id(), size * scale));
+            } else {
+                ui.label(t("Preview unavailable. Inspect the file again."));
+            }
+            ui.small(format!("{} × {} px · {} {} · {}", value["width"], value["height"],
+                value["size_bytes"], t("bytes"), value["mime"].as_str().unwrap_or("—")))
+                .on_hover_text(format!("{} · {digest}", t("Inspected SHA-256")));
+        } else if self.snapshot_view != "Vision review" {
+            ui.small(t("The preview stays on this device. Sending requires confirmation."));
+        }
+        self.vision_question(ui);
+        if let Some(digest) = digest.filter(|_| self.vision_texture.is_some()) {
+            ui.small(t("Local image upload sends the inspected image bytes to the configured vision route."));
+            if ui.add_enabled_ui(!self.prompt.trim().is_empty(), |ui| {
+                theme::primary_button(ui, t("Review local image"))
+            }).inner.clicked() {
+                self.confirm(&format!("{}\n{}\n{}", t("Send inspected local image with prompt"),
+                    self.vision_path.trim(), self.prompt), request("vision_review", json!({
+                        "file": self.vision_path.trim(), "image_sha256": digest,
+                        "prompt": self.prompt, "confirmed": true,
+                    })));
+            }
+        }
+    }
 }
 
 fn vision_artifact_list_request(cursor: Option<Value>) -> Value {
@@ -401,6 +602,7 @@ fn task_inventory_card_fields(task: &Value) -> Value {
         .or_else(|| task.get("goal"));
     inspector::sanitized_record(&json!({
         "goal": goal,
+        "task_id": task.get("task_id"),
         "status": task.get("status"),
         "owner": task.get("owner"),
         "updated_at": task.get("updated_at"),
@@ -412,18 +614,151 @@ fn task_inventory_card_fields(task: &Value) -> Value {
     }))
 }
 
+#[derive(Clone, Default)]
+struct TaskInventoryFocusReturn {
+    task_id: String,
+    visible_task_ids: Vec<String>,
+}
+
+fn task_inventory_focus_return_id(ui: &egui::Ui) -> egui::Id {
+    ui.scope_id().with("task_inventory_return_focus")
+}
+
+fn task_inventory_keyboard_focus_id(ui: &egui::Ui) -> egui::Id {
+    ui.scope_id().with("task_inventory_keyboard_focus")
+}
+
+fn task_inventory_key_pressed(ui: &egui::Ui, key: egui::Key) -> bool {
+    ui.input(|input| {
+        input.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::Key {
+                    key: event_key,
+                    pressed: true,
+                    ..
+                } if *event_key == key
+            )
+        })
+    })
+}
+
+fn task_inventory_tab_direction(ui: &egui::Ui) -> Option<bool> {
+    ui.input(|input| {
+        input.events.iter().find_map(|event| match event {
+            egui::Event::Key {
+                key: egui::Key::Tab,
+                pressed: true,
+                modifiers,
+                ..
+            } => Some(modifiers.shift),
+            _ => None,
+        })
+    })
+}
+
+fn task_inventory_return_target<'a>(
+    pending: &'a TaskInventoryFocusReturn,
+    visible_task_ids: &[String],
+) -> Option<&'a str> {
+    let mut pending_ids = pending.visible_task_ids.clone();
+    let mut current_ids = visible_task_ids.to_vec();
+    pending_ids.sort();
+    current_ids.sort();
+    let pending_target_count = pending_ids
+        .iter()
+        .filter(|id| id.as_str() == pending.task_id.as_str())
+        .count();
+    let current_target_count = current_ids
+        .iter()
+        .filter(|id| id.as_str() == pending.task_id.as_str())
+        .count();
+    (pending_ids == current_ids
+        && pending_target_count == 1
+        && current_target_count == 1)
+        .then_some(pending.task_id.as_str())
+}
+
+fn task_identity_fragments(ids: &[Option<&str>]) -> Vec<Option<String>> {
+    let identities: Vec<_> = ids
+        .iter()
+        .map(|identity| {
+            identity
+                .as_ref()
+                .map(|id| id.chars().collect::<Vec<_>>())
+        })
+        .collect();
+    let suffix = |chars: &[char]| chars[chars.len().saturating_sub(6)..].iter().collect::<String>();
+    let mut distinguishing = vec![Vec::<String>::new(); identities.len()];
+    for left in 0..identities.len() {
+        let Some(left_id) = identities[left].as_ref().filter(|id| !id.is_empty()) else {
+            continue;
+        };
+        for right in left + 1..identities.len() {
+            let Some(right_id) = identities[right].as_ref().filter(|id| !id.is_empty()) else {
+                continue;
+            };
+            if suffix(left_id) != suffix(right_id) {
+                continue;
+            }
+            let shared = left_id.iter().zip(right_id).take_while(|(a, b)| a == b).count();
+            if shared == left_id.len().min(right_id.len()) {
+                if left_id.len() != right_id.len() {
+                    distinguishing[left].push(format!("len{}", left_id.len()));
+                    distinguishing[right].push(format!("len{}", right_id.len()));
+                }
+                continue;
+            }
+            for (index, id) in [(left, left_id), (right, right_id)] {
+                let start = shared.saturating_sub(2);
+                let end = (shared + 4).min(id.len());
+                let segment: String = id[start..end].iter().collect();
+                let snippet = format!(
+                    "{}{}{}",
+                    if start > 0 { "…" } else { "" },
+                    segment,
+                    if end < id.len() { "…" } else { "" },
+                );
+                if !distinguishing[index].contains(&snippet) {
+                    distinguishing[index].push(snippet);
+                }
+            }
+        }
+    }
+    for fragments in &mut distinguishing {
+        fragments.sort();
+        fragments.dedup();
+    }
+    identities
+        .iter()
+        .enumerate()
+        .map(|(index, identity)| {
+            let id = identity.as_ref().filter(|id| !id.is_empty())?;
+            let end = suffix(id);
+            Some(if distinguishing[index].is_empty() {
+                end
+            } else {
+                format!("{} · {end}", distinguishing[index].join(" / "))
+            })
+        })
+        .collect()
+}
+
 fn task_inventory_card(
     ui: &mut egui::Ui,
     locale: crate::settings::Locale,
     task: &Value,
+    displayed: &Value,
+    duplicate_label: Option<String>,
     can_select: bool,
 ) -> egui::Response {
-    let displayed = task_inventory_card_fields(task);
-    let title = records::field(&displayed, "goal")
+    let title = records::field(displayed, "goal")
         .as_str()
         .filter(|text| !text.trim().is_empty())
         .unwrap_or(translations::text(locale, "Untitled task"));
-    let state = records::field(&displayed, "status").as_str().unwrap_or("");
+    let state = records::field(displayed, "status").as_str().unwrap_or("");
+    let state_label = task_state_label(locale, state);
+    let label = format!("{title}{} · {state_label}", duplicate_label.as_ref().map_or_else(String::new, |suffix| format!(" · {suffix}")));
     let identity = records::selection_id("Tasks", task);
     let mut metadata = Vec::new();
     if let Some(owner) = displayed["owner"]
@@ -432,7 +767,7 @@ fn task_inventory_card(
     {
         metadata.push(owner.to_owned());
     }
-    let updated = records::field(&displayed, "updated_at");
+    let updated = records::field(displayed, "updated_at");
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
@@ -478,45 +813,61 @@ fn task_inventory_card(
     ));
     ui.add_enabled_ui(can_select && identity.is_some(), |ui| {
         let background = ui.painter().add(egui::Shape::Noop);
-        let frame = egui::Frame::new().inner_margin(12).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 5.0;
-            task_inventory_text(ui, title, true, 2);
-            theme::badge(
-                ui,
-                &task_state_label(locale, state),
-                theme::state_color(ui, state),
-            );
-            if identity.is_none() {
-                task_inventory_text(
-                    ui,
-                    translations::text(locale, "Reload tasks to open this item."),
-                    false,
-                    2,
-                );
-            } else if let Some(blocker) = blocker.filter(|_| state == "blocked") {
-                task_inventory_text(
-                    ui,
-                    &format!("{} · {blocker}", translations::text(locale, "Waiting on")),
-                    false,
-                    2,
-                );
-            } else if let Some(next_step) = next_step {
-                task_inventory_text(
-                    ui,
-                    &format!("{} · {next_step}", translations::text(locale, "Next")),
-                    false,
-                    2,
-                );
-            }
-        });
+        let frame = egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(6, 4))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width());
+                    task_inventory_text(ui, title, true, 2);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().interact_size.y = 20.0;
+                        theme::badge(ui, &state_label, theme::state_color(ui, state));
+                        if let Some(suffix) = duplicate_label.as_deref() {
+                            ui.small(suffix);
+                        }
+                    });
+                });
+                if identity.is_none() {
+                    task_inventory_text(
+                        ui,
+                        translations::text(locale, "Reload tasks to open this item."),
+                        false,
+                        2,
+                    );
+                } else {
+                    if let Some(reason) = blocker.filter(|_| matches!(state, "blocked" | "waiting"))
+                    {
+                        task_inventory_text(
+                            ui,
+                            &format!("{} · {reason}", translations::text(locale, "Waiting on")),
+                            false,
+                            2,
+                        );
+                    }
+                    if let Some(next) = next_step.filter(|text| {
+                        Some(*text) != blocker || !matches!(state, "blocked" | "waiting")
+                    }) {
+                        task_inventory_text(
+                            ui,
+                            &format!("{} · {next}", translations::text(locale, "Next")),
+                            false,
+                            2,
+                        );
+                    }
+                    if !metadata.is_empty() {
+                        task_inventory_text(ui, &metadata.join(" · "), false, 1);
+                    }
+                }
+            });
         let response = ui.interact(
             frame.response.rect,
             ui.make_persistent_id("open_task_inventory_card"),
             egui::Sense::click(),
         );
         response
-            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), title));
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &label));
         let active = response.hovered() || response.has_focus();
         ui.painter().set(
             background,
@@ -530,19 +881,14 @@ fn task_inventory_card(
                 },
             ),
         );
-        ui.painter().rect_stroke(
-            response.rect,
-            10,
-            egui::Stroke::new(
-                1.0,
-                if active {
-                    theme::accent(ui)
-                } else {
-                    ui.visuals().window_stroke.color
-                },
-            ),
-            egui::StrokeKind::Inside,
-        );
+        if active {
+            ui.painter().rect_stroke(
+                response.rect,
+                3,
+                egui::Stroke::new(1.0, theme::accent(ui)),
+                egui::StrokeKind::Inside,
+            );
+        }
         response
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(tooltip)
@@ -672,24 +1018,6 @@ fn render_contract_entries(
     });
 }
 
-fn task_editor_step(ui: &mut egui::Ui, number: &str, title: &str, detail: &str) {
-    ui.horizontal_top(|ui| {
-        theme::badge(ui, number, theme::accent(ui));
-        ui.vertical(|ui| {
-            ui.label(theme::title(title, 16.0));
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(detail)
-                        .size(12.0)
-                        .color(theme::muted(ui)),
-                )
-                .wrap(),
-            );
-        });
-    });
-    ui.add_space(10.0);
-}
-
 impl Desktop {
     /// A recorded link is valid only in the project where it was displayed.
     pub(crate) fn open_linked_task(
@@ -699,6 +1027,28 @@ impl Desktop {
         scope_id: u64,
         task_id: &str,
     ) -> bool {
+        self.open_linked_task_result(ctx, root, scope_id, task_id, TaskResultKind::Contract)
+    }
+
+    pub(crate) fn open_execution_history(&mut self, ctx: &egui::Context) -> bool {
+        self.open_linked_task_result(ctx, &self.repo.clone(), self.scope_id, &self.entity.clone(), TaskResultKind::Events)
+    }
+
+    pub(crate) fn has_selected_task_result(&self) -> bool {
+        self.is_task_result() && !self.repo.trim().is_empty()
+            && TaskResultKind::from_label(&self.snapshot_view).is_some_and(|kind| {
+                self.snapshot.as_ref().is_some_and(|value| kind.matches_task(value, &self.entity))
+            })
+    }
+
+    fn open_linked_task_result(
+        &mut self,
+        ctx: &egui::Context,
+        root: &str,
+        scope_id: u64,
+        task_id: &str,
+        kind: TaskResultKind,
+    ) -> bool {
         if root != self.repo || scope_id != self.scope_id || root.trim().is_empty() {
             self.status = translations::text(self.locale, "This task link belongs to a previous project selection. Reload its source in the current project.").into();
             return false;
@@ -706,23 +1056,20 @@ impl Desktop {
         if !self.can_navigate() || task_id.trim().is_empty() || task_id != task_id.trim() {
             return false;
         }
-        let (_, payload) = TaskResultKind::Contract.request(root, task_id, 0);
+        let (label, payload) = kind.request(root, task_id, 0);
         let (key, mutating) = request_operation_key(&payload);
         if self.operation_conflicts_in_scope(&key, mutating, root) {
-            self.status = translations::text(
-                self.locale,
-                "A task contract is still loading. Try this link again after it finishes.",
-            )
-            .into();
+            self.status = translations::text(self.locale, "{label} is still loading. The current section was kept; try again after it finishes.").replace("{label}", translations::text(self.locale, label));
             return false;
         }
-        let (page, view) = view_destination("Tasks").expect("task view exists");
+        let target = if kind == TaskResultKind::Events { "Run history" } else { "Tasks" };
+        let (page, view) = view_destination(target).expect("task view exists");
         if !self.navigate(page, view) || !self.select_task_target(task_id) {
             return false;
         }
         let before = self.next_request_id;
         // Exact task inspection does not inherit list search/status filters.
-        self.open_selected_task(ctx);
+        self.open_task_result(ctx, kind, 0);
         self.next_request_id != before
     }
 
@@ -972,6 +1319,7 @@ impl Desktop {
         let mut destination = None;
         let mut inspection = None;
         let mut back_to_list = false;
+        let mut open_execution = false;
         let compact = ctx.input(|input| input.content_rect().height() < 650.0);
         ui.scope(|ui| {
             ui.set_min_width(ui.available_width());
@@ -979,7 +1327,13 @@ impl Desktop {
                 ui.spacing_mut().button_padding.x = 8.0;
                 ui.spacing_mut().item_spacing.x = 6.0;
             }
-            let title = task.as_ref().map(|task| task_title(self.locale, task)).unwrap_or_else(|| translations::text(self.locale, "Selected task").into());
+            let title = task.as_ref().map(|task| task_title(self.locale, task)).unwrap_or_else(|| {
+                let label = translations::text(self.locale, "Selected task");
+                match task_text(&json!(self.entity), 200) {
+                    Some(id) => format!("{label} · {id}"),
+                    None => label.into(),
+                }
+            });
             if compact {
                 let compact_title = title.split_whitespace().collect::<Vec<_>>().join(" ");
                 ui.horizontal(|ui| {
@@ -1053,9 +1407,17 @@ impl Desktop {
                         destination = Some(target);
                     }
                 }
+                if self.has_selected_task_result()
+                    && ui.add_enabled_ui(self.can_edit_context(), |ui| theme::quiet_button(ui, translations::text(self.locale, "Work Center"))).inner.clicked() {
+                    open_execution = true;
+                }
                 if kind == TaskResultKind::Contract && self.current() == "Tasks"
                     && ui.add_enabled_ui(self.can_edit_context() && !self.task_contract_revision.is_empty(),
-                        |ui| theme::quiet_button(ui, translations::text(self.locale, "Edit contract"))).inner.clicked() {
+                        |ui| theme::quiet_button(ui, translations::text(self.locale, if self.task_form_dirty() {
+                            "Resume task draft"
+                        } else {
+                            "Edit contract"
+                        }))).inner.clicked() {
                     self.shell.open_plan_editor = true;
                 }
                 if let Some(draft) = self.plan_draft.as_ref().filter(|draft| self.current() == "Tasks" && !draft.task_id.is_empty()).cloned() {
@@ -1078,6 +1440,10 @@ impl Desktop {
                 ui.small(translations::text(self.locale, reason));
             }
         });
+        if open_execution {
+            self.open_execution_task(ctx);
+            return true;
+        }
         if let Some(target) = inspection {
             self.open_task_observability(ctx, target);
             return true;
@@ -1134,19 +1500,13 @@ impl Desktop {
                 translations::text(self.locale, "This response does not identify the selected task. Reopen the section to load matching data."));
             return true;
         }
-        egui::ScrollArea::vertical()
-            .id_salt(("task_workspace", kind.label(), &self.entity))
-            .auto_shrink([false, false])
-            .show(ui, |ui| match kind {
-                TaskResultKind::Contract => Self::render_task_contract_result(
-                    ui,
-                    self.locale,
-                    &snapshot["task"],
-                    &self.entity,
-                ),
-                TaskResultKind::Events => self.render_run_events(ui, ctx),
-                TaskResultKind::Verification => self.render_completion_gate(ui, ctx),
-            });
+        match kind {
+            TaskResultKind::Contract => {
+                Self::render_task_contract_result(ui, self.locale, &snapshot["task"], &self.entity)
+            }
+            TaskResultKind::Events => self.render_run_events(ui, ctx),
+            TaskResultKind::Verification => self.render_completion_gate(ui, ctx),
+        }
         true
     }
 
@@ -1309,58 +1669,42 @@ impl Desktop {
         else {
             return;
         };
-        theme::section_heading(
-            ui,
-            translations::text(self.locale, "Run and verification events"),
-            translations::text(
-                self.locale,
-                "Follow recorded work and open the evidence behind each step.",
-            ),
-        );
         let events = snapshot["events"].as_array().cloned().unwrap_or_default();
-        let next = snapshot["next_seq"].as_i64();
-        let has_more = snapshot["has_more"].as_bool();
-        ui.horizontal_wrapped(|ui| {
-            ui.label(format!(
-                "{} {}",
-                events.len(),
-                translations::text(self.locale, "events on this page")
-            ));
-            ui.small(format!(
-                "{}: {} · {}",
-                translations::text(self.locale, "Next sequence"),
-                next.map(|value| value.to_string())
-                    .unwrap_or_else(|| "—".into()),
-                match has_more {
-                    Some(true) => translations::text(self.locale, "More events available"),
-                    Some(false) => translations::text(self.locale, "End of retained page history"),
-                    None => translations::text(self.locale, "More events not reported"),
-                }
-            ));
-        });
+        let next = snapshot["next_seq"].as_i64().filter(|n| *n > self.history_cursor);
+        let more = snapshot["has_more"].as_bool();
         let mut load_after = None;
+        let mut processes = false;
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(
-                    self.can_edit_context() && self.history_cursor > 0,
-                    egui::Button::new(translations::text(self.locale, "First event page")),
-                )
-                .clicked()
-            {
+            ui.strong(translations::text(self.locale, "Run and verification events"));
+            ui.small(format!("{} · {}", translations::text(self.locale, "On this page"), events.len()));
+            if self.history_cursor > 0 && ui.add_enabled(
+                self.can_edit_context(),
+                egui::Button::new(translations::text(self.locale, "First event page")),
+            ).clicked() {
                 load_after = Some(0);
             }
-            if ui
-                .add_enabled(
-                    self.can_edit_context()
-                        && has_more == Some(true)
-                        && next.is_some_and(|next| next > self.history_cursor),
-                    egui::Button::new(translations::text(self.locale, "Next event page")),
-                )
-                .clicked()
-            {
-                load_after = next;
+            match more {
+                Some(true) if next.is_some() => {
+                    if ui.add_enabled(self.can_edit_context(),
+                        egui::Button::new(translations::text(self.locale, "Next event page")),
+                    ).clicked() {
+                        load_after = next;
+                    }
+                }
+                Some(true) => {
+                    ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale, "Cannot advance. Refresh the event history."));
+                }
+                None => { ui.small(translations::text(self.locale, "More events not reported")); }
+                Some(false) => {}
             }
+            processes = ui.add_enabled_ui(self.can_navigate(), |ui| {
+                theme::quiet_button(ui, translations::text(self.locale, "Task processes"))
+            }).inner.clicked();
         });
+        if processes {
+            self.open_task_observability(ctx, "Managed processes");
+            return;
+        }
         if let Some(after) = load_after {
             self.open_task_result(ctx, TaskResultKind::Events, after);
             return;
@@ -1382,6 +1726,14 @@ impl Desktop {
                     "The Hub reset the event cursor to retained history.",
                 ),
             );
+        }
+        if events.iter().any(|event| {
+            event_trace_id(event).is_none() && event_request_id(event).is_none()
+        }) {
+            ui.small(translations::text(
+                self.locale,
+                "Events without a trace or request link cannot open retained task input/output from this page.",
+            ));
         }
         if let Some(gaps) = snapshot["gap_ranges"]
             .as_array()
@@ -1416,8 +1768,11 @@ impl Desktop {
             );
         }
         for (index, event) in events.iter().take(100).enumerate() {
-            let kind = task_text(&event["kind"], 100)
-                .unwrap_or_else(|| translations::text(self.locale, "Event").into());
+            let kind = match event["kind"].as_str() {
+                Some("task.created") => Some(translations::text(self.locale, "Task created").to_owned()),
+                Some("task.checkpoint") => Some(translations::text(self.locale, "Checkpoint").to_owned()),
+                _ => task_text(&event["kind"], 100),
+            };
             let seq = event["seq"].as_u64();
             let outcome = match event["payload"]["success"].as_bool() {
                 Some(true) => translations::text(self.locale, "Reported success"),
@@ -1431,10 +1786,8 @@ impl Desktop {
             ui.push_id(("task_event", index), |ui| theme::card(ui).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
-                    ui.strong(kind);
-                    if let Some(seq) = seq {
-                        ui.label(format!("{} {seq}", translations::text(self.locale, "Event")));
-                    }
+                    let label = kind.as_deref().unwrap_or_else(|| translations::text(self.locale, "Event"));
+                    ui.strong(seq.map_or_else(|| label.to_string(), |n| format!("{label} · {n}")));
                     let color = if event["payload"]["success"] == false { ui.visuals().error_fg_color }
                         else { theme::status_color(ui, event["payload"]["success"].as_bool()) };
                     theme::badge(ui, outcome, color);
@@ -1444,31 +1797,30 @@ impl Desktop {
                 } else {
                     ui.small(translations::text(self.locale, "No safe concise summary available; structured or identifier-like content is hidden."));
                 }
-                ui.horizontal_wrapped(|ui| {
-                    if trace_id.is_some()
-                        && ui
-                            .add_enabled(
-                                self.can_navigate(),
-                                egui::Button::new(translations::text(self.locale, "Open linked trace")),
-                            )
-                            .clicked()
-                    {
-                        open_trace = true;
-                    }
-                    if request_id.is_some()
-                        && ui
-                            .add_enabled(
-                                self.can_navigate(),
-                                egui::Button::new(translations::text(self.locale, "Find trace for related request")),
-                            )
-                            .clicked()
-                    {
-                        open_request = true;
-                    }
-                    if trace_id.is_none() && request_id.is_none() {
-                        ui.small(translations::text(self.locale, "No trace or request link is recorded for this event."));
-                    }
-                });
+                if trace_id.is_some() || request_id.is_some() {
+                    ui.horizontal_wrapped(|ui| {
+                        if trace_id.is_some()
+                            && ui
+                                .add_enabled(
+                                    self.can_navigate(),
+                                    egui::Button::new(translations::text(self.locale, "Open linked trace")),
+                                )
+                                .clicked()
+                        {
+                            open_trace = true;
+                        }
+                        if request_id.is_some()
+                            && ui
+                                .add_enabled(
+                                    self.can_navigate(),
+                                    egui::Button::new(translations::text(self.locale, "Find trace for related request")),
+                                )
+                                .clicked()
+                        {
+                            open_request = true;
+                        }
+                    });
+                }
             }));
             ui.add_space(6.0);
             if open_trace {
@@ -1742,34 +2094,320 @@ impl Desktop {
         records: &[&Value],
         can_select: bool,
     ) -> Option<Value> {
-        let columns = if ui.available_width() >= 900.0 { 2 } else { 1 };
-        let mut selected = None;
-        for (row, group) in records.chunks(columns).enumerate() {
-            ui.columns(columns, |columns| {
-                for (column, task) in group.iter().enumerate() {
-                    let response = columns[column]
-                        .push_id(
-                            (
-                                "task_inventory",
-                                records::selection_id("Tasks", task),
-                                row,
-                                column,
-                            ),
-                            |ui| task_inventory_card(ui, locale, task, can_select),
-                        )
-                        .inner;
-                    if response.clicked() {
-                        selected = Some((*task).clone());
-                    }
+        let focus_id = task_inventory_focus_return_id(ui);
+        let keyboard_focus_id = task_inventory_keyboard_focus_id(ui);
+        let all_task_ids = records
+            .iter()
+            .filter_map(|task| records::selection_id("Tasks", task).map(str::to_owned))
+            .collect::<Vec<_>>();
+        let selectable_task_ids = if can_select {
+            all_task_ids
+                .iter()
+                .filter(|id| all_task_ids.iter().filter(|candidate| *candidate == *id).count() == 1)
+                .cloned()
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let tab_direction = task_inventory_tab_direction(ui);
+        let mut keyboard_focus = ui
+            .ctx()
+            .data(|data| data.get_temp::<String>(keyboard_focus_id))
+            .filter(|id| selectable_task_ids.iter().any(|candidate| candidate == id));
+        if ui.input(|input| input.pointer.any_pressed()) {
+            keyboard_focus = None;
+            ui.ctx().data_mut(|data| {
+                data.remove_temp::<String>(keyboard_focus_id);
+            });
+        }
+        if let Some(reverse) = tab_direction {
+            let current = keyboard_focus
+                .as_ref()
+                .and_then(|id| selectable_task_ids.iter().position(|candidate| candidate == id));
+            let next = match (reverse, current) {
+                (false, None) => Some(0),
+                (false, Some(index)) if index + 1 < selectable_task_ids.len() => Some(index + 1),
+                (true, None) => selectable_task_ids.len().checked_sub(1),
+                (true, Some(index)) => index.checked_sub(1),
+                _ => None,
+            };
+            keyboard_focus = next.and_then(|index| selectable_task_ids.get(index).cloned());
+            ui.ctx().data_mut(|data| {
+                if let Some(task_id) = keyboard_focus.as_ref() {
+                    data.insert_temp(keyboard_focus_id, task_id.clone());
+                } else {
+                    data.remove_temp::<String>(keyboard_focus_id);
                 }
             });
-            ui.add_space(2.0);
+        }
+        let mut visible_task_ids = records
+            .iter()
+            .filter_map(|task| records::selection_id("Tasks", task).map(str::to_owned))
+            .collect::<Vec<_>>();
+        visible_task_ids.sort();
+        let pending_focus = ui
+            .ctx()
+            .data(|data| data.get_temp::<TaskInventoryFocusReturn>(focus_id));
+        let focus_target = pending_focus
+            .as_ref()
+            .and_then(|pending| task_inventory_return_target(pending, &visible_task_ids))
+            .map(str::to_owned);
+        if pending_focus.is_some() && focus_target.is_none() {
+            ui.ctx().data_mut(|data| {
+                data.remove_temp::<TaskInventoryFocusReturn>(focus_id);
+            });
+        }
+        let fields: Vec<_> = records
+            .iter()
+            .map(|task| task_inventory_card_fields(task))
+            .collect();
+        let mut title_groups = std::collections::HashMap::<&str, Vec<usize>>::new();
+        for (index, field) in fields.iter().enumerate() {
+            title_groups
+                .entry(field["goal"].as_str().unwrap_or("").trim())
+                .or_default()
+                .push(index);
+        }
+        let mut identity_labels = vec![None; fields.len()];
+        for indexes in title_groups.values().filter(|indexes| indexes.len() > 1) {
+            let ids = indexes.iter().map(|index| {
+                fields[*index]["task_id"].as_str().filter(|id| !id.trim().is_empty())
+            }).collect::<Vec<_>>();
+            let fragments = task_identity_fragments(&ids);
+            for (index, fragment) in indexes.iter().zip(fragments) {
+                identity_labels[*index] = fragment.map(|fragment| {
+                    format!("{} {fragment}", translations::text(locale, "ID"))
+                });
+            }
+        }
+        let mut selected = None;
+        for (index, (task, field)) in records.iter().zip(&fields).enumerate() {
+            let duplicate_label = identity_labels[index].clone();
+            let item_id = records::selection_id("Tasks", task)
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("unidentified-row-{index}"));
+            let response = ui
+                .push_id(("task_inventory", item_id), |ui| {
+                    task_inventory_card(ui, locale, task, field, duplicate_label, can_select)
+                })
+                .inner;
+            let task_id = records::selection_id("Tasks", task);
+            if tab_direction.is_some() && keyboard_focus.as_deref() == task_id {
+                response.request_focus();
+            }
+            let keyboard_activated = keyboard_focus.as_deref() == task_id
+                && (task_inventory_key_pressed(ui, egui::Key::Enter)
+                    || task_inventory_key_pressed(ui, egui::Key::Space));
+            if response.clicked() || keyboard_activated {
+                if let Some(task_id) = records::selection_id("Tasks", task) {
+                    ui.ctx().data_mut(|data| {
+                        data.remove_temp::<String>(keyboard_focus_id);
+                        data.insert_temp(
+                            focus_id,
+                            TaskInventoryFocusReturn {
+                                task_id: task_id.to_owned(),
+                                visible_task_ids: visible_task_ids.clone(),
+                            },
+                        );
+                    });
+                }
+                selected = Some((*task).clone());
+            }
+            if focus_target.as_deref() == records::selection_id("Tasks", task) {
+                response.request_focus();
+                ui.scroll_to_rect(response.rect, Some(egui::Align::Center));
+                ui.ctx().data_mut(|data| {
+                    data.remove_temp::<TaskInventoryFocusReturn>(focus_id);
+                });
+            }
+            if index + 1 < records.len() {
+                ui.separator();
+            }
         }
         selected
     }
 
-    fn task_primary_actions(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn incident_result(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> bool {
+        let Some(result) = self.snapshot.as_ref() else {
+            return false;
+        };
+        let readback = self.snapshot_view == "Incident verification";
+        let saved = [
+            crate::settings::Locale::English,
+            crate::settings::Locale::Czech,
+        ]
+        .iter()
+        .any(|locale| self.snapshot_view == translations::text(*locale, "Save reviewed incident"));
+        if (!saved && !readback) || self.response_error.is_some() {
+            return false;
+        }
+        let locale = self.locale;
+        let tr = |key| translations::text(locale, key);
+        // The results page can survive a locale change. Keep the readback
+        // tied to the exact preview selection in the current repository scope.
+        let mut verify = false;
+        let confirmed = result["success"] == true && result["outcome_unknown"] != true;
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(tr("Target project"));
+            ui.add(
+                egui::Label::new(egui::RichText::new(&self.repo).small().monospace()).wrap(),
+            );
+        });
+        if readback {
+            let record = verified_incident(result, &self.entity);
+            if let Some(record) = record {
+                let item = inspector::sanitized_record(record);
+                let fields = [
+                    ("error_class", "Error class"),
+                    ("redacted_message", "Failure description"),
+                    ("root_cause", "Root cause"),
+                    ("verified_fix", "Verified fix"),
+                ];
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    ui.label(theme::title(tr("Incident found in the project"), 19.0));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            egui::RichText::new(incident_status_label(
+                                locale,
+                                incident_status(&item),
+                            ))
+                            .strong(),
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&self.entity).small().monospace(),
+                            )
+                            .wrap(),
+                        );
+                    });
+                    let width = ui.available_width().min(ui.clip_rect().width());
+                    let compact = width < 500.0;
+                    let label_width = (fields
+                        .iter()
+                        .map(|(_, label)| {
+                            ui.painter()
+                                .layout_no_wrap(
+                                    tr(label).to_owned(),
+                                    egui::TextStyle::Body.resolve(ui.style()),
+                                    ui.visuals().text_color(),
+                                )
+                                .size()
+                                .x
+                        })
+                        .fold(0.0_f32, f32::max)
+                        + 12.0)
+                        .min(width * 0.42);
+                    for (key, label) in fields {
+                        if let Some(value) = item[key].as_str().filter(|s| !s.trim().is_empty()) {
+                            if compact {
+                                ui.vertical(|ui| {
+                                    ui.label(egui::RichText::new(tr(label)).small().strong());
+                                    ui.add(egui::Label::new(value).wrap());
+                                });
+                            } else {
+                                ui.with_layout(
+                                    egui::Layout::left_to_right(egui::Align::Min),
+                                    |ui| {
+                                        ui.add_sized(
+                                            [label_width, 0.0],
+                                            egui::Label::new(
+                                                egui::RichText::new(tr(label)).strong(),
+                                            )
+                                            .wrap()
+                                            .halign(egui::Align::Min),
+                                        );
+                                        ui.add(
+                                            egui::Label::new(value)
+                                                .wrap()
+                                                .halign(egui::Align::Min),
+                                        );
+                                    },
+                                );
+                            }
+                        }
+                    }
+                });
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        tr("The returned list did not confirm this incident."),
+                    );
+                    if !self.entity.is_empty() {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&self.entity).small().monospace(),
+                            )
+                            .wrap(),
+                        );
+                    }
+                });
+            }
+        } else if confirmed && (result["saved"] == true || result["no_op"] == true) {
+            let saved_status = tr(if result["no_op"] == true {
+                "No changes were needed"
+            } else {
+                "Incident saved"
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new(saved_status).strong());
+                if !self.entity.is_empty() {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&self.entity).small().monospace(),
+                        )
+                        .wrap(),
+                    );
+                    verify = ui
+                        .add_enabled_ui(!self.current_read_is_pending(), |ui| {
+                            theme::primary_button(ui, tr("Reload this incident"))
+                        })
+                        .inner
+                        .clicked();
+                }
+            });
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    tr("The save was not confirmed. Check the incident list before retrying."),
+                );
+                if !self.entity.is_empty() {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&self.entity).small().monospace(),
+                        )
+                        .wrap(),
+                    );
+                }
+            });
+        }
+        let list = ui.button(tr("List incidents")).clicked();
+        if verify {
+            self.submit(
+                ctx,
+                "Incident verification".into(),
+                request(
+                    "incident_list",
+                    json!({"root":self.repo,"status":"","limit":100}),
+                ),
+            );
+        } else if list {
+            ctx.data_mut(|data| data.insert_temp(self.incident_close_id(), true));
+            self.clear_response();
+            self.refresh(ctx);
+        }
+        true
+    }
+
+    fn incident_close_id(&self) -> egui::Id {
+        egui::Id::unique(("incident_close", self.scope_id))
+    }
+
+    fn task_primary_actions(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> bool {
         let dirty = self.task_form_dirty();
+        let mut open_endpoint_analytics = false;
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled_ui(
@@ -1803,7 +2441,22 @@ impl Desktop {
                 self.shell.expanded_actions = true;
                 self.shell.open_plan_editor = true;
             }
+            if theme::quiet_button(ui, translations::text(self.locale, "Endpoint analytics"))
+                .on_hover_text(translations::text(
+                    self.locale,
+                    "Review request and tool performance",
+                ))
+                .clicked()
+            {
+                open_endpoint_analytics = true;
+            }
         });
+        if open_endpoint_analytics {
+            let (page, view) =
+                view_destination("Endpoint analytics").expect("Endpoint analytics view exists");
+            self.open_destination(ctx, page, view);
+        }
+        open_endpoint_analytics
     }
 
     fn render_task_editor_outcome(
@@ -1811,50 +2464,29 @@ impl Desktop {
         ui: &mut egui::Ui,
         lists: &mut Option<TaskContractLists>,
     ) {
-        task_editor_step(
-            ui,
-            "01",
-            translations::text(self.locale, "Define the outcome"),
-            translations::text(
-                self.locale,
-                "What should be true when this task is finished?",
-            ),
-        );
+        let is_new_task = self.entity.trim().is_empty() && self.task_contract_revision.is_empty();
+        let has_execution_graph = serde_json::from_str::<Value>(&self.task_slo)
+            .ok()
+            .is_some_and(|profile| profile.get("verified_execution").is_some());
         let label = ui.label(translations::text(self.locale, "Goal"));
+        let label_id = label.id;
+        label.on_hover_text(translations::text(
+            self.locale,
+            "What should be true when this task is finished?",
+        ));
         ui.add(
             egui::TextEdit::multiline(&mut self.goal)
-                .desired_rows(3)
+                .desired_rows(2)
                 .hint_text(translations::text(
                     self.locale,
                     "Describe the result you want to achieve",
                 ))
                 .desired_width(f32::INFINITY),
         )
-        .labelled_by(label.id);
-        ui.add_space(8.0);
-        let label = ui.label(translations::text(self.locale, "Description"));
-        ui.add(
-            egui::TextEdit::multiline(&mut self.description)
-                .desired_rows(3)
-                .hint_text(translations::text(
-                    self.locale,
-                    "Optional context, background or useful references",
-                ))
-                .desired_width(f32::INFINITY),
-        )
-        .labelled_by(label.id);
-        ui.add_space(22.0);
+        .labelled_by(label_id);
+        ui.add_space(4.0);
         ui.separator();
-        ui.add_space(14.0);
-        task_editor_step(
-            ui,
-            "02",
-            translations::text(self.locale, "Set the acceptance criteria"),
-            translations::text(
-                self.locale,
-                "Describe the checks that will prove the outcome is complete.",
-            ),
-        );
+        ui.add_space(4.0);
         if let Some(lists) = lists.as_mut() {
             render_contract_entries(
                 ui,
@@ -1865,36 +2497,67 @@ impl Desktop {
             );
             self.criteria = lists.criteria.join("\n");
         } else {
-            let label = ui.label(translations::text(
+            let label = ui.label(translations::text(self.locale, "Acceptance criteria"));
+            let label_id = label.id;
+            label.on_hover_text(translations::text(
                 self.locale,
-                "Acceptance criteria (one per line)",
+                "Describe the checks that will prove the outcome is complete.",
             ));
-            ui.add(
-                egui::TextEdit::multiline(&mut self.criteria)
-                    .desired_rows(5)
-                    .hint_text(translations::text(
-                        self.locale,
-                        "Each line should be one observable, verifiable result",
-                    ))
-                    .desired_width(f32::INFINITY),
-            )
-            .labelled_by(label.id);
-        }
-        if self.task_contract_revision.is_empty() {
-            ui.small(translations::text(self.locale, "For a new task, prefix each criterion with source_review:, test:, or benchmark:. An explicit execution graph in the SLO profile keeps its own evidence types."));
-        }
-        ui.add_space(8.0);
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(translations::text(
+            let editor_id = egui::Id::unique(("task_criteria_editor", &self.repo, &self.entity));
+            let mut criteria_edit = egui::TextEdit::multiline(&mut self.criteria)
+                .id(editor_id)
+                .desired_rows(3)
+                .hint_text(translations::text(
                     self.locale,
-                    "The Hub checks current evidence before a task can be completed.",
+                    "Each line should be one observable, verifiable result",
                 ))
-                .size(12.0)
-                .color(theme::muted(ui)),
-            )
-            .wrap(),
-        );
+                .desired_width(f32::INFINITY)
+                .show(ui);
+            let criteria_response = egui::Response::clone(&criteria_edit.response)
+                .labelled_by(label_id);
+
+            if is_new_task {
+                let mut selected_prefix = None;
+                ui.horizontal_wrapped(|ui| {
+                    ui.small(translations::text(self.locale, "One criterion per line."))
+                        .on_hover_text(translations::text(
+                            self.locale,
+                            "For a new task, prefix each criterion with source_review:, test:, or benchmark:. An explicit execution graph in the SLO profile keeps its own evidence types.",
+                        ));
+                    if !has_execution_graph {
+                        egui::ComboBox::from_id_salt((
+                            "task_criterion_prefix",
+                            &self.repo,
+                            &self.entity,
+                        ))
+                        .selected_text(translations::text(self.locale, "Add criterion"))
+                        .show_ui(ui, |ui| {
+                            for (prefix, evidence_type) in [
+                                ("source_review:", "source_review"),
+                                ("test:", "test"),
+                                ("benchmark:", "benchmark"),
+                            ] {
+                                ui.selectable_value(
+                                    &mut selected_prefix,
+                                    Some(prefix),
+                                    evidence_type_label(self.locale, evidence_type),
+                                );
+                            }
+                        });
+                    }
+                });
+                if let Some(prefix) = selected_prefix {
+                    append_task_criterion_prefix(&mut self.criteria, prefix);
+                    criteria_response.request_focus();
+                    criteria_edit.state.cursor.set_char_range(Some(
+                        egui::text::CCursorRange::one(egui::text::CCursor::new(
+                            self.criteria.chars().count(),
+                        )),
+                    ));
+                    criteria_edit.state.store(ui.ctx(), criteria_response.id);
+                }
+            }
+        }
     }
 
     fn render_task_editor_context(
@@ -1902,118 +2565,211 @@ impl Desktop {
         ui: &mut egui::Ui,
         lists: &mut Option<TaskContractLists>,
     ) {
-        task_editor_step(
-            ui,
-            "03",
-            translations::text(self.locale, "Add boundaries & context"),
-            translations::text(self.locale, "Optional settings to guide execution."),
+        let disclosure_label = task_context_disclosure_label(
+            self.locale,
+            &self.task_scope,
+            &self.task_risk,
         );
-        ui.horizontal_wrapped(|ui| {
-            egui::ComboBox::from_label(translations::text(self.locale, "Contract scope"))
-                .selected_text(translations::scope_label(self.locale, &self.task_scope))
-                .show_ui(ui, |ui| {
-                    for scope in [
-                        "task",
-                        "session",
-                        "repository",
-                        "branch",
-                        "worktree",
-                        "clone",
-                        "global",
-                    ] {
-                        ui.selectable_value(
-                            &mut self.task_scope,
-                            scope.into(),
-                            translations::scope_label(self.locale, scope),
-                        );
-                    }
+        egui::CollapsingHeader::new(disclosure_label)
+            .id_salt(("task_editor_optional_fields", &self.repo, &self.entity))
+            .default_open(false)
+            .show(ui, |ui| {
+                let label = ui.label(translations::text(self.locale, "Description"));
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.description)
+                        .desired_rows(3)
+                        .hint_text(translations::text(
+                            self.locale,
+                            "Optional context, background or useful references",
+                        ))
+                        .desired_width(f32::INFINITY),
+                )
+                .labelled_by(label.id);
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    egui::ComboBox::from_label(translations::text(self.locale, "Contract scope"))
+                        .selected_text(translations::scope_label(self.locale, &self.task_scope))
+                        .show_ui(ui, |ui| {
+                            for scope in [
+                                "task",
+                                "session",
+                                "repository",
+                                "branch",
+                                "worktree",
+                                "clone",
+                                "global",
+                            ] {
+                                ui.selectable_value(
+                                    &mut self.task_scope,
+                                    scope.into(),
+                                    translations::scope_label(self.locale, scope),
+                                );
+                            }
+                        });
+                    egui::ComboBox::from_label(translations::text(self.locale, "Risk profile"))
+                        .selected_text(translations::risk_profile_label(
+                            self.locale,
+                            &self.task_risk,
+                        ))
+                        .show_ui(ui, |ui| {
+                            for risk in ["low", "normal", "high", "critical"] {
+                                ui.selectable_value(
+                                    &mut self.task_risk,
+                                    risk.into(),
+                                    translations::risk_profile_label(self.locale, risk),
+                                );
+                            }
+                        });
                 });
-            egui::ComboBox::from_label(translations::text(self.locale, "Risk profile"))
-                .selected_text(translations::risk_profile_label(
+                ui.add_space(8.0);
+                if let Some(lists) = lists.as_mut() {
+                    render_contract_entries(
+                        ui,
+                        self.locale,
+                        translations::text(self.locale, "Non-goals"),
+                        translations::text(self.locale, "Non-goal"),
+                        &mut lists.non_goals,
+                    );
+                    ui.add_space(8.0);
+                    render_contract_entries(
+                        ui,
+                        self.locale,
+                        translations::text(self.locale, "Constraints"),
+                        translations::text(self.locale, "Constraint"),
+                        &mut lists.constraints,
+                    );
+                    self.task_non_goals = lists.non_goals.join("\n");
+                    self.task_constraints = lists.constraints.join("\n");
+                } else {
+                    let label = ui.label(translations::text(
+                        self.locale,
+                        "Non-goals (one per line)",
+                    ));
+                    ui.add(
+                        egui::TextEdit::multiline(&mut self.task_non_goals)
+                            .desired_rows(2)
+                            .hint_text(translations::text(
+                                self.locale,
+                                "What is outside this task?",
+                            ))
+                            .desired_width(f32::INFINITY),
+                    )
+                    .labelled_by(label.id);
+                    ui.add_space(8.0);
+                    let label = ui.label(translations::text(
+                        self.locale,
+                        "Constraints (one per line)",
+                    ));
+                    ui.add(
+                        egui::TextEdit::multiline(&mut self.task_constraints)
+                            .desired_rows(2)
+                            .hint_text(translations::text(
+                                self.locale,
+                                "Limits or conditions to respect",
+                            ))
+                            .desired_width(f32::INFINITY),
+                    )
+                    .labelled_by(label.id);
+                }
+                ui.add_space(12.0);
+                ui.separator();
+                ui.add_space(8.0);
+                let label = ui.label(translations::text(
                     self.locale,
-                    &self.task_risk,
-                ))
-                .show_ui(ui, |ui| {
-                    for risk in ["low", "normal", "high", "critical"] {
-                        ui.selectable_value(
-                            &mut self.task_risk,
-                            risk.into(),
-                            translations::risk_profile_label(self.locale, risk),
-                        );
-                    }
-                });
-        });
-        ui.add_space(8.0);
-        if let Some(lists) = lists.as_mut() {
-            render_contract_entries(
-                ui,
-                self.locale,
-                translations::text(self.locale, "Non-goals"),
-                translations::text(self.locale, "Non-goal"),
-                &mut lists.non_goals,
-            );
-            ui.add_space(8.0);
-            render_contract_entries(
-                ui,
-                self.locale,
-                translations::text(self.locale, "Constraints"),
-                translations::text(self.locale, "Constraint"),
-                &mut lists.constraints,
-            );
-            self.task_non_goals = lists.non_goals.join("\n");
-            self.task_constraints = lists.constraints.join("\n");
-        } else {
-            let label = ui.label(translations::text(self.locale, "Non-goals (one per line)"));
-            ui.add(
-                egui::TextEdit::multiline(&mut self.task_non_goals)
-                    .desired_rows(2)
-                    .hint_text(translations::text(
-                        self.locale,
-                        "What is outside this task?",
-                    ))
-                    .desired_width(f32::INFINITY),
-            )
-            .labelled_by(label.id);
-            ui.add_space(8.0);
-            let label = ui.label(translations::text(
-                self.locale,
-                "Constraints (one per line)",
-            ));
-            ui.add(
-                egui::TextEdit::multiline(&mut self.task_constraints)
-                    .desired_rows(2)
-                    .hint_text(translations::text(
-                        self.locale,
-                        "Limits or conditions to respect",
-                    ))
-                    .desired_width(f32::INFINITY),
-            )
-            .labelled_by(label.id);
+                    "Session ID (optional; required for plan binding)",
+                ));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.task_session)
+                        .desired_width(f32::INFINITY),
+                )
+                    .labelled_by(label.id);
+                ui.add_space(8.0);
+                let label = ui.label(translations::text(
+                    self.locale,
+                    "SLO profile (optional JSON object)",
+                ));
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.task_slo)
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY),
+                )
+                .labelled_by(label.id);
+            });
+    }
+
+    pub(crate) fn task_editor_visible(&self, ctx: &egui::Context) -> bool {
+        self.current() == "Tasks"
+            && self.shell.expanded_actions
+            && (self.shell.open_plan_editor
+                || ctx.data_mut(|data| data.get_temp::<bool>(self.task_composer_id())).unwrap_or(false))
+    }
+
+    pub(crate) fn close_task_editor(&mut self, ctx: &egui::Context) {
+        ctx.data_mut(|data| data.insert_temp(self.task_composer_id(), false));
+        self.shell.expanded_actions = false;
+        self.shell.open_plan_editor = false;
+    }
+
+    fn task_editor_revising_contract(&self) -> bool {
+        if self.entity.is_empty() || self.task_contract_revision.is_empty() {
+            return false;
         }
-        ui.add_space(12.0);
-        ui.separator();
-        ui.add_space(8.0);
-        let label = ui.label(translations::text(
-            self.locale,
-            "Session ID (optional; required for plan binding)",
-        ));
-        ui.add(egui::TextEdit::singleline(&mut self.task_session).desired_width(f32::INFINITY))
-            .labelled_by(label.id);
-        ui.add_space(8.0);
-        let label = ui.label(translations::text(
-            self.locale,
-            "SLO profile (optional JSON object)",
-        ));
-        ui.add(
-            egui::TextEdit::multiline(&mut self.task_slo)
-                .desired_rows(2)
-                .desired_width(f32::INFINITY),
-        )
-        .labelled_by(label.id);
+        let revision = self.task_contract_revision.parse::<u64>().ok();
+        let observed_contract = self
+            .snapshot
+            .as_ref()
+            .filter(|_| self.snapshot_view == "Inspect task contract")
+            .filter(|value| value["success"] == true)
+            .and_then(|value| value.get("task"))
+            .filter(|task| task["task_id"].as_str() == Some(self.entity.as_str()))
+            .filter(|task| {
+                task.pointer("/checkpoint/state_data/contract_revision")
+                    .map(Value::as_u64)
+                    .unwrap_or(Some(1))
+                    == revision
+            })
+            .and_then(TaskContractLists::from_task)
+            .is_some();
+        self.task_contract_lists.is_some() || observed_contract
+    }
+
+    pub(crate) fn task_editor_header(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            let revising_contract = self.task_editor_revising_contract();
+            ui.label(theme::title(
+                if revising_contract {
+                    translations::text(self.locale, "Edit task contract")
+                } else {
+                    translations::text(self.locale, "New task")
+                },
+                24.0,
+            ))
+            .on_hover_text(if revising_contract {
+                translations::text(self.locale, "Review the loaded contract. Saving creates a new revision and rechecks its evidence.")
+            } else {
+                translations::text(self.locale, "Start with the outcome. Add measurable checks, then any useful context.")
+            });
+            if theme::quiet_button(ui, translations::text(self.locale, "Close editor"))
+                .on_hover_text(translations::text(self.locale, "Close without discarding changes · Esc"))
+                .clicked()
+            {
+                self.close_task_editor(ui.ctx());
+            }
+            if self.task_form_dirty() {
+                theme::badge(
+                    ui,
+                    translations::text(self.locale, "Unsaved draft"),
+                    ui.visuals().warn_fg_color,
+                );
+            }
+        });
     }
 
     fn render_task_editor(&mut self, ui: &mut egui::Ui) {
         let task_dirty = self.task_form_dirty();
+        if self.shell.open_plan_editor {
+            ui.scroll_to_cursor(Some(egui::Align::Min));
+        }
         let observed_task = self
             .snapshot
             .as_ref()
@@ -2033,44 +2789,6 @@ impl Desktop {
             .or_else(|| observed_task.and_then(TaskContractLists::from_task));
         let revising_contract =
             !self.entity.is_empty() && !self.task_contract_revision.is_empty() && lists.is_some();
-        ui.horizontal_wrapped(|ui| {
-            if theme::quiet_button(ui, translations::text(self.locale, "Close editor"))
-                .on_hover_text(translations::text(
-                    self.locale,
-                    "Keep your draft and return to tasks. Use Resume task draft to continue.",
-                ))
-                .clicked()
-            {
-                ui.data_mut(|data| data.insert_temp(self.task_composer_id(), false));
-                self.shell.expanded_actions = false;
-                self.shell.open_plan_editor = false;
-            }
-            if task_dirty {
-                theme::badge(
-                    ui,
-                    translations::text(self.locale, "Unsaved draft"),
-                    ui.visuals().warn_fg_color,
-                );
-            }
-        });
-        ui.add_space(4.0);
-        ui.label(theme::title(
-            if revising_contract {
-                translations::text(self.locale, "Edit task contract")
-            } else {
-                translations::text(self.locale, "New task")
-            },
-            25.0,
-        ));
-        ui.add(egui::Label::new(egui::RichText::new(if revising_contract {
-            translations::text(self.locale, "Review the loaded contract. Saving creates a new revision and rechecks its evidence.")
-        } else {
-            translations::text(self.locale, "Start with the outcome. Add measurable checks, then any useful context.")
-        }).color(theme::muted(ui))).wrap());
-        if self.shell.open_plan_editor {
-            ui.scroll_to_cursor(Some(egui::Align::Min));
-        }
-        ui.add_space(22.0);
         let width = ui.available_width();
         if width >= 780.0 {
             let main_width = (width - 28.0) * 0.6;
@@ -2096,14 +2814,12 @@ impl Desktop {
             });
         } else {
             self.render_task_editor_outcome(ui, &mut lists);
-            ui.add_space(22.0);
-            ui.separator();
-            ui.add_space(14.0);
+            ui.add_space(4.0);
             self.render_task_editor_context(ui, &mut lists);
         }
-        ui.add_space(22.0);
+        ui.add_space(4.0);
         ui.separator();
-        ui.add_space(12.0);
+        ui.add_space(3.0);
         if revising_contract {
             let label = ui.label(translations::text(
                 self.locale,
@@ -2255,120 +2971,113 @@ impl Desktop {
 
     pub(super) fn tasks(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.current() == "Vision review" {
-            ui.small(translations::text(self.locale, "To review a browser page, open the Browser Bridge extension popup. Review its capture notice and any extra confirmation, then click Capture page. Return here and click Refresh saved captures, or choose a local image below."));
-            ui.heading(translations::text(
-                self.locale,
-                "Saved Browser Bridge captures",
-            ));
-            if ui
-                .button(translations::text(self.locale, "Refresh saved captures"))
-                .clicked()
-            {
-                self.vision_page_cursor = None;
-                self.vision_cursor_back.clear();
-                self.clear_response();
-                self.snapshot_view = "Vision captures".into();
-                self.submit(
-                    ctx,
-                    "Vision captures".into(),
-                    vision_artifact_list_request(None),
-                );
-            }
-            let page = self
-                .snapshot
-                .as_ref()
-                .filter(|value| self.snapshot_view == "Vision captures" && value["success"] == true)
-                .cloned();
-            if let Some(page) = page {
-                let artifacts = page["artifacts"].as_array().cloned().unwrap_or_default();
-                if artifacts.is_empty() {
-                    ui.label(translations::text(
-                        self.locale,
-                        "No saved captures on this page.",
-                    ));
+            ui.horizontal_wrapped(|ui| {
+                for (local, label) in [(false, "Browser captures"), (true, "Local image")] {
+                    if theme::tab(ui, translations::text(self.locale, label), self.vision_local == local).clicked()
+                        && self.vision_local != local {
+                        self.vision_local = local;
+                        self.clear_vision_selection();
+                        self.vision_page_cursor = None;
+                        self.vision_cursor_back.clear();
+                    }
                 }
-                for artifact in artifacts {
-                    let id = review_bundle_id(&artifact).map(str::to_owned);
-                    let ready = review_bundle_ready(&artifact);
-                    let title = artifact["title"]
-                        .as_str()
-                        .filter(|title| !title.trim().is_empty())
+            });
+            ui.separator();
+            if self.vision_local {
+                self.local_vision_form(ui, ctx);
+            } else if let Some(bundle) = self.vision_selected_bundle.clone().filter(review_bundle_ready) {
+                if theme::quiet_button(ui, translations::text(self.locale, "Back to saved captures")).clicked() {
+                    self.vision_selected_bundle = None;
+                } else {
+                    let id = review_bundle_id(&bundle).expect("ready review bundle has a valid ID");
+                    let title = bundle["title"].as_str().filter(|title| !title.trim().is_empty())
                         .unwrap_or(translations::text(self.locale, "Untitled capture"));
-                    ui.horizontal_wrapped(|ui| {
-                        let label = format!(
-                            "{title} · {}",
-                            id.as_deref().unwrap_or("invalid artifact ID")
-                        );
-                        let selected = id.as_deref().is_some_and(|id| {
-                            self.vision_selected_bundle
-                                .as_ref()
-                                .and_then(review_bundle_id)
-                                == Some(id)
-                        });
-                        if ui
-                            .add_enabled_ui(ready, |ui| ui.selectable_label(selected, label))
-                            .inner
-                            .clicked()
-                        {
-                            self.vision_selected_bundle = Some(artifact.clone());
-                        }
-                        ui.label(if ready {
-                            translations::text(self.locale, "Ready")
-                        } else {
-                            translations::text(self.locale, "Not ready")
-                        });
-                        ui.label(format!(
-                            "{}: {}",
-                            translations::text(self.locale, "Captured"),
-                            artifact["captured_at"]
-                        ));
-                        ui.label(format!(
-                            "{}: {}",
-                            translations::text(self.locale, "Completeness"),
-                            artifact["review_completeness"]
-                        ));
-                        ui.label(format!(
-                            "{}: {}",
-                            translations::text(self.locale, "Privacy"),
-                            artifact["privacy_mode"]
-                        ));
-                        ui.label(format!(
-                            "{} {} · {}",
-                            artifact["size_bytes"],
-                            translations::text(self.locale, "bytes"),
-                            artifact["mime_type"]
-                        ));
-                    });
-                }
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(
-                            !self.vision_cursor_back.is_empty(),
-                            egui::Button::new(translations::text(self.locale, "Previous page")),
-                        )
-                        .clicked()
-                    {
-                        self.vision_page_cursor = self.vision_cursor_back.pop().flatten();
-                        self.clear_response();
-                        self.snapshot_view = "Vision captures".into();
-                        self.submit(
-                            ctx,
-                            "Vision captures".into(),
-                            vision_artifact_list_request(self.vision_page_cursor.clone()),
+                    ui.strong(title).on_hover_text(id);
+                    ui.small(["captured_at", "review_completeness", "privacy_mode"].iter()
+                        .filter_map(|key| bundle[*key].as_str()).collect::<Vec<_>>().join(" · "));
+                    self.vision_question(ui);
+                    if ui.add_enabled_ui(!self.prompt.trim().is_empty(), |ui| {
+                        theme::primary_button(ui, translations::text(self.locale, "Review saved capture"))
+                    }).inner.clicked() {
+                        self.confirm(
+                            &format!("{} {title} ({id}) {}:\n{}", translations::text(self.locale, "Send saved capture"), translations::text(self.locale, "with prompt"), self.prompt),
+                            request("vision_bundle_review", json!({
+                                "artifact_id": id, "kind": "frontend-review-bundle", "review_ready": true,
+                                "prompt": self.prompt, "confirmed": true,
+                            })),
                         );
                     }
-                    if let Some(cursor) = page
-                        .get("next_cursor")
-                        .filter(|cursor| !cursor.is_null())
-                        .cloned()
-                    {
-                        if ui
-                            .button(translations::text(self.locale, "Next page"))
-                            .clicked()
+                }
+            } else {
+                ui.collapsing(translations::text(self.locale, "How to capture a browser page"), |ui| {
+                    ui.small(translations::text(self.locale, "Open Browser Bridge, review the capture notice and any extra confirmation, then choose Capture page. Return here and refresh saved captures."));
+                });
+                if ui
+                    .button(translations::text(self.locale, "Refresh saved captures"))
+                    .clicked()
+                {
+                    self.vision_page_cursor = None;
+                    self.vision_cursor_back.clear();
+                    self.clear_response();
+                    self.snapshot_view = "Vision captures".into();
+                    self.submit(
+                        ctx,
+                        "Vision captures".into(),
+                        vision_artifact_list_request(None),
+                    );
+                }
+                let page = self
+                    .snapshot
+                    .as_ref()
+                    .filter(|value| self.snapshot_view == "Vision captures" && value["success"] == true)
+                    .cloned();
+                if let Some(page) = page {
+                    let artifacts = page["artifacts"].as_array().cloned().unwrap_or_default();
+                    if artifacts.is_empty() {
+                        ui.label(translations::text(
+                            self.locale,
+                            "No saved captures on this page.",
+                        ));
+                    }
+                    for artifact in artifacts {
+                        let ready = review_bundle_ready(&artifact);
+                        let title = artifact["title"].as_str().filter(|s| !s.trim().is_empty())
+                            .unwrap_or(translations::text(self.locale, "Untitled capture"));
+                        ui.separator();
+                        let mut choose = false;
+                        ui.horizontal_wrapped(|ui| {
+                            choose = ui.add_enabled(ready, egui::Button::new(title).wrap())
+                                .on_hover_text(review_bundle_id(&artifact).unwrap_or("—")).clicked();
+                            let state = if ready { "Ready" } else { "Not ready" };
+                            theme::badge(ui, translations::text(self.locale, state),
+                                theme::status_color(ui, Some(ready)));
+                            if let Some(time) = artifact["captured_at"].as_str() {
+                                ui.small(time);
+                            }
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            for (key, label) in [("review_completeness", "Completeness"), ("privacy_mode", "Privacy")] {
+                                if let Some(value) = artifact[key].as_str() {
+                                    ui.small(format!("{} · {value}", translations::text(self.locale, label)));
+                                }
+                            }
+                            if let Some(bytes) = artifact["size_bytes"].as_u64() {
+                                ui.small(format!("{bytes} {}", translations::text(self.locale, "bytes")));
+                            }
+                            if let Some(mime) = artifact["mime_type"].as_str() {
+                                ui.small(mime);
+                            }
+                        });
+                        if choose {
+                            self.vision_selected_bundle = Some(artifact);
+                            break;
+                        }
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if !self.vision_cursor_back.is_empty()
+                            && ui.button(translations::text(self.locale, "Previous page")).clicked()
                         {
-                            self.vision_cursor_back
-                                .push(self.vision_page_cursor.clone());
-                            self.vision_page_cursor = Some(cursor);
+                            self.vision_page_cursor = self.vision_cursor_back.pop().flatten();
                             self.clear_response();
                             self.snapshot_view = "Vision captures".into();
                             self.submit(
@@ -2377,109 +3086,50 @@ impl Desktop {
                                 vision_artifact_list_request(self.vision_page_cursor.clone()),
                             );
                         }
-                    }
-                });
-            }
-            if let Some(bundle) = self
-                .vision_selected_bundle
-                .as_ref()
-                .filter(|bundle| review_bundle_ready(bundle))
-            {
-                let id = review_bundle_id(bundle).expect("ready review bundle has a valid ID");
-                let title = bundle["title"]
-                    .as_str()
-                    .filter(|title| !title.trim().is_empty())
-                    .unwrap_or(translations::text(self.locale, "Untitled capture"));
-                ui.label(format!(
-                    "{}: {title} ({id})",
-                    translations::text(self.locale, "Selected saved capture")
-                ));
-            } else {
-                ui.label(translations::text(
-                    self.locale,
-                    "Select a server-listed capture marked Ready.",
-                ));
-            }
-            let label = ui.label(translations::text(self.locale, "Review prompt"));
-            ui.text_edit_multiline(&mut self.prompt)
-                .labelled_by(label.id);
-            let selected_bundle = self
-                .vision_selected_bundle
-                .clone()
-                .filter(review_bundle_ready);
-            if ui
-                .add_enabled(
-                    selected_bundle.is_some() && !self.prompt.trim().is_empty(),
-                    egui::Button::new(translations::text(self.locale, "Review saved capture")),
-                )
-                .clicked()
-            {
-                if let Some(bundle) = selected_bundle {
-                    let id = review_bundle_id(&bundle).expect("ready review bundle has a valid ID");
-                    let title = bundle["title"]
-                        .as_str()
-                        .filter(|title| !title.trim().is_empty())
-                        .unwrap_or(translations::text(self.locale, "Untitled capture"));
-                    self.confirm(
-                        &format!("{} {title} ({id}) {}:\n{}", translations::text(self.locale, "Send saved capture"), translations::text(self.locale, "with prompt"), self.prompt),
-                        request("vision_bundle_review", json!({
-                            "artifact_id": id, "kind": "frontend-review-bundle", "review_ready": true,
-                            "prompt": self.prompt, "confirmed": true,
-                        })),
-                    );
-                }
-            }
-            ui.separator();
-            egui::CollapsingHeader::new(translations::text(self.locale, "Use a local PNG/JPEG/WebP")).show(ui, |ui| {
-                ui.small(translations::text(self.locale, "Local image upload sends the inspected image bytes to the configured vision route."));
-                ui.horizontal(|ui| {
-                    let label = ui.label(translations::text(self.locale, "Image file (PNG, JPEG or WebP, maximum 8 MiB)"));
-                    ui.text_edit_singleline(&mut self.vision_path).labelled_by(label.id);
-                    if ui.button(translations::text(self.locale, "Browse…")).clicked() {
-                        if let Some(path) = rfd::FileDialog::new().add_filter("Images", &["png", "jpg", "jpeg", "webp"]).pick_file() {
-                            self.vision_path = path.to_string_lossy().into_owned();
-                            self.clear_response();
+                        if let Some(cursor) = page
+                            .get("next_cursor")
+                            .filter(|cursor| !cursor.is_null())
+                            .cloned()
+                        {
+                            if ui
+                                .button(translations::text(self.locale, "Next page"))
+                                .clicked()
+                            {
+                                self.vision_cursor_back
+                                    .push(self.vision_page_cursor.clone());
+                                self.vision_page_cursor = Some(cursor);
+                                self.clear_response();
+                                self.snapshot_view = "Vision captures".into();
+                                self.submit(
+                                    ctx,
+                                    "Vision captures".into(),
+                                    vision_artifact_list_request(self.vision_page_cursor.clone()),
+                                );
+                            }
                         }
-                    }
-                });
-                if ui.add_enabled(!self.vision_path.trim().is_empty(), egui::Button::new(translations::text(self.locale, "Inspect local image"))).clicked() {
-                    self.clear_response();
-                    self.submit(ctx, "Image inspection".into(), request("vision_inspect", json!({"file": self.vision_path})));
+                    });
                 }
-                let digest = self.snapshot.as_ref().filter(|value| self.snapshot_view == "Image inspection"
-                    && value["success"] == true && value["file"].as_str() == Some(self.vision_path.trim()))
-                    .and_then(|value| value["image_sha256"].as_str())
-                    .filter(|digest| digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
-                    .map(str::to_owned);
-                if let Some(digest) = digest {
-                    ui.small(format!("{}: {digest}", translations::text(self.locale, "Inspected SHA-256")));
-                    if ui.add_enabled(!self.prompt.trim().is_empty(), egui::Button::new(translations::text(self.locale, "Review local image"))).clicked() {
-                        self.confirm(translations::text(self.locale, "Send inspected local image with prompt"), request("vision_review", json!({
-                            "file": self.vision_path, "image_sha256": digest, "prompt": self.prompt, "confirmed": true,
-                        })));
-                    }
-                } else {
-                    ui.small(translations::text(self.locale, "Inspect local image before authorizing upload."));
-                }
-            });
+            }
             if self.snapshot_view == "Vision review" {
                 if let Some(result) = self.snapshot.as_ref() {
                     ui.separator();
                     ui.heading(translations::text(self.locale, "Vision review outcome"));
-                    for field in [
-                        "success",
-                        "request_id",
-                        "model",
-                        "review",
-                        "result",
-                        "output",
-                        "text",
-                        "answer",
-                    ] {
-                        if let Some(value) = result.get(field).filter(|value| !value.is_null()) {
-                            ui.label(format!("{field}: {value}"));
-                        }
+                    if let Some(model) = result["model"].as_str() {
+                        ui.small(model);
                     }
+                    if result["success"] == false {
+                        ui.colored_label(ui.visuals().error_fg_color, translations::text(self.locale, "Image review failed."));
+                    }
+                    let answer = ["review", "result", "output", "text", "answer"]
+                        .iter().find_map(|key| result[*key].as_str().filter(|v| !v.trim().is_empty()));
+                    if let Some(answer) = answer {
+                        ui.add(egui::Label::new(answer).wrap().selectable(true));
+                    } else {
+                        ui.label(translations::text(self.locale, "No plain-text answer was returned."));
+                    }
+                    ui.collapsing(translations::text(self.locale, "Review details"), |ui| {
+                        inspector::render_record(ui, self.locale, "Vision review", result);
+                    });
                 }
             }
             let request_id = self
@@ -2505,320 +3155,268 @@ impl Desktop {
             return;
         }
         if self.current() == "Memory" {
+            let memory_draft_dirty = self.memory_record_dirty();
             let previous_scope = self.memory_scope.clone();
+            let mut open_repository_knowledge = false;
             ui.horizontal_wrapped(|ui| {
-                egui::ComboBox::from_label(translations::text(self.locale, "Memory scope"))
-                    .selected_text(translations::scope_label(self.locale, &self.memory_scope))
-                    .show_ui(ui, |ui| {
-                        for scope in [
-                            "global",
-                            "repository",
-                            "clone",
-                            "worktree",
-                            "branch",
-                            "task",
-                            "session",
-                        ] {
-                            ui.selectable_value(
-                                &mut self.memory_scope,
-                                scope.into(),
-                                translations::scope_label(self.locale, scope),
-                            );
-                        }
-                    });
-                egui::ComboBox::from_label(translations::text(self.locale, "Memory kind"))
-                    .selected_text(translations::memory_kind_label(
-                        self.locale,
-                        &self.memory_kind,
-                    ))
-                    .show_ui(ui, |ui| {
-                        for kind in [
-                            "fact",
-                            "decision",
-                            "convention",
-                            "gotcha",
-                            "hypothesis",
-                            "assumption",
-                            "playbook",
-                            "capability_observation",
-                            "environment_capsule",
-                            "finding",
-                            "reusable_candidate",
-                            "contract_mapping",
-                            "rejected_approach",
-                            "unknown",
-                            "validation",
-                        ] {
-                            ui.selectable_value(
-                                &mut self.memory_kind,
-                                kind.into(),
-                                translations::memory_kind_label(self.locale, kind),
-                            );
-                        }
-                    });
+                ui.add_enabled_ui(!memory_draft_dirty, |ui| {
+                    egui::ComboBox::from_label(translations::text(self.locale, "Memory scope"))
+                        .selected_text(translations::scope_label(self.locale, &self.memory_scope))
+                        .show_ui(ui, |ui| {
+                            for scope in [
+                                "global",
+                                "repository",
+                                "clone",
+                                "worktree",
+                                "branch",
+                                "task",
+                                "session",
+                            ] {
+                                ui.selectable_value(
+                                    &mut self.memory_scope,
+                                    scope.into(),
+                                    translations::scope_label(self.locale, scope),
+                                );
+                            }
+                        });
+                });
+                if self.memory_scope == "repository" {
+                    ui.small(translations::text(self.locale, "Repository scope uses Knowledge for writes."));
+                    open_repository_knowledge = ui
+                        .small_button(translations::text(self.locale, "Open repository Knowledge"))
+                        .clicked();
+                }
             });
-            if previous_scope != self.memory_scope {
-                advance_view_epoch(&mut self.view_id);
-                self.memory_scope_id.clear();
-                self.memory_record_id.clear();
-                self.memory_key.clear();
-                self.memory_value.clear();
-                self.reason.clear();
-                self.clear_response();
+            if open_repository_knowledge {
+                let (page, view) = view_destination("Knowledge").expect("Knowledge view exists");
+                if self.navigate(page, view) {
+                    self.refresh(ctx);
+                }
             }
-            if matches!(
-                self.memory_scope.as_str(),
-                "task" | "session" | "clone" | "worktree" | "branch"
-            ) {
-                let label = ui.label(format!(
-                    "{} {}",
-                    translations::text(self.locale, "Exact"),
-                    self.memory_scope
-                ));
+            if previous_scope != self.memory_scope {
+                if memory_draft_dirty {
+                    self.memory_scope = previous_scope;
+                } else {
+                    advance_view_epoch(&mut self.view_id);
+                    self.memory_scope_id.clear();
+                    self.memory_record_id.clear();
+                    self.clear_response();
+                }
+            }
+            if matches!(self.memory_scope.as_str(), "task" | "session" | "clone" | "worktree" | "branch") {
+                let label = ui.label(translations::text(self.locale, "Exact scope ID"));
                 if ui
-                    .text_edit_singleline(&mut self.memory_scope_id)
-                    .labelled_by(label.id)
+                    .add_enabled_ui(!memory_draft_dirty, |ui| {
+                        ui.text_edit_singleline(&mut self.memory_scope_id).labelled_by(label.id)
+                    })
+                    .inner
                     .changed()
                 {
                     advance_view_epoch(&mut self.view_id);
                     self.memory_record_id.clear();
-                    self.memory_key.clear();
-                    self.memory_value.clear();
-                    self.reason.clear();
                     self.clear_response();
                 }
             }
             ui.horizontal_wrapped(|ui| {
-                let label = ui.label(translations::text(self.locale, "Server search"));
-                let query_changed = ui
-                    .text_edit_singleline(&mut self.memory_query)
-                    .labelled_by(label.id)
-                    .changed();
-                let label = ui.label(translations::text(self.locale, "Exact key"));
-                let key_changed = ui
-                    .text_edit_singleline(&mut self.memory_search_key)
-                    .labelled_by(label.id)
-                    .changed();
-                let previous_status = self.memory_status.clone();
-                let previous_limit = self.memory_limit;
-                egui::ComboBox::from_label(translations::text(self.locale, "Memory status"))
-                    .selected_text(memory_status_label(self.locale, &self.memory_status))
-                    .show_ui(ui, |ui| {
-                        for status in [
-                            "",
-                            "candidate",
-                            "active",
-                            "confirmed",
-                            "quarantined",
-                            "superseded",
-                            "rejected",
-                            "stale",
-                        ] {
-                            ui.selectable_value(
-                                &mut self.memory_status,
-                                status.into(),
-                                memory_status_label(self.locale, status),
-                            );
-                        }
-                    });
-                egui::ComboBox::from_label(translations::text(self.locale, "Memory limit"))
-                    .selected_text(format!("Up to {}", self.memory_limit))
-                    .show_ui(ui, |ui| {
-                        for limit in [25, 50, 100] {
-                            ui.selectable_value(
-                                &mut self.memory_limit,
-                                limit,
-                                format!("Up to {limit}"),
-                            );
-                        }
-                    });
-                if query_changed
-                    || key_changed
-                    || previous_status != self.memory_status
-                    || previous_limit != self.memory_limit
-                {
-                    advance_view_epoch(&mut self.view_id);
-                    self.memory_record_id.clear();
-                    self.reason.clear();
-                    self.clear_response();
-                }
-                if ui
-                    .button(translations::text(self.locale, "Search memory"))
-                    .clicked()
-                {
-                    self.memory_record_id.clear();
-                    self.clear_response();
-                    self.refresh(ctx);
-                }
-            });
-            let label = ui.label(translations::text(self.locale, "New memory key"));
-            ui.text_edit_singleline(&mut self.memory_key)
-                .labelled_by(label.id);
-            let label = ui.label(translations::text(
-                self.locale,
-                "New memory value (text or JSON)",
-            ));
-            ui.text_edit_multiline(&mut self.memory_value)
-                .labelled_by(label.id);
-            if self.memory_scope == "repository" {
-                ui.small(translations::text(
-                    self.locale,
-                    "Repository facts use the versioned Knowledge preview and save workflow.",
-                ));
-                if ui
-                    .button(translations::text(self.locale, "Open repository Knowledge"))
-                    .clicked()
-                {
-                    let (page, view) =
-                        view_destination("Knowledge").expect("Knowledge view exists");
-                    if self.navigate(page, view) {
-                        self.refresh(ctx);
+                for key in ["search", "create", "manage"] {
+                    let label = match key {
+                        "search" => translations::text(self.locale, "Search"),
+                        "create" => translations::text(self.locale, "Add"),
+                        _ => translations::text(self.locale, "Manage"),
+                    };
+                    if theme::tab(ui, label, self.memory_panel_key(ctx) == key).clicked() {
+                        self.set_memory_panel_key(ctx, key);
                     }
                 }
-            }
-            if ui
-                .add_enabled(
-                    memory_record_enabled(&self.memory_scope, &self.repo),
-                    egui::Button::new(translations::text(self.locale, "Record memory")),
-                )
-                .clicked()
-            {
-                self.confirm(
-                    translations::text(self.locale, "Record memory"),
-                    request("memory_record", self.memory_args("memory_record")),
-                );
-            }
-            let label = ui.label(translations::text(
-                self.locale,
-                "Exact record ID (select a row or enter the ID)",
-            ));
-            if ui
-                .text_edit_singleline(&mut self.memory_record_id)
-                .labelled_by(label.id)
-                .changed()
-            {
-                self.reason.clear();
-                self.clear_response();
-            }
-            let selected = !self.memory_record_id.trim().is_empty();
-            if ui
-                .add_enabled(
-                    selected,
-                    egui::Button::new(translations::text(self.locale, "Load exact memory record")),
-                )
-                .clicked()
-            {
-                self.submit(
-                    ctx,
-                    "Memory detail".into(),
-                    request("memory_get", self.memory_args("memory_get")),
-                );
-            }
-            let label = ui.label(translations::text(self.locale, "Quarantine reason"));
-            ui.text_edit_multiline(&mut self.reason)
-                .labelled_by(label.id);
-            ui.horizontal_wrapped(|ui| {
-                let mutable = selected && self.memory_scope != "worktree";
-                if ui
-                    .add_enabled(
-                        mutable && !self.reason.trim().is_empty(),
-                        egui::Button::new(translations::text(self.locale, "Quarantine record")),
-                    )
-                    .clicked()
-                {
-                    self.confirm(
-                        translations::text(self.locale, "Quarantine exact scoped memory record"),
-                        request("memory_quarantine", self.memory_args("memory_quarantine")),
-                    );
-                }
-                if ui
-                    .add_enabled(
-                        mutable,
-                        egui::Button::new(translations::text(self.locale, "Delete memory record")),
-                    )
-                    .clicked()
-                {
-                    self.confirm(
-                        translations::text(self.locale, "Delete exact scoped memory record"),
-                        request("memory_delete", self.memory_args("memory_delete")),
-                    );
-                }
             });
-            ui.small(translations::text(self.locale, "Results are bounded, not an exhaustive inventory. Global scope is shared; select it explicitly. Compaction and global promotion are not authorized by this HTTP endpoint."));
-            if self.memory_scope == "worktree" {
-                ui.small(translations::text(self.locale, "Worktree mutations require an independently verified scope and are not supported here."));
+            let mode = self.memory_panel_key(ctx);
+            let create_draft_dirty = !self.memory_key.trim().is_empty()
+                || !self.memory_value.trim().is_empty();
+            let reason_draft_dirty = !self.reason.trim().is_empty();
+            match mode {
+                "search" => {
+                    if create_draft_dirty {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.small(translations::text(self.locale, "A memory entry draft is saved in Add."));
+                            if ui.small_button(translations::text(self.locale, "Open Add draft")).clicked() {
+                                self.set_memory_panel_key(ctx, "create");
+                            }
+                        });
+                    }
+                    if reason_draft_dirty {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.small(translations::text(self.locale, "A quarantine reason draft is saved in Manage."));
+                            if ui.small_button(translations::text(self.locale, "Open Manage draft")).clicked() {
+                                self.set_memory_panel_key(ctx, "manage");
+                            }
+                        });
+                    }
+                    let previous_query = self.memory_query.clone();
+                    let mut search_requested = false;
+                    ui.horizontal_wrapped(|ui| {
+                        let label = ui.label(translations::text(self.locale, "Search query"));
+                        let query = ui
+                            .add(
+                                egui::TextEdit::singleline(&mut self.memory_query)
+                                    .hint_text(translations::text(self.locale, "Search memory…"))
+                                    .desired_width(300.0),
+                            )
+                            .labelled_by(label.id);
+                        let enter = (query.has_focus() || query.lost_focus())
+                            && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                        search_requested = enter
+                            || ui.button(translations::text(self.locale, "Search memory")).clicked();
+                    });
+                    let previous_key = self.memory_search_key.clone();
+                    let previous_status = self.memory_status.clone();
+                    let previous_limit = self.memory_limit;
+                    egui::CollapsingHeader::new(translations::text(self.locale, "More search options"))
+                        .id_salt(("memory_search_options", self.scope_id))
+                        .show(ui, |ui| {
+                            let label = ui.label(translations::text(self.locale, "Exact key"));
+                            ui.text_edit_singleline(&mut self.memory_search_key).labelled_by(label.id);
+                            egui::ComboBox::from_label(translations::text(self.locale, "Memory status"))
+                                .selected_text(memory_status_label(self.locale, &self.memory_status))
+                                .show_ui(ui, |ui| {
+                                    for status in ["", "candidate", "active", "confirmed", "quarantined", "superseded", "rejected", "stale"] {
+                                        ui.selectable_value(&mut self.memory_status, status.into(), memory_status_label(self.locale, status));
+                                    }
+                                });
+                            egui::ComboBox::from_label(translations::text(self.locale, "Memory limit"))
+                                .selected_text(format!("Up to {}", self.memory_limit))
+                                .show_ui(ui, |ui| {
+                                    for limit in [25, 50, 100] {
+                                        ui.selectable_value(&mut self.memory_limit, limit, format!("Up to {limit}"));
+                                    }
+                                });
+                            if ui.button(translations::text(self.locale, "Reset memory search")).clicked() {
+                                self.memory_query.clear();
+                                self.memory_search_key.clear();
+                                self.memory_status.clear();
+                                self.memory_limit = 100;
+                                self.clear_response();
+                            }
+                        });
+                    if previous_key != self.memory_search_key
+                        || previous_status != self.memory_status
+                        || previous_limit != self.memory_limit
+                        || previous_query != self.memory_query
+                    {
+                        advance_view_epoch(&mut self.view_id);
+                        self.clear_response();
+                    }
+                    if search_requested {
+                        self.refresh(ctx);
+                    }
+                    if self.snapshot_view == "Memory"
+                        && self.snapshot.as_ref().is_some_and(|snapshot| snapshot["success"] == true)
+                    {
+                        if let Some(records) = self.snapshot.as_ref().and_then(|snapshot| snapshot["records"].as_array()) {
+                            ui.small(translations::text(self.locale, "Loaded matches: {count}").replace("{count}", &records.len().to_string()));
+                        }
+                    }
+                    ui.small(translations::text(self.locale, "Results are bounded, not an exhaustive inventory. Global scope is shared; select it explicitly. Compaction and global promotion are not authorized by this HTTP endpoint."));
+                }
+                "create" => {
+                    if reason_draft_dirty {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.small(translations::text(self.locale, "A quarantine reason draft is saved in Manage."));
+                            if ui.small_button(translations::text(self.locale, "Open Manage draft")).clicked() {
+                                self.set_memory_panel_key(ctx, "manage");
+                            }
+                        });
+                    }
+                    if create_draft_dirty
+                        && ui.small_button(translations::text(self.locale, "Discard entry draft")).clicked()
+                    {
+                        self.memory_key.clear();
+                        self.memory_value.clear();
+                    }
+                    egui::ComboBox::from_label(translations::text(self.locale, "Memory kind"))
+                        .selected_text(translations::memory_kind_label(self.locale, &self.memory_kind))
+                        .show_ui(ui, |ui| {
+                            for kind in ["fact", "decision", "convention", "gotcha", "hypothesis", "assumption", "playbook", "capability_observation", "environment_capsule", "finding", "reusable_candidate", "contract_mapping", "rejected_approach", "unknown", "validation"] {
+                                ui.selectable_value(&mut self.memory_kind, kind.into(), translations::memory_kind_label(self.locale, kind));
+                            }
+                        });
+                    let label = ui.label(translations::text(self.locale, "New memory key"));
+                    ui.text_edit_singleline(&mut self.memory_key).labelled_by(label.id);
+                    let label = ui.label(translations::text(self.locale, "New memory value (text or JSON)"));
+                    ui.text_edit_multiline(&mut self.memory_value).labelled_by(label.id);
+                    if self.memory_scope == "worktree" {
+                        ui.small(translations::text(self.locale, "Worktree mutations require an independently verified scope and are not supported here."));
+                    }
+                    if ui
+                        .add_enabled(memory_record_enabled(&self.memory_scope, &self.repo), egui::Button::new(translations::text(self.locale, "Record memory")))
+                        .clicked()
+                    {
+                        self.confirm(translations::text(self.locale, "Record memory"), request("memory_record", self.memory_args("memory_record")));
+                    }
+                }
+                _ => {
+                    if create_draft_dirty {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.small(translations::text(self.locale, "A memory entry draft is saved in Add."));
+                            if ui.small_button(translations::text(self.locale, "Open Add draft")).clicked() {
+                                self.set_memory_panel_key(ctx, "create");
+                            }
+                        });
+                    }
+                    if reason_draft_dirty
+                        && ui.small_button(translations::text(self.locale, "Discard quarantine draft")).clicked()
+                    {
+                        self.reason.clear();
+                    }
+                    let id_enabled = self.reason.trim().is_empty();
+                    let label = ui.label(translations::text(self.locale, "Exact record ID (select a row or enter the ID)"));
+                    if ui
+                        .add_enabled_ui(id_enabled, |ui| ui.text_edit_singleline(&mut self.memory_record_id).labelled_by(label.id))
+                        .inner
+                        .changed()
+                    {
+                        self.clear_response();
+                    }
+                    let selected = !self.memory_record_id.trim().is_empty();
+                    if ui.add_enabled(selected, egui::Button::new(translations::text(self.locale, "Load exact memory record"))).clicked() {
+                        self.submit(ctx, "Memory detail".into(), request("memory_get", self.memory_args("memory_get")));
+                    }
+                    let label = ui.label(translations::text(self.locale, "Quarantine reason"));
+                    ui.text_edit_multiline(&mut self.reason).labelled_by(label.id);
+                    ui.horizontal_wrapped(|ui| {
+                        let mutable = selected && !matches!(self.memory_scope.as_str(), "repository" | "worktree");
+                        if ui.add_enabled(mutable && !self.reason.trim().is_empty(), egui::Button::new(translations::text(self.locale, "Quarantine record"))).clicked() {
+                            self.confirm(translations::text(self.locale, "Quarantine exact scoped memory record"), request("memory_quarantine", self.memory_args("memory_quarantine")));
+                        }
+                        if ui.add_enabled(mutable, egui::Button::new(translations::text(self.locale, "Delete memory record"))).clicked() {
+                            self.confirm(translations::text(self.locale, "Delete exact scoped memory record"), request("memory_delete", self.memory_args("memory_delete")));
+                        }
+                    });
+                    if self.memory_scope == "worktree" {
+                        ui.small(translations::text(self.locale, "Worktree mutations require an independently verified scope and are not supported here."));
+                    }
+                }
             }
             return;
         }
         if self.current() == "Incidents" {
-            ui.horizontal_wrapped(|ui| {
-                let previous = self.incident_status.clone();
-                let previous_limit = self.incident_limit;
-                egui::ComboBox::from_label(translations::text(self.locale, "Incident status"))
-                    .selected_text(incident_status_label(self.locale, &self.incident_status))
-                    .show_ui(ui, |ui| {
-                        for status in ["", "unresolved", "resolved", "ignored"] {
-                            ui.selectable_value(
-                                &mut self.incident_status,
-                                status.into(),
-                                incident_status_label(self.locale, status),
-                            );
-                        }
-                    });
-                egui::ComboBox::from_label(translations::text(self.locale, "Incident limit"))
-                    .selected_text(format!("Up to {}", self.incident_limit))
-                    .show_ui(ui, |ui| {
-                        for limit in [25, 50, 100] {
-                            ui.selectable_value(
-                                &mut self.incident_limit,
-                                limit,
-                                format!("Up to {limit}"),
-                            );
-                        }
-                    });
-                if previous != self.incident_status || previous_limit != self.incident_limit {
-                    self.clear_response();
-                }
-                if ui
-                    .button(translations::text(self.locale, "List incidents"))
-                    .clicked()
-                {
-                    self.refresh(ctx);
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                let label = ui.label(translations::text(
-                    self.locale,
-                    "Search prior failures and lessons",
-                ));
-                ui.text_edit_singleline(&mut self.incident_query)
-                    .labelled_by(label.id);
-                if ui
-                    .add_enabled(
-                        !self.incident_query.trim().is_empty(),
-                        egui::Button::new(translations::text(
-                            self.locale,
-                            "Search negative knowledge",
-                        )),
-                    )
-                    .clicked()
-                {
-                    self.submit(
-                        ctx,
-                        "Incidents".into(),
-                        request(
-                            "incident_find",
-                            json!({"root": self.repo,
-                        "query": self.incident_query, "limit": self.incident_limit}),
-                        ),
-                    );
-                }
-            });
-            ui.collapsing(
-                translations::text(self.locale, "Record repository incident"),
-                |ui| {
-                    let mut changed = false;
-                    egui::ComboBox::from_label(translations::text(self.locale, "Operation"))
+            let close = ctx
+                .data_mut(|data| data.remove_temp::<bool>(self.incident_close_id()))
+                .unwrap_or(false);
+            let composer = egui::CollapsingHeader::new(translations::text(
+                self.locale,
+                "Record repository incident",
+            ))
+            .id_salt(("incident_composer", self.scope_id))
+            .open(close.then_some(false))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                let mut changed = false;
+                let locale = self.locale;
+                let tr = |key| translations::text(locale, key);
+                ui.small(format!("{} · {}", tr("Target project"), self.repo));
+                ui.horizontal_wrapped(|ui| {
+                    let operation_label = ui.label(tr("Operation"));
+                    egui::ComboBox::from_id_salt(("incident_operation", self.scope_id))
                         .selected_text(translations::incident_operation_label(
                             self.locale,
                             &self.incident_operation_class,
@@ -2836,51 +3434,81 @@ impl Desktop {
                                     )
                                     .changed();
                             }
-                        });
-                    let label = ui.label(translations::text(self.locale, "Error class"));
+                        })
+                        .response
+                        .labelled_by(operation_label.id);
+
+                    let label = ui.label(tr("Error class *"));
                     changed |= ui
-                        .text_edit_singleline(&mut self.incident_error_class)
+                        .add(
+                            egui::TextEdit::singleline(&mut self.incident_error_class)
+                                .desired_width(190.0)
+                                .hint_text("RuntimeError"),
+                        )
                         .labelled_by(label.id)
                         .changed();
-                    let label = ui.label(translations::text(
-                        self.locale,
-                        "Redacted failure description (do not include secrets or raw dumps)",
-                    ));
+                });
+                let label = ui.label(tr("Failure description * · Omit secrets and raw logs"));
+                changed |= ui
+                    .add(
+                        egui::TextEdit::multiline(&mut self.incident_message)
+                                .desired_rows(2)
+                            .desired_width(f32::INFINITY),
+                    )
+                    .labelled_by(label.id)
+                    .changed();
+                ui.horizontal_wrapped(|ui| {
                     changed |= ui
-                        .text_edit_multiline(&mut self.incident_message)
-                        .labelled_by(label.id)
+                        .checkbox(&mut self.incident_resolved, tr("Resolved"))
                         .changed();
-                    let label = ui.label(translations::text(self.locale, "Root cause"));
+                    ui.label(tr("Confidence"));
                     changed |= ui
-                        .text_edit_multiline(&mut self.incident_root_cause)
-                        .labelled_by(label.id)
+                        .add(
+                            egui::DragValue::new(&mut self.incident_confidence)
+                                .range(0.0..=1.0)
+                                .speed(0.01),
+                        )
                         .changed();
-                    let label = ui.label(translations::text(self.locale, "Verified fix"));
-                    changed |= ui
-                        .text_edit_multiline(&mut self.incident_verified_fix)
-                        .labelled_by(label.id)
-                        .changed();
-                    changed |= ui
-                        .checkbox(&mut self.incident_resolved, "Resolved")
-                        .changed();
-                    ui.horizontal(|ui| {
-                        ui.label(translations::text(self.locale, "Confidence"));
+                });
+                let mut details = |ui: &mut egui::Ui| {
+                    let mut field = |ui: &mut egui::Ui, key, value: &mut String| {
+                        let label = ui.label(tr(key));
                         changed |= ui
                             .add(
-                                egui::DragValue::new(&mut self.incident_confidence)
-                                    .range(0.0..=1.0)
-                                    .speed(0.01),
+                                egui::TextEdit::multiline(value)
+                                    .desired_rows(1)
+                                    .desired_width(f32::INFINITY),
                             )
+                            .labelled_by(label.id)
                             .changed();
-                    });
-                    if changed {
-                        self.clear_response();
+                    };
+                    let fix = if self.incident_resolved {
+                        "Verified fix *"
+                    } else {
+                        "Verified fix"
+                    };
+                    if ui.available_width() >= 500.0 {
+                        ui.columns(2, |cols| {
+                            field(&mut cols[0], "Root cause", &mut self.incident_root_cause);
+                            field(&mut cols[1], fix, &mut self.incident_verified_fix);
+                        });
+                    } else {
+                        field(ui, "Root cause", &mut self.incident_root_cause);
+                        field(ui, fix, &mut self.incident_verified_fix);
                     }
-                    let ready = !self.repo.trim().is_empty()
-                        && !self.incident_error_class.trim().is_empty()
-                        && !self.incident_message.trim().is_empty()
-                        && (!self.incident_resolved
-                            || !self.incident_verified_fix.trim().is_empty());
+                };
+                details(ui);
+                if changed {
+                    self.clear_response();
+                }
+                let ready = !self.repo.trim().is_empty()
+                    && !self.incident_error_class.trim().is_empty()
+                    && !self.incident_message.trim().is_empty()
+                    && (!self.incident_resolved || !self.incident_verified_fix.trim().is_empty());
+                ui.horizontal_wrapped(|ui| {
+                    if !ready {
+                        ui.small(tr("Fill in the fields marked * to preview."));
+                    }
                     if ui
                         .add_enabled(
                             ready,
@@ -2897,78 +3525,235 @@ impl Desktop {
                             request(
                                 "incident_record_preview",
                                 json!({"root": self.repo, "incident": incident_record_args(
-                            &self.incident_operation_class, &self.incident_error_class,
-                            &self.incident_message, &self.incident_root_cause,
-                            &self.incident_verified_fix, self.incident_resolved,
-                            self.incident_confidence)}),
+                                &self.incident_operation_class, &self.incident_error_class,
+                                &self.incident_message, &self.incident_root_cause,
+                                &self.incident_verified_fix, self.incident_resolved,
+                                self.incident_confidence)}),
                             ),
                         );
                     }
-                    let preview = self
-                        .snapshot
-                        .as_ref()
-                        .filter(|_| self.snapshot_view == "Incident preview");
-                    let preview_digest = preview
-                        .and_then(|value| value["preview_digest"].as_str())
-                        .filter(|digest| {
-                            digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
-                        })
-                        .map(str::to_owned);
-                    let expected_revision = preview
-                        .and_then(|value| value["expected_revision"].as_str())
-                        .filter(|revision| {
-                            revision.is_empty()
-                                || revision.len() == 64
-                                    && revision.bytes().all(|b| b.is_ascii_hexdigit())
-                        })
-                        .map(str::to_owned);
-                    if let Some(id) = preview.and_then(|value| value["after"]["id"].as_str()) {
+                });
+                let preview = self
+                    .snapshot
+                    .as_ref()
+                    .filter(|_| self.snapshot_view == "Incident preview")
+                    .filter(|value| value["success"] == true);
+                let preview_digest = preview
+                    .and_then(|value| value["preview_digest"].as_str())
+                    .filter(|digest| {
+                        digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
+                    })
+                    .map(str::to_owned);
+                let expected_revision = preview
+                    .and_then(|value| value["expected_revision"].as_str())
+                    .filter(|revision| {
+                        revision.is_empty()
+                            || revision.len() == 64
+                                && revision.bytes().all(|b| b.is_ascii_hexdigit())
+                    })
+                    .map(str::to_owned);
+                let Some(reviewed) = preview else {
+                    return;
+                };
+                let id = reviewed["after"]["id"]
+                    .as_str()
+                    .filter(|id| !id.trim().is_empty());
+                let writable = preview.is_some_and(|value| value["writable_mode"] == true);
+                let valid = ready
+                    && writable
+                    && id.is_some()
+                    && preview_digest.is_some()
+                    && expected_revision.is_some();
+                if !valid {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        tr(if writable {
+                            "Incomplete preview. Review the fields and preview again."
+                        } else {
+                            "This project is read-only. The incident has not been saved."
+                        }),
+                    );
+                }
+                let save_clicked = ui.horizontal_wrapped(|ui| {
+                    if let Some(id) = id {
                         ui.small(format!(
                             "{}: {id}",
                             translations::text(self.locale, "Reviewed incident ID")
                         ));
                     }
-                    let writable = preview.is_some_and(|value| value["writable_mode"] == true);
-                    if ui
-                        .add_enabled(
-                            writable && preview_digest.is_some() && expected_revision.is_some(),
-                            egui::Button::new(translations::text(
-                                self.locale,
-                                "Save reviewed incident",
-                            )),
-                        )
-                        .clicked()
-                    {
-                        if let (Some(digest), Some(revision)) = (preview_digest, expected_revision)
-                        {
-                            let operation_id = format!("incident_{}", &digest[..32]);
-                            self.confirm(
-                                translations::text(self.locale, "Save reviewed incident"),
-                                request(
-                                    "incident_record_save",
-                                    json!({"root": self.repo, "incident": incident_record_args(
+                    ui.add_enabled(
+                        valid,
+                        egui::Button::new(translations::text(
+                            self.locale,
+                            "Save reviewed incident",
+                        )),
+                    )
+                    .clicked()
+                }).inner;
+                if save_clicked {
+                    if let (Some(digest), Some(revision)) = (preview_digest, expected_revision) {
+                        let operation_id = format!("incident_{}", &digest[..32]);
+                        self.confirm(
+                            translations::text(self.locale, "Save reviewed incident"),
+                            request(
+                                "incident_record_save",
+                                json!({"root": self.repo, "incident": incident_record_args(
                                 &self.incident_operation_class, &self.incident_error_class,
                                 &self.incident_message, &self.incident_root_cause,
                                 &self.incident_verified_fix, self.incident_resolved,
                                 self.incident_confidence), "expected_revision": revision,
                                 "preview_digest": digest, "operation_id": operation_id,
                                 "confirmed": true}),
-                                ),
+                            ),
+                        );
+                    }
+                }
+            });
+            let editing = composer.body_returned.is_some();
+            ctx.data_mut(|data| {
+                data.insert_temp(
+                    egui::Id::unique(("incident_editing", self.scope_id)),
+                    editing,
+                )
+            });
+            if editing {
+                return;
+            }
+            let has_project = !self.repo.trim().is_empty();
+            let choose_project =
+                translations::text(self.locale, "Choose a project to list or search incidents.");
+            if has_project {
+                let scope = format!(
+                    "{} · {}",
+                    translations::text(self.locale, "Project scope"),
+                    self.repo
+                );
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(&scope).small().monospace())
+                            .truncate(),
+                    )
+                    .on_hover_text(&self.repo)
+                    .widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::Role::Label,
+                            ui.is_enabled(),
+                            scope.as_str(),
+                        )
+                    });
+                });
+            } else {
+                ui.small(choose_project);
+            }
+            ui.horizontal_wrapped(|ui| {
+                let previous = self.incident_status.clone();
+                let previous_limit = self.incident_limit;
+                let status_value = incident_status_label(self.locale, &self.incident_status);
+                let status_control = egui::ComboBox::from_id_salt(("incident_status", self.scope_id))
+                    .selected_text(status_value)
+                    .show_ui(ui, |ui| {
+                        for status in ["", "unresolved", "resolved", "ignored"] {
+                            ui.selectable_value(
+                                &mut self.incident_status,
+                                status.into(),
+                                incident_status_label(self.locale, status),
                             );
                         }
-                    }
-                },
-            );
-            ui.small(translations::text(self.locale, "Search uses a separate server operation and is not constrained by the list status filter. Both results are bounded."));
-            if ui
-                .button(translations::text(self.locale, "Open repository Knowledge"))
-                .clicked()
-            {
-                let (page, view) = view_destination("Knowledge").expect("Knowledge view exists");
-                if self.navigate(page, view) {
+                    });
+                let status_name = translations::text(self.locale, "Incident status");
+                status_control.response.widget_info(|| {
+                    let mut info = egui::WidgetInfo::labeled(
+                        egui::Role::ComboBox,
+                        ui.is_enabled(),
+                        status_name,
+                    );
+                    info.current_text_value = Some(status_value.to_owned());
+                    info
+                });
+                let limit_control = egui::ComboBox::from_id_salt(("incident_limit", self.scope_id))
+                    .selected_text(format!(
+                        "{} {}",
+                        translations::text(self.locale, "Limit"),
+                        self.incident_limit
+                    ))
+                    .show_ui(ui, |ui| {
+                        for limit in [25, 50, 100] {
+                            ui.selectable_value(&mut self.incident_limit, limit, limit.to_string());
+                        }
+                    });
+                let limit_name = translations::text(self.locale, "Incident limit");
+                limit_control.response.widget_info(|| {
+                    let mut info = egui::WidgetInfo::labeled(
+                        egui::Role::ComboBox,
+                        ui.is_enabled(),
+                        limit_name,
+                    );
+                    info.current_text_value = Some(self.incident_limit.to_string());
+                    info
+                });
+                if previous != self.incident_status || previous_limit != self.incident_limit {
+                    self.clear_response();
+                }
+                if ui
+                    .add_enabled(
+                        has_project,
+                        egui::Button::new(translations::text(self.locale, "List incidents")),
+                    )
+                    .on_disabled_hover_text(choose_project)
+                    .clicked()
+                {
                     self.refresh(ctx);
                 }
-            }
+                let knowledge_label = translations::text(self.locale, "Open repository Knowledge");
+                let knowledge = ui
+                    .button(translations::text(self.locale, "Knowledge"))
+                    .on_hover_text(knowledge_label);
+                knowledge.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Button,
+                        ui.is_enabled(),
+                        knowledge_label,
+                    )
+                });
+                if knowledge.clicked() {
+                    let (page, view) =
+                        view_destination("Knowledge").expect("Knowledge view exists");
+                    if self.navigate(page, view) {
+                        self.refresh(ctx);
+                    }
+                }
+            });
+            egui::CollapsingHeader::new(translations::text(self.locale, "Search prior failures and lessons"))
+                .id_salt(("incident_search", self.scope_id))
+                .default_open(!self.incident_query.trim().is_empty())
+                .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let label = ui.label(translations::text(self.locale, "Search"));
+                ui.text_edit_singleline(&mut self.incident_query)
+                    .labelled_by(label.id);
+                let search_button = ui.add_enabled(
+                    has_project && !self.incident_query.trim().is_empty(),
+                    egui::Button::new(translations::text(self.locale, "Search negative knowledge")),
+                );
+                let search_button = if has_project {
+                    search_button
+                } else {
+                    search_button.on_disabled_hover_text(choose_project)
+                };
+                if search_button.clicked() {
+                    self.submit(
+                        ctx,
+                        "Incidents".into(),
+                        request(
+                            "incident_find",
+                            json!({"root": self.repo,
+                        "query": self.incident_query, "limit": self.incident_limit}),
+                        ),
+                    );
+                }
+            });
+            ui.small(translations::text(self.locale, "Search uses a separate server operation and is not constrained by the list status filter. Both results are bounded."));
+            });
             return;
         }
         if self.current() == "Tasks" {
@@ -2983,25 +3768,11 @@ impl Desktop {
             if self.shell.expanded_actions && !expanded_on_entry {
                 return;
             }
-            let editor_open = ui
-                .data_mut(|data| data.get_temp::<bool>(self.task_composer_id()))
-                .unwrap_or(false);
-            if self.shell.expanded_actions && editor_open {
+            if self.task_editor_visible(ctx) {
                 self.render_task_editor(ui);
                 return;
             }
-            self.task_primary_actions(ui);
-            if ui
-                .button(translations::text(self.locale, "Endpoint analytics"))
-                .on_hover_text(translations::text(
-                    self.locale,
-                    "Review request and tool performance",
-                ))
-                .clicked()
-            {
-                let (page, view) =
-                    view_destination("Endpoint analytics").expect("Endpoint analytics view exists");
-                self.open_destination(ctx, page, view);
+            if self.task_primary_actions(ui, ctx) {
                 return;
             }
             // The editor needs its full-height parent on the next frame.
@@ -3018,7 +3789,7 @@ impl Desktop {
         let server_loading = self.task_inventory_loading();
         let search_id = egui::Id::unique(("task_inventory_search", self.scope_id, self.current()));
         ui.horizontal_wrapped(|ui| {
-            let search_width = (ui.available_width() - 150.0).clamp(120.0, 220.0);
+            let search_width = (ui.available_width() - 150.0).clamp(120.0, 240.0);
             let search_tooltip = if self.repo.trim().is_empty() {
                 translations::text(self.locale, "Choose a project to search its tasks.").to_owned()
             } else {
@@ -3157,6 +3928,20 @@ impl Desktop {
                 },
             );
         });
+        if (!self.task_query.is_empty() || !self.task_status.is_empty() || !self.filter.is_empty())
+            && ui
+                .add_enabled(
+                    !server_loading,
+                    egui::Button::new(translations::text(self.locale, "Reset task filters")),
+                )
+                .clicked()
+        {
+            search_requested = !self.task_query.is_empty() || !self.task_status.is_empty();
+            self.task_query.clear();
+            self.task_status.clear();
+            self.filter.clear();
+            local_filter_changed = true;
+        }
         if local_filter_changed {
             self.refilter();
         }
@@ -3395,8 +4180,8 @@ mod tests {
     use super::super::super::{Completed, Desktop, RunningOperation};
     use super::{
         advance_view_epoch, completion_outcome, event_request_id, event_result_summary,
-        event_trace_id, memory_record_enabled, plan_binding_request, receipt_outcome,
-        safe_event_summary, task_run_events_request, task_text, TaskResultKind,
+        event_trace_id, local_image_pixels, memory_record_enabled, plan_binding_request, receipt_outcome,
+        safe_event_summary, task_run_events_request, task_text, translations, TaskResultKind,
     };
     use eframe::egui;
     use serde_json::json;
@@ -3531,6 +4316,8 @@ mod tests {
             let mut app = Desktop::new();
             app.auto_probe = false;
             app.locale = locale;
+            app.repo = "/project/a".into();
+            app.entity = "task_a".into();
             if risk {
                 app.task_risk = "high".into();
             } else {
@@ -3554,6 +4341,41 @@ mod tests {
                     |ui| app.render_task_editor_context(ui, &mut lists),
                 )
             };
+            let tree = frame(&mut app, vec![])
+                .platform_output
+                .accesskit_update
+                .unwrap();
+            let disclosure_label = super::task_context_disclosure_label(
+                locale,
+                &app.task_scope,
+                &app.task_risk,
+            );
+            let disclosure_bounds = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.value().or_else(|| node.label()) == Some(disclosure_label.as_str())
+                })
+                .and_then(|(_, node)| node.bounds())
+                .unwrap_or_else(|| panic!("Missing context disclosure: {disclosure_label}"));
+            let disclosure_pos = egui::pos2(
+                ((disclosure_bounds.x0 + disclosure_bounds.x1) / 2.0) as f32,
+                ((disclosure_bounds.y0 + disclosure_bounds.y1) / 2.0) as f32,
+            );
+            for pressed in [true, false] {
+                frame(
+                    &mut app,
+                    vec![
+                        egui::Event::PointerMoved(disclosure_pos),
+                        egui::Event::PointerButton {
+                            pos: disclosure_pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
             let tree = frame(&mut app, vec![])
                 .platform_output
                 .accesskit_update
@@ -3610,6 +4432,39 @@ mod tests {
                     "Missing open menu option: {option}"
                 );
             }
+
+            app.repo = "/project/b".into();
+            let other_project = frame(&mut app, vec![])
+                .platform_output
+                .accesskit_update
+                .unwrap();
+            assert!(
+                !other_project.nodes.iter().any(|(_, node)| {
+                    node.role() == egui::Role::ComboBox
+                        && node.value() == Some(selected)
+                }),
+                "Context disclosure state must not carry across projects"
+            );
+            app.repo = "/project/a".into();
+            let same_project = frame(&mut app, vec![])
+                .platform_output
+                .accesskit_update
+                .unwrap();
+            assert!(same_project.nodes.iter().any(|(_, node)| {
+                node.role() == egui::Role::ComboBox && node.value() == Some(selected)
+            }), "The task's disclosure state should be retained when revisiting it");
+            app.entity = "task_b".into();
+            let other_task = frame(&mut app, vec![])
+                .platform_output
+                .accesskit_update
+                .unwrap();
+            assert!(
+                !other_task.nodes.iter().any(|(_, node)| {
+                    node.role() == egui::Role::ComboBox
+                        && node.value() == Some(selected)
+                }),
+                "Context disclosure state must not carry across tasks"
+            );
             assert!(
                 app.operations.is_empty(),
                 "Opening a menu must not dispatch"
@@ -4458,6 +5313,134 @@ mod tests {
     }
 
     #[test]
+    fn task_editor_type_picker_appends_criterion_and_places_unicode_cursor_at_end() {
+        use eframe::egui;
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.locale = crate::settings::Locale::Czech;
+        app.repo = "/synthetic/project".into();
+        app.goal = "Ověřit parser".into();
+        app.criteria = "Ověřit žluťoučký kůň".into();
+        let mut lists = None;
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        ctx.enable_accesskit();
+        let mut frame = |app: &mut Desktop, events| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 600.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.render_task_editor_outcome(ui, &mut lists),
+            )
+        };
+        let tree = frame(&mut app, vec![])
+            .platform_output
+            .accesskit_update
+            .unwrap();
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.role() == egui::accesskit::Role::ComboBox
+                && node.value().or_else(|| node.label()) == Some("Přidat kritérium")
+        }));
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.value().or_else(|| node.label()) == Some("Jedno kritérium na řádek.")
+        }));
+        let selector_bounds = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == egui::accesskit::Role::ComboBox
+                    && node.value().or_else(|| node.label()) == Some("Přidat kritérium")
+            })
+            .and_then(|(_, node)| node.bounds())
+            .unwrap();
+        let selector_pos = egui::pos2(
+            ((selector_bounds.x0 + selector_bounds.x1) / 2.0) as f32,
+            ((selector_bounds.y0 + selector_bounds.y1) / 2.0) as f32,
+        );
+        for pressed in [true, false] {
+            frame(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(selector_pos),
+                    egui::Event::PointerButton {
+                        pos: selector_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        let menu = frame(&mut app, vec![])
+            .platform_output
+            .accesskit_update
+            .unwrap();
+        let option_bounds = menu
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label().or_else(|| node.value()) == Some("Test"))
+            .and_then(|(_, node)| node.bounds())
+            .unwrap();
+        let option_pos = egui::pos2(
+            ((option_bounds.x0 + option_bounds.x1) / 2.0) as f32,
+            ((option_bounds.y0 + option_bounds.y1) / 2.0) as f32,
+        );
+        for pressed in [true, false] {
+            frame(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(option_pos),
+                    egui::Event::PointerButton {
+                        pos: option_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        let _ = frame(&mut app, vec![]);
+        assert_eq!(app.criteria, "Ověřit žluťoučký kůň\ntest: ");
+        let editor_id = egui::Id::unique(("task_criteria_editor", &app.repo, &app.entity));
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(editor_id));
+        let cursor = egui::text_edit::TextEditState::load(&ctx, editor_id)
+            .unwrap()
+            .cursor
+            .char_range()
+            .unwrap();
+        let end = app.criteria.chars().count();
+        assert_eq!(cursor.primary.index, egui::text::CharIndex(end));
+        assert_eq!(cursor.secondary.index, egui::text::CharIndex(end));
+
+        app.task_slo = r#"{"verified_execution":{"units":{}}}"#.into();
+        let graph_contract = frame(&mut app, vec![])
+            .platform_output
+            .accesskit_update
+            .unwrap();
+        assert!(!graph_contract.nodes.iter().any(|(_, node)| {
+            node.role() == egui::accesskit::Role::ComboBox
+                && node.value().or_else(|| node.label()) == Some("Přidat kritérium")
+        }));
+        app.task_slo.clear();
+        app.entity = "task_existing".into();
+        app.task_contract_revision = "2".into();
+        let revision = frame(&mut app, vec![])
+            .platform_output
+            .accesskit_update
+            .unwrap();
+        assert!(!revision.nodes.iter().any(|(_, node)| {
+            node.role() == egui::accesskit::Role::ComboBox
+                && node.value().or_else(|| node.label()) == Some("Přidat kritérium")
+        }));
+    }
+
+    #[test]
     fn task_editor_reflows_without_overflow_or_changing_multiline_contract_entries() {
         use eframe::egui;
         for width in [520.0, 1000.0] {
@@ -4475,21 +5458,77 @@ mod tests {
             let ctx = egui::Context::default();
             crate::theme::install(&ctx);
             ctx.enable_accesskit();
-            let output = crate::run_ui_frame(
-                &ctx,
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(width + 40.0, 2000.0),
-                    )),
-                    ..Default::default()
-                },
-                |ui| {
-                    ui.set_width(width);
-                    app.render_task_editor(ui);
-                },
+            let frame = |app: &mut Desktop, events| {
+                crate::run_ui_frame(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width + 40.0, 2000.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        ui.set_width(width);
+                        app.render_task_editor(ui);
+                    },
+                )
+            };
+            let mut update = frame(&mut app, vec![])
+                .platform_output
+                .accesskit_update
+                .unwrap();
+            let disclosure_label = super::task_context_disclosure_label(
+                app.locale,
+                &app.task_scope,
+                &app.task_risk,
             );
-            let update = output.platform_output.accesskit_update.unwrap();
+            assert!(update.nodes.iter().any(|(_, node)| {
+                node.value().or_else(|| node.label()) == Some(disclosure_label.as_str())
+            }));
+            assert!(!update
+                .nodes
+                .iter()
+                .any(|(_, node)| node.value().or_else(|| node.label()) == Some("Description")));
+            let disclosure_bounds = update
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.value().or_else(|| node.label()) == Some(disclosure_label.as_str())
+                })
+                .and_then(|(_, node)| node.bounds())
+                .expect("context disclosure should be visible");
+            let disclosure_pos = egui::pos2(
+                ((disclosure_bounds.x0 + disclosure_bounds.x1) / 2.0) as f32,
+                ((disclosure_bounds.y0 + disclosure_bounds.y1) / 2.0) as f32,
+            );
+            for pressed in [true, false] {
+                let output = frame(
+                    &mut app,
+                    vec![
+                        egui::Event::PointerMoved(disclosure_pos),
+                        egui::Event::PointerButton {
+                            pos: disclosure_pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+                if let Some(next) = output.platform_output.accesskit_update {
+                    update = next;
+                }
+            }
+            if let Some(next) = frame(&mut app, vec![]).platform_output.accesskit_update {
+                update = next;
+            }
+            assert!(update
+                .nodes
+                .iter()
+                .any(|(_, node)| {
+                    node.value().or_else(|| node.label()) == Some("Description")
+                }));
             let bounds = |text: &str| {
                 update
                     .nodes
@@ -4498,9 +5537,9 @@ mod tests {
                     .and_then(|(_, node)| node.bounds())
                     .unwrap_or_else(|| panic!("Missing {text}"))
             };
-            let outcome = bounds("Define the outcome");
-            let evidence = bounds("Set the acceptance criteria");
-            let context = bounds("Add boundaries & context");
+            let outcome = bounds("Goal");
+            let evidence = bounds("Acceptance criteria");
+            let context = bounds(&disclosure_label);
             assert!(evidence.y0 > outcome.y1);
             if width >= 780.0 {
                 assert!(
@@ -4542,10 +5581,28 @@ mod tests {
     #[test]
     fn task_inventory_cards_keep_exact_identity_keyboard_selection_and_compact_bounds() {
         use eframe::egui;
+        assert_eq!(translations::text(crate::settings::Locale::English, "ID"), "ID");
+        assert_eq!(translations::text(crate::settings::Locale::Czech, "ID"), "ID");
         let title = "Review the shared workspace and preserve the original task identity";
+        let ids = [
+            Some("task_first_long_internal_identifier"),
+            Some("task_second_long_internal_identifier"),
+        ];
+        let fragments = super::task_identity_fragments(&ids);
+        assert_ne!(fragments[0], fragments[1]);
+        let reversed = super::task_identity_fragments(&[ids[1], ids[0]]);
+        assert_eq!(fragments[0], reversed[1]);
+        assert_eq!(fragments[1], reversed[0]);
+        let long_a = format!("{}A{}shared", "p".repeat(46), "m".repeat(47));
+        let long_b = format!("{}B{}shared", "p".repeat(46), "m".repeat(47));
+        assert_eq!(long_a.chars().count(), 100);
+        assert_eq!(long_b.chars().count(), 100);
+        let long_fragments = super::task_identity_fragments(&[Some(&long_a), Some(&long_b)]);
+        assert_ne!(long_fragments[0], long_fragments[1]);
+        assert!(long_fragments.iter().flatten().all(|fragment| fragment.chars().count() < 30));
         let values = [
-            json!({"task_id":"task_first", "goal":title, "status":"active", "owner":"Team", "checkpoint":{"next_action":" "}, "next_action":"Inspect the current result"}),
-            json!({"task_id":"task_second", "goal":title, "status":"blocked", "owner":"Team", "checkpoint":{"blockers":["", "Review evidence is missing"]}}),
+            json!({"task_id":"task_first_long_internal_identifier", "goal":title, "status":"active", "owner":"Team", "updated_at":1700000000, "checkpoint":{"next_action":" "}, "next_action":"Inspect the current result"}),
+            json!({"task_id":"task_second_long_internal_identifier", "goal":title, "status":"blocked", "owner":"Team", "checkpoint":{"blockers":["", "Review evidence is missing"], "next_action":"Retry after evidence"}}),
             json!({"goal":"A task without a recorded identity", "status":"planned"}),
         ];
         let records = values.iter().collect::<Vec<_>>();
@@ -4601,7 +5658,8 @@ mod tests {
                 .nodes
                 .iter()
                 .filter(|(_, node)| {
-                    node.role() == egui::accesskit::Role::Button && node.label() == Some(title)
+                    node.role() == egui::accesskit::Role::Button
+                        && node.label().is_some_and(|s| s.starts_with(title))
                 })
                 .map(|(_, node)| node.bounds().unwrap())
                 .collect::<Vec<_>>();
@@ -4612,8 +5670,23 @@ mod tests {
             });
             assert_eq!(cards.len(), 2);
             for expected in [
+                format!("{title} · ID {} · Active", fragments[0].as_deref().unwrap()),
+                format!("{title} · ID {} · Blocked", fragments[1].as_deref().unwrap()),
+            ] {
+                assert!(tree
+                    .nodes
+                    .iter()
+                    .any(|(_, node)| node.label() == Some(expected.as_str())));
+            }
+            assert!(!tree.nodes.iter().any(|(_, node)| node.label().is_some_and(|label|
+                label.contains("task_first_long_internal_identifier")
+                    || label.contains("task_second_long_internal_identifier"))));
+            assert!(tree.nodes.iter().any(|(_, node)| node.value().is_some_and(|label|
+                label.starts_with("Team · Updated "))));
+            for expected in [
                 "Next · Inspect the current result",
                 "Waiting on · Review evidence is missing",
+                "Next · Retry after evidence",
             ] {
                 assert!(
                     tree.nodes.iter().any(|(_, node)| {
@@ -4623,6 +5696,11 @@ mod tests {
                     "Missing next step or blocker at {width}px: {expected}"
                 );
             }
+            let blocker_y = tree.nodes.iter().find(|(_, node)| node.value() == Some("Waiting on · Review evidence is missing"))
+                .and_then(|(_, node)| node.bounds()).unwrap().y0;
+            let next_y = tree.nodes.iter().find(|(_, node)| node.value() == Some("Next · Retry after evidence"))
+                .and_then(|(_, node)| node.bounds()).unwrap().y0;
+            assert!(blocker_y < next_y, "Blocker must precede the next action");
             for bounds in &cards {
                 assert!(
                     bounds.x0 >= 0.0 && bounds.x1 <= f64::from(width),
@@ -4631,11 +5709,12 @@ mod tests {
             }
             assert!(tree.nodes.iter().any(|(_, node)| {
                 node.role() == egui::accesskit::Role::Button
-                    && node.label() == Some("A task without a recorded identity")
+                    && node.label().is_some_and(|label| label.starts_with("A task without a recorded identity · Planned"))
                     && node.is_disabled()
             }));
             let _ = frame(key(egui::Key::Tab));
             assert_eq!(frame(key(egui::Key::Enter)).1, Some(values[0].clone()));
+            let _ = frame(key(egui::Key::Tab));
             let _ = frame(key(egui::Key::Tab));
             assert_eq!(frame(key(egui::Key::Enter)).1, Some(values[1].clone()));
             let position = egui::pos2((cards[1].x1 - 5.0) as f32, (cards[1].y1 - 5.0) as f32);
@@ -4659,6 +5738,43 @@ mod tests {
                 "Padding must select the exact second record, not another task with the same goal"
             );
         }
+    }
+
+    #[test]
+    fn task_inventory_return_focus_requires_same_visible_rows_and_exact_identity() {
+        let pending = super::TaskInventoryFocusReturn {
+            task_id: "task-b".into(),
+            visible_task_ids: vec!["task-a".into(), "task-b".into()],
+        };
+        assert_eq!(
+            super::task_inventory_return_target(
+                &pending,
+                &["task-b".into(), "task-a".into()]
+            ),
+            Some("task-b")
+        );
+        assert_eq!(
+            super::task_inventory_return_target(
+                &pending,
+                &["task-c".into(), "task-a".into()]
+            ),
+            None
+        );
+        assert_eq!(
+            super::task_inventory_return_target(&pending, &["task-a".into()]),
+            None
+        );
+        let duplicate = super::TaskInventoryFocusReturn {
+            task_id: "task-a".into(),
+            visible_task_ids: vec!["task-a".into(), "task-a".into()],
+        };
+        assert_eq!(
+            super::task_inventory_return_target(
+                &duplicate,
+                &["task-a".into(), "task-a".into()]
+            ),
+            None
+        );
     }
 
     #[test]
@@ -5060,7 +6176,8 @@ mod tests {
             .nodes
             .iter()
             .find(|(_, node)| {
-                node.role() == egui::accesskit::Role::Button && node.label() == Some(title)
+                node.role() == egui::accesskit::Role::Button
+                    && node.label().is_some_and(|label| label.starts_with(title))
             })
             .and_then(|(_, node)| node.bounds())
             .expect("The first task card is reachable");
@@ -5113,6 +6230,7 @@ mod tests {
                 |ui| {
                     ui.set_width(520.0);
                     if app.shell.expanded_actions {
+                        app.task_editor_header(ui);
                         app.tasks(ui, &ctx);
                     } else {
                         eframe::egui::ScrollArea::vertical()
@@ -5208,6 +6326,35 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_task_links_require_a_matching_task_and_project() {
+        let mut app = workspace_app();
+        assert!(app.has_selected_task_result());
+        app.entity = "other".into();
+        assert!(!app.has_selected_task_result());
+        app.entity = "task_exact".into();
+        app.snapshot_view = "Tasks".into();
+        assert!(!app.has_selected_task_result());
+        app.snapshot_view = "Inspect task contract".into();
+        app.repo.clear();
+        assert!(!app.has_selected_task_result());
+    }
+
+    #[test]
+    fn single_event_page_has_task_identity_and_no_dead_navigation() {
+        let mut app = workspace_app();
+        app.snapshot_view = "Run events".into();
+        app.snapshot = Some(json!({"success":true,"next_seq":1,"has_more":false,
+            "events":[{"stream_id":"task:task_exact","seq":1,"payload":{"summary":"Fixture milestone"}}]}));
+        let labels = workspace_labels(&mut app);
+        for required in ["Selected task · task_exact", "Task processes", "Event · 1", "On this page · 1"] {
+            assert!(labels.iter().any(|label| label == required), "{required} missing: {labels:?}");
+        }
+        assert!(!labels.iter().any(|label| label.contains("event page") || label.contains("No trace or request")));
+        app.snapshot.as_mut().unwrap()["events"][0]["stream_id"] = json!("task:other");
+        assert!(!workspace_labels(&mut app).iter().any(|label| label == "Task processes"));
+    }
+
+    #[test]
     fn task_event_workspace_keeps_paging_retention_and_recorded_trace_actions() {
         let mut app = workspace_app();
         app.snapshot_view = "Run events".into();
@@ -5281,8 +6428,64 @@ mod tests {
     #[test]
     fn repository_memory_writes_require_the_knowledge_workflow() {
         assert!(!memory_record_enabled("repository", "C:\\repo"));
+        assert!(!memory_record_enabled("worktree", "C:\\repo"));
         assert!(!memory_record_enabled("session", "  "));
         assert!(memory_record_enabled("session", "C:\\repo"));
+    }
+
+    #[test]
+    fn memory_panel_mode_defaults_search_and_is_scoped_without_a_request() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        let ctx = egui::Context::default();
+        let scope = app.scope_id;
+        assert_eq!(app.memory_panel_key(&ctx), "search");
+        let view_before_mode_change = app.view_id;
+        app.set_memory_panel_key(&ctx, "create");
+        assert_eq!(app.memory_panel_key(&ctx), "create");
+        assert_ne!(app.view_id, view_before_mode_change);
+        assert!(app.operations.is_empty());
+
+        app.scope_id = scope.wrapping_add(1);
+        assert_eq!(app.memory_panel_key(&ctx), "search");
+        app.set_memory_panel_key(&ctx, "manage");
+        assert_eq!(app.memory_panel_key(&ctx), "manage");
+        assert!(app.operations.is_empty());
+    }
+
+    #[test]
+    fn memory_modes_render_only_the_active_form_at_compact_and_wide_sizes() {
+        for size in [egui::vec2(800.0, 600.0), egui::vec2(1200.0, 900.0)] {
+            for (mode, visible, hidden) in [
+                ("search", "Search memory", "New memory key"),
+                ("create", "New memory key", "Search query"),
+                ("manage", "Exact record ID (select a row or enter the ID)", "New memory key"),
+            ] {
+                let ctx = egui::Context::default();
+                ctx.enable_accesskit();
+                crate::theme::install(&ctx);
+                let mut app = Desktop::new();
+                app.auto_probe = false;
+                (app.page, app.view) = super::view_destination("Memory").unwrap();
+                app.set_memory_panel_key(&ctx, mode);
+                let output = crate::run_ui_frame(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        ..Default::default()
+                    },
+                    |ui| app.tasks(ui, &ctx),
+                );
+                let tree = output.platform_output.accesskit_update.unwrap();
+                assert!(tree.nodes.iter().any(|(_, node)| {
+                    node.label().or_else(|| node.value()) == Some(visible)
+                }), "{mode} control missing at {size:?}");
+                assert!(!tree.nodes.iter().any(|(_, node)| {
+                    node.label().or_else(|| node.value()) == Some(hidden)
+                }), "inactive {hidden} control visible in {mode} at {size:?}");
+                assert!(app.operations.is_empty());
+            }
+        }
     }
 
     #[test]
@@ -5435,31 +6638,469 @@ mod tests {
         app.auto_probe = false;
         app.repo = "/repo".into();
         (app.page, app.view) = super::super::super::view_destination("Incidents").unwrap();
-        let ctx = eframe::egui::Context::default();
-        ctx.enable_accesskit();
-        let output = crate::run_ui_frame(
-            &ctx,
-            eframe::egui::RawInput {
-                screen_rect: Some(eframe::egui::Rect::from_min_size(
-                    eframe::egui::Pos2::ZERO,
-                    eframe::egui::vec2(1100.0, 900.0),
-                )),
-                ..Default::default()
-            },
-            |ui| app.tasks(ui, &ctx),
+        for (locale, size) in [
+            (crate::settings::Locale::English, eframe::egui::vec2(390.0, 700.0)),
+            // 800x600 at 125% UI scale has this logical content size.
+            (crate::settings::Locale::English, eframe::egui::vec2(640.0, 480.0)),
+            (crate::settings::Locale::English, eframe::egui::vec2(530.0, 480.0)),
+            (crate::settings::Locale::Czech, eframe::egui::vec2(530.0, 480.0)),
+            (crate::settings::Locale::English, eframe::egui::vec2(1100.0, 900.0)),
+        ] {
+            app.locale = locale;
+            let ctx = eframe::egui::Context::default();
+            ctx.enable_accesskit();
+            let output = crate::run_ui_frame(
+                &ctx,
+                eframe::egui::RawInput {
+                    screen_rect: Some(eframe::egui::Rect::from_min_size(
+                        eframe::egui::Pos2::ZERO,
+                        size,
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.tasks(ui, &ctx),
+            );
+            let update = output.platform_output.accesskit_update.unwrap();
+            let labels: Vec<_> = update
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.label())
+                .collect();
+            let record_bounds = update
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.label()
+                        == Some(super::translations::text(locale, "Record repository incident"))
+                })
+                .and_then(|(_, node)| node.bounds())
+                .expect("Incident editor action must be accessible");
+            let list_bounds = update
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.label() == Some(super::translations::text(locale, "List incidents"))
+                })
+                .and_then(|(_, node)| node.bounds())
+                .expect("Incident listing action must remain accessible");
+            let knowledge_bounds = update
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.label()
+                        == Some(super::translations::text(locale, "Open repository Knowledge"))
+                })
+                .and_then(|(_, node)| node.bounds())
+                .expect("Knowledge shortcut must remain fully accessible");
+            let status_name = super::translations::text(locale, "Incident status");
+            let limit_name = super::translations::text(locale, "Incident limit");
+            let limit_value = app.incident_limit.to_string();
+            let status_bounds = update
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.role() == eframe::egui::accesskit::Role::ComboBox
+                        && node.label() == Some(status_name)
+                })
+                .and_then(|(_, node)| node.bounds())
+                .expect("Status filter must remain accessible");
+            let limit_bounds = update
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.role() == eframe::egui::accesskit::Role::ComboBox
+                        && node.label() == Some(limit_name)
+                })
+                .and_then(|(_, node)| node.bounds())
+                .expect("Limit filter must remain accessible");
+            assert!(update.nodes.iter().any(|(_, node)| {
+                node.role() == eframe::egui::accesskit::Role::ComboBox
+                    && node.label() == Some(status_name)
+                    && node.value() == Some(super::incident_status_label(locale, ""))
+            }));
+            assert!(update.nodes.iter().any(|(_, node)| {
+                node.role() == eframe::egui::accesskit::Role::ComboBox
+                    && node.label() == Some(limit_name)
+                    && node.value() == Some(limit_value.as_str())
+            }));
+            if size.x == 530.0 || size.x == 640.0 {
+                assert_eq!(
+                    knowledge_bounds.y0,
+                    list_bounds.y0,
+                    "Compact incident toolbar should keep Knowledge and list controls together: {knowledge_bounds:?} vs {list_bounds:?}"
+                );
+            }
+            if size.x == 530.0 {
+                for bounds in [&status_bounds, &limit_bounds, &list_bounds, &knowledge_bounds] {
+                    assert!(bounds.x0 >= 0.0 && bounds.x1 <= f64::from(size.x));
+                    let center_y = (bounds.y0 + bounds.y1) / 2.0;
+                    let list_center_y = (list_bounds.y0 + list_bounds.y1) / 2.0;
+                    assert!(
+                        (center_y - list_center_y).abs() <= 4.0,
+                        "All four incident controls should fit on one row at {size:?}: {bounds:?} vs {list_bounds:?}"
+                    );
+                }
+            }
+            assert!(update.nodes.iter().any(|(_, node)| {
+                node.label() == Some(super::translations::text(locale, "List incidents"))
+                    && !node.is_disabled()
+            }));
+            assert!(
+                record_bounds.y0 < list_bounds.y0,
+                "Incident editor must precede list controls at {size:?}: {record_bounds:?} vs {list_bounds:?}"
+            );
+            assert!(
+                record_bounds.y0 >= 0.0 && record_bounds.y1 <= f64::from(size.y),
+                "Incident editor must remain visible at {size:?}: {record_bounds:?}"
+            );
+            assert!(!labels.contains(&super::translations::text(locale, "Search tasks")));
+            assert!(!labels.contains(&super::translations::text(locale, "Create a task")));
+        }
+    }
+
+    #[test]
+    fn incident_reads_require_a_project_and_explain_the_scope_in_both_locales() {
+        use eframe::egui;
+
+        for (locale, size) in [
+            (crate::settings::Locale::English, egui::vec2(390.0, 700.0)),
+            (crate::settings::Locale::Czech, egui::vec2(1100.0, 900.0)),
+        ] {
+            let mut app = Desktop::new();
+            app.auto_probe = false;
+            app.locale = locale;
+            app.incident_query = "network timeout".into();
+            (app.page, app.view) = super::super::super::view_destination("Incidents").unwrap();
+
+            let ctx = egui::Context::default();
+            crate::theme::install(&ctx);
+            ctx.enable_accesskit();
+            let output = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+                |ui| app.tasks(ui, &ctx),
+            );
+            let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+            for label in ["List incidents", "Search negative knowledge"] {
+                let localized = super::translations::text(locale, label);
+                let button = nodes
+                    .iter()
+                    .find(|(_, node)| {
+                        node.role() == egui::accesskit::Role::Button
+                            && node.label() == Some(localized)
+                    })
+                    .unwrap_or_else(|| panic!("Missing incident action {localized}"));
+                assert!(
+                    button.1.is_disabled(),
+                    "{localized} must require project scope"
+                );
+            }
+            assert!(nodes.iter().any(|(_, node)| {
+                node.label().or_else(|| node.value())
+                    == Some(super::translations::text(
+                        locale,
+                        "Choose a project to list or search incidents.",
+                    ))
+            }));
+            assert!(app.operations.is_empty());
+
+            let root = r"C:\work\alpha";
+            let mut scoped = Desktop::new();
+            scoped.auto_probe = false;
+            scoped.locale = locale;
+            scoped.repo = root.into();
+            (scoped.page, scoped.view) =
+                super::super::super::view_destination("Incidents").unwrap();
+            let scoped_ctx = egui::Context::default();
+            crate::theme::install(&scoped_ctx);
+            scoped_ctx.enable_accesskit();
+            let scoped_output = crate::run_ui_frame(
+                &scoped_ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+                |ui| scoped.tasks(ui, &scoped_ctx),
+            );
+            let expected_scope = format!(
+                "{} · {root}",
+                super::translations::text(locale, "Project scope")
+            );
+            assert!(scoped_output
+                .platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|(_, node)| node.label().or_else(|| node.value()) == Some(expected_scope.as_str())));
+        }
+    }
+
+    #[test]
+    fn incident_inventory_uses_the_same_reported_state_as_the_record() {
+        let cz = crate::settings::Locale::Czech;
+        for (row, expected) in [
+            (json!({"resolved":false}), "Nevyřešeno"),
+            (json!({"resolved":true}), "Vyřešeno"),
+            (
+                json!({"resolved":false, "ignored":true}),
+                super::translations::text(cz, "Ignored"),
+            ),
+            (json!({}), super::translations::text(cz, "Unknown")),
+        ] {
+            assert_eq!(
+                super::incident_cell(cz, "status", &row).as_deref(),
+                Some(expected)
+            );
+        }
+        assert_eq!(
+            super::incident_cell(cz, "operation_class", &json!({"operation_class":"command"}))
+                .as_deref(),
+            Some("Příkaz")
         );
-        let update = output.platform_output.accesskit_update.unwrap();
-        let labels: Vec<_> = update
+    }
+
+    #[test]
+    fn incident_verification_requires_a_single_exact_current_record() {
+        let mut response = json!({"success":true,"incidents":[
+            {"incident_id":"inc-ab","redacted_message":"same"},
+            {"incident_id":"inc-a","redacted_message":"same"}
+        ]});
+        assert_eq!(
+            super::verified_incident(&response, "inc-a"),
+            Some(&response["incidents"][1])
+        );
+        assert!(super::verified_incident(&response, "inc").is_none());
+        for key in ["snapshot_stale", "outcome_unknown"] {
+            response[key] = json!(true);
+            assert!(super::verified_incident(&response, "inc-a").is_none());
+            response[key] = json!(false);
+        }
+        response["incidents"][0]["incident_id"] = json!("inc-a");
+        assert!(super::verified_incident(&response, "inc-a").is_none());
+    }
+
+    #[test]
+    fn incident_creation_reviews_exact_project_preview_before_confirming_save() {
+        use eframe::egui;
+
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.install.root = "/nonexistent-incident-flow-test-installation".into();
+        app.installation_open = false;
+        app.installation_prompted = true;
+        app.repo = "/synthetic/incidents-project".into();
+        app.incident_error_class = "SyntheticError".into();
+        app.incident_message = "Synthetic redacted failure summary".into();
+        app.incident_root_cause = "Synthetic configuration mismatch".into();
+        (app.page, app.view) = super::super::super::view_destination("Incidents").unwrap();
+
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        ctx.enable_accesskit();
+        let frame = |app: &mut Desktop, events| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 900.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.tasks(ui, &ctx),
+            )
+        };
+        let bounds = |output: &egui::FullOutput, label: &str| {
+            output
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .unwrap()
+                .nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(label))
+                .and_then(|(_, node)| node.bounds())
+                .unwrap_or_else(|| panic!("Missing incident control {label:?}"))
+        };
+        let click_events = |bounds: egui::accesskit::Rect| {
+            let pixels_per_point = ctx.pixels_per_point();
+            let position = egui::pos2(
+                (((bounds.x0 + bounds.x1) * 0.5) / f64::from(pixels_per_point)) as f32,
+                (((bounds.y0 + bounds.y1) * 0.5) / f64::from(pixels_per_point)) as f32,
+            );
+            let pointer = |pressed| egui::Event::PointerButton {
+                pos: position,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            (position, pointer(true), pointer(false))
+        };
+
+        let initial = frame(&mut app, vec![]);
+        let (header_pos, header_press, header_release) =
+            click_events(bounds(&initial, "Record repository incident"));
+        frame(
+            &mut app,
+            vec![egui::Event::PointerMoved(header_pos), header_press],
+        );
+        frame(
+            &mut app,
+            vec![egui::Event::PointerMoved(header_pos), header_release],
+        );
+        let description = std::mem::take(&mut app.incident_message);
+        let mut opened = frame(&mut app, vec![]);
+        for _ in 0..10 {
+            opened = frame(&mut app, vec![]);
+        }
+        assert!(opened
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .unwrap()
             .nodes
             .iter()
-            .filter_map(|(_, node)| node.label())
-            .collect();
+            .any(|(_, node)| {
+                node.label() == Some("Preview incident record") && node.is_disabled()
+            }));
+        assert!(app.operations.is_empty());
+        app.incident_message = description;
+        opened = frame(&mut app, vec![]);
+        let preview_button = opened
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == egui::Role::Button && node.label() == Some("Preview incident record")
+            })
+            .expect("Opening the incident composer should expose preview");
+        assert!(!preview_button.1.is_disabled());
+        let preview_bounds = preview_button.1.bounds().unwrap();
         assert!(
-            labels.contains(&"List incidents"),
-            "Incident controls must remain reachable after the Work navigation changed"
+            preview_bounds.y0 >= 0.0 && preview_bounds.y1 <= 900.0,
+            "incident preview should be visible before it is clicked: {preview_bounds:?}"
         );
-        assert!(!labels.contains(&"Search tasks"));
-        assert!(!labels.contains(&"Create a task"));
+        let (preview_pos, preview_press, preview_release) = click_events(preview_bounds);
+        frame(
+            &mut app,
+            vec![egui::Event::PointerMoved(preview_pos), preview_press],
+        );
+        frame(
+            &mut app,
+            vec![egui::Event::PointerMoved(preview_pos), preview_release],
+        );
+        assert!(app.operations.iter().any(|operation| {
+            operation.key.starts_with("incident_record_preview:")
+                && operation.conflict_scope == "/synthetic/incidents-project"
+        }), "button bounds: {preview_bounds:?}; installation open: {}; pending: {:?}; operations: {:?}; status: {}",
+            app.installation_open,
+            app.pending.as_ref().map(|pending| &pending.label),
+            app.operations.iter().map(|operation| (&operation.key, &operation.conflict_scope)).collect::<Vec<_>>(),
+            app.status
+        );
+
+        // Use a synthetic, successful preview receipt to exercise the exact
+        // reviewed-save path without writing incident data to any Hub.
+        app.operations.clear();
+        app.snapshot_view = "Incident preview".into();
+        app.snapshot = Some(json!({
+            "success":true,
+            "writable_mode":true,
+            "preview_digest":"d".repeat(64),
+            "expected_revision":"a".repeat(64),
+            "after":{"id":"incident_synthetic"}
+        }));
+        let reviewed = frame(&mut app, vec![]);
+        let save_button = reviewed
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == egui::Role::Button && node.label() == Some("Save reviewed incident")
+            })
+            .expect("A successful preview should expose the reviewed save action");
+        assert!(!save_button.1.is_disabled());
+        let (save_pos, save_press, save_release) = click_events(save_button.1.bounds().unwrap());
+        frame(
+            &mut app,
+            vec![egui::Event::PointerMoved(save_pos), save_press],
+        );
+        frame(
+            &mut app,
+            vec![egui::Event::PointerMoved(save_pos), save_release],
+        );
+
+        let pending = app.pending.as_ref().expect("Saving requires final review");
+        assert_eq!(pending.label, "Save reviewed incident");
+        assert_eq!(pending.payload["op"], "incident_record_save");
+        assert_eq!(
+            pending.payload["args"]["root"],
+            "/synthetic/incidents-project"
+        );
+        assert_eq!(
+            pending.payload["args"]["incident"]["error_class"],
+            "SyntheticError"
+        );
+        assert_eq!(
+            pending.payload["args"]["incident"]["redacted_message"],
+            "Synthetic redacted failure summary"
+        );
+        assert_eq!(pending.payload["args"]["expected_revision"], "a".repeat(64));
+        assert_eq!(pending.payload["args"]["preview_digest"], "d".repeat(64));
+        assert_eq!(
+            pending.payload["args"]["operation_id"],
+            format!("incident_{}", "d".repeat(32))
+        );
+        assert_eq!(pending.payload["args"]["confirmed"], true);
+    }
+
+    #[test]
+    fn image_preview_rejects_bad_dimensions_and_incomplete_pixels() {
+        let valid = json!({"width":1,"height":1,"rgba":"0000ffff"});
+        assert_eq!(local_image_pixels(&valid).unwrap().size, [1, 1]);
+        for invalid in [
+            json!({"width":0,"height":1,"rgba":""}),
+            json!({"width":1,"height":161,"rgba":"00"}),
+            json!({"width":1,"height":1,"rgba":"0123"}),
+            json!({"width":1,"height":1,"rgba":"zzzzzzzz"}),
+        ] {
+            assert!(local_image_pixels(&invalid).is_none());
+        }
+    }
+
+    #[test]
+    fn removing_an_image_fences_a_late_local_preview_and_keeps_the_question() {
+        use crate::read_order_tests::{begin_read, finish_read};
+        use crate::{request, view_destination};
+        let mut app = workspace_app();
+        (app.page, app.view) = view_destination("Vision review").unwrap();
+        app.vision_local = true;
+        app.vision_path = "fixture.png".into();
+        app.prompt = "Describe this shape".into();
+        let read = begin_read(&mut app, "Image inspection",
+            request("vision_inspect", json!({"file":"fixture.png","local_preview":true})));
+        app.vision_path.clear();
+        app.clear_vision_selection();
+        finish_read(&mut app, &read, Ok(json!({
+            "success":true,"file":"fixture.png","image_sha256":"a".repeat(64),
+            "local_preview":{"width":1,"height":1,"rgba":"0000ffff"}
+        })));
+        assert!(app.vision_pixels.is_none() && app.vision_texture.is_none());
+        assert_eq!(app.prompt, "Describe this shape");
+        assert!(app.snapshot.is_none() && app.pending.is_none());
+        let receipt = app.background_results.get(&read.0).unwrap();
+        assert!(receipt.result.as_ref().unwrap().get("local_preview").is_none());
     }
 
     #[test]
@@ -5482,7 +7123,7 @@ mod tests {
             },
             |ui| app.tasks(ui, &ctx),
         );
-        let help = "To review a browser page, open the Browser Bridge extension popup. Review its capture notice and any extra confirmation, then click Capture page. Return here and click Refresh saved captures, or choose a local image below.";
+        let help = "Open Browser Bridge, review the capture notice and any extra confirmation, then choose Capture page. Return here and refresh saved captures.";
         let shows_text = |expected| {
             output.shapes.iter().any(|clipped| {
                 matches!(

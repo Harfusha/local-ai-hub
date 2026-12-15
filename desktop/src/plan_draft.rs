@@ -107,6 +107,9 @@ impl PlanDraft {
                 original.insert("default_target_ref".into(), json!(""));
             }
         } else {
+            if let Some(value) = source.get("work_status").and_then(Value::as_str) {
+                original.insert("work_status".into(), json!(value));
+            }
             original.insert(
                 "verified_execution_json".into(),
                 json!(source
