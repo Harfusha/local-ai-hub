@@ -66,7 +66,7 @@ def test_desktop_project_archive_roundtrip_uses_isolated_hub_and_preserves_rows(
         name: hashlib.sha256(content.encode("utf-8")).hexdigest()
         for name, content in payloads.items()
     }
-    target = tmp_path / "restored-project"
+    target = tmp_path / "Obnovený projekt 03"
     target.mkdir()
     for name, content in payloads.items():
         (target / name).write_bytes(content.encode("utf-8"))
@@ -98,6 +98,20 @@ def test_desktop_project_archive_roundtrip_uses_isolated_hub_and_preserves_rows(
         source_results = _lexical_results(app, source, "archive search beacon amber")
         assert any(row.get("path") == "alpha.py" and "beacon amber" in row.get("text", "")
                    for row in source_results)
+        standalone_content = "FORESTBUNDLE572 isolated reference to forest_growth and river_flow."
+        with monkeypatch.context() as no_embeddings:
+            no_embeddings.setattr(
+                app.rag, "_embedding_retrieval_route", lambda *args, **kwargs: None,
+            )
+            ingested_document = app.rag.ingest_document(
+                root=str(source),
+                workspace=app.rag.workspace_id(str(source.resolve())),
+                content=standalone_content,
+                title="Archive inspection",
+            )
+        assert ingested_document.get("success") is True, ingested_document
+        source_document_results = _lexical_results(app, source, "FORESTBUNDLE572")
+        assert any("FORESTBUNDLE572" in row.get("text", "") for row in source_document_results)
         assert _file_refs(app, target) == {}
 
         control = HubControl(str(config))
@@ -128,9 +142,11 @@ def test_desktop_project_archive_roundtrip_uses_isolated_hub_and_preserves_rows(
         assert exported_refs == expected_hashes
         rag_files = manifest["tables"]["rag_files"]
         rag_chunks = manifest["tables"]["rag_chunks"]
-        assert {row["path"] for row in rag_files} == set(payloads)
-        assert {row["path"] for row in rag_chunks} == set(payloads)
+        expected_rag_paths = set(payloads) | {"doc:Archive inspection"}
+        assert {row["path"] for row in rag_files} == expected_rag_paths
+        assert {row["path"] for row in rag_chunks} == expected_rag_paths
         assert any("beacon amber" in row["text"] for row in rag_chunks)
+        assert any("FORESTBUNDLE572" in row["text"] for row in rag_chunks)
         _assert_complete_progress(export_progress, "download", exported["bytes"])
 
         restored = transfer(
@@ -153,6 +169,8 @@ def test_desktop_project_archive_roundtrip_uses_isolated_hub_and_preserves_rows(
             target_results = _lexical_results(app, target, "archive search beacon amber")
             assert any(row.get("path") == "alpha.py" and "beacon amber" in row.get("text", "")
                        for row in target_results)
+            document_results = _lexical_results(app, target, "FORESTBUNDLE572")
+            assert any("FORESTBUNDLE572" in row.get("text", "") for row in document_results)
 
         assert_target_searchable()
         target_reindex = app.rag.index(str(target))

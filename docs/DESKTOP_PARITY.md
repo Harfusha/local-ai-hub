@@ -26,19 +26,24 @@ Výsledky konkrétních průchodů jsou níže. Ve všech 72 cílech proběhl
 render ve dvou jazycích, obou motivech a třech velikostech (640 × 480,
 800 × 500 a 1200 × 760 logických bodů). Z 864 kombinací se nejmenší
 ověřily i s Tab a dosažitelností obnovy v okně bez odeslání požadavku.
-Další krok po začlenění Core je ověřit ve vydávané sestavě čerstvý import
+Další krok pro vydání je ověřit čerstvý import v instalované sestavě
 se standardním plánováním na pozadí a bez změn nastavení. Na stejném stroji
 ověřit i přechod z událostí úlohy do živého sledování s aktivním oknem.
 Mapa pokrývá všech 72 položek sedmi sekcí `PAGES`. Kontrola HTML parserem
 na `02e052d6` našla ve srovnání níže všech 124 ID tlačítek, voleb a vstupů
 i samostatné víceřádkové pole `visionPrompt`.
-Před sestavením z čistého checkoutu ověřit začlenění změn Core pro
+**Kontrola z archivu Git.** Na masteru je v `48246b40` podpora pro
 `HubClient.get(desktop_monitor=True)`, vyloučení monitoru ze začátku
 i konce telemetrie a pole `gpu_reservation` v odpovědi GET na
-`/api/desktop/resources`. Import vyžaduje také `reindex_required`,
+`/api/desktop/resources`. Commity `b253d534` a `56f613c1` přidaly `reindex_required`,
 `indexing_status`, zařazení do fronty `code_index` a vazbu cílové složky
-na pracovní prostor RAG. Při
-kontrole byly součástí společného pracovního stromu, mimo commity desktopu.
+na pracovní prostor RAG. V archivu `03863711` prošlo 1 229 testů Rustu
+a 992 desktopových testů Pythonu. Dvě měření a samostatný linuxový
+scénář byly přeskočeny. V okně Windows se načetl Přehled a F5 vyvolalo
+další čtení před periodickou kontrolou. Pět testů trasování exportu
+selhalo i v `ced165bd`. Po doplnění obsluhy binárního výstupu v `021d36c2`
+prošlo všech pět včetně přerušení a opakovaného stažení.
+
 Při vydání zbývá kliknutí na ikonu v systémové liště a umístění okna na
 druhém monitoru. Starší měření a otevřené body v denících níže platí pro
 tehdejší sestavy. Aktuální výsledky mají přednost.
@@ -100,6 +105,7 @@ a pro výběr modelu také myš. Nejde o uživatelský test ani instalaci.
 | 11 · Přenosy | Zrušení výběru zachovalo cestu. ZIP s 911 bajty obnovil dvě reference v jiné dočasné složce. Cesty i obsahové otisky souhlasily, zdrojové soubory se nezměnily. Pokus použít stejný ZIP jako výstup skončil odmítnutím bez přepsání. Při řízeném selhání připojení deterministického indexu po první fázi importu byly dvě reference již zapsané, GUI ukázalo Incomplete a čekající obnovu. Nový kandidát po změně projektu zachoval Restore a odstranil cestu předchozího projektu. |
 | 11 · Obsah a vyhledávání | Po importu 1 520 bajtů do Restored souhlasily čtyři reference, čtyři řádky deterministického indexu a tři fakta. Lexikální dotaz FORESTBUNDLE572 našel správný úryvek dokumentu RAG. Na původním Core chyběl symbol forest_growth. Opravený Core zařadil cíl jako `bundle-import` do `queued/code_index`. Při zastaveném workeru jsem provedl jeden `_step_code_index(row)`. Fáze přešla na `deterministic`, místo nuly byla jedna shoda, čtyři soubory zůstaly stejné. Samostatná zkouška níže ověřuje práci fronty. |
 | 11 · Fronta po obnově | Po přenosu přes desktopový adaptér spustila izolovaná zkouška CPU worker s povoleným během při aktivitě na popředí. Symboly alpha i beta se automaticky obnovily. První průchod pak skončil ve fázi RAG kvůli chybějící vazbě na cílovou složku. Lexikální hledání stále vrátilo dva výsledky. Po opravě Core další čistý import po 16 s dosáhl `complete/complete`, 22 kroků, nula chyb, dva lexikální výsledky, oba symboly a nezměněné soubory v cíli. Test spustil skutečný `_cpu_loop` bez ručního řízení fází, se zkrácenou prodlevou a bez modelové inference. Zdrojové soubory byly v cíli předem, ZIP přenáší index. |
+| 11 · Kontrola obsahu po indexaci | V archivu `03863711` bylo v GUI potvrzeno zrušení bez zápisu, import a otevření cíle Restored. Zařazení do fronty i dokončení se potvrdilo nezávislým čtením. Oba symboly se našly. Samostatný vložený dokument FORESTBUNDLE572 se po indexaci ztratil, ačkoliv před ní byl dohledatelný. Při samostatném importu do složky „Obnovený projekt 03“ server chybně odmítl vlastní název s mezerami. Test `test_desktop_archive_roundtrip.py` kontroluje cílovou složku, text ze souboru i samostatný dokument před opakovanou indexací a po ní. V reprodukci s CPU workerem odhalil záznam SQL, že synchronizace pravidel projektu považovala samostatný dokument za chybějící soubor. Při kontrole opravy musí po stavu `complete/complete` zůstat dohledatelný také tento dokument. |
 | 11 · Přerušení a návrat | Při výpadku po 65 536 ze 196 608 bajtů se ukázala chyba. Cílový ZIP ani dočasný soubor nezůstaly. Při obnově Change project otevřelo výběr cíle, Cancel zachovalo vybraný ZIP a nulový počet referencí. Po potvrzení se výsledek zobrazil přímo včetně informace o frontě. Verify indexing in Projects vybralo Restored mezi jedenácti položkami. |
 
 **Dřívější průchody před tímto srovnáním.**
