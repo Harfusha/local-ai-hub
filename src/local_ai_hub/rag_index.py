@@ -85,13 +85,17 @@ class RAGIndexMixin:
         if route is None:
             return None
         from .cache import stable_hash
-        return stable_hash({key: route.get(key) for key in ("language", "model", "backend", "device", "model_digest")})
+        return stable_hash({key: route.get(key) for key in (
+            "language", "model", "backend", "device", "model_digest", "model_revision",
+        )})
 
     @staticmethod
     def _document_vector_identity(route: dict[str, Any] | None) -> tuple[Any, ...] | None:
         if route is None:
             return None
-        return tuple(route.get(key) for key in ("model", "backend", "device", "model_digest"))
+        return tuple(route.get(key) for key in (
+            "model", "backend", "device", "model_digest", "model_revision",
+        ))
 
     def _embedding_retrieval_route(
         self, operation: str, *, language: str | None = None,
@@ -104,10 +108,51 @@ class RAGIndexMixin:
     def _embedding_document_route(
         self, language: str | None,
     ) -> tuple[str | None, dict[str, Any] | None]:
+        # Keep unknown-language documents in the same searchable route set as
+        # language-tagged documents. `und` is the canonical stored label.
+        language = str(language or "und").strip().casefold() or "und"
         route = self._embedding_retrieval_route("document", language=language)
-        if language is None and route is not None:
-            language = str(route.get("language") or "") or None
+        if route is not None:
+            language = str(route.get("language") or language)
         return language, route
+
+    @staticmethod
+    def _embedding_route_matches(route: Any, result: Any) -> bool:
+        """Match configured selectors against the actual loaded embedding route.
+
+        `auto` is a selector, not a runtime identity. A configured digest or
+        revision must match at least one observed identity; any identity that
+        is present on both sides must agree.
+        """
+        if not isinstance(route, dict) or not isinstance(result, dict) or result.get("success") is not True:
+            return False
+        expected_model = route.get("model")
+        actual_model = result.get("model")
+        if not isinstance(expected_model, str) or not expected_model.strip() or actual_model != expected_model:
+            return False
+        for key in ("backend", "device"):
+            expected = route.get(key)
+            actual = result.get(key)
+            if not isinstance(actual, str) or not actual.strip():
+                return False
+            if (isinstance(expected, str) and expected.strip()
+                    and expected.strip().casefold() not in {"auto", "unknown"}
+                    and expected.strip().casefold() != actual.strip().casefold()):
+                return False
+        expected_digest = route.get("model_digest")
+        actual_digest = result.get("model_digest")
+        expected_revision = route.get("model_revision")
+        actual_revision = result.get("model_revision")
+        matches: list[bool] = []
+        for expected, actual in ((expected_digest, actual_digest), (expected_revision, actual_revision)):
+            if isinstance(expected, str) and expected.strip():
+                if isinstance(actual, str) and actual.strip():
+                    if expected.strip().casefold() != actual.strip().casefold():
+                        return False
+                    matches.append(True)
+        pinned = any(isinstance(value, str) and value.strip()
+                     for value in (expected_digest, expected_revision))
+        return not pinned or any(matches)
 
     @staticmethod
     def _get_ts_language(language: str) -> Any:
@@ -972,9 +1017,9 @@ class RAGIndexMixin:
                 return {
                     "success": False, "workspace": workspace, "degraded": True,
                     "error_code": "embedding_retrieval_unavailable_index_preserved",
-                    "error": "semantic embedding evidence is unavailable; existing vector index was preserved",
+                    "error": "configured embedding route is unavailable; existing vector index was preserved",
                     "index_preserved": True, "request_not_sent": True,
-                    "retryable": False, "fallback": "embedding_qualification_unavailable",
+                    "retryable": False, "fallback": "embedding_route_unavailable",
                 }
             if discovery_errors and self._embedding_space_is_resolved():
                 embedding_space = self._embedding_space_id()
@@ -995,10 +1040,10 @@ class RAGIndexMixin:
             return {
                 "success": False, "workspace": workspace, "degraded": True,
                 "error_code": "embedding_retrieval_unavailable_index_preserved",
-                "error": "embedding space change requires qualified routes for previously embedded documents",
+                "error": "embedding space change requires the configured route for previously embedded documents",
                 "index_preserved": True, "preserved_paths": sorted(preserved_vectors),
                 "request_not_sent": True, "retryable": False,
-                "fallback": "embedding_qualification_unavailable",
+                "fallback": "embedding_route_unavailable",
             }
         if discovery_error_hides_old_file:
             return {
@@ -1332,7 +1377,7 @@ class RAGIndexMixin:
                     return {"success": False, "retryable": False, "error": f"embedder failed: {exc}"}
                 if not isinstance(vectors_result, dict) or not vectors_result.get("success"):
                     return vectors_result if isinstance(vectors_result, dict) else {"success": False, "error": "embed failed"}
-                if any(vectors_result.get(key) != route.get(key) for key in ("model", "backend", "device", "model_digest")):
+                if not self._embedding_route_matches(route, vectors_result):
                     return {"success": False, "degraded": True, "error_code": "embedding_route_identity_changed",
                             "request_not_sent": False, "terminal": True, "retryable": False}
                 vectors = vectors_result.get("embeddings", [])
@@ -1622,7 +1667,7 @@ class RAGIndexMixin:
             "embedding_space_id": embedding_space,
             "degraded": lexical_only or bool(language_reindex_required) or bool(unqualified_paths),
             "retrieval_mode": "lexical_only" if lexical_only else "semantic",
-            "fallback": "embedding_qualification_unavailable" if lexical_only or language_reindex_required or unqualified_paths else None,
+            "fallback": "embedding_route_unavailable" if lexical_only or language_reindex_required or unqualified_paths else None,
             "language_reindex_required": language_reindex_required,
             "unqualified_paths": unqualified_paths,
             "remaining_changed_paths": deferred_paths,

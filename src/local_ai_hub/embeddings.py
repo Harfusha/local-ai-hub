@@ -459,11 +459,7 @@ class EmbeddingModel:
         self.ollama_url = str(server_cfg.get("ollama_url", "http://127.0.0.1:11434")).replace("\x00", "").rstrip("/")
         self.enabled = bool(features_cfg.get("rag", True))
         raw_trust_remote_code = bool(cpu_cfg.get("embedding_trust_remote_code", False))
-        has_pinned_review = bool(
-            models.get("embedding_sha256")
-            or models.get("embedding_revision")
-            or models.get("trusted_remote_code_operator_override")
-        )
+        has_pinned_review = bool(models.get("trusted_remote_code_operator_override"))
         self.trust_remote_code = raw_trust_remote_code and has_pinned_review
         self.max_seq_length = _safe_int(cpu_cfg.get("embedding_max_seq_length"), 8192, 128)
         self.batch_size = _safe_int(cpu_cfg.get("embedding_batch_size"), 32, 1)
@@ -684,6 +680,22 @@ class EmbeddingModel:
                     return value
         return None
 
+    @staticmethod
+    def _snapshot_revision_from_path(value: Any) -> str | None:
+        """Return a revision only when the loaded path names an HF snapshot."""
+        if not isinstance(value, (str, os.PathLike)):
+            return None
+        try:
+            parts = Path(value).resolve(strict=True).parts
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return None
+        for index, part in enumerate(parts[:-1]):
+            revision = parts[index + 1].lower()
+            if (part.casefold() == "snapshots" and len(revision) == 40
+                    and all(char in "0123456789abcdef" for char in revision)):
+                return revision
+        return None
+
     def _record_model_provenance(
         self,
         identity: str,
@@ -693,7 +705,8 @@ class EmbeddingModel:
         digest: str | None = None,
     ) -> dict[str, str | None]:
         resolved = {
-            "revision": revision or self._resolved_model_revision(model),
+            "revision": (revision or self._resolved_model_revision(model)
+                         or self._snapshot_revision_from_path(getattr(self, "_loaded_model_name", None))),
             "digest": digest or getattr(model, "digest", None),
         }
         with self._model_provenance_lock:
@@ -976,22 +989,24 @@ class EmbeddingModel:
                 if not source_path.is_dir():
                     _check_qualified_work(qualified_deadline, qualified_cancel_event)
                     from huggingface_hub import snapshot_download
+                    from .trained_models import selected_model_revision
                     source_path = Path(snapshot_download(
                         repo_id=self.model_name,
-                        revision=configured_revision if isinstance(configured_revision, str) else None,
+                        revision=selected_model_revision(configured_revision),
                         local_files_only=True,
                     ))
                     _check_qualified_work(qualified_deadline, qualified_cancel_event)
                 from .trained_models import _pinned_revision
                 configured_weight_sha256 = models.get("embedding_sha256")
-                expected_weight_sha256 = (
-                    configured_weight_sha256
-                    if self.model_name == "Harfusha/local-ai-hub-bge-small-en-v1-5-code"
-                    and _pinned_revision(configured_revision)
-                    and isinstance(configured_weight_sha256, str)
-                    and bool(configured_weight_sha256)
-                    else None
-                )
+                expected_weight_sha256 = None
+                if self.model_name == "Harfusha/local-ai-hub-bge-small-en-v1-5-code":
+                    if not _pinned_revision(configured_revision):
+                        raise RuntimeError("trained embedding revision must be a pinned Hugging Face commit")
+                    if not isinstance(configured_weight_sha256, str) or re.fullmatch(
+                        r"[0-9a-f]{64}", configured_weight_sha256
+                    ) is None:
+                        raise RuntimeError("trained embedding model SHA-256 is missing or invalid")
+                    expected_weight_sha256 = configured_weight_sha256
                 snapshot_pin = _pin_windows_snapshot(
                     source_path, expected_snapshot_digest, deadline=qualified_deadline,
                     cancel_event=qualified_cancel_event,
@@ -1009,7 +1024,8 @@ class EmbeddingModel:
                 ))
                 configured_revision = None
             if isinstance(configured_revision, str) and configured_revision.strip():
-                kwargs["revision"] = configured_revision.strip()
+                from .trained_models import selected_model_revision
+                kwargs["revision"] = selected_model_revision(configured_revision)
             if snapshot_pin is not None:
                 kwargs.pop("revision", None)
             if backend == "openvino":
@@ -1125,6 +1141,8 @@ class EmbeddingModel:
             self._record_model_provenance(
                 identity, model=model,
                 digest=snapshot_pin.digest if snapshot_pin is not None else None,
+                revision=(self._resolved_model_revision(model)
+                         or self._snapshot_revision_from_path(resolved_model_name)),
             )
             self._fallback_reason = self._load_error if index > 0 else None
             self._load_error = None
@@ -2006,6 +2024,13 @@ class EmbeddingModel:
             if any(not vector or not all(math.isfinite(value) for value in vector) for vector in computed_vectors):
                 return {"success": False, "error": "embedding backend returned an invalid vector", "model": self.model_name}
             result_dimension = dimensions.pop()
+            configured = self._configured_embedding_dimension()
+            if configured is not None and result_dimension != configured:
+                return {"success": False, "error_code": "embedding_dimension_mismatch",
+                        "error": "embedding backend disagrees with configured dimension",
+                        "expected_dimension": configured, "actual_dimension": result_dimension,
+                        "model": self.model_name}
+
             if cached_items and self._embedding_load_generation(cache_identity) != cache_generation:
                 return {"success": False, "error_code": "embedding_model_changed",
                         "error": "embedding model changed during cache lookup", "retryable": True}
@@ -2129,9 +2154,8 @@ class EmbeddingModel:
                     "error": "embedding model changed during cache lookup", "retryable": True}
         provenance = self._model_provenance(response_cache_identity)
         if used_backend == "ollama":
-            models = self.config.get("models", {})
-            model_digest = models.get("embedding_digest")
-            model_revision = models.get("embedding_revision")
+            model_digest = provenance.get("digest")
+            model_revision = provenance.get("revision")
             result_device = "ollama"
         else:
             model_digest = (

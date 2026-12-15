@@ -207,6 +207,7 @@ class Reranker:
         self.max_length = max(128, _safe_int(cpu_cfg.get("reranker_max_length"), 1024))
         self._model = None
         self._snapshot_path: Path | None = None
+        self._loaded_model_path: str | None = None
         self._snapshot_digest_value: str | None = None
         self._runtime_fingerprint_value: str | None = None
         # Set only when the runtime's actual ONNX session artifact has been
@@ -259,23 +260,13 @@ class Reranker:
         return self._model is not None and not self._release_is_pending()
 
     def prewarm(self, qualification: dict[str, Any] | None = None) -> bool:
-        """Preload only the currently qualified local snapshot."""
+        """Load the configured local reranker through the normal resource path."""
         if not self.enabled or self._release_is_pending():
             return False
-        qualification = qualification or self._configured_qualification()
-        if self._qualification_required() and qualification is None:
-            return False
-        if qualification is not None:
-            current = self._configured_qualification()
-            if not self._same_qualification(current, qualification):
-                return False
-            if self._model is not None and not self._active_route_matches(qualification):
-                if not self.release(timeout_seconds=0.1):
-                    return False
-        return self._ensure_model(qualification=qualification)
+        return self._ensure_model()
 
     def _qualification_required(self) -> bool:
-        return True
+        return False
 
     def active_model_name(self) -> str:
         return self.model_name
@@ -542,7 +533,8 @@ class Reranker:
 
                 local_snapshot = download_trained_model(
                     self.model_name, models_cfg.get("reranker_revision", ""),
-                    models_cfg.get("reranker_sha256", ""), allow_download=False,
+                    models_cfg.get("reranker_sha256", ""),
+                    allow_download=False,
                 )
                 candidates.append(Path(local_snapshot))
             except (OSError, ValueError, RuntimeError):
@@ -607,7 +599,8 @@ class Reranker:
 
                 path = Path(download_trained_model(
                     self.model_name, models_cfg.get("reranker_revision", ""),
-                    models_cfg.get("reranker_sha256", ""), allow_download=False,
+                    models_cfg.get("reranker_sha256", ""),
+                    allow_download=False,
                 ))
                 return path if path.is_dir() and not path.is_symlink() else None
             except (OSError, ValueError, RuntimeError):
@@ -640,6 +633,31 @@ class Reranker:
                 value = revision.strip().lower()
                 if len(value) in {40, 64} and all(char in "0123456789abcdef" for char in value):
                     return value
+            name_or_path = getattr(config, "_name_or_path", None)
+            if not isinstance(name_or_path, (str, os.PathLike)):
+                name_or_path = getattr(candidate, "name_or_path", None)
+            if isinstance(name_or_path, (str, os.PathLike)):
+                try:
+                    parts = Path(name_or_path).resolve(strict=True).parts
+                except (OSError, RuntimeError, TypeError, ValueError):
+                    parts = ()
+                for index, part in enumerate(parts[:-1]):
+                    revision = parts[index + 1].lower()
+                    if (part.casefold() == "snapshots" and len(revision) == 40
+                            and all(char in "0123456789abcdef" for char in revision)):
+                        return revision
+        for snapshot_path in (getattr(self, "_snapshot_path", None), getattr(self, "_loaded_model_path", None)):
+            if snapshot_path is None:
+                continue
+            try:
+                parts = Path(snapshot_path).resolve(strict=True).parts
+            except (OSError, RuntimeError, TypeError, ValueError):
+                parts = ()
+            for index, part in enumerate(parts[:-1]):
+                revision = parts[index + 1].lower()
+                if (part.casefold() == "snapshots" and len(revision) == 40
+                        and all(char in "0123456789abcdef" for char in revision)):
+                    return revision
         return None
 
     def _execution_identity(self) -> str:
@@ -713,6 +731,10 @@ class Reranker:
         if str(self.device).lower().startswith("cuda"):
             candidates.append(("torch", "cpu"))
         return candidates
+
+    def _cpu_device_is_explicit(self) -> bool:
+        """Treat configured CPU placement as a primary route, not a fallback."""
+        return str(self.device or "").strip().casefold() == "cpu"
 
     def _load_candidate(self, index: int, *, qualification: dict[str, Any] | None = None) -> bool:
         candidates = self._candidate_specs()
@@ -878,6 +900,7 @@ class Reranker:
                 raise ValueError("loaded reranker digest does not match qualification")
             self.active_backend = backend
             self.active_device = str(device)
+            self._loaded_model_path = resolved_model_name
             runtime_fingerprint = self._runtime_fingerprint(backend, str(device))
             if isinstance(qualification, dict) and runtime_fingerprint != qualification.get("runtime_fingerprint"):
                 raise ValueError("loaded reranker runtime differs from qualification")
@@ -888,6 +911,7 @@ class Reranker:
         except Exception as exc:
             self._model = None
             self._snapshot_path = None
+            self._loaded_model_path = None
             self._snapshot_digest_value = None
             self._runtime_fingerprint_value = None
             self._loaded_onnx_artifact_sha256 = None
@@ -904,8 +928,10 @@ class Reranker:
             return False
         if _deadline_expired(deadline):
             return False
-        if qualification is None and self._qualification_required():
-            return False
+        if self._qualification_required():
+            qualification = qualification or self._configured_qualification()
+            if qualification is None:
+                return False
         if self._model is not None:
             if qualification is None:
                 return True
@@ -1165,6 +1191,9 @@ class Reranker:
         qualification: dict[str, Any] | None = None, cancel_event: Any | None = None,
         deadline: float | None = None,
     ) -> dict[str, Any]:
+        # Older evaluation receipts may still exist in config, but they no
+        # longer select or authorize the configured runtime route.
+        qualification = None
         if cancel_event is not None and cancel_event.is_set():
             return _cancelled_result()
         if _deadline_expired(deadline):
@@ -1183,21 +1212,22 @@ class Reranker:
             return self._rerank_owned(query, documents, top_k, priority, allow_cpu_fallback,
                                       qualification, cancel_event, deadline)
         try:
-            if qualification is None:
+            if qualification is None and self._qualification_required():
                 return {"success": False, "error_code": "reranker_unqualified",
                         "error": "reranker lacks exact model, host and retrieval evaluation evidence",
                         "retryable": False, "results": []}
-            current = self._configured_qualification()
-            if not self._same_qualification(current, qualification):
-                return {"success": False, "error_code": "reranker_unqualified",
-                        "error": "reranker qualification was revoked or replaced",
-                        "retryable": False, "results": []}
-            qualification = current
-            if not self._active_route_matches(qualification):
-                self.request_qualified_prewarm(qualification)
-                return {"success": False, "error_code": "reranker_prewarming",
-                        "error": "qualified reranker is loading; deterministic retrieval remains available",
-                        "retryable": True, "results": []}
+            if qualification is not None:
+                current = self._configured_qualification()
+                if not self._same_qualification(current, qualification):
+                    return {"success": False, "error_code": "reranker_unqualified",
+                            "error": "reranker qualification was revoked or replaced",
+                            "retryable": False, "results": []}
+                qualification = current
+                if not self._active_route_matches(qualification):
+                    self.request_qualified_prewarm(qualification)
+                    return {"success": False, "error_code": "reranker_prewarming",
+                            "error": "qualified reranker is loading; deterministic retrieval remains available",
+                            "retryable": True, "results": []}
             auxiliary_preflight(self.config, kind="reranking", model=self.model_name, purpose="relevance")
             if not self._ensure_model(allow_cpu_fallback=allow_cpu_fallback is not False,
                                       qualification=qualification, **({"deadline": deadline} if deadline is not None else {})):
@@ -1240,6 +1270,7 @@ class Reranker:
         cancel_event: Any | None = None,
         deadline: float | None = None,
     ) -> dict[str, Any]:
+        qualification = None
         if cancel_event is not None and cancel_event.is_set():
             return _cancelled_result()
         if _deadline_expired(deadline):
@@ -1370,6 +1401,7 @@ class Reranker:
         cancel_event: Any | None = None,
         deadline: float | None = None,
     ) -> dict[str, Any]:
+        qualification = None
         if cancel_event is not None and cancel_event.is_set():
             return _cancelled_result()
         if _deadline_expired(deadline):
@@ -1388,7 +1420,8 @@ class Reranker:
             if _deadline_expired(deadline):
                 return _deadline_failure()
             return {"success": False, "error": self._load_error or "reranker disabled", "results": []}
-        if not allow_cpu_fallback and str(self.active_device or "").strip().lower().startswith("cpu"):
+        if (not allow_cpu_fallback and not self._cpu_device_is_explicit()
+                and str(self.active_device or "").strip().lower().startswith("cpu")):
             return {"success": False, "error": "CPU reranking disabled for this request", "results": []}
 
         clean_query = str(query or "").replace("\x00", "").strip()

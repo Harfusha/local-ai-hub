@@ -47,6 +47,21 @@ def test_verified_immutable_revision_shares_persistent_cache(tmp_path):
     assert first_result['embedding_space_id'] == second_result['embedding_space_id']
 
 
+def test_loaded_huggingface_snapshot_path_supplies_actual_revision(tmp_path):
+    revision = '7bdcdf89c776fadc557b189c42b754d89d7832d1'
+    snapshot = tmp_path / 'models--fixture' / 'snapshots' / revision
+    snapshot.mkdir(parents=True)
+    model = model_for(tmp_path, 1.0)
+    model._loaded_model_name = 'Harfusha/local-ai-hub-bge-small-en-v1-5-code'
+    identity = f'sentence-transformers:cpu:{model._loaded_model_name}'
+    provenance = model._record_model_provenance(
+        identity, model=model._model,
+        revision=model._snapshot_revision_from_path(snapshot),
+    )
+    assert provenance['revision'] == revision
+    assert provenance['digest'] is None
+
+
 def test_unresolved_revision_changes_identity_after_model_reload(tmp_path, monkeypatch):
     model = model_for(tmp_path, 1.0)
     first = model.encode(['same'])
@@ -166,7 +181,7 @@ def test_space_id_does_not_mix_generation_during_resolution(tmp_path, monkeypatc
     assert current == calls[1]
 
 
-def test_rag_marks_new_unresolved_model_instance_unqualified(tmp_path):
+def test_rag_reindexes_new_model_instance_without_qualification_receipt(tmp_path):
     from local_ai_hub.rag import RAGStore
 
     root = tmp_path / 'project'
@@ -180,7 +195,8 @@ def test_rag_marks_new_unresolved_model_instance_unqualified(tmp_path):
             return self.embeddings.encode(texts, query=kwargs.get('query', False))
     service = Services(model_for(tmp_path / 'embed', 1.0))
     store = RAGStore({'server': {'state_dir': str(tmp_path / 'rag-state')},
-                      'models': {}, 'cpu_retrieval': {}, 'workspace_cache': {},
+                      'models': {'embedding': 'unit-model', 'embedding_backend': 'sentence-transformers',
+                                 'embedding_device': 'cpu'}, 'cpu_retrieval': {}, 'workspace_cache': {},
                       'rag': {'extensions': ['.py'], 'ignore_dirs': [], 'chunk_chars': 4096, 'chunk_overlap_chars': 0},
                       'resilience': {'singleflight_wait_timeout_seconds': 2}}, service, object())
     first = store.index_paths_step(str(root), workspace='test', paths=['one.py', 'two.py'])
@@ -189,5 +205,6 @@ def test_rag_marks_new_unresolved_model_instance_unqualified(tmp_path):
     service.embeddings._active_cache_identity = 'sentence-transformers:cpu:unit-model'
     second = store.index_paths_step(str(root), workspace='test', paths=['one.py'])
     assert second['success'] is True and second['reused_chunks'] == 0, second
-    assert second['fallback'] == 'embedding_qualification_unavailable', second
-    assert second['unqualified_paths'] == ['one.py'], second
+    assert second.get('fallback') is None, second
+    assert second['retrieval_mode'] == 'semantic', second
+    assert second['embedded_chunks'] > 0, second
