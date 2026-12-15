@@ -77,6 +77,29 @@ def test_loaded_different_model_uses_cold_bound_for_bge_route():
     assert all(len(chunk.encode("utf-8")) <= 480 for chunk in chunks)
 
 
+def test_configured_route_drops_standalone_ast_blank_chunks_only():
+    route = {"model": "Harfusha/local-ai-hub-bge-small-en-v1-5-code"}
+    first = "def first():\n    return 1\n"
+    second = "def second():\n    return 2\n"
+
+    chunks = RAGIndexMixin._embedding_safe_chunks(
+        _owner(), [first, " \t\n\n", second], route,
+    )
+
+    assert chunks == [first, second]
+
+
+def test_oversized_whitespace_splits_never_emit_blank_chunks():
+    route = {"model": "Harfusha/local-ai-hub-bge-small-en-v1-5-code"}
+    source = "A" * 450 + " " * 900 + "B" * 450
+
+    chunks = RAGIndexMixin._embedding_safe_chunks(_owner(), [source], route)
+
+    assert len(chunks) > 1
+    assert all(chunk.strip() for chunk in chunks)
+    assert "".join(chunks).replace(" ", "") == "A" * 450 + "B" * 450
+
+
 def test_cold_unrelated_model_is_not_resplit():
     route = {"model": "some/other-model"}
     source = "x" * 2000

@@ -160,6 +160,9 @@ class RAGIndexMixin:
         """Split configured-route chunks that cannot fit embedding model input."""
         if not route or not isinstance(route.get("model"), str):
             return chunks
+        chunks = [chunk for chunk in chunks if chunk.strip()]
+        if not chunks:
+            return []
 
         services = getattr(self, "services", None)
         embeddings = getattr(services, "embeddings", None)
@@ -191,7 +194,7 @@ class RAGIndexMixin:
                             return False
                         raise
 
-                return self._split_chunks_by_fit(chunks, fits)
+                return [part for part in self._split_chunks_by_fit(chunks, fits) if part.strip()]
 
         # Cold BGE-small route has a verified 512-position limit. Reserve
         # 32 UTF-8 bytes for prompt and special-token overhead; do not load it.
@@ -199,9 +202,12 @@ class RAGIndexMixin:
             route["model"].casefold() == "harfusha/local-ai-hub-bge-small-en-v1-5-code"
             and not loaded_route_model
         ):
-            return self._split_chunks_by_fit(
-                chunks, lambda part: len(part.encode("utf-8")) <= 448,
-            )
+            return [
+                part for part in self._split_chunks_by_fit(
+                    chunks, lambda part: len(part.encode("utf-8")) <= 448,
+                )
+                if part.strip()
+            ]
         return chunks
 
     @staticmethod
