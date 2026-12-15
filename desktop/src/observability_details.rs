@@ -34,6 +34,33 @@ fn display_text(locale: crate::settings::Locale, value: &Value) -> String {
     }
 }
 
+fn process_summary(ui: &mut egui::Ui, locale: crate::settings::Locale, row: &Value) {
+    let status = row["status"].as_str().unwrap_or_default();
+    let state = match status {
+        "running" => translations::text(locale, "Running").to_owned(),
+        "stopped" => translations::text(locale, "Stopped").to_owned(),
+        "cleanup_unconfirmed" => translations::text(locale, "Cleanup unconfirmed").to_owned(),
+        _ => display_text(locale, &row["status"]),
+    };
+    ui.strong(display_text(locale, &row["name"]));
+    ui.label(format!("PID {}", display_text(locale, &row["pid"])));
+    let color = if status == "cleanup_unconfirmed" {
+        ui.visuals().warn_fg_color
+    } else {
+        theme::state_color(ui, status)
+    };
+    theme::badge(ui, &state, color);
+    if let Some(code) = row["exit_code"].as_i64() {
+        ui.label(format!("{} {code}", title(locale, "exit_code")));
+    }
+    if row["uptime_seconds"].is_number() {
+        ui.small(format!("{} {}", translations::text(locale, "Uptime"), duration(&row["uptime_seconds"], locale)));
+    }
+    if status == "running" && row["ttl_remaining_seconds"].is_number() {
+        ui.small(format!("{} {}", translations::text(locale, "Time left"), duration(&row["ttl_remaining_seconds"], locale)));
+    }
+}
+
 fn number(value: &Value) -> String {
     value
         .as_u64()
@@ -849,6 +876,10 @@ fn selection_matches(view: &str, state: &State, root: &str, data: &Value) -> boo
                     } else {
                         data["section"]["section"] == state.section
                     }
+            } else if data.get("task_id").is_some_and(|id| id != &state.task_id)
+                || data.get("root").is_some_and(|path| path != root)
+            {
+                false
             } else if state.daemon_id.is_empty() {
                 data["daemons"].is_array()
                     && data["daemon_id"].is_null()
@@ -1028,6 +1059,23 @@ impl Desktop {
         }
     }
 
+    pub(crate) fn prepare_plan_coordination(&mut self) {
+        match self.current() {
+            "Task blackboard" => {
+                self.insights.task_id.clear();
+                self.insights.board_id.clear();
+                self.insights.section.clear();
+                self.invalidate_insight();
+            }
+            "Agent swarms" => {
+                self.insights.swarm_id.clear();
+                self.insights.swarm_offset = 0;
+                self.invalidate_insight();
+            }
+            _ => {}
+        }
+    }
+
     fn invalidate_insight(&mut self) {
         self.view_id = self.view_id.wrapping_add(1);
         self.clear_response();
@@ -1088,6 +1136,22 @@ impl Desktop {
         egui::ScrollArea::vertical().id_salt(("insight", self.current())).auto_shrink([false, false]).show(ui, |ui| {
             let current = self.current();
             if matches!(current, "Task blackboard" | "Managed processes") {
+                if current == "Task blackboard" && self.insights.task_id.trim().is_empty() {
+                    let mut choose = false;
+                    ui.add_enabled_ui(enabled, |ui| {
+                        ui.label(theme::title(translations::text(self.locale, "Choose a task to read shared notes"), 18.0));
+                        ui.label(translations::text(self.locale, "Open a task and choose Blackboard, or enter a registered task ID."));
+                        ui.horizontal_wrapped(|ui| {
+                            choose = theme::primary_button(ui, translations::text(self.locale, "Choose from Tasks")).clicked();
+                            let id = egui::Id::unique(("blackboard_task", self.scope_id));
+                            let label = ui.label(translations::text(self.locale, "Task"));
+                            ui.add(egui::TextEdit::singleline(&mut self.insights.task_id).id(id)
+                                .hint_text(translations::text(self.locale, "Registered task ID")).desired_width(220.0)).labelled_by(label.id);
+                        });
+                    });
+                    if choose { self.open_observability_target(ctx, "Tasks"); }
+                    return;
+                }
                 let mut changed = false;
                 let mut load = false;
                 let previous_task = self.insights.task_id.clone();
@@ -1096,7 +1160,11 @@ impl Desktop {
                     ui.add_enabled_ui(enabled, |ui| {
                         ui.horizontal_wrapped(|ui| {
                             let label = ui.label(translations::text(self.locale, "Task"));
-                            let field = ui.add(egui::TextEdit::singleline(&mut self.insights.task_id).hint_text(translations::text(self.locale, "Registered task ID")).desired_width(220.0)).labelled_by(label.id);
+                            let edit = egui::TextEdit::singleline(&mut self.insights.task_id);
+                            let edit = if current == "Task blackboard" {
+                                edit.id(egui::Id::unique(("blackboard_task", self.scope_id)))
+                            } else { edit };
+                            let field = ui.add(edit.hint_text(translations::text(self.locale, "Registered task ID")).desired_width(220.0)).labelled_by(label.id);
                             changed |= field.changed();
                             load |= field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                             load |= ui.add_enabled_ui(!self.insights.task_id.trim().is_empty(), |ui| theme::primary_button(ui, translations::text(self.locale, "Load task data"))).inner.clicked();
@@ -1133,12 +1201,15 @@ impl Desktop {
                             }
                         } else {
                             let before = self.insights.swarm_state.clone();
-                            egui::ComboBox::from_label(translations::text(self.locale, "State")).selected_text(if before.is_empty() { translations::text(self.locale, "All states") } else { &before }).show_ui(ui, |ui| {
+                            egui::ComboBox::from_label(translations::text(self.locale, "State")).selected_text(if before.is_empty() { translations::text(self.locale, "All states").to_owned() } else { swarm_state_label(self.locale, &before) }).show_ui(ui, |ui| {
                                 ui.selectable_value(&mut self.insights.swarm_state, String::new(), translations::text(self.locale, "All states"));
                                 for state in ["PENDING","CODING","TESTING","REVIEWING","COMPLETED","FAILED"] {
                                     ui.selectable_value(&mut self.insights.swarm_state, state.into(), swarm_state_label(self.locale, state));
                                 }
                             });
+                            if !before.is_empty() && ui.button(translations::text(self.locale, "Clear state filter")).clicked() {
+                                self.insights.swarm_state.clear();
+                            }
                             if before != self.insights.swarm_state { self.insights.swarm_offset = 0; self.invalidate_insight(); self.refresh(ctx); }
                         }
                     });
@@ -1177,6 +1248,29 @@ impl Desktop {
         let manifest = &data["execution_capabilities"];
         let tasks = execution_tasks(data);
         let mut open = None;
+        let task_access_configured = ["tasks", "agent_os"]
+            .iter()
+            .any(|key| data["features"][*key].as_bool() == Some(true));
+        ui.horizontal_wrapped(|ui| {
+            ui.small(translations::text(self.locale, "Configuration availability. These switches control access; task eligibility is reported separately above."));
+            if task_access_configured {
+                if let Some(target) = feature_destination("tasks") {
+                    if ui
+                        .add_enabled(
+                            self.can_navigate(),
+                            egui::Button::new(format!(
+                                "{} {}",
+                                translations::text(self.locale, "Open"),
+                                translations::text(self.locale, view_label(target))
+                            )),
+                        )
+                        .clicked()
+                    {
+                        open = Some(target);
+                    }
+                }
+            }
+        });
         if let Some(tasks) = tasks {
             ui.horizontal_wrapped(|ui| {
                 ui.strong(translations::text(self.locale, "Qualified local tasks"));
@@ -1260,24 +1354,44 @@ impl Desktop {
                             ui.add(egui::Label::new(capability_reason(cell, self.locale)).wrap());
                             ui.small(format!("{} {}", translations::text(self.locale, "Task evidence:"), display_text(self.locale, &cell["quality"])));
                             if let Some(routes) = cell["routes"].as_array() {
-                                for (index, route) in routes.iter().take(8).enumerate() {
-                                    ui.separator();
-                                    ui.add(egui::Label::new(egui::RichText::new(display_text(self.locale, &route["model"])).strong()).wrap());
-                                    ui.add(egui::Label::new(format!("{} {}", translations::text(self.locale, "Purpose:"), display_text(self.locale, &route["purpose"]))).wrap());
-                                    ui.small(format!("{} · {} · {}", display_text(self.locale, &route["language"]), display_text(self.locale, &route["domain"]), display_text(self.locale, &route["modality"])));
-                                    ui.add(egui::Label::new(capability_envelope(route, self.locale)).wrap());
-                                    ui.small(format!("{} · {} · {}", display_text(self.locale, &route["provider"]), display_text(self.locale, &route["device_kind"]), display_text(self.locale, &route["device"])));
-                                    egui::CollapsingHeader::new(translations::text(self.locale, "Qualification evidence"))
-                                        .id_salt(("capability-evidence", *kind, index))
-                                        .show(ui, |ui| {
-                                            for field in ["receipt_id", "model_digest"] {
-                                                ui.add(egui::Label::new(format!("{}: {}", title(self.locale, field), display_text(self.locale, &route[field]))).wrap().selectable(true));
-                                            }
-                                            if let Some(p95) = route["p95_total_ms"].as_f64().filter(|value| value.is_finite() && *value > 0.0) {
-                                                ui.small(format!("{} {p95:.0} ms; {}", translations::text(self.locale, "Host p95 estimate:"), translations::text(self.locale, "current queue and reservations are checked at admission.")));
-                                            }
-                                            evidence(ui, self.locale, &route["limits"]);
-                                        });
+                                if !routes.is_empty() {
+                                    egui::CollapsingHeader::new(format!(
+                                        "{} · {}",
+                                        translations::text(self.locale, "Qualified routes"),
+                                        routes.len()
+                                    ))
+                                    .id_salt(("capability-routes", *kind))
+                                    .show(ui, |ui| {
+                                        for (index, route) in routes.iter().take(8).enumerate() {
+                                            ui.separator();
+                                            ui.add(egui::Label::new(egui::RichText::new(display_text(self.locale, &route["model"])).strong()).wrap());
+                                            ui.add(egui::Label::new(format!("{} {}", translations::text(self.locale, "Purpose:"), display_text(self.locale, &route["purpose"]))).wrap());
+                                            ui.small(format!("{} · {} · {}", display_text(self.locale, &route["language"]), display_text(self.locale, &route["domain"]), display_text(self.locale, &route["modality"])));
+                                            ui.add(egui::Label::new(capability_envelope(route, self.locale)).wrap());
+                                            ui.small(format!("{} · {} · {}", display_text(self.locale, &route["provider"]), display_text(self.locale, &route["device_kind"]), display_text(self.locale, &route["device"])));
+                                            egui::CollapsingHeader::new(translations::text(self.locale, "Qualification evidence"))
+                                                .id_salt(("capability-evidence", *kind, index))
+                                                .show(ui, |ui| {
+                                                    for field in ["receipt_id", "model_digest"] {
+                                                        ui.add(egui::Label::new(format!("{}: {}", title(self.locale, field), display_text(self.locale, &route[field]))).wrap().selectable(true));
+                                                    }
+                                                    if let Some(p95) = route["p95_total_ms"].as_f64().filter(|value| value.is_finite() && *value > 0.0) {
+                                                        ui.small(format!("{} {p95:.0} ms; {}", translations::text(self.locale, "Host p95 estimate:"), translations::text(self.locale, "current queue and reservations are checked at admission.")));
+                                                    }
+                                                    evidence(ui, self.locale, &route["limits"]);
+                                                });
+                                        }
+                                        if routes.len() > 8 {
+                                            ui.small(format!(
+                                                "{} {}",
+                                                routes.len() - 8,
+                                                translations::text(
+                                                    self.locale,
+                                                    "additional qualified routes in this snapshot are not shown"
+                                                )
+                                            ));
+                                        }
+                                    });
                                 }
                             }
                             if cell["routes_truncated"] == true {
@@ -1293,7 +1407,6 @@ impl Desktop {
         }
 
         let configured = |ui: &mut egui::Ui| {
-            ui.small(translations::text(self.locale, "Configuration availability. These switches control access; task eligibility is reported separately above."));
             let Some(features) = data["features"].as_object() else {
                 ui.small(translations::text(
                     self.locale,
@@ -1321,7 +1434,9 @@ impl Desktop {
                                 None => translations::text(self.locale, "Configuration unknown"),
                             };
                             theme::badge(ui, label, theme::muted(ui));
-                            if let Some(target) = feature_destination(key) {
+                            if let Some(target) =
+                                feature_destination(key).filter(|target| *target != "Tasks")
+                            {
                                 if ui
                                     .add_enabled(
                                         self.can_navigate(),
@@ -1613,7 +1728,7 @@ impl Desktop {
                 (
                     "Unobserved routes",
                     repair_count(data, "unobserved_route_count"),
-                    "No recent samples; health unknown",
+                    "Registered but not seen in the 7-day window; health unknown",
                 ),
             ],
             self.locale,
@@ -1703,8 +1818,22 @@ impl Desktop {
                             translations::text(self.locale, "confidence")
                         ));
                     });
-                    ui.label(display_text(self.locale, &item["action"]));
-                    evidence(ui, self.locale, &item["evidence"]);
+                    ui.label(format!(
+                        "{}: {}",
+                        translations::text(self.locale, "Impact"),
+                        display_text(self.locale, &item["impact"])
+                    ));
+                    ui.label(format!(
+                        "{}: {}",
+                        translations::text(self.locale, "Next step"),
+                        display_text(self.locale, &item["action"])
+                    ));
+                    egui::CollapsingHeader::new(translations::text(
+                        self.locale,
+                        "Supporting evidence",
+                    ))
+                    .id_salt(("repair-evidence", index))
+                    .show(ui, |ui| evidence(ui, self.locale, &item["evidence"]));
                     let target = match item["kind"].as_str() {
                         Some("error") => "Recent errors",
                         Some("endpoint_error_rate" | "endpoint_latency" | "endpoint_queue") => {
@@ -1926,6 +2055,7 @@ impl Desktop {
                 self.insights.daemon_offset = offset;
                 self.invalidate_insight();
                 self.refresh(ctx);
+                return;
             }
             if rows.is_empty() {
                 theme::empty_state(
@@ -1939,88 +2069,49 @@ impl Desktop {
                 );
             }
             for row in rows {
-                theme::card(ui).show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
-                        ui.strong(display_text(self.locale, &row["name"]));
-                        theme::badge(
-                            ui,
-                            &display_text(self.locale, &row["status"]),
-                            theme::state_color(ui, row["status"].as_str().unwrap_or("")),
-                        );
-                    });
-                    ui.add(
-                        egui::Label::new(display_text(self.locale, &row["command"]))
-                            .wrap()
-                            .selectable(true),
-                    );
-                    ui.small(format!(
-                        "PID {} · {} {} · TTL {}",
-                        display_text(self.locale, &row["pid"]),
-                        translations::text(self.locale, "uptime"),
-                        duration(&row["uptime_seconds"], self.locale),
-                        duration(&row["ttl_remaining_seconds"], self.locale)
-                    ))
-                    .on_hover_text(format!(
-                        "{}: {} {}\nTTL: {} {}",
-                        translations::text(self.locale, "Uptime"),
-                        display_text(self.locale, &row["uptime_seconds"]),
-                        translations::text(self.locale, "seconds"),
-                        display_text(self.locale, &row["ttl_remaining_seconds"]),
-                        translations::text(self.locale, "seconds")
-                    ));
-                    if ui
-                        .add_enabled(
-                            enabled
-                                && row["daemon_id"]
-                                    .as_str()
-                                    .is_some_and(|id| !id.trim().is_empty()),
-                            egui::Button::new(translations::text(
-                                self.locale,
-                                "Inspect process & output",
-                            )),
-                        )
-                        .clicked()
-                    {
-                        self.insights.daemon_id =
-                            row["daemon_id"].as_str().unwrap_or_default().into();
-                        self.invalidate_insight();
-                        self.refresh(ctx);
-                    }
+                let mut inspect = false;
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    process_summary(ui, self.locale, row);
+                    let id = row["daemon_id"].as_str().unwrap_or_default();
+                    inspect = ui.add_enabled(
+                        enabled && !id.is_empty() && id.trim() == id,
+                        egui::Button::new(translations::text(self.locale, "Inspect process & output")),
+                    ).clicked();
                 });
-                ui.add_space(6.0);
+                if inspect {
+                    self.insights.daemon_id = row["daemon_id"].as_str().unwrap_or_default().into();
+                    self.invalidate_insight();
+                    self.refresh(ctx);
+                    return;
+                }
             }
         } else if data["daemon_id"] == self.insights.daemon_id {
-            if ui
-                .add_enabled(
-                    enabled,
-                    egui::Button::new(translations::text(self.locale, "All processes")),
-                )
-                .clicked()
-            {
+            let mut back = false;
+            ui.horizontal_wrapped(|ui| {
+                back = ui.add_enabled_ui(enabled, |ui| {
+                    theme::quiet_button(ui, translations::text(self.locale, "All processes"))
+                }).inner.clicked();
+                process_summary(ui, self.locale, data);
+            });
+            if back {
                 self.insights.daemon_id.clear();
                 self.invalidate_insight();
                 self.refresh(ctx);
+                return;
             }
-            metric_row(
-                ui,
-                &[
-                    (
-                        "Process",
-                        display_text(self.locale, &data["pid"]),
-                        "Reported process ID",
-                    ),
-                    (
-                        "Status",
-                        display_text(self.locale, &data["status"]),
-                        "Latest observed process state",
-                    ),
-                ],
-                self.locale,
-            );
-            theme::card(ui).show(ui, |ui| {
+            theme::card(ui).show(ui,|ui| {
+                ui.set_min_width(ui.available_width()); ui.strong(translations::text(self.locale, "Latest captured output"));
+                ui.small(translations::text(self.locale, "Up to 30 lines / 8 KiB from the task-owned process buffer. Refresh for the latest sample."));
+                if let Some(output)=data["log_tail"].as_str() {
+                    let output = display_text(self.locale, &Value::String(output.into()));
+                    if ui.add_enabled(!output.is_empty(),egui::Button::new(translations::text(self.locale, "Copy process output"))).clicked() { ui.ctx().copy_text(output.clone()); }
+                    if output.is_empty() { ui.small(translations::text(self.locale, "No output is retained in this buffer.")); }
+                    else { ui.add(egui::Label::new(egui::RichText::new(&output).monospace()).wrap().selectable(true)); }
+                } else { ui.small(translations::text(self.locale, "Captured output was not reported.")); }
+            });
+            ui.collapsing(translations::text(self.locale, "Process details"), |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.strong(display_text(self.locale, &data["name"]));
                 ui.label(display_text(self.locale, &data["command"]));
                 for key in [
                     "daemon_id",
@@ -2042,16 +2133,6 @@ impl Desktop {
                     ))
                     .on_hover_text(display_text(self.locale, &data[key]));
                 }
-            });
-            theme::card(ui).show(ui,|ui| {
-                ui.set_min_width(ui.available_width()); ui.strong(translations::text(self.locale, "Latest captured output"));
-                ui.small(translations::text(self.locale, "Up to 30 lines / 8 KiB from the task-owned process buffer. Refresh for the latest sample."));
-                if let Some(output)=data["log_tail"].as_str() {
-                    let output = display_text(self.locale, &Value::String(output.into()));
-                    if ui.add_enabled(!output.is_empty(),egui::Button::new(translations::text(self.locale, "Copy process output"))).clicked() { ui.ctx().copy_text(output.clone()); }
-                    if output.is_empty() { ui.small(translations::text(self.locale, "No output is retained in this buffer.")); }
-                    else { ui.add(egui::Label::new(egui::RichText::new(&output).monospace()).wrap().selectable(true)); }
-                } else { ui.small(translations::text(self.locale, "Captured output was not reported.")); }
             });
         } else {
             theme::empty_state(
@@ -2104,6 +2185,32 @@ mod tests {
     }
 
     #[test]
+    fn process_detail_checks_identity_and_shows_output_before_metadata() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut app = app("Managed processes", json!({
+            "desktop_root":"/repo","desktop_task_id":"task-a","task_id":"task-a",
+            "daemon_id":"proc-b","pid":2102,"name":"Worker","status":"stopped",
+            "exit_code":0,"command":"hidden command","log_tail":"second worker ready"
+        }));
+        app.insights.daemon_id = "proc-b".into();
+        let render = |app: &mut Desktop| painted(&crate::run_ui_frame(
+            &ctx, input(egui::vec2(760.0, 600.0), vec![]), |ui| {
+                assert!(app.render_insight(ui, &ctx));
+            },
+        ));
+        let result = render(&mut app);
+        assert!(result.contains("second worker ready") && result.contains("PID 2102"), "{result}");
+        assert!(!result.contains("hidden command"));
+        app.snapshot.as_mut().unwrap()["log_tail"] = json!("");
+        assert!(render(&mut app).contains("No output is retained"));
+        app.snapshot.as_mut().unwrap()["log_tail"] = Value::Null;
+        assert!(render(&mut app).contains("Captured output was not reported"));
+        app.snapshot.as_mut().unwrap()["task_id"] = json!("other");
+        assert!(render(&mut app).contains("Selection not verified"));
+    }
+
+    #[test]
     fn czech_task_blackboard_renders_localized_controls_and_empty_state() {
         let ctx = egui::Context::default();
         theme::install(&ctx);
@@ -2135,6 +2242,28 @@ mod tests {
             .filter_map(|(_, node)| node.bounds())
             .min_by(|a, b| a.y0.total_cmp(&b.y0))
             .unwrap_or_else(|| panic!("Missing {label}"));
+        egui::Rect::from_min_max(
+            egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+            egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+        )
+    }
+
+    fn disclosure(output: &egui::FullOutput, label: &str) -> egui::Rect {
+        let bounds = output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                matches!(
+                    node.role(),
+                    egui::accesskit::Role::Button | egui::accesskit::Role::DisclosureTriangle
+                ) && node.label().or_else(|| node.value()) == Some(label)
+            })
+            .and_then(|(_, node)| node.bounds())
+            .unwrap_or_else(|| panic!("Missing disclosure {label}"));
         egui::Rect::from_min_max(
             egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
             egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
@@ -2240,13 +2369,17 @@ mod tests {
     fn capability_workspace_exposes_qualified_scope_and_generation() {
         let ctx = egui::Context::default();
         theme::install(&ctx);
+        ctx.enable_accesskit();
         let data = json!({"version":"test","features":{"tasks":true},"capability_generation":"generation-a",
             "execution_capabilities":{"schema_version":2,"generation_id":"generation-a","profile":"cpu",
                 "tasks":{"classify":{"state":"green","quality":"qualified","reason":"qualified_and_measured",
-                    "routes":[{"model":"tiny-specialist","purpose":"log_level","language":"en","domain":"general",
-                        "modality":"text","provider":"ollama","device_kind":"cpu","device":"test CPU",
-                        "receipt_id":"reviewed-cases","limits":{"max_input_tokens":2048,"max_output_tokens":256,
-                            "max_context_tokens":4096,"max_labels":4}}]},
+                    "routes":[
+                        {"model":"tiny-specialist","purpose":"log_level","language":"en","domain":"general",
+                            "modality":"text","provider":"ollama","device_kind":"cpu","device":"test CPU",
+                            "receipt_id":"reviewed-cases","limits":{"max_input_tokens":2048,"max_output_tokens":256,
+                                "max_context_tokens":4096,"max_labels":4}},
+                        {"model":"route-2"},{"model":"route-3"},{"model":"route-4"},{"model":"route-5"},
+                        {"model":"route-6"},{"model":"route-7"},{"model":"route-8"},{"model":"route-9"}]},
                     "semantic_analysis":{"state":"grey","quality":"unknown","reason":"insufficient_task_evidence","routes":[]}}}});
         let mut app = app("Capabilities", data);
         let size = egui::vec2(1000.0, 900.0);
@@ -2259,9 +2392,7 @@ mod tests {
             "generation-a",
             "1 eligible",
             "1 unknown",
-            "tiny-specialist",
-            "Purpose: log_level",
-            "Input ≤ 2048 tokens",
+            "Qualified routes · 9",
             "Current task qualification is missing",
         ] {
             assert!(
@@ -2269,6 +2400,74 @@ mod tests {
                 "missing capability evidence: {expected} in {content}"
             );
         }
+        assert!(!content.contains("tiny-specialist"));
+        assert!(!content.contains("Purpose: log_level"));
+        assert!(!content.contains("Input ≤ 2048 tokens"));
+        let position = disclosure(&output, "Qualified routes · 9").center();
+        for pressed in [true, false] {
+            let _ = crate::run_ui_frame(
+                &ctx,
+                input(
+                    size,
+                    vec![
+                        egui::Event::PointerMoved(position),
+                        egui::Event::PointerButton {
+                            pos: position,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                ),
+                |ui| app.render_ui(ui),
+            );
+        }
+        let _ = crate::run_ui_frame(&ctx, input(size, vec![]), |ui| app.render_ui(ui));
+        let expanded = crate::run_ui_frame(&ctx, input(size, vec![]), |ui| app.render_ui(ui));
+        let expanded = painted(&expanded);
+        for expected in [
+            "tiny-specialist",
+            "Purpose: log_level",
+            "Input ≤ 2048 tokens",
+            "Output ≤ 256 tokens",
+            "Context ≤ 4096 tokens",
+            "≤ 4 labels",
+            "ollama · cpu · test CPU",
+        ] {
+            assert!(
+                expanded.contains(expected),
+                "missing expanded capability evidence: {expected} in {expanded}"
+            );
+        }
+        let omitted_route_count = "1 additional qualified routes in this snapshot are not shown";
+        let mut scrolled_text = String::new();
+        for _ in 0..8 {
+            let scrolled = crate::run_ui_frame(
+                &ctx,
+                input(
+                    size,
+                    vec![
+                        egui::Event::PointerMoved(egui::pos2(800.0, 800.0)),
+                        egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: egui::vec2(0.0, -600.0),
+                            phase: egui::TouchPhase::Move,
+                            source: egui::MouseWheelSource::Wheel,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                ),
+                |ui| app.render_ui(ui),
+            );
+            scrolled_text = painted(&scrolled);
+            if scrolled_text.contains(omitted_route_count) {
+                break;
+            }
+        }
+        assert!(
+            scrolled_text.contains(omitted_route_count),
+            "the bounded qualified-route count remains reachable after scrolling: {scrolled_text}"
+        );
         assert!(!content.contains("Capability models"));
         assert!(!content.contains("Configured on"));
     }
@@ -2413,6 +2612,34 @@ mod tests {
             "/repo",
             &json!({"coverage":{"error_offset":100}})
         ));
+    }
+
+    #[test]
+    fn plan_coordination_does_not_open_an_unrelated_task_or_swarm() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut app = app("Task blackboard", json!({"sections":{"old":"old note"}}));
+        app.insights.board_id = "previous".into();
+        app.insights.section = "old".into();
+        app.prepare_plan_coordination();
+        assert!(app.insight_request().is_none());
+        assert!(app.snapshot.is_none());
+        assert!(app.insights.board_id.is_empty() && app.insights.section.is_empty());
+        let output = crate::run_ui_frame(&ctx, input(egui::vec2(680.0, 420.0), vec![]), |ui| {
+            assert!(app.render_insight(ui, &ctx));
+        });
+        let text = painted(&output);
+        assert!(text.contains("Choose from Tasks"));
+        assert!(!text.contains("old note") && !text.contains("Load task data"));
+        (app.page, app.view) = view_destination("Agent swarms").unwrap();
+        app.insights.swarm_id = "previous".into();
+        app.insights.swarm_offset = 100;
+        app.insights.swarm_state = "FAILED".into();
+        app.prepare_plan_coordination();
+        let request = app.insight_request().unwrap();
+        assert_eq!(request["op"], "swarm_page");
+        assert_eq!(request["args"]["offset"], 0);
+        assert_eq!(request["args"]["state"], "FAILED");
     }
 
     #[test]
@@ -2712,6 +2939,62 @@ mod tests {
             keys.map(|key| repair_count(&data, key)),
             ["Unknown", "0", "Unknown", "Unknown"]
         );
+    }
+
+    #[test]
+    fn repair_priority_shows_impact_and_next_step_while_evidence_stays_available() {
+        for (locale, impact_label, step_label, unknown, evidence_label) in [
+            (
+                crate::settings::Locale::English,
+                "Impact",
+                "Next step",
+                "Not reported",
+                "Supporting evidence",
+            ),
+            (
+                crate::settings::Locale::Czech,
+                "Dopad",
+                "Další krok",
+                "Nenahlášeno",
+                "Podkladové důkazy",
+            ),
+        ] {
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let mut app = app(
+                "Repair priorities",
+                json!({
+                    "complete":true,
+                    "coverage":{},
+                    "priorities":[{
+                        "priority":"P1",
+                        "name":"Queue latency",
+                        "action":"Inspect endpoint queue",
+                        "kind":"endpoint_queue",
+                        "evidence":{"Summary":"Queue delay observed"}
+                    }]
+                }),
+            );
+            app.locale = locale;
+            let data = app.snapshot.clone().unwrap();
+            let output = crate::run_ui_frame(
+                &ctx,
+                input(egui::vec2(800.0, 600.0), vec![]),
+                |ui| app.repair_priorities(ui, &ctx, &data, true),
+            );
+            let rendered = painted(&output);
+            assert!(rendered.contains(impact_label));
+            assert!(rendered.contains(unknown), "missing explicit unknown impact: {rendered}");
+            assert!(rendered.contains(step_label));
+            assert!(rendered.contains("Inspect endpoint queue"));
+            assert!(rendered.contains(evidence_label));
+            assert!(!rendered.contains("Queue delay observed"));
+            assert!(rendered.contains(&format!(
+                "{} {}",
+                translations::text(locale, "Open"),
+                translations::text(locale, view_label("Endpoint analytics"))
+            )));
+        }
     }
 
     #[test]

@@ -22,6 +22,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Retry", "Opakování"),
     ("No captured text", "Není zachycen žádný text"),
     ("Recorded error", "Zaznamenaná chyba"),
+    ("Error details", "Podrobnosti chyby"),
     ("No error was captured.", "Nebyla zachycena žádná chyba."),
     ("Copy {title}", "Kopírovat: {title}"),
     (
@@ -35,6 +36,10 @@ const CATALOG: &[(&str, &str)] = &[
     (
         "Latest {shown} of {total} captured characters · {previous}",
         "Nejnovějších {shown} z {total} zachycených znaků · {previous}",
+    ),
+    (
+        "Latest {shown} of {total} chars",
+        "Nejnovějších {shown} z {total} znaků",
     ),
     ("Updated {seconds}s ago", "Aktualizováno před {seconds} s"),
     ("Updated {minutes}m ago", "Aktualizováno před {minutes} min"),
@@ -57,10 +62,97 @@ const CATALOG: &[(&str, &str)] = &[
     ("Updated {seconds}s ago", "Aktualizováno před {seconds} s"),
     ("Updated {}m ago", "Aktualizováno před {} min"),
     ("Model", "Model"),
+    ("Model used", "Použitý model"),
+    ("Attempted model", "Model v pokusu"),
+    ("Model reported by response", "Model uvedený v odpovědi"),
+    ("Reported model", "Nahlášený model"),
+    ("Duration", "Doba"),
+    ("Result", "Výsledek"),
+    ("Failure cause", "Příčina selhání"),
+    ("Failure cause was not recorded.", "Příčina selhání nebyla zaznamenána."),
+    (
+        "The model output was cut off before a complete answer was returned.",
+        "Výstup modelu se ukončil dříve, než byla vrácena úplná odpověď.",
+    ),
+    ("Technical details", "Technické podrobnosti"),
+    ("Trace ID", "ID stopy"),
     ("Not reported", "Neuvedeno"),
     ("Recorded duration", "Zaznamenaná doba"),
     ("Tokens", "Tokeny"),
+    ("in", "vstup"),
+    ("out", "výstup"),
+    ("total", "celkem"),
+    ("HTTP status", "HTTP stav"),
+    ("Server write", "Zápis na serveru"),
+    ("Client delivery", "Doručení klientovi"),
+    ("Completed", "Dokončeno"),
+    ("Partial", "Částečný"),
+    ("Interrupted", "Přerušeno"),
+    ("Not attempted", "Nezahájeno"),
+    ("Unknown", "Neznámý"),
+    ("Unconfirmed", "Nepotvrzeno"),
     ("Retained events", "Uchované události"),
+    ("Cache telemetry", "Telemetrie mezipaměti"),
+    ("Telemetry unavailable", "Telemetrie není dostupná"),
+    ("Cache hits", "Zásahy mezipaměti"),
+    ("Cache hit rate", "Míra zásahů do mezipaměti"),
+    ("Cache read tokens", "Tokeny načtené z mezipaměti"),
+    (
+        "Estimated avoided cloud tokens",
+        "Odhad ušetřených cloudových tokenů",
+    ),
+    ("RAG search details", "Podrobnosti hledání RAG"),
+    ("Search query", "Vyhledávací dotaz"),
+    ("Retrieval mode", "Režim vyhledávání"),
+    ("Provider", "Poskytovatel"),
+    ("Project or root", "Projekt nebo kořen"),
+    (
+        "Keyword search fallback was used; semantic retrieval was unavailable.",
+        "Použilo se lexikální náhradní hledání; sémantické vyhledávání nebylo dostupné.",
+    ),
+    (
+        "Semantic search was blocked before loading a backend because the query lacked required retrieval-route details. This does not by itself indicate an index problem.",
+        "Sémantické hledání se před načtením backendu zablokovalo, protože dotaz neobsahoval potřebné údaje pro směrování vyhledávání. Samo o sobě to neznamená problém indexu.",
+    ),
+    (
+        "Semantic search was skipped because the active embedding model identity could not be verified.",
+        "Sémantické hledání se přeskočilo, protože se nepodařilo ověřit identitu aktivního modelu pro vektory.",
+    ),
+    (
+        "Stored document vectors do not match the active embedding model. Select the matching project under Projects and reindex it to restore semantic search.",
+        "Uložené vektory dokumentů neodpovídají aktivnímu modelu. Pro obnovení sémantického hledání vyberte odpovídající projekt v části Projekty a znovu jej zaindexujte.",
+    ),
+    (
+        "This index needs updating. Choose the matching project under Projects, then use Indexing controls.",
+        "Tento index je potřeba aktualizovat. Vyberte odpovídající projekt v části Projekty a použijte Ovládání indexování.",
+    ),
+    (
+        "The index uses an older chunk format. Update the matching project under Projects > Indexing controls.",
+        "Index používá starší formát bloků. Aktualizujte odpovídající projekt v části Projekty > Ovládání indexování.",
+    ),
+    ("Recorded reason", "Zaznamenaný důvod"),
+    ("Search returned no results.", "Hledání nevrátilo žádné výsledky."),
+    ("Ranked results ({count})", "Výsledky podle pořadí ({count})"),
+    ("Search result", "Výsledek hledání"),
+    ("Score", "Skóre"),
+    ("Snippet not captured", "Úryvek nebyl zaznamenán"),
+    ("Lines", "Řádky"),
+    ("Line", "Řádek"),
+    ("Chunk", "Blok"),
+    ("Additional results omitted: {count}", "Další vynechané výsledky: {count}"),
+    (
+        "Search response did not confirm success.",
+        "Odpověď hledání nepotvrdila úspěch.",
+    ),
+    ("Search results are malformed.", "Výsledky hledání mají neplatný formát."),
+    (
+        "Search failed; no result list was returned.",
+        "Hledání selhalo; seznam výsledků se nevrátil.",
+    ),
+    (
+        "Search details were not captured.",
+        "Podrobnosti hledání nebyly zaznamenány.",
+    ),
     (
         "No tool calls in the loaded events",
         "V načtených událostech nejsou žádná volání nástrojů",
@@ -96,12 +188,27 @@ const CATALOG: &[(&str, &str)] = &[
     ("State update", "Aktualizace stavu"),
     ("Event type: {}", "Typ události: {}"),
     ("Trace", "Stopa"),
+    ("Trace {identity}", "Stopa {identity}"),
     ("Retained trace", "Uchovaná stopa"),
     ("State unavailable", "Stav není dostupný"),
+    ("Events: {count}", "Události: {count}"),
     (
-        "{loaded} events loaded · {latest} on latest page · cursor {cursor}",
-        "Načteno událostí: {loaded} · na nejnovější stránce: {latest} · kurzor {cursor}",
+        "Events: {loaded} loaded · {latest} on latest page",
+        "Události: načteno {loaded} · na nejnovější stránce: {latest}",
     ),
+    (
+        "Loaded events: {loaded}; latest page: {latest}",
+        "Načtené události: {loaded}; nejnovější stránka: {latest}",
+    ),
+    (
+        "{loaded} loaded · {retained} retained",
+        "Načteno {loaded} · uchováno {retained}",
+    ),
+    (
+        "Loaded events: {loaded}; retained events: {retained}",
+        "Načtené události: {loaded}; uchované události: {retained}",
+    ),
+    ("Event cursor: {cursor}", "Kurzor událostí: {cursor}"),
     ("Read full event", "Načíst celou událost"),
     (
         "Read this exact event's retained payload, including text beyond the preview",
@@ -146,14 +253,24 @@ const CATALOG: &[(&str, &str)] = &[
     ("Retry content read", "Zkusit obsah načíst znovu"),
     ("Content error", "Chyba obsahu"),
     ("Back to traces", "Zpět na stopy"),
+    ("Back", "Zpět"),
     ("Refresh trace", "Obnovit stopu"),
+    ("Refresh", "Obnovit"),
+    ("Logs", "Logy"),
     ("Trace tools", "Nástroje stopy"),
+    ("Options", "Možnosti"),
+    ("Data", "Data"),
+    ("Technical data", "Technická data"),
     (
         "Event cursors, stored content pages, metrics and redacted export",
         "Kurzor událostí, stránky uloženého obsahu, metriky a export s odstraněnými tajnými údaji",
     ),
     ("Pause live updates", "Pozastavit živé aktualizace"),
     ("Resume live updates", "Pokračovat v živých aktualizacích"),
+    ("Pause", "Pozastavit"),
+    ("Resume", "Pokračovat"),
+    ("Latest", "Nejnovější"),
+    ("Waiting for focus", "Čeká na aktivní okno"),
     ("Jump to latest", "Přejít na nejnovější"),
     (
         "Return to the newest output and resume live updates",
@@ -165,6 +282,10 @@ const CATALOG: &[(&str, &str)] = &[
         "Uchovaný obsah je stále dostupný.",
     ),
     ("Refresh error", "Chyba aktualizace"),
+    (
+        "Trace refresh failed. The last captured content is retained.",
+        "Obnovení stopy selhalo. Poslední zachycený obsah zůstává k dispozici.",
+    ),
     (
         "The last captured content is kept. Refresh the trace to try again.",
         "Poslední zachycený obsah zůstává zachován. Obnovte stopu a zkuste to znovu.",
@@ -180,12 +301,12 @@ const CATALOG: &[(&str, &str)] = &[
     ("Next event page", "Další stránka událostí"),
     ("Follow output", "Sledovat výstup"),
     (
-        "Keep output and thinking at their newest text. Scrolling up holds your reading position; Jump to latest resumes updates.",
-        "Udržovat výstup a uvažování na nejnovějším textu. Posunutím nahoru pozastavíte sledování; volba Přejít na nejnovější obnoví aktualizace.",
+        "Keep the newest output in view while this trace is running.",
+        "Udržovat nejnovější výstup v zobrazení, dokud stopa běží.",
     ),
     (
-        "Reading position held · Jump to latest resumes updates",
-        "Pozice čtení zachována · Přejít na nejnovější obnoví aktualizace",
+        "Reading position held · Latest resumes updates",
+        "Pozice čtení zachována · Nejnovější obnoví aktualizace",
     ),
     (
         "{dropped} loaded events are outside the desktop buffer. Use First event page to read them again.",
@@ -210,6 +331,10 @@ const CATALOG: &[(&str, &str)] = &[
     (
         "No output has been captured yet. It will appear as the model produces it when detailed telemetry is enabled.",
         "Zatím nebyl zachycen žádný výstup. Při zapnuté podrobné telemetrii se bude zobrazovat během generování modelem.",
+    ),
+    (
+        "No model output was captured for this request.",
+        "Pro tento požadavek nebyl zachycen výstup modelu.",
     ),
     (
         "No thinking content was captured. This model or request may not provide a separate thinking stream.",
@@ -269,5 +394,17 @@ mod tests {
     #[test]
     fn trace_workspace_catalog_translates_retained_content() {
         assert_eq!(text(Locale::Czech, "Retained content"), "Uchovaný obsah");
+    }
+
+    #[test]
+    fn trace_workspace_catalog_translates_rag_search_state() {
+        assert_eq!(
+            text(Locale::Czech, "RAG search details"),
+            "Podrobnosti hledání RAG"
+        );
+        assert_eq!(
+            text(Locale::Czech, "Search returned no results."),
+            "Hledání nevrátilo žádné výsledky."
+        );
     }
 }

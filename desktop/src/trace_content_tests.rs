@@ -1,5 +1,182 @@
 use super::*;
 
+#[test]
+fn event_count_summary_collapses_equal_counts_but_keeps_both_counts_accessibly() {
+    let (visible, accessible) = super::trace_event_count_labels(
+        crate::settings::Locale::English,
+        1,
+        1,
+    );
+    assert_eq!(visible, "Events: 1");
+    assert_eq!(accessible, "Loaded events: 1; latest page: 1");
+    assert!(!visible.contains("1 events"));
+
+    let (visible, accessible) = super::trace_event_count_labels(
+        crate::settings::Locale::Czech,
+        3,
+        2,
+    );
+    assert_eq!(visible, "Události: načteno 3 · na nejnovější stránce: 2");
+    assert_eq!(accessible, "Načtené události: 3; nejnovější stránka: 2");
+}
+
+#[test]
+fn restored_empty_latest_page_offers_an_explicit_first_page_read() {
+    let ctx = egui::Context::default();
+    theme::install(&ctx);
+    ctx.enable_accesskit();
+    let size = egui::vec2(1024.0, 760.0);
+    let mut app = app_with_content("Stored content", 14);
+    app.trace_workspace = State::default();
+    app.trace_workspace.tab = Tab::Events;
+    let snapshot = app.snapshot.as_mut().unwrap();
+    snapshot["events"] = json!([]);
+    snapshot["events_total"] = json!(3);
+    snapshot["next_seq"] = json!(3);
+    snapshot["has_more"] = json!(false);
+
+    let output = frame(&ctx, &mut app, Vec::new(), size);
+    let labels: Vec<_> = output
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+        .collect();
+    assert!(labels.contains(&"Loaded events: 0; retained events: 3. Event cursor: 3"));
+    click(&ctx, &mut app, &output, "First event page", size);
+
+    let read = app
+        .trace_workspace
+        .reads
+        .values()
+        .find(|read| read.trace_id == "trace_exact")
+        .expect("Explicit first-page click should create a read for the selected trace");
+    assert_eq!(read.trace_id, "trace_exact");
+    assert_eq!((read.after, read.before), (0, 0));
+}
+
+#[test]
+fn trace_header_localizes_known_actions_and_keeps_raw_route_in_details() {
+    let ctx = egui::Context::default();
+    theme::install(&ctx);
+    ctx.enable_accesskit();
+    let size = egui::vec2(800.0, 600.0);
+    let mut app = app_with_content("Stored content", 14);
+    app.snapshot.as_mut().unwrap()["session"]["action"] = json!("/api/rag/workspaces");
+
+    let output = frame(&ctx, &mut app, Vec::new(), size);
+    let labels: Vec<_> = output
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+        .collect();
+    assert!(labels
+        .iter()
+        .any(|label| label.contains("Search indexes · /api/rag/workspaces")));
+    click(&ctx, &mut app, &output, "Trace details", size);
+    let details = frame(&ctx, &mut app, Vec::new(), size);
+    let detail_labels: Vec<_> = details
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+        .collect();
+    assert!(detail_labels
+        .iter()
+        .any(|label| label.contains("Action · /api/rag/workspaces")));
+
+    let mut unknown = app_with_content("Stored content", 14);
+    unknown.snapshot.as_mut().unwrap()["session"]["action"] = json!("<path>");
+    let output = frame(&ctx, &mut unknown, Vec::new(), size);
+    let labels: Vec<_> = output
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+        .collect();
+    assert!(labels.iter().any(|label| label == &"<path>"));
+}
+
+#[test]
+fn bundle_export_trace_separates_http_server_write_and_unconfirmed_client_delivery() {
+    let ctx = egui::Context::default();
+    theme::install(&ctx);
+    ctx.enable_accesskit();
+    let size = egui::vec2(800.0, 600.0);
+
+    for locale in [
+        crate::settings::Locale::English,
+        crate::settings::Locale::Czech,
+    ] {
+        let mut app = app_with_content("Stored content", 14);
+        app.locale = locale;
+        app.trace_workspace.close_content();
+        app.trace_workspace.tab = Tab::Overview;
+        app.snapshot.as_mut().unwrap()["session"]["response"] = json!({
+            "http_status_code": 200,
+            "server_write_status": "interrupted",
+            "client_delivery": "unconfirmed"
+        });
+        let output = frame(&ctx, &mut app, Vec::new(), size);
+        let labels: Vec<_> = output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        for expected in [
+            format!("{} · 200", translations::text(locale, "HTTP status")),
+            format!(
+                "{} · {}",
+                translations::text(locale, "Server write"),
+                translations::text(locale, "Interrupted")
+            ),
+            format!(
+                "{} · {}",
+                translations::text(locale, "Client delivery"),
+                translations::text(locale, "Unconfirmed")
+            ),
+        ] {
+            assert!(labels.contains(&expected.as_str()), "Missing {expected:?}: {labels:?}");
+        }
+
+        let mut absent = app_with_content("Stored content", 14);
+        absent.locale = locale;
+        absent.trace_workspace.close_content();
+        absent.trace_workspace.tab = Tab::Overview;
+        let output = frame(&ctx, &mut absent, Vec::new(), size);
+        let labels: Vec<_> = output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        assert!(!labels.iter().any(|label| {
+            label.contains(translations::text(locale, "Server write"))
+                || label.contains(translations::text(locale, "Client delivery"))
+        }));
+    }
+}
+
 fn detail(id: &str) -> Value {
     json!({"success":true,"session":{"trace_id":id,"state":"running","action":"reason",
         "request":{"prompt":"Captured input"},"effective_payload":{"messages":[{"content":"Effective input"}]},
@@ -62,7 +239,12 @@ fn button(output: &egui::FullOutput, label: &str) -> egui::Rect {
         .nodes
         .iter()
         .find(|(_, node)| {
-            node.role() == egui::accesskit::Role::Button && node.label() == Some(label)
+            node.role() == egui::accesskit::Role::Button
+                && (node.label() == Some(label)
+                    || (label == "Trace details"
+                        && node
+                            .label()
+                            .is_some_and(|name| name.ends_with(" · Trace details"))))
         })
         .and_then(|(_, node)| node.bounds())
         .unwrap_or_else(|| panic!("Missing {label}"));
@@ -123,22 +305,27 @@ fn trace_index_opens_vision_review_in_the_current_project() {
         )
     };
     render(&mut app, Vec::new());
-    let output = render(&mut app, Vec::new());
-    let position = button(&output, "Vision review").center();
-    for pressed in [true, false] {
-        render(
-            &mut app,
-            vec![
-                egui::Event::PointerMoved(position),
-                egui::Event::PointerButton {
-                    pos: position,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-        );
-    }
+    render(
+        &mut app,
+        vec![egui::Event::Key {
+            key: egui::Key::K,
+            physical_key: Some(egui::Key::K),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        }],
+    );
+    render(&mut app, vec![egui::Event::Text("Vision review".into())]);
+    render(
+        &mut app,
+        vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: Some(egui::Key::Enter),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
     assert_eq!(app.current(), "Vision review");
     assert_eq!(app.repo, "/example-project");
 }
@@ -589,8 +776,12 @@ fn full_compact_window_reserves_visible_retained_text_even_when_updates_fail() {
             .iter()
             .filter_map(|(_, node)| node.label().or_else(|| node.value()))
             .collect();
-        assert!(labels.contains(&format!("Trace {identity}").as_str()));
-        assert!(labels.contains(&"Trace details"));
+        assert!(labels
+            .iter()
+            .any(|label| label.contains(&format!("Trace {identity}"))));
+        assert!(labels
+            .iter()
+            .any(|label| label.ends_with(" · Trace details")));
         assert!(!labels.contains(&"First event page"));
         assert!(!labels.contains(&"Next event page"));
         if failed {
@@ -664,8 +855,32 @@ fn compact_trace_input_displays_both_captured_previews_before_the_fold() {
         .any(|(_, node)| node.label() == Some("First event page")));
     app.trace_workspace.tab = Tab::Events;
     let events = render(&mut app);
-    button(&events, "First event page");
-    button(&events, "Next event page");
+    let event_labels = events
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+        .collect::<Vec<_>>();
+    assert!(event_labels.contains(&"Loaded events: 1; latest page: 1. Event cursor: 1"));
+    assert!(!event_labels.contains(&"First event page"));
+    assert!(!event_labels.contains(&"Next event page"));
+
+    app.snapshot.as_mut().unwrap()["has_more"] = json!(true);
+    let older_available = render(&mut app);
+    button(&older_available, "Next event page");
+    let older_labels = older_available
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+        .collect::<Vec<_>>();
+    assert!(!older_labels.contains(&"First event page"));
 }
 
 #[test]

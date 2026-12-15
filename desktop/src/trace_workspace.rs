@@ -602,6 +602,20 @@ fn state_color(ui: &egui::Ui, state: &str) -> egui::Color32 {
     }
 }
 
+fn trace_state_label(locale: crate::settings::Locale, state: &str) -> &str {
+    let key = match state {
+        "queued" => "Queued",
+        "running" => "Running",
+        "done" | "completed" => "Done",
+        "failed" | "error" => "Failed",
+        "cancelled" | "canceled" => "Cancelled",
+        "expired" => "Expired",
+        "outcome_unknown" => "Outcome unknown",
+        _ => return state,
+    };
+    translations::text(locale, key)
+}
+
 fn duration_label(session: &Value) -> String {
     let duration = session["duration_ms"]
         .as_f64()
@@ -622,15 +636,183 @@ fn duration_label(session: &Value) -> String {
     }
 }
 
-fn token_label(session: &Value) -> String {
+fn trace_model_label(session: &Value) -> Option<(&'static str, &str)> {
+    [
+        (session.get("actual_model"), "Model used"),
+        (session.pointer("/response/model"), "Model reported by response"),
+        (session.pointer("/model_attempt/model"), "Attempted model"),
+        (session.get("model"), "Reported model"),
+    ]
+    .into_iter()
+    .find_map(|(candidate, label)| {
+        candidate
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .map(|value| (label, value))
+    })
+}
+
+fn trace_failure_cause(locale: crate::settings::Locale, session: &Value) -> Option<String> {
+    let state = session["state"].as_str().unwrap_or_default();
+    if !matches!(state, "failed" | "error") {
+        return None;
+    }
+    let raw = [
+        session.pointer("/model_attempt/error"),
+        session.pointer("/model_attempt/error_code"),
+        session.pointer("/response/error"),
+        session.get("error"),
+    ]
+    .into_iter()
+    .find_map(|candidate| {
+        candidate
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+    });
+    let Some(raw) = raw else {
+        return Some(translations::text(locale, "Failure cause was not recorded.").into());
+    };
+    let cause = match raw.trim() {
+        "model_output_truncated" => translations::text(
+            locale,
+            "The model output was cut off before a complete answer was returned.",
+        ),
+        code => {
+            if let Some(cause) = crate::inspector::known_request_failure_cause(locale, code) {
+                return Some(cause.to_owned());
+            }
+            let safe = trace::sanitize(&Value::String(raw.to_owned()));
+            let Some(safe) = safe.as_str().filter(|value| !value.trim().is_empty()) else {
+                return Some(translations::text(locale, "Failure cause was not recorded.").into());
+            };
+            return Some(bounded_error(safe));
+        }
+    };
+    Some(cause.into())
+}
+
+fn render_trace_summary(
+    ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
+    session: &Value,
+) {
+    let model = trace_model_label(session);
+    let duration = duration_label(session);
+    let http_status = trace_http_status(session);
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = 20.0;
+        ui.spacing_mut().item_spacing.y = 1.0;
+        ui.horizontal_wrapped(|ui| {
+            let keep_missing_model_on_one_line = ui.available_width() >= 225.0;
+            let show_model = |ui: &mut egui::Ui| {
+                if let Some((label, value)) = model {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} · {value}",
+                            translations::text(locale, label)
+                        ))
+                        .small(),
+                    );
+                } else {
+                    let label = egui::Label::new(
+                        egui::RichText::new(format!(
+                            "{} · {}",
+                            translations::text(locale, "Model used"),
+                            translations::text(locale, "Not reported")
+                        ))
+                        .small(),
+                    );
+                    if keep_missing_model_on_one_line {
+                        ui.add(label.extend());
+                    } else {
+                        ui.add(label);
+                    }
+                }
+            };
+            let show_duration = |ui: &mut egui::Ui| {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} · {duration}",
+                        translations::text(locale, "Duration")
+                    ))
+                    .small(),
+                );
+            };
+            let show_http = |ui: &mut egui::Ui| {
+                if let Some(status) = http_status {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(format!(
+                                "{} · {status}",
+                                translations::text(locale, "HTTP status")
+                            ))
+                            .small(),
+                        )
+                        .extend(),
+                    );
+                }
+            };
+            if model.is_some() {
+                show_model(ui);
+                show_duration(ui);
+                show_http(ui);
+            } else {
+                show_duration(ui);
+                show_http(ui);
+                show_model(ui);
+            }
+            if let Some(status) = trace_server_write_status(session, locale) {
+                ui.label(egui::RichText::new(status).small());
+            }
+            if let Some(delivery) = trace_client_delivery(session, locale) {
+                ui.label(egui::RichText::new(delivery).small());
+            }
+        });
+    });
+    if let Some(cause) = trace_failure_cause(locale, session) {
+        ui.colored_label(
+            ui.visuals().error_fg_color,
+            format!("{} · {cause}", translations::text(locale, "Failure cause")),
+        );
+    }
+}
+
+fn trace_event_count_labels(
+    locale: crate::settings::Locale,
+    loaded: usize,
+    latest_page: usize,
+) -> (String, String) {
+    let visible = if loaded == latest_page {
+        translations::text(locale, "Events: {count}")
+            .replace("{count}", &loaded.to_string())
+    } else {
+        translations::text(locale, "Events: {loaded} loaded · {latest} on latest page")
+            .replace("{loaded}", &loaded.to_string())
+            .replace("{latest}", &latest_page.to_string())
+    };
+    let accessible = translations::text(locale, "Loaded events: {loaded}; latest page: {latest}")
+        .replace("{loaded}", &loaded.to_string())
+        .replace("{latest}", &latest_page.to_string());
+    (visible, accessible)
+}
+
+fn compact_trace_identity(identity: &str, narrow: bool) -> String {
+    let chars = identity.chars().collect::<Vec<_>>();
+    let edge = if narrow { 4 } else { 8 };
+    if chars.len() <= edge * 2 + 1 {
+        return identity.to_owned();
+    }
+    let prefix = chars.iter().take(edge).collect::<String>();
+    let suffix = chars.iter().skip(chars.len() - edge).collect::<String>();
+    format!("{prefix}…{suffix}")
+}
+
+fn token_label(session: &Value, locale: crate::settings::Locale) -> String {
     let response = &session["response"];
     let total = response
         .pointer("/usage/total_tokens")
         .and_then(Value::as_u64)
         .or_else(|| session["total_tokens"].as_u64());
-    if let Some(total) = total {
-        return total.to_string();
-    }
     let input = response
         .pointer("/usage/prompt_tokens")
         .and_then(Value::as_u64)
@@ -639,12 +821,97 @@ fn token_label(session: &Value) -> String {
         .pointer("/usage/completion_tokens")
         .and_then(Value::as_u64)
         .or_else(|| response["eval_count"].as_u64());
-    match (input, output) {
-        (Some(input), Some(output)) => format!("{input} in · {output} out"),
-        (Some(input), None) => format!("{input} in · — out"),
-        (None, Some(output)) => format!("— in · {output} out"),
-        _ => "—".into(),
+    let mut parts = Vec::new();
+    if input.is_some() || output.is_some() {
+        parts.push(format!(
+            "{} {} · {} {}",
+            input
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "—".into()),
+            translations::text(locale, "in"),
+            output
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "—".into()),
+            translations::text(locale, "out")
+        ));
     }
+    if let Some(total) = total {
+        parts.push(format!("{total} {}", translations::text(locale, "total")));
+    }
+    if parts.is_empty() {
+        "—".into()
+    } else {
+        parts.join(" · ")
+    }
+}
+
+fn trace_http_status(session: &Value) -> Option<u64> {
+    session
+        .pointer("/response/http_status_code")
+        .and_then(Value::as_u64)
+        .or_else(|| session.get("http_status_code").and_then(Value::as_u64))
+        .filter(|status| (100..=599).contains(status))
+}
+
+fn trace_server_write_status(session: &Value, locale: crate::settings::Locale) -> Option<String> {
+    let status = session.pointer("/response/server_write_status")?.as_str()?;
+    let status_label = match status {
+        "completed" => "Completed",
+        "partial" => "Partial",
+        "interrupted" => "Interrupted",
+        "failed" => "Failed",
+        "not_attempted" => "Not attempted",
+        "unknown" => "Unknown",
+        _ => return None,
+    };
+    Some(format!(
+        "{} · {}",
+        translations::text(locale, "Server write"),
+        translations::text(locale, status_label)
+    ))
+}
+
+fn trace_client_delivery(session: &Value, locale: crate::settings::Locale) -> Option<String> {
+    match session.pointer("/response/client_delivery")?.as_str()? {
+        "unconfirmed" => Some(format!(
+            "{} · {}",
+            translations::text(locale, "Client delivery"),
+            translations::text(locale, "Unconfirmed")
+        )),
+        _ => None,
+    }
+}
+
+fn render_trace_telemetry(ui: &mut egui::Ui, locale: crate::settings::Locale, metrics: &Value) {
+    ui.horizontal_wrapped(|ui| {
+        ui.small(translations::text(locale, "Cache telemetry"));
+        if metrics["available"] != true {
+            ui.small(translations::text(locale, "Telemetry unavailable"));
+            return;
+        }
+        let count = |key: &str| {
+            metrics[key]
+                .as_u64()
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "—".into())
+        };
+        let hit_rate = metrics["cache_hit_rate"]
+            .as_f64()
+            .filter(|value| value.is_finite() && (0.0..=1.0).contains(value))
+            .map(|value| format!("{:.1}%", value * 100.0))
+            .unwrap_or_else(|| "—".into());
+        for (label, value) in [
+            ("Cache hits", count("cache_hits")),
+            ("Cache hit rate", hit_rate),
+            ("Cache read tokens", count("cache_read_tokens")),
+            (
+                "Estimated avoided cloud tokens",
+                count("avoided_cloud_tokens"),
+            ),
+        ] {
+            ui.small(format!("{} · {value}", translations::text(locale, label)));
+        }
+    });
 }
 
 /// Keep stream previews at their newest end without cutting a UTF-8 character.
@@ -680,6 +947,9 @@ fn content_panel(
     rows: usize,
     header_controls: impl FnOnce(&mut egui::Ui),
 ) -> Option<egui::scroll_area::ScrollAreaOutput<egui::Response>> {
+    let compact_stream_panel =
+        matches!(title, "Output" | "Thinking")
+            && ui.ctx().input(|input| input.content_rect().height() < 700.0);
     let text = value.filter(|value| !value.is_null()).map(|value| {
         if let Some(text) = value.as_str() {
             std::borrow::Cow::Borrowed(text)
@@ -687,10 +957,20 @@ fn content_panel(
             std::borrow::Cow::Owned(serde_json::to_string_pretty(value).unwrap_or_default())
         }
     });
-    theme::card(ui).show(ui, |ui| {
+    let card = if compact_stream_panel {
+        theme::card(ui).inner_margin(6)
+    } else {
+        theme::card(ui)
+    };
+    card.show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
-            ui.strong(title);
+            let display_title = match title {
+                "Output" => translations::text(locale, "Output"),
+                "Thinking" => translations::text(locale, "Thinking"),
+                _ => title,
+            };
+            ui.strong(display_title);
             let state = trace::capture_state(value, "");
             if state != "Produced" {
                 theme::badge(ui, translations::text(locale, state), theme::muted(ui));
@@ -740,6 +1020,14 @@ fn stream_panel(
     follow: bool,
     rows: usize,
 ) -> bool {
+    let screen_height = ui.ctx().input(|input| input.content_rect().height());
+    let short_window = screen_height < 700.0;
+    let line_height = ui.text_style_height(&egui::TextStyle::Monospace).max(1.0);
+    let reader_rows = if short_window {
+        (((screen_height - 370.0) / line_height).floor().max(6.0) as usize).min(rows)
+    } else {
+        rows
+    };
     let (title, value) = if field == "thinking" {
         ("Thinking", projection.thinking)
     } else {
@@ -760,14 +1048,44 @@ fn stream_panel(
                     "earlier output is available in the retained reader"
                 },
             );
-            let summary = translations::text(
+            let full_summary = translations::text(
                 locale,
                 "Latest {shown} of {total} captured characters · {previous}",
             )
             .replace("{shown}", &shown.to_string())
             .replace("{total}", &total.to_string())
             .replace("{previous}", previous);
-            ui.add(egui::Label::new(egui::RichText::new(summary).small().weak()).wrap());
+            if short_window {
+                let compact_summary = translations::text(locale, "Latest {shown} of {total} chars")
+                    .replace("{shown}", &shown.to_string())
+                    .replace("{total}", &total.to_string());
+                let value = value.map(|value| {
+                    if value["preview_position"] == "tail" && value["preview"].is_string() {
+                        &value["preview"]
+                    } else {
+                        value
+                    }
+                });
+                let output = content_panel(
+                    ui,
+                    locale,
+                    title,
+                    value,
+                    empty,
+                    follow,
+                    reader_rows,
+                    move |ui| {
+                        let response = ui
+                            .small(egui::RichText::new(compact_summary).weak())
+                            .on_hover_text(full_summary.clone());
+                        response.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Label, true, &full_summary)
+                        });
+                    },
+                );
+                return output.is_some_and(|output| reader_scrolled_away(ui, title, &output));
+            }
+            ui.add(egui::Label::new(egui::RichText::new(full_summary).small().weak()).wrap());
         }
     }
     let value = value.map(|value| {
@@ -777,7 +1095,7 @@ fn stream_panel(
             value
         }
     });
-    let output = content_panel(ui, locale, title, value, empty, follow, rows, |_| {});
+    let output = content_panel(ui, locale, title, value, empty, follow, reader_rows, |_| {});
     output.is_some_and(|output| reader_scrolled_away(ui, title, &output))
 }
 
@@ -840,10 +1158,12 @@ fn live_label_for(
     idle: bool,
     reading: bool,
 ) -> &'static str {
-    if !follow || !focused {
+    if !follow {
         translations::text(locale, "Paused")
     } else if reading {
         translations::text(locale, "Updating…")
+    } else if !focused {
+        translations::text(locale, "Waiting for focus")
     } else if !idle {
         translations::text(locale, "Waiting for current operation")
     } else {
@@ -872,19 +1192,24 @@ fn observed_age(locale: crate::settings::Locale, elapsed: Duration) -> String {
     }
 }
 
-fn trace_details(
+fn trace_metadata(
     ui: &mut egui::Ui,
     locale: crate::settings::Locale,
     session: &Value,
     snapshot: &Value,
     observed: Option<Instant>,
-    selected: Tab,
-) -> Option<Tab> {
-    let mut next = None;
+) {
     if let Some(observed) = observed {
         ui.small(observed_age(locale, observed.elapsed()));
     }
     ui.horizontal_wrapped(|ui| {
+        if let Some(trace_id) = session["trace_id"].as_str().filter(|id| !id.is_empty()) {
+            ui.small(format!("{} · {trace_id}", translations::text(locale, "Trace ID")));
+        }
+        if let Some(action) = session["action"].as_str().filter(|action| !action.is_empty()) {
+            let label = records::localized_column_label(locale, "action");
+            ui.small(format!("{label} · {action}")).on_hover_text(action);
+        }
         for (label, value) in [
             (
                 translations::text(locale, "Model"),
@@ -898,7 +1223,10 @@ fn trace_details(
                 translations::text(locale, "Recorded duration"),
                 duration_label(session),
             ),
-            (translations::text(locale, "Tokens"), token_label(session)),
+            (
+                translations::text(locale, "Tokens"),
+                token_label(session, locale),
+            ),
             (
                 translations::text(locale, "Retained events"),
                 snapshot["events_total"]
@@ -911,51 +1239,64 @@ fn trace_details(
                 .on_hover_text(value);
         }
     });
+    render_trace_telemetry(ui, locale, &snapshot["metrics"]);
+}
+
+fn trace_tabs(
+    ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
+    selected: Tab,
+) -> Option<Tab> {
+    let mut next = None;
     let mut tab_responses = Vec::with_capacity(Tab::ALL.len());
     let mut focus_tab = None;
-    ui.horizontal_wrapped(|ui| {
-        for (index, tab) in Tab::ALL.into_iter().enumerate() {
-            let response = ui.add(
-                egui::Button::new(translations::text(locale, tab.label()))
-                    .selected(selected == tab),
-            );
-            if response.clicked() {
-                next = Some(tab);
-                response.request_focus();
-            }
-            if response.has_focus() {
-                let key = ui.input(|input| {
-                    input.events.iter().find_map(|event| match event {
-                        egui::Event::Key {
-                            key,
-                            pressed: true,
-                            modifiers: egui::Modifiers::NONE,
-                            ..
-                        } if matches!(
-                            key,
-                            egui::Key::ArrowLeft
-                                | egui::Key::ArrowRight
-                                | egui::Key::Home
-                                | egui::Key::End
-                        ) =>
-                        {
-                            Some(*key)
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding.x = 4.0;
+        ui.spacing_mut().item_spacing.x = 3.0;
+        ui.horizontal_wrapped(|ui| {
+            for (index, tab) in Tab::ALL.into_iter().enumerate() {
+                let response = ui.add(
+                    egui::Button::new(translations::text(locale, tab.label()))
+                        .selected(selected == tab),
+                );
+                if response.clicked() {
+                    next = Some(tab);
+                    response.request_focus();
+                }
+                if response.has_focus() {
+                    let key = ui.input(|input| {
+                        input.events.iter().find_map(|event| match event {
+                            egui::Event::Key {
+                                key,
+                                pressed: true,
+                                modifiers: egui::Modifiers::NONE,
+                                ..
+                            } if matches!(
+                                key,
+                                egui::Key::ArrowLeft
+                                    | egui::Key::ArrowRight
+                                    | egui::Key::Home
+                                    | egui::Key::End
+                            ) =>
+                            {
+                                Some(*key)
+                            }
+                            _ => None,
+                        })
+                    });
+                    if let Some(key) = key {
+                        if let Some(target) = trace_tab_key_target(index, key) {
+                            ui.input_mut(|input| {
+                                input.consume_key(egui::Modifiers::NONE, key);
+                            });
+                            next = Some(target);
+                            focus_tab = Some(target);
                         }
-                        _ => None,
-                    })
-                });
-                if let Some(key) = key {
-                    if let Some(target) = trace_tab_key_target(index, key) {
-                        ui.input_mut(|input| {
-                            input.consume_key(egui::Modifiers::NONE, key);
-                        });
-                        next = Some(target);
-                        focus_tab = Some(target);
                     }
                 }
+                tab_responses.push((tab, response));
             }
-            tab_responses.push((tab, response));
-        }
+        });
     });
     if let Some(target) = focus_tab {
         if let Some((_, response)) = tab_responses.iter().find(|(tab, _)| *tab == target) {
@@ -963,6 +1304,267 @@ fn trace_details(
         }
     }
     next
+}
+
+fn trace_details(
+    ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
+    session: &Value,
+    snapshot: &Value,
+    observed: Option<Instant>,
+    selected: Tab,
+) -> Option<Tab> {
+    trace_metadata(ui, locale, session, snapshot, observed);
+    trace_tabs(ui, locale, selected)
+}
+
+fn is_rag_search_trace(session: &Value) -> bool {
+    session["action"]
+        .as_str()
+        .and_then(|action| action.split('?').next())
+        .is_some_and(|path| path.trim_end_matches('/') == "/api/rag/search")
+}
+
+fn trace_field_text(value: &Value, keys: &[&str]) -> Option<String> {
+    keys.iter().find_map(|key| {
+        let value = value.get(*key)?;
+        match value {
+            Value::String(text) if !text.trim().is_empty() => Some(text.clone()),
+            Value::Number(_) | Value::Bool(_) => Some(value.to_string()),
+            _ => None,
+        }
+    })
+}
+
+fn render_rag_search_details(
+    ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
+    session: &Value,
+) {
+    if !is_rag_search_trace(session) {
+        return;
+    }
+
+    let request = trace::sanitize(
+        session
+            .get("effective_payload")
+            .filter(|value| !value.is_null())
+            .or_else(|| session.get("request"))
+            .unwrap_or(&Value::Null),
+    );
+    let response = trace::sanitize(&session["response"]);
+    let search_error = trace_field_text(&response, &["error"])
+        .or_else(|| trace_field_text(session, &["error"]));
+    ui.add_space(8.0);
+    theme::card(ui).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.heading(translations::text(locale, "RAG search details"));
+
+        let query = trace_field_text(&request, &["query", "search_query", "term"])
+            .or_else(|| trace_field_text(&response, &["query", "search_query", "term"]));
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(translations::text(locale, "Search query"));
+            ui.label(query.as_deref().unwrap_or(translations::text(locale, "Not captured")));
+        });
+
+        let mode = trace_field_text(&response, &["retrieval_mode", "mode"]);
+        let provider = trace_field_text(&response, &["provider", "retrieval_provider"]);
+        let root = trace_field_text(&response, &["root", "workspace", "project"])
+            .or_else(|| trace_field_text(&request, &["root", "workspace", "project"]));
+        ui.horizontal_wrapped(|ui| {
+            for (label, value) in [
+                ("Retrieval mode", mode.as_deref()),
+                ("Provider", provider.as_deref()),
+                ("Project or root", root.as_deref()),
+            ] {
+                if let Some(value) = value {
+                    ui.small(format!("{} · {value}", translations::text(locale, label)));
+                }
+            }
+        });
+
+        let semantic_fallback_reason = response["semantic_fallback_reason"]
+            .as_str()
+            .filter(|value| !value.is_empty());
+        let query_embedding_unqualified = response["semantic_fallback"]
+            == "embedding_qualification_unavailable"
+            || response["fallback"] == "embedding_qualification_unavailable"
+            || response["reason"] == "embedding_disabled"
+            || semantic_fallback_reason
+                .is_some_and(|reason| reason.starts_with("query embedding lacks"));
+        let lexical_fallback = mode.as_deref() == Some("lexical_fallback")
+            || response["result_source"] == "lexical_fallback"
+            || response["semantic_fallback_used"] == true
+            || response["laya_retrieval_fallback"].is_string();
+        let embedding_identity_unavailable = response["semantic_fallback"]
+            == "embedding_identity_unavailable"
+            || response["fallback"] == "embedding_identity_unavailable"
+            || response["reason"]
+                .as_str()
+                .is_some_and(|reason| reason.starts_with("query embedding did not report"));
+        let document_embedding_identity_mismatch = response["semantic_fallback"]
+            == "document_embedding_identity_mismatch"
+            || response["fallback"] == "document_embedding_identity_mismatch";
+        let warning_color = ui.visuals().warn_fg_color;
+        if query_embedding_unqualified {
+            ui.colored_label(
+                warning_color,
+                translations::text(
+                    locale,
+                    "Semantic search was blocked before loading a backend because the query lacked required retrieval-route details. This does not by itself indicate an index problem.",
+                ),
+            );
+            if let Some(reason) = semantic_fallback_reason {
+                let detail = format!(
+                    "{} · {reason}",
+                    translations::text(locale, "Recorded reason")
+                );
+                ui.small(detail);
+            }
+        } else if embedding_identity_unavailable {
+            ui.colored_label(
+                warning_color,
+                translations::text(
+                    locale,
+                    "Semantic search was skipped because the active embedding model identity could not be verified.",
+                ),
+            );
+        }
+        if lexical_fallback {
+            let message = translations::text(
+                locale,
+                "Keyword search fallback was used; semantic retrieval was unavailable.",
+            );
+            ui.colored_label(warning_color, message);
+        }
+        let stale_reason = response["stale_reason"].as_str().filter(|value| !value.is_empty());
+        if response["reindex_required"] == true
+            || response["index_state"] == "stale"
+            || stale_reason.is_some()
+        {
+            let message = if document_embedding_identity_mismatch {
+                translations::text(
+                    locale,
+                    "Stored document vectors do not match the active embedding model. Select the matching project under Projects and reindex it to restore semantic search.",
+                )
+                .to_owned()
+            } else if stale_reason == Some("chunker_version_mismatch") {
+                translations::text(
+                    locale,
+                    "The index uses an older chunk format. Update the matching project under Projects > Indexing controls.",
+                )
+                .to_owned()
+            } else {
+                translations::text(
+                    locale,
+                    "This index needs updating. Choose the matching project under Projects, then use Indexing controls.",
+                )
+                .to_owned()
+            };
+            ui.colored_label(warning_color, message);
+            if let Some(reason) = stale_reason {
+                let detail = format!(
+                    "{} · {reason}",
+                    translations::text(locale, "Recorded reason")
+                );
+                ui.small(detail);
+            }
+        }
+
+        match response
+            .get("results")
+            .or_else(|| response.get("hits"))
+            .or_else(|| response.get("sources"))
+        {
+            Some(Value::Array(results)) if response["success"] == true => {
+                ui.separator();
+                if results.is_empty() {
+                    ui.label(translations::text(locale, "Search returned no results."));
+                    return;
+                }
+                let result_count = translations::text(locale, "Ranked results ({count})")
+                    .replace("{count}", &results.len().to_string());
+                ui.strong(result_count);
+                for (index, item) in results.iter().take(50).enumerate() {
+                    ui.add_space(5.0);
+                    ui.horizontal_wrapped(|ui| {
+                        let rank = trace_field_text(item, &["rank"])
+                            .unwrap_or_else(|| (index + 1).to_string());
+                        ui.label(format!("{rank}."));
+                        let title = trace_field_text(
+                            item,
+                            &["title", "name", "path", "file", "filename"],
+                        )
+                        .unwrap_or_else(|| translations::text(locale, "Search result").into());
+                        ui.add(egui::Label::new(egui::RichText::new(title).strong()).wrap());
+                        if let Some(score) =
+                            trace_field_text(item, &["score", "relevance", "similarity"])
+                        {
+                            ui.small(format!("{} · {score}", translations::text(locale, "Score")));
+                        }
+                    });
+                    let snippet = trace_field_text(
+                        item,
+                        &["snippet", "text", "content", "summary", "description"],
+                    )
+                    .unwrap_or_else(|| translations::text(locale, "Snippet not captured").into());
+                    ui.add(egui::Label::new(snippet).wrap());
+                    if let Some(path) = trace_field_text(item, &["path", "file", "filename"]) {
+                        let start = trace_field_text(item, &["start_line", "startLine", "line"]);
+                        let end = trace_field_text(item, &["end_line", "endLine"]);
+                        let chunk = trace_field_text(item, &["chunk_no", "chunk"]);
+                        let location = match (start, end) {
+                            (Some(start), Some(end)) => format!(
+                                "{path} · {} {start}–{end}",
+                                translations::text(locale, "Lines")
+                            ),
+                            (Some(start), None) => {
+                                format!("{path} · {} {start}", translations::text(locale, "Line"))
+                            }
+                            (None, _) if chunk.is_some() => format!(
+                                "{path} · {} {}",
+                                translations::text(locale, "Chunk"),
+                                chunk.as_deref().unwrap_or_default()
+                            ),
+                            _ => path,
+                        };
+                        ui.small(location);
+                    }
+                    if index + 1 < results.len().min(50) {
+                        ui.separator();
+                    }
+                }
+                if results.len() > 50 {
+                    ui.small(
+                        translations::text(locale, "Additional results omitted: {count}")
+                            .replace("{count}", &(results.len() - 50).to_string()),
+                    );
+                }
+            }
+            Some(Value::Array(_)) => {
+                ui.label(translations::text(locale, "Search response did not confirm success."));
+                if let Some(error) = &search_error {
+                    ui.small(error);
+                }
+            }
+            Some(_) => {
+                ui.label(translations::text(locale, "Search results are malformed."));
+            }
+            None
+                if response["success"] == false
+                    || matches!(session["state"].as_str(), Some("failed" | "error"))
+                    || search_error.is_some() =>
+            {
+                ui.label(translations::text(locale, "Search failed; no result list was returned."));
+                if let Some(error) = &search_error {
+                    ui.small(error);
+                }
+            }
+            None => {
+                ui.label(translations::text(locale, "Search details were not captured."));
+            }
+        };
+    });
 }
 
 fn trace_tab_key_target(index: usize, key: egui::Key) -> Option<Tab> {
@@ -1191,7 +1793,7 @@ fn output_content_controls(
                 idle,
             )
             .or(action.take());
-        } else if trace::capture_state(session.get("response"), "") == "Produced" {
+        } else if trace::output_recorded(session.get("response")).is_some() {
             action = read_content_button(
                 ui,
                 translations::text(locale, "Read captured response"),
@@ -1311,6 +1913,20 @@ fn retained_content_panel(
                         ContentAction::Close
                     });
                 }
+                if content.field == "output"
+                    && ui
+                        .add_enabled(
+                            idle,
+                            egui::Button::new(translations::text(locale, "Jump to latest")),
+                        )
+                        .on_hover_text(translations::text(
+                            locale,
+                            "Return to the newest output and resume live updates",
+                        ))
+                        .clicked()
+                {
+                    action = Some(ContentAction::Latest);
+                }
                 if let Some(text) = content.text().filter(|text| !text.is_empty()) {
                     if ui.small_button(translations::text(locale, "Copy this page")).clicked() {
                         ui.ctx().copy_text(text.to_owned());
@@ -1374,10 +1990,16 @@ impl Desktop {
                 }
             }
             ContentAction::Latest => {
+                let resume_live = selected_trace_snapshot(
+                    self.snapshot.as_ref(),
+                    &self.snapshot_view,
+                    &self.entity,
+                )
+                .is_some_and(|snapshot| is_active(&snapshot["session"]));
                 self.trace_workspace.close_content();
                 self.trace_workspace.tab = Tab::Output;
-                self.trace_workspace.follow_output = true;
-                self.trace_workspace.follow = true;
+                self.trace_workspace.follow_output = resume_live;
+                self.trace_workspace.follow = resume_live;
                 self.submit(
                     ctx,
                     "Trace detail".into(),
@@ -1437,6 +2059,14 @@ impl Desktop {
                         operation.label == "Trace detail" && operation.scope_id == self.scope_id
                     }) || self.trace_workspace.error.is_some()
                         || self.trace_workspace.content.is_some())))
+    }
+
+    pub(super) fn uses_compact_trace_toolbar(&self, ctx: &egui::Context) -> bool {
+        self.current() == "Trace index"
+            && self.has_selected_trace()
+            && !self.raw_view
+            && !self.shell.expanded_actions
+            && ctx.input(|input| input.content_rect().height() < 700.0)
     }
 
     pub(super) fn refresh_selected_trace(&mut self, ctx: &egui::Context) -> bool {
@@ -1511,73 +2141,140 @@ impl Desktop {
         let mut content_action = None;
         let mut scrolled_away = false;
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(
-                    self.can_navigate(),
-                    egui::Button::new(translations::text(self.locale, "Back to traces")),
-                )
-                .clicked()
-            {
+            let compact_trace_toolbar = self.uses_compact_trace_toolbar(ctx);
+            if compact_trace_toolbar && ui.available_width() < 420.0 {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                ui.spacing_mut().button_padding.x = 4.0;
+            }
+            let compact_controls = ui.available_width() < 650.0;
+            let back_label = translations::text(self.locale, "Back to traces");
+            let back_visible = translations::text(
+                self.locale,
+                if compact_controls { "Back" } else { "Back to traces" },
+            );
+            let back_response = ui
+                .add_enabled(self.can_navigate(), egui::Button::new(back_visible))
+                .on_hover_text(back_label);
+            let back_enabled = back_response.enabled();
+            back_response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, back_enabled, back_label)
+            });
+            if back_response.clicked() {
                 back = true;
             }
-            if ui
-                .add_enabled(
-                    idle,
-                    egui::Button::new(translations::text(self.locale, "Refresh trace")),
+            let refresh_label = translations::text(self.locale, "Refresh trace");
+            let refresh_visible = translations::text(
+                self.locale,
+                if compact_controls { "Refresh" } else { "Refresh trace" },
+            );
+            let refresh_response = ui
+                .add_enabled(idle, egui::Button::new(refresh_visible))
+                .on_hover_text(refresh_label);
+            let refresh_enabled = refresh_response.enabled();
+            refresh_response.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::Role::Button,
+                    refresh_enabled,
+                    refresh_label,
                 )
-                .clicked()
-            {
+            });
+            if refresh_response.clicked() {
                 load_after = Some(self.trace_workspace.cursor);
             }
             if offer_logs {
-                open_logs = ui
-                    .add_enabled(
-                        self.can_navigate(),
-                        egui::Button::new(translations::text(self.locale, "Service logs")),
-                    )
-                    .on_hover_text(translations::text(
-                        self.locale,
-                        "Filter the latest Hub log by this request ID",
-                    ))
-                    .clicked();
+                let logs_label = translations::text(self.locale, "Service logs");
+                let logs_visible = translations::text(
+                    self.locale,
+                    if compact_controls { "Logs" } else { "Service logs" },
+                );
+                let logs_response = ui
+                    .add_enabled(self.can_navigate(), egui::Button::new(logs_visible))
+                    .on_hover_text(logs_label);
+                let logs_enabled = logs_response.enabled();
+                logs_response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, logs_enabled, logs_label)
+                });
+                open_logs = logs_response.clicked();
             }
-            if ui
-                .add_enabled(
-                    self.can_edit_context(),
-                    egui::Button::new(translations::text(self.locale, "Trace tools")),
-                )
+            let tools_label = translations::text(self.locale, "Trace tools");
+            let tools_visible = translations::text(
+                self.locale,
+                if compact_controls { "Options" } else { "Trace tools" },
+            );
+            let tools_response = ui
+                .add_enabled(self.can_edit_context(), egui::Button::new(tools_visible))
                 .on_hover_text(translations::text(
                     self.locale,
                     "Event cursors, stored content pages, metrics and redacted export",
-                ))
-                .clicked()
-            {
+                ));
+            let tools_enabled = tools_response.enabled();
+            tools_response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, tools_enabled, tools_label)
+            });
+            if tools_response.clicked() {
                 self.shell.expanded_actions = true;
             }
+            if compact_trace_toolbar {
+                ui.menu_button(translations::text(self.locale, "Data"), |ui| {
+                    if ui.button(translations::text(self.locale, "Technical data")).clicked() {
+                        self.raw_view = true;
+                        ui.close();
+                    }
+                });
+            }
             if active
-                && ui
-                    .add(egui::Button::new(if self.trace_workspace.follow {
-                        translations::text(self.locale, "Pause live updates")
-                    } else {
-                        translations::text(self.locale, "Resume live updates")
-                    }))
-                    .clicked()
             {
-                self.trace_workspace.follow = !self.trace_workspace.follow;
-                if self.trace_workspace.follow && idle {
-                    load_after = Some(self.trace_workspace.cursor);
+                let full_label = translations::text(
+                    self.locale,
+                    if self.trace_workspace.follow {
+                        "Pause live updates"
+                    } else {
+                        "Resume live updates"
+                    },
+                );
+                let compact_label = translations::text(
+                    self.locale,
+                    if self.trace_workspace.follow { "Pause" } else { "Resume" },
+                );
+                let response = ui
+                    .add(egui::Button::new(compact_label))
+                    .on_hover_text(full_label);
+                let enabled = response.enabled();
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, enabled, full_label)
+                });
+                if response.clicked() {
+                    self.trace_workspace.follow = !self.trace_workspace.follow;
+                    if self.trace_workspace.follow && idle {
+                        load_after = Some(self.trace_workspace.cursor);
+                    }
                 }
             }
-            if (!self.trace_workspace.follow_output || self.trace_workspace.content.is_some())
-                && ui
-                    .button(translations::text(self.locale, "Jump to latest"))
+            if self.trace_workspace.content.is_some() {
+                if ui.button(translations::text(self.locale, "Back to trace")).clicked() {
+                    content_action = Some(ContentAction::Close);
+                }
+            }
+            let show_jump_to_latest = active
+                && (self.trace_workspace.content.is_some()
+                    || !self.trace_workspace.follow
+                    || !self.trace_workspace.follow_output
+                    || self.trace_workspace.backward_page);
+            if show_jump_to_latest {
+                let full_label = translations::text(self.locale, "Jump to latest");
+                let response = ui
+                    .button(translations::text(self.locale, "Latest"))
                     .on_hover_text(translations::text(
                         self.locale,
                         "Return to the newest output and resume live updates",
-                    ))
-                    .clicked()
-            {
-                content_action = Some(ContentAction::Latest);
+                    ));
+                let enabled = response.enabled();
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, enabled, full_label)
+                });
+                if response.clicked() {
+                    content_action = Some(ContentAction::Latest);
+                }
             }
         });
         if let (true, Some(request_id)) = (open_logs, request_id_for_logs) {
@@ -1620,11 +2317,15 @@ impl Desktop {
                             translations::text(self.locale, "Updates paused"),
                             ui.visuals().error_fg_color,
                         );
-                        ui.label(error);
                         ui.small(translations::text(
                             self.locale,
-                            "The last captured content is kept. Refresh the trace to try again.",
+                            "Trace refresh failed. The last captured content is retained.",
                         ));
+                        error_details_menu(
+                            ui,
+                            translations::text(self.locale, "Refresh error"),
+                            error,
+                        );
                     }
                 });
         }
@@ -1634,11 +2335,6 @@ impl Desktop {
             selected_trace_snapshot(self.snapshot.as_ref(), &self.snapshot_view, &self.entity)
         else {
             if let Some(content) = &self.trace_workspace.content {
-                ui.small(format!(
-                    "{} {}",
-                    translations::text(self.locale, "Trace"),
-                    self.entity
-                ));
                 content_action = retained_content_panel(
                     ui,
                     self.locale,
@@ -1670,32 +2366,53 @@ impl Desktop {
             return true;
         };
         let session = projection.session;
-        let compact_reader = self.trace_workspace.content.is_some()
-            && ctx.input(|input| input.content_rect().height() < 700.0);
+        let compact_summary = ctx.input(|input| input.content_rect().height() < 700.0);
+        let compact_reader = compact_summary && self.trace_workspace.content.is_some();
+        let narrow_trace_identity = ui.available_width() < 600.0;
         let mut selected_tab = None;
         ui.add_space(8.0);
         theme::card(ui)
-            .inner_margin(if compact_reader { 8 } else { 12 })
+            .inner_margin(if compact_summary { 8 } else { 12 })
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
-                    ui.add(
+                    let raw_action = session["action"]
+                        .as_str()
+                        .filter(|value| !value.is_empty());
+                    let friendly_action = raw_action
+                        .and_then(|action| crate::views::known_request_action_label(self.locale, action));
+                    let displayed_action = friendly_action
+                        .or(raw_action)
+                        .unwrap_or(translations::text(self.locale, "Retained trace"));
+                    let mut action_response = ui.add(
                         egui::Label::new(
-                            egui::RichText::new(
-                                session["action"]
-                                    .as_str()
-                                    .filter(|value| !value.is_empty())
-                                    .unwrap_or(translations::text(self.locale, "Retained trace")),
-                            )
-                            .size(if compact_reader { 15.0 } else { 19.0 })
-                            .strong(),
+                            egui::RichText::new(displayed_action)
+                                .size(if compact_reader { 15.0 } else { 19.0 })
+                                .strong(),
                         )
                         .wrap(),
                     );
+                    if let (Some(raw_action), Some(friendly_action)) =
+                        (raw_action, friendly_action)
+                    {
+                        action_response = action_response.on_hover_text(raw_action);
+                        let accessible_action = format!("{friendly_action} · {raw_action}");
+                        action_response.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::Role::Label,
+                                true,
+                                &accessible_action,
+                            )
+                        });
+                    }
                     let state = session["state"]
                         .as_str()
                         .unwrap_or(translations::text(self.locale, "State unavailable"));
-                    theme::badge(ui, state, state_color(ui, state));
+                    theme::badge(
+                        ui,
+                        trace_state_label(self.locale, state),
+                        state_color(ui, state),
+                    );
                     if is_active(session) {
                         let live = self.trace_workspace.follow && ctx.input(|input| input.focused);
                         let reading = self.operations.iter().any(|operation| {
@@ -1717,39 +2434,78 @@ impl Desktop {
                             },
                         );
                     }
-                    if compact_reader {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(format!(
-                                    "{} {}",
-                                    translations::text(self.locale, "Trace"),
-                                    self.entity
-                                ))
-                                .small(),
+                    let full_identity = translations::text(self.locale, "Trace {identity}")
+                        .replace("{identity}", &self.entity);
+                    let short_identity = compact_trace_identity(&self.entity, narrow_trace_identity);
+                    let compact_identity = if compact_summary && narrow_trace_identity {
+                        translations::text(self.locale, "Trace details").to_owned()
+                    } else {
+                        translations::text(self.locale, "Trace {identity}")
+                            .replace("{identity}", &short_identity)
+                    };
+                    if compact_summary {
+                        let details_label = translations::text(self.locale, "Trace details");
+                        let accessible_identity = format!("{full_identity} · {details_label}");
+                        let menu = ui.menu_button(compact_identity, |ui| {
+                            if compact_reader {
+                                selected_tab = trace_details(
+                                    ui,
+                                    self.locale,
+                                    session,
+                                    snapshot,
+                                    self.trace_workspace.last_observed,
+                                    self.trace_workspace.tab,
+                                );
+                                render_rag_search_details(ui, self.locale, session);
+                            } else {
+                                trace_metadata(
+                                    ui,
+                                    self.locale,
+                                    session,
+                                    snapshot,
+                                    self.trace_workspace.last_observed,
+                                );
+                                render_rag_search_details(ui, self.locale, session);
+                            }
+                        });
+                        let response = menu.response.on_hover_text(full_identity);
+                        let identity_enabled = response.enabled();
+                        response.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::Role::Button,
+                                identity_enabled,
+                                &accessible_identity,
                             )
-                            .wrap(),
-                        );
-                        ui.menu_button(translations::text(self.locale, "Trace details"), |ui| {
-                            selected_tab = trace_details(
-                                ui,
-                                self.locale,
-                                session,
-                                snapshot,
-                                self.trace_workspace.last_observed,
-                                self.trace_workspace.tab,
-                            );
+                        });
+                    } else {
+                        let identity_response = ui
+                            .small(compact_identity)
+                            .on_hover_text(full_identity.clone());
+                        let identity_enabled = identity_response.enabled();
+                        identity_response.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::Role::Label,
+                                identity_enabled,
+                                &full_identity,
+                            )
                         });
                     }
                 });
+                render_trace_summary(ui, self.locale, session);
+                if !compact_summary {
+                    ui.collapsing(translations::text(self.locale, "Technical details"), |ui| {
+                        trace_metadata(
+                            ui,
+                            self.locale,
+                            session,
+                            snapshot,
+                            self.trace_workspace.last_observed,
+                        );
+                        render_rag_search_details(ui, self.locale, session);
+                    });
+                }
                 if !compact_reader {
-                    selected_tab = trace_details(
-                        ui,
-                        self.locale,
-                        session,
-                        snapshot,
-                        self.trace_workspace.last_observed,
-                        self.trace_workspace.tab,
-                    );
+                    selected_tab = trace_tabs(ui, self.locale, self.trace_workspace.tab);
                 }
             });
         if let Some(tab) = selected_tab {
@@ -1758,50 +2514,80 @@ impl Desktop {
         }
         if self.trace_workspace.content.is_none() && self.trace_workspace.tab != Tab::Input {
             ui.horizontal_wrapped(|ui| {
-            ui.small(
-                translations::text(self.locale, "{loaded} events loaded · {latest} on latest page · cursor {cursor}")
-                    .replace("{loaded}", &self.trace_workspace.events.len().to_string())
-                    .replace("{latest}", &projection.events.len().to_string())
-                    .replace("{cursor}", &self.trace_workspace.cursor.to_string()),
-            );
-            if ui
-                .add_enabled(
-                    idle && self.trace_workspace.cursor > 0,
-                    egui::Button::new(translations::text(self.locale, "First event page")),
-                )
-                .clicked()
-            {
-                self.trace_workspace.follow = false;
-                load_after = Some(0);
-            }
-            let next_page =
-                next_page_request(&self.entity, snapshot, self.trace_workspace.backward_page);
-            if ui
-                .add_enabled(
-                    idle && next_page.is_some(),
-                    egui::Button::new(if self.trace_workspace.backward_page {
-                        translations::text(self.locale, "Older event page")
-                    } else {
-                        translations::text(self.locale, "Next event page")
-                    }),
-                )
-                .clicked()
-            {
-                page_request = next_page;
-            }
-            if self.trace_workspace.content.is_none() && matches!(
+                let loaded_count = self.trace_workspace.events.len();
+                let latest_count = projection.events.len();
+                let retained_count = snapshot["events_total"].as_u64();
+                let (counts, accessible_counts) = retained_count
+                    .filter(|retained| *retained > loaded_count as u64)
+                    .map(|retained| {
+                        let counts = translations::text(
+                            self.locale,
+                            "{loaded} loaded · {retained} retained",
+                        )
+                        .replace("{loaded}", &loaded_count.to_string())
+                        .replace("{retained}", &retained.to_string());
+                        let accessible = translations::text(
+                            self.locale,
+                            "Loaded events: {loaded}; retained events: {retained}",
+                        )
+                        .replace("{loaded}", &loaded_count.to_string())
+                        .replace("{retained}", &retained.to_string());
+                        (counts, accessible)
+                    })
+                    .unwrap_or_else(|| {
+                        trace_event_count_labels(self.locale, loaded_count, latest_count)
+                    });
+                let cursor_detail = translations::text(self.locale, "Event cursor: {cursor}")
+                    .replace("{cursor}", &self.trace_workspace.cursor.to_string());
+                let count_response = ui.small(counts.clone()).on_hover_text(cursor_detail.clone());
+                let count_enabled = count_response.enabled();
+                count_response.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Label,
+                        count_enabled,
+                        format!("{accessible_counts}. {cursor_detail}"),
+                    )
+                });
+                let next_page =
+                    next_page_request(&self.entity, snapshot, self.trace_workspace.backward_page);
+                let missing_latest_page = snapshot["has_more"] != true
+                    && retained_count.is_some_and(|retained| retained > loaded_count as u64);
+                let show_latest_page = self.trace_workspace.backward_page
+                    || self.trace_workspace.dropped_events > 0
+                    || missing_latest_page;
+                if show_latest_page && idle
+                    && ui
+                        .button(translations::text(self.locale, "First event page"))
+                        .clicked()
+                {
+                    self.trace_workspace.follow = false;
+                    load_after = Some(0);
+                }
+                if let Some(next_page) = next_page.filter(|_| idle) {
+                    if ui
+                        .button(if self.trace_workspace.backward_page {
+                            translations::text(self.locale, "Older event page")
+                        } else {
+                            translations::text(self.locale, "Next event page")
+                        })
+                        .clicked()
+                    {
+                        page_request = Some(next_page);
+                    }
+                }
+            if active && matches!(
                 self.trace_workspace.tab,
                 Tab::Output | Tab::Thinking | Tab::Overview
             ) {
                 if ui.checkbox(&mut self.trace_workspace.follow_output, translations::text(self.locale, "Follow output"))
-                    .on_hover_text(translations::text(self.locale, "Keep output and thinking at their newest text. Scrolling up holds your reading position; Jump to latest resumes updates."))
+                    .on_hover_text(translations::text(self.locale, "Keep the newest output in view while this trace is running."))
                     .changed()
                 {
                     self.trace_workspace.follow = self.trace_workspace.follow_output;
                     if self.trace_workspace.follow && idle { load_after = Some(self.trace_workspace.cursor); }
                 }
                 if !self.trace_workspace.follow_output {
-                    ui.small(translations::text(self.locale, "Reading position held · Jump to latest resumes updates"));
+                    ui.small(translations::text(self.locale, "Reading position held · Latest resumes updates"));
                 }
             }
         });
@@ -1839,7 +2625,14 @@ impl Desktop {
                         ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale, message));
                     }
                 }
-                let output_empty = translations::text(self.locale, "No output has been captured yet. It will appear as the model produces it when detailed telemetry is enabled.");
+                let output_empty = translations::text(
+                    self.locale,
+                    if is_active(session) {
+                        "No output has been captured yet. It will appear as the model produces it when detailed telemetry is enabled."
+                    } else {
+                        "No model output was captured for this request."
+                    },
+                );
                 let thinking_empty = translations::text(self.locale, "No thinking content was captured. This model or request may not provide a separate thinking stream.");
                 let follow = self.trace_workspace.follow_output;
                 match self.trace_workspace.tab {
@@ -1856,28 +2649,34 @@ impl Desktop {
                         };
                         if ui.available_width() >= 900.0 {
                             ui.columns(2, |columns| {
-                                content_panel(&mut columns[0], self.locale, translations::text(self.locale, input_title), input, translations::text(self.locale, "Input was not captured for this request."), false, 16, |_| {});
+                                scrolled_away |= stream_panel(&mut columns[0], self.locale, "output", &projection, output_empty, follow, 16);
+                                content_action = output_content_controls(&mut columns[0], self.locale, session, idle).or(content_action.take());
+                                content_panel(&mut columns[1], self.locale, translations::text(self.locale, input_title), input, translations::text(self.locale, "Input was not captured for this request."), false, 16, |_| {});
                                 if let Some((label, field)) = input_reader {
-                                    content_action = read_content_button(&mut columns[0], translations::text(self.locale, label), field, idle).or(content_action.take());
+                                    content_action = read_content_button(&mut columns[1], translations::text(self.locale, label), field, idle).or(content_action.take());
                                 }
-                                scrolled_away |= stream_panel(&mut columns[1], self.locale, "output", &projection, output_empty, follow, 16);
-                                content_action = output_content_controls(&mut columns[1], self.locale, session, idle).or(content_action.take());
                             });
                         } else {
+                            scrolled_away |= stream_panel(ui, self.locale, "output", &projection, output_empty, follow, 16);
+                            content_action = output_content_controls(ui, self.locale, session, idle).or(content_action.take());
                             content_panel(ui, self.locale, translations::text(self.locale, input_title), input, translations::text(self.locale, "Input was not captured for this request."), false, 16, |_| {});
                             if let Some((label, field)) = input_reader {
                                 content_action = read_content_button(ui, translations::text(self.locale, label), field, idle).or(content_action.take());
                             }
-                            scrolled_away |= stream_panel(ui, self.locale, "output", &projection, output_empty, follow, 16);
-                            content_action = output_content_controls(ui, self.locale, session, idle).or(content_action.take());
                         }
                         ui.add_space(6.0);
                         if projection.thinking.is_some() {
                             scrolled_away |= stream_panel(ui, self.locale, "thinking", &projection, thinking_empty, follow, 7);
                             if ui.button(translations::text(self.locale, "Read thinking events")).clicked() { self.trace_workspace.tab = Tab::Thinking; }
                         }
-                        if session["error"].as_str().is_some_and(|value| !value.is_empty()) {
-                            content_panel(ui, self.locale, translations::text(self.locale, "Recorded error"), session.get("error"), translations::text(self.locale, "No error was captured."), false, 4, |_| {});
+                        let safe_error = session.get("error").map(trace::sanitize);
+                        if safe_error
+                            .as_ref()
+                            .is_some_and(|value| value.as_str().is_some_and(|text| !text.is_empty()))
+                        {
+                            ui.collapsing(translations::text(self.locale, "Error details"), |ui| {
+                                content_panel(ui, self.locale, translations::text(self.locale, "Recorded error"), safe_error.as_ref(), translations::text(self.locale, "No error was captured."), false, 4, |_| {});
+                            });
                         }
                         ui.add_space(10.0);
                         theme::section_heading(ui, translations::text(self.locale, "Recent tools"), translations::text(self.locale, "Recorded calls and results from the loaded event pages."));
@@ -1984,6 +2783,276 @@ mod content_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rag_search_trace_shows_recorded_results_and_degraded_index_state() {
+        for width in [800.0, 1200.0] {
+            let ctx = egui::Context::default();
+            let session = json!({
+                "action": "/api/rag/search",
+                "effective_payload": {"query": "local workspace"},
+                "response": {
+                    "success": true,
+                    "retrieval_mode": "lexical_fallback",
+                    "provider": "bm25",
+                    "root": "C:/workspace",
+                    "reindex_required": true,
+                    "stale_reason": "chunker_version_mismatch",
+                    "results": [{
+                        "rank": 1,
+                        "title": "Workspace module",
+                        "snippet": "Captured search snippet",
+                        "score": 0.73,
+                        "path": "src/main.rs",
+                        "start_line": 4,
+                        "end_line": 9
+                    }, {
+                        "title": "Chunked result",
+                        "text": "Second captured snippet",
+                        "score": 0.31,
+                        "path": "docs/readme.md",
+                        "chunk_no": 3
+                    }]
+                }
+            });
+            let output = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 1200.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| render_rag_search_details(ui, crate::settings::Locale::English, &session),
+            );
+            let labels = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            for expected in [
+                "RAG search details",
+                "local workspace",
+                "lexical_fallback",
+                "bm25",
+                "Keyword search fallback was used",
+                "older chunk format",
+                "chunker_version_mismatch",
+                "Workspace module",
+                "Captured search snippet",
+                "0.73",
+                "src/main.rs",
+                "4–9",
+                "Chunked result",
+                "Second captured snippet",
+                "Chunk 3",
+            ] {
+                assert!(labels.contains(expected), "missing {expected} at width {width}: {labels}");
+            }
+        }
+    }
+
+    #[test]
+    fn rag_search_trace_separates_query_embedding_qualification_from_index_state() {
+        let render = |session: &Value, locale, width| {
+            let ctx = egui::Context::default();
+            let output = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 800.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| render_rag_search_details(ui, locale, session),
+            );
+            output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let response = json!({
+            "success": true,
+            "retrieval_mode": "lexical_fallback",
+            "provider": "bm25",
+            "reason": "embedding_disabled",
+            "semantic_fallback": "embedding_qualification_unavailable",
+            "semantic_fallback_used": true,
+            "semantic_fallback_reason": "query embedding lacks task, language, model, backend, and host qualification",
+            "results": []
+        });
+        let session = json!({
+            "action": "/api/rag/search",
+            "effective_payload": {"query": "workspace query"},
+            "response": response
+        });
+
+        for (locale, width, expected) in [
+            (
+                crate::settings::Locale::English,
+                800.0,
+                "Semantic search was blocked before loading a backend because the query lacked required retrieval-route details. This does not by itself indicate an index problem.",
+            ),
+            (
+                crate::settings::Locale::English,
+                1200.0,
+                "Semantic search was blocked before loading a backend because the query lacked required retrieval-route details. This does not by itself indicate an index problem.",
+            ),
+            (
+                crate::settings::Locale::Czech,
+                800.0,
+                "Sémantické hledání se před načtením backendu zablokovalo, protože dotaz neobsahoval potřebné údaje pro směrování vyhledávání. Samo o sobě to neznamená problém indexu.",
+            ),
+        ] {
+            let labels = render(&session, locale, width);
+            assert!(labels.contains(expected), "missing warning at {width}px: {labels}");
+            let retrieval_fallback = match locale {
+                crate::settings::Locale::English => "Keyword search fallback was used; semantic retrieval was unavailable.",
+                crate::settings::Locale::Czech => "Použilo se lexikální náhradní hledání; sémantické vyhledávání nebylo dostupné.",
+            };
+            assert!(labels.contains(retrieval_fallback), "missing retrieval mode at {width}px: {labels}");
+            assert!(labels.contains("query embedding lacks task"));
+            assert!(!labels.contains("This index needs updating."));
+            assert!(!labels.contains("older chunk format"));
+        }
+
+        let mut stale_response = response;
+        stale_response["reindex_required"] = json!(true);
+        stale_response["stale_reason"] = json!("chunker_version_mismatch");
+        let stale_session = json!({"action":"/api/rag/search", "response":stale_response});
+        let labels = render(&stale_session, crate::settings::Locale::English, 800.0);
+        assert!(labels.contains("Semantic search was blocked before loading a backend"));
+        assert!(labels
+            .contains("Keyword search fallback was used; semantic retrieval was unavailable."));
+        assert!(labels.contains("The index uses an older chunk format."));
+
+        let unavailable = json!({
+            "success": true,
+            "fallback": "embedding_identity_unavailable",
+            "reason": "query embedding did not report a pinned model, backend, device, and digest",
+            "results": []
+        });
+        let unavailable_session = json!({"action":"/api/rag/search", "response":unavailable});
+        let hybrid_unavailable = json!({
+            "success": true,
+            "fallback": "bm25_fts",
+            "retrieval_mode": "lexical_fallback",
+            "reason": "query embedding did not report a pinned model, backend, device, and digest",
+            "results": []
+        });
+        let hybrid_unavailable_session =
+            json!({"action":"/api/rag/search", "response":hybrid_unavailable});
+        for (locale, width, expected) in [
+            (
+                crate::settings::Locale::English,
+                800.0,
+                "Semantic search was skipped because the active embedding model identity could not be verified.",
+            ),
+            (
+                crate::settings::Locale::English,
+                1200.0,
+                "Semantic search was skipped because the active embedding model identity could not be verified.",
+            ),
+            (
+                crate::settings::Locale::Czech,
+                800.0,
+                "Sémantické hledání se přeskočilo, protože se nepodařilo ověřit identitu aktivního modelu pro vektory.",
+            ),
+        ] {
+            let labels = render(&unavailable_session, locale, width);
+            assert!(labels.contains(expected), "missing identity warning at {width}px: {labels}");
+            assert!(!labels.contains("embedding_identity_unavailable"));
+            assert!(!labels.contains("Keyword search fallback was used"));
+            let hybrid_labels = render(&hybrid_unavailable_session, locale, width);
+            assert!(hybrid_labels.contains(expected), "missing hybrid identity warning at {width}px: {hybrid_labels}");
+            assert!(!hybrid_labels.contains("embedding_identity_unavailable"));
+        }
+
+        let mismatch = json!({
+            "success": true,
+            "fallback": "document_embedding_identity_mismatch",
+            "reindex_required": true,
+            "reason": "the observed query model does not match the stored document vectors",
+            "results": []
+        });
+        let mismatch_session = json!({"action":"/api/rag/search", "response":mismatch});
+        for (locale, width, expected) in [
+            (
+                crate::settings::Locale::English,
+                800.0,
+                "Stored document vectors do not match the active embedding model. Select the matching project under Projects and reindex it to restore semantic search.",
+            ),
+            (
+                crate::settings::Locale::English,
+                1200.0,
+                "Stored document vectors do not match the active embedding model. Select the matching project under Projects and reindex it to restore semantic search.",
+            ),
+            (
+                crate::settings::Locale::Czech,
+                800.0,
+                "Uložené vektory dokumentů neodpovídají aktivnímu modelu. Pro obnovení sémantického hledání vyberte odpovídající projekt v části Projekty a znovu jej zaindexujte.",
+            ),
+        ] {
+            let labels = render(&mismatch_session, locale, width);
+            assert!(labels.contains(expected), "missing mismatch guidance at {width}px: {labels}");
+            assert!(!labels.contains("document_embedding_identity_mismatch"));
+            assert!(!labels.contains("This index needs updating."));
+        }
+    }
+
+    #[test]
+    fn rag_search_trace_distinguishes_empty_missing_and_unrelated_details() {
+        let render = |session: &Value| {
+            let ctx = egui::Context::default();
+            let output = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 800.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| render_rag_search_details(ui, crate::settings::Locale::English, session),
+            );
+            output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+
+        let empty = render(&json!({
+            "action": "/api/rag/search",
+            "response": {"success": true, "results": []}
+        }));
+        assert!(empty.contains("Search returned no results."));
+
+        let missing = render(&json!({"action": "/api/rag/search", "response": {}}));
+        assert!(missing.contains("Search details were not captured."));
+        assert!(!missing.contains("Search returned no results."));
+
+        let unrelated = render(&json!({
+            "action": "Knowledge query",
+            "response": {"success": true, "results": []}
+        }));
+        assert!(!unrelated.contains("RAG search details"));
+    }
 
     #[test]
     fn event_labels_translate_known_kinds_and_keep_raw_identifiers() {
@@ -2172,7 +3241,17 @@ mod tests {
             "Waiting for current operation"
         );
         assert_eq!(live_label(false, true, true, false), "Paused");
-        assert_eq!(live_label(true, false, true, false), "Paused");
+        assert_eq!(live_label(true, false, true, false), "Waiting for focus");
+        assert_eq!(
+            live_label_for(
+                crate::settings::Locale::Czech,
+                true,
+                false,
+                true,
+                false,
+            ),
+            "Čeká na aktivní okno"
+        );
     }
 
     #[test]
@@ -2386,15 +3465,457 @@ mod tests {
             duration_label(&json!({"created_at":10,"updated_at":13.5})),
             "3.5s"
         );
-        assert_eq!(token_label(&json!({})), "—");
         assert_eq!(
-            token_label(&json!({"response":{"usage":{"total_tokens":0}}})),
-            "0"
+            token_label(&json!({}), crate::settings::Locale::English),
+            "—"
         );
         assert_eq!(
-            token_label(&json!({"response":{"eval_count":17}})),
+            token_label(
+                &json!({"response":{"usage":{"total_tokens":0}}}),
+                crate::settings::Locale::English
+            ),
+            "0 total"
+        );
+        assert_eq!(
+            token_label(
+                &json!({"response":{"eval_count":17}}),
+                crate::settings::Locale::English
+            ),
             "— in · 17 out"
         );
+        assert_eq!(
+            token_label(
+                &json!({"response":{"usage":{"prompt_tokens":619,"completion_tokens":638,"total_tokens":1257}}}),
+                crate::settings::Locale::English
+            ),
+            "619 in · 638 out · 1257 total"
+        );
+        assert_eq!(
+            token_label(
+                &json!({"response":{"usage":{"prompt_tokens":619,"total_tokens":1257}}}),
+                crate::settings::Locale::Czech
+            ),
+            "619 vstup · — výstup · 1257 celkem"
+        );
+        let failed = json!({
+            "state":"failed",
+            "response":{"http_status_code":422,"usage":{"prompt_tokens":619,"completion_tokens":638,"total_tokens":1257}}
+        });
+        assert_eq!(trace_http_status(&failed), Some(422));
+        assert_eq!(
+            token_label(&failed, crate::settings::Locale::English),
+            "619 in · 638 out · 1257 total"
+        );
+        assert_eq!(
+            trace_state_label(crate::settings::Locale::English, "failed"),
+            "Failed"
+        );
+        assert_eq!(
+            trace_state_label(crate::settings::Locale::Czech, "failed"),
+            "Selhalo"
+        );
+    }
+
+    #[test]
+    fn trace_summary_prefers_actual_model_and_localizes_the_truncation_cause() {
+        let session = json!({
+            "state":"failed",
+            "model":"configured-model",
+            "actual_model":"actual-model:tag",
+            "response":{"model":"response-model"},
+            "model_attempt":{"model":"actual-model:tag","error":"model_output_truncated"},
+            "created_at":10.0,
+            "finished_at":14.0
+        });
+        assert_eq!(trace_model_label(&session), Some(("Model used", "actual-model:tag")));
+        assert_eq!(duration_label(&session), "4.0s");
+        assert_eq!(
+            trace_failure_cause(crate::settings::Locale::English, &session).as_deref(),
+            Some("The model output was cut off before a complete answer was returned.")
+        );
+        assert_eq!(
+            trace_failure_cause(crate::settings::Locale::Czech, &session).as_deref(),
+            Some("Výstup modelu se ukončil dříve, než byla vrácena úplná odpověď.")
+        );
+        assert_eq!(
+            trace_failure_cause(crate::settings::Locale::English, &json!({"state":"done"})),
+            None
+        );
+        let reported_only = json!({"state":"done","model":"configured-model"});
+        assert_eq!(
+            trace_model_label(&reported_only),
+            Some(("Reported model", "configured-model"))
+        );
+        let attempt_after_empty_fields = json!({
+            "state":"running",
+            "actual_model":" ",
+            "response":{"model":null},
+            "model_attempt":{"model":"attempted-model"},
+            "model":"configured-model"
+        });
+        assert_eq!(
+            trace_model_label(&attempt_after_empty_fields),
+            Some(("Attempted model", "attempted-model"))
+        );
+        let fallback_error = json!({
+            "state":"failed",
+            "model_attempt":{"error":"", "error_code":"backend_timeout"},
+            "error":"another detail"
+        });
+        assert_eq!(
+            trace_failure_cause(crate::settings::Locale::English, &fallback_error).as_deref(),
+            Some("backend_timeout")
+        );
+        let credential_error = json!({"state":"failed","error":"token=private-value"});
+        assert_eq!(
+            trace_failure_cause(crate::settings::Locale::English, &credential_error).as_deref(),
+            Some("[redacted potential credentials]")
+        );
+    }
+
+    #[test]
+    fn trace_failure_localizes_shared_known_error_codes() {
+        for (locale, codes) in [
+            (
+                crate::settings::Locale::English,
+                [
+                    ("service_unavailable", "Service unavailable"),
+                    ("timeout", "Timed out"),
+                    ("request_journal_unavailable", "Request journal is unavailable"),
+                ],
+            ),
+            (
+                crate::settings::Locale::Czech,
+                [
+                    ("service_unavailable", "Služba není dostupná"),
+                    ("timeout", "Vypršel časový limit"),
+                    ("request_journal_unavailable", "Záznam požadavků není dostupný"),
+                ],
+            ),
+        ] {
+            for (code, expected) in codes {
+                let session = json!({
+                    "state":"failed",
+                    "model_attempt":{"error":code}
+                });
+                assert_eq!(trace_failure_cause(locale, &session).as_deref(), Some(expected));
+            }
+        }
+    }
+
+    #[test]
+    fn trace_workspace_shows_result_cause_model_and_duration_before_technical_data() {
+        for (locale, expected_cause) in [
+            (
+                crate::settings::Locale::English,
+                "The model output was cut off before a complete answer was returned.",
+            ),
+            (
+                crate::settings::Locale::Czech,
+                "Výstup modelu se ukončil dříve, než byla vrácena úplná odpověď.",
+            ),
+        ] {
+            let mut app = Desktop::new();
+            app.auto_probe = false;
+            app.locale = locale;
+            (app.page, app.view) = view_destination("Trace index").unwrap();
+            app.entity = "trace_a".into();
+            app.snapshot_view = "Trace detail".into();
+            app.snapshot = Some(page("trace_a", "failed", 1));
+            let session = &mut app.snapshot.as_mut().unwrap()["session"];
+            session["model"] = json!("configured-model");
+            session["actual_model"] = json!("actual-model:tag");
+            session["model_attempt"] = json!({
+                "model":"attempted-model:tag",
+                "error":"model_output_truncated"
+            });
+            session["created_at"] = json!(10.0);
+            session["finished_at"] = json!(14.0);
+            session["response"]["http_status_code"] = json!(422);
+
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            ctx.enable_accesskit();
+            let output = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 900.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| assert!(app.render_trace_workspace(ui, &ctx)),
+            );
+            let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+            let labels: Vec<_> = nodes
+                .iter()
+                .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+                .collect();
+            let identity = translations::text(locale, "Trace {identity}")
+                .replace("{identity}", "trace_a");
+            assert!(labels.iter().any(|label| label.contains(&identity)));
+            for expected in [
+                translations::text(locale, "Failed"),
+                translations::text(locale, "Model used"),
+                "actual-model:tag",
+                translations::text(locale, "Duration"),
+                "4.0s",
+                translations::text(locale, "Failure cause"),
+                expected_cause,
+                translations::text(locale, "Technical details"),
+            ] {
+                assert!(
+                    labels.iter().any(|label| label.contains(expected)),
+                    "missing {expected}: {labels:?}"
+                );
+            }
+            let http_status = format!("{} · 422", translations::text(locale, "HTTP status"));
+            assert!(labels.iter().any(|label| label.contains(&http_status)));
+            assert!(labels.iter().any(|label| label.contains("Captured output")));
+            assert!(!labels.iter().any(|label| label.contains("configured-model")));
+            assert!(!labels.iter().any(|label| {
+                label.contains(translations::text(locale, "Cache telemetry"))
+            }));
+            for unavailable_control in [
+                "Pause live updates",
+                "Resume live updates",
+                "Follow output",
+                "Jump to latest",
+            ] {
+                assert!(
+                    !labels.iter().any(|label| {
+                        label.contains(translations::text(locale, unavailable_control))
+                    }),
+                    "finished trace exposed {unavailable_control}: {labels:?}"
+                );
+            }
+        }
+
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.locale = crate::settings::Locale::English;
+        (app.page, app.view) = view_destination("Trace index").unwrap();
+        app.entity = "trace_live".into();
+        app.snapshot_view = "Trace detail".into();
+        app.snapshot = Some(page("trace_live", "running", 1));
+        app.trace_workspace.select("trace_live", app.scope_id);
+        app.trace_workspace.follow_output = false;
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let output = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 900.0),
+                )),
+                ..Default::default()
+            },
+            |ui| assert!(app.render_trace_workspace(ui, &ctx)),
+        );
+        let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+        let labels: Vec<_> = nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        assert!(labels.iter().any(|label| label.contains("Jump to latest")));
+    }
+
+    #[test]
+    fn trace_details_show_usage_and_cache_metrics_without_duplicate_http_status() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::install(&ctx);
+        let session = json!({
+            "state":"failed",
+            "response":{"http_status_code":422,"usage":{"prompt_tokens":619,"completion_tokens":638,"total_tokens":1257}}
+        });
+        let snapshot = json!({
+            "events_total":3,
+            "metrics":{
+                "available":true,
+                "inference_events":1,
+                "cache_hits":1,
+                "cache_hit_rate":1.0,
+                "cache_read_tokens":12,
+                "avoided_cloud_tokens":42
+            }
+        });
+        let output = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 500.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                trace_details(
+                    ui,
+                    crate::settings::Locale::English,
+                    &session,
+                    &snapshot,
+                    None,
+                    Tab::Overview,
+                );
+            },
+        );
+        let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+        for expected in [
+            "619 in · 638 out · 1257 total",
+            "Cache telemetry",
+            "Cache hits · 1",
+            "Cache hit rate · 100.0%",
+            "Cache read tokens · 12",
+            "Estimated avoided cloud tokens · 42",
+        ] {
+            assert!(
+                nodes.iter().any(|(_, node)| {
+                    node.label().is_some_and(|label| label.contains(expected))
+                        || node.value().is_some_and(|value| value.contains(expected))
+                }),
+                "Missing trace metric {expected}"
+            );
+        }
+        assert!(!nodes.iter().any(|(_, node)| {
+            node.label().is_some_and(|label| label.contains("HTTP status"))
+                || node.value().is_some_and(|value| value.contains("HTTP status"))
+        }));
+    }
+
+    #[test]
+    fn failed_metadata_only_response_is_not_rendered_as_model_output() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::install(&ctx);
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        (app.page, app.view) = view_destination("Trace index").unwrap();
+        app.entity = "trace-http-503".into();
+        app.snapshot_view = "Trace detail".into();
+        app.snapshot = Some(json!({
+            "success":true,
+            "session":{
+                "trace_id":"trace-http-503",
+                "state":"failed",
+                "action":"/api/reason",
+                "response":{"http_status_code":503}
+            },
+            "events":[],
+            "events_total":0,
+            "has_more":false
+        }));
+        app.trace_workspace.select("trace-http-503", app.scope_id);
+        let render = |app: &mut Desktop| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(390.0, 600.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| assert!(app.render_trace_workspace(ui, &ctx)),
+            )
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+        };
+
+        let overview = render(&mut app);
+        let labels: Vec<_> = overview
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        assert!(labels.contains(&"HTTP status · 503"));
+        assert!(labels.contains(&"No model output was captured for this request."));
+        assert!(!labels.contains(&"Read captured response"));
+        assert!(!labels.contains(&"No output has been captured yet. It will appear as the model produces it when detailed telemetry is enabled."));
+        let status_bounds = overview
+            .iter()
+            .find(|(_, node)| {
+                node.label().or_else(|| node.value()) == Some("HTTP status · 503")
+            })
+            .and_then(|(_, node)| node.bounds())
+            .expect("HTTP status stays one accessible label");
+        assert!(status_bounds.x1 - status_bounds.x0 < 160.0);
+
+        app.trace_workspace.tab = Tab::Raw;
+        let raw = render(&mut app);
+        let raw_labels: Vec<_> = raw
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        assert!(raw_labels.contains(&"Read captured response"));
+        assert!(raw_labels.iter().any(|label| label.contains("http_status_code")));
+
+        assert_eq!(trace_http_status(&json!({"response":{"http_status_code":503}})), Some(503));
+        for invalid in [0, 99, 600, 700] {
+            assert_eq!(
+                trace_http_status(&json!({"response":{"http_status_code":invalid}})),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn trace_details_do_not_present_unavailable_telemetry_as_zero() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::install(&ctx);
+        let session = json!({"state":"failed"});
+        let snapshot = json!({
+            "events_total":0,
+            "metrics":{"available":false,"cache_hits":0,"cache_hit_rate":0.0,"avoided_cloud_tokens":0}
+        });
+        let output = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 500.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                trace_details(
+                    ui,
+                    crate::settings::Locale::English,
+                    &session,
+                    &snapshot,
+                    None,
+                    Tab::Overview,
+                );
+            },
+        );
+        let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+        let labels = nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect::<Vec<_>>();
+        assert!(
+            nodes.iter().any(|(_, node)| {
+                node.label()
+                    .or_else(|| node.value())
+                    .is_some_and(|label| label.contains("Telemetry unavailable"))
+            }),
+            "Missing unavailable telemetry label in {labels:?}"
+        );
+        assert!(!nodes.iter().any(|(_, node)| {
+            node.label()
+                .or_else(|| node.value())
+                .is_some_and(|label| label.contains("Cache hits · 0"))
+        }));
+        assert!(!nodes.iter().any(|(_, node)| {
+            node.label()
+                .or_else(|| node.value())
+                .is_some_and(|label| label.contains("Cache hit rate · 0.0%"))
+        }));
     }
 
     #[test]
@@ -2644,7 +4165,15 @@ mod tests {
                 |ui| assert!(app.render_trace_workspace(ui, &ctx)),
             )
         };
-        let _ = frame(&mut app);
+        let live_output = frame(&mut app);
+        let live_update = live_output.platform_output.accesskit_update.unwrap();
+        let live_labels: Vec<_> = live_update
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        assert!(live_labels.contains(&"Pause live updates"));
+        assert!(live_labels.contains(&"Follow output"));
         app.trace_workspace.tab = Tab::Input;
         let output = frame(&mut app);
         let update = output.platform_output.accesskit_update.unwrap();

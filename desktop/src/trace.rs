@@ -111,6 +111,20 @@ fn recorded(value: Option<&Value>) -> Option<&Value> {
     value.filter(|v| capture_state(Some(v), "") == "Produced")
 }
 
+pub(super) fn output_recorded(value: Option<&Value>) -> Option<&Value> {
+    recorded(value).filter(|value| {
+        value.as_object().is_none_or(|fields| {
+            fields.is_empty()
+                || !fields.keys().all(|key| {
+                    matches!(
+                        key.as_str(),
+                        "http_status_code" | "server_write_status" | "client_delivery"
+                    )
+                })
+        })
+    })
+}
+
 pub fn retry_attempt_label(event: &Value) -> Option<String> {
     if event.get("event_type")?.as_str()? != "retry" {
         return None;
@@ -125,7 +139,13 @@ pub fn retry_attempt_label(event: &Value) -> Option<String> {
 fn first_event_value<'a>(events: &'a [Value], keys: &[&str]) -> Option<&'a Value> {
     events.iter().find_map(|event| {
         let payload = event.get("payload").unwrap_or(event);
-        keys.iter().find_map(|key| recorded(payload.get(*key)))
+        keys.iter().find_map(|key| {
+            if *key == "response" {
+                output_recorded(payload.get(*key))
+            } else {
+                recorded(payload.get(*key))
+            }
+        })
     })
 }
 
@@ -154,7 +174,7 @@ pub fn trace(value: &Value) -> Option<Trace<'_>> {
     let output = recorded(session.get("output"))
         .or_else(|| recorded(session.pointer("/response/text")))
         .or_else(|| recorded(session.pointer("/response/message/content")))
-        .or_else(|| recorded(session.get("response")))
+        .or_else(|| output_recorded(session.get("response")))
         .or_else(|| {
             first_event_value(
                 events,
@@ -230,6 +250,65 @@ mod tests {
         );
         assert_eq!(projection.events.len(), 1);
     }
+
+    #[test]
+    fn response_transport_metadata_is_not_fallback_output() {
+        for metadata in [
+            json!({"http_status_code":503}),
+            json!({"server_write_status":"failed"}),
+            json!({"client_delivery":"unconfirmed"}),
+            json!({"http_status_code":503,"client_delivery":"unconfirmed"}),
+        ] {
+            let raw = json!({"session":{"response":metadata.clone()}});
+            let projection = trace(&raw).unwrap();
+            assert_eq!(projection.output, None);
+            assert_eq!(projection.session["response"], metadata);
+        }
+
+        let event_response = json!({"session":{},"events":[
+            {"payload":{"response":{"http_status_code":503}}},
+            {"payload":{"result":{"body":{"accepted":false,"count":0}}}}
+        ]});
+        let projection = trace(&event_response).unwrap();
+        assert_eq!(projection.output.unwrap()["body"]["accepted"], false);
+        assert_eq!(projection.output.unwrap()["body"]["count"], 0);
+        assert_eq!(projection.events[0]["payload"]["response"]["http_status_code"], 503);
+    }
+
+    #[test]
+    fn explicit_output_and_message_payloads_keep_transport_shaped_json() {
+        let explicit_output = json!({"session":{"output":{"http_status_code":503}}});
+        assert_eq!(
+            trace(&explicit_output).unwrap().output,
+            Some(&json!({"http_status_code":503}))
+        );
+
+        let response_text = json!({"session":{"response":{"text":{"client_delivery":"unconfirmed"}}}});
+        assert_eq!(
+            trace(&response_text).unwrap().output,
+            Some(&json!({"client_delivery":"unconfirmed"}))
+        );
+
+        let response_message = json!({"session":{"response":{"message":{"content":{"http_status_code":503}}}}});
+        assert_eq!(
+            trace(&response_message).unwrap().output,
+            Some(&json!({"http_status_code":503}))
+        );
+
+        let explicit_event_output = json!({"session":{},"events":[
+            {"payload":{"output":{"server_write_status":"failed"}}}
+        ]});
+        assert_eq!(
+            trace(&explicit_event_output).unwrap().output,
+            Some(&json!({"server_write_status":"failed"}))
+        );
+
+        for scalar in [json!(false), json!(0)] {
+            let raw = json!({"session":{},"events":[{"payload":{"output":scalar.clone()}}]});
+            assert_eq!(trace(&raw).unwrap().output, Some(&scalar));
+        }
+    }
+
     #[test]
     fn embedded_credential_headers_are_not_primary_text() {
         assert!(!sanitize(&json!("Authorization: Bearer example-secret"))

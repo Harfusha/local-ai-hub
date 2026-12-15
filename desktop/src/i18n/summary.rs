@@ -1,6 +1,7 @@
 //! Czech catalog for the native summary and operational detail views.
 
 const CATALOG: &[(&str, &str)] = &[
+    ("Recorded events may include cached or shared results. Counts do not establish model launches.", "Počty událostí mohou zahrnovat výsledky z mezipaměti nebo sdílené výsledky. Počet spuštění modelu z nich nelze určit."),
     ("Active request count covers the current Hub process.", "Počet aktivních požadavků zahrnuje aktuální proces Hubu."),
     (
         "Accelerator memory telemetry: Stale",
@@ -212,6 +213,18 @@ const CATALOG: &[(&str, &str)] = &[
     ("Current sample", "Aktuální vzorek"),
     ("Observability", "Pozorovatelnost"),
     ("Execution", "Provádění"),
+    ("Additional statistics", "Další statistiky"),
+    ("Yes", "Ano"),
+    ("No", "Ne"),
+    ("Queued", "Ve frontě"),
+    ("Running", "Běží"),
+    ("Waiting", "Čeká"),
+    ("Error", "Chyba"),
+    ("Degraded", "Omezený"),
+    ("Missing", "Chybí"),
+    ("Inventory", "Inventář"),
+    ("Indexing", "Indexuje se"),
+    ("Stopped", "Zastaveno"),
     ("Service & efficiency", "Služba a efektivita"),
     ("Active model", "Aktivní model"),
     ("Background queue", "Fronta na pozadí"),
@@ -223,6 +236,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Preprocessing errors", "Chyby předzpracování"),
     ("Preprocessing yields", "Uvolnění při předzpracování"),
     ("Projects", "Projekty"),
+    ("Registered projects", "Registrované projekty"),
     ("more projects omitted", "dalších projektů vynecháno"),
     (
         "No loaded duration samples in the selected period",
@@ -274,8 +288,16 @@ const CATALOG: &[(&str, &str)] = &[
         "Hrubá úspora odhaduje cloudové tokeny ušetřené zaznamenanou lokální prací. Čistá úspora odečítá odhadované vstupní a výstupní tokeny nástrojů.",
     ),
     (
-        "The realistic estimate also includes discovery turns the local work may have avoided. Dollar estimates use the selected pricing profile and are not billing data.",
-        "Realistický odhad zahrnuje také průzkumná kola, kterým se lokální práce mohla vyhnout. Odhady v dolarech používají vybraný cenový profil a nejsou fakturačními údaji.",
+        "Strict minimum prices recorded avoided input and output tokens after estimated tool traffic; it excludes discovery turns. Realistic also models avoided discovery turns, agent output, cache-read context, and slice tokens.",
+        "Přísné minimum oceňuje zaznamenané ušetřené vstupní a výstupní tokeny po odečtení odhadovaného provozu nástrojů; nezahrnuje průzkumná kola. Realistický odhad navíc modeluje vyhnutá průzkumná kola, výstup agenta, kontext ze čtení mezipaměti a tokeny výřezů.",
+    ),
+    (
+        "Dollar estimates use the selected profile rates and are an estimated impact, not billing data.",
+        "Odhady v dolarech používají sazby vybraného profilu a představují odhadovaný dopad, nikoli fakturační údaje.",
+    ),
+    (
+        "Selected profile rates per million tokens: input {} · output {} · cache read {}",
+        "Sazby vybraného profilu za milion tokenů: vstup {} · výstup {} · čtení mezipaměti {}",
     ),
     (
         "No circuit breaker records returned",
@@ -368,6 +390,16 @@ const CATALOG: &[(&str, &str)] = &[
         "Server vrátil neúplný přehled",
     ),
     ("Board summary", "Souhrn nástěnky"),
+    ("States with no tasks", "Stavy bez úkolů"),
+    ("Planned", "Naplánováno"),
+    ("In progress", "Probíhá"),
+    ("Ready", "Připraveno"),
+    ("Source ready", "Připraveno ke kontrole"),
+    ("Completed", "Dokončeno"),
+    ("Cancelled", "Zrušeno"),
+    ("Total", "Celkem"),
+    ("Draft", "Koncept"),
+    ("Archived", "Archivováno"),
     ("Plan preview", "Náhled plánu"),
     (
         "Display limited to 100 plans",
@@ -377,6 +409,11 @@ const CATALOG: &[(&str, &str)] = &[
     ("HTTP tail latency", "Koncová latence HTTP"),
     ("Agent tail latency", "Koncová latence agenta"),
     ("Provider token usage", "Využití tokenů poskytovatele"),
+    ("Action redacted", "Akce je skrytá"),
+    ("Caller route", "Trasa volání"),
+    ("Caller route redacted", "Trasa volání je skrytá"),
+    ("Caller route ambiguous", "Trasa volání je nejednoznačná"),
+    ("Caller route unavailable", "Trasa volání není dostupná"),
     (
         "Selected metrics period · reported provider counts",
         "Zvolené období metrik · nahlášené počty poskytovatele",
@@ -518,7 +555,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("No current count", "Žádný aktuální počet"),
     ("Strict minimum estimate", "Odhad přísného minima"),
     ("Realistic estimate", "Realistický odhad"),
-    ("Estimated USD savings", "Odhad úspory v USD"),
+    ("Estimated USD impact", "Odhadovaný dopad v USD"),
     (
         "Gross estimated avoided cloud tokens",
         "Hrubý odhad ušetřených cloudových tokenů",
@@ -589,6 +626,21 @@ const CATALOG: &[(&str, &str)] = &[
     ),
     ("HTTP p95 latency (ms)", "Latence HTTP p95 (ms)"),
     ("Average queue wait (ms)", "Průměrné čekání ve frontě (ms)"),
+    ("Inference attempts", "Pokusy o inferenci"),
+    ("Events", "Události"),
+    ("attempts", "pokusů"),
+    ("events", "událostí"),
+    ("Inference attempts unknown", "Pokusy o inferenci nejsou známy"),
+    (
+        "No observed inference attempts are available. Switch to Events to view recorded events, including cached or shared results.",
+        "Nejsou dostupné pozorované pokusy o inferenci. Přepněte na Události pro zobrazení zaznamenaných událostí včetně výsledků z mezipaměti nebo sdílených výsledků.",
+    ),
+    ("Unknown for models", "U modelů neznámé"),
+    (
+        "Only observed attempts are charted",
+        "Graf zobrazuje pouze pozorované pokusy",
+    ),
+    ("No measured event counts", "Nejsou naměřeny počty událostí"),
 ];
 
 pub(super) fn text(locale: crate::settings::Locale, english: &'static str) -> &'static str {
@@ -615,6 +667,14 @@ mod tests {
                 "Copy displayed draft page"
             ),
             "Copy displayed draft page"
+        );
+        assert_eq!(
+            text(crate::settings::Locale::Czech, "Inference attempts"),
+            "Pokusy o inferenci"
+        );
+        assert_eq!(
+            text(crate::settings::Locale::Czech, "Events"),
+            "Události"
         );
     }
 }

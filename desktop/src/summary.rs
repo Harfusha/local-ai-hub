@@ -386,9 +386,22 @@ fn command_lines(snapshot: &Value, locale: crate::settings::Locale) -> Vec<Strin
     lines
 }
 
+#[cfg(test)]
 fn workload_count(snapshot: &Value, total_key: &str, rows_key: &str) -> Option<(u64, bool)> {
+    workload_count_with_alias(snapshot, total_key, None, rows_key)
+}
+
+fn workload_count_with_alias(
+    snapshot: &Value,
+    total_key: &str,
+    alias_key: Option<&str>,
+    rows_key: &str,
+) -> Option<(u64, bool)> {
     let scheduler = snapshot.get("scheduler")?;
     if let Some(total) = count(scheduler.get(total_key)) {
+        return Some((total, true));
+    }
+    if let Some(total) = alias_key.and_then(|key| count(scheduler.get(key))) {
         return Some((total, true));
     }
     scheduler
@@ -490,6 +503,7 @@ fn render_telemetry_breakdowns(
                 ("Action", "action"),
                 ("Task", "task_type"),
                 ("Model", "model"),
+                ("Caller route", "caller_route"),
                 ("Input", "input_tokens"),
                 ("Cache read", "cache_read_tokens"),
                 ("Output", "output_tokens"),
@@ -527,11 +541,31 @@ fn render_telemetry_breakdowns(
                 let line = fields
                     .iter()
                     .map(|(label, field)| {
-                        format!(
-                            "{}: {}",
-                            translations::text(locale, label),
+                        let value = if heading == "Provider token usage"
+                            && *field == "action"
+                            && row[*field].as_str() == Some("<path>")
+                        {
+                            translations::text(locale, "Action redacted").to_owned()
+                        } else if heading == "Provider token usage" && *field == "caller_route" {
+                            row["caller_route"]
+                                .as_str()
+                                .filter(|route| !route.is_empty())
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| {
+                                    let key = match row["caller_route_status"]
+                                        .as_str()
+                                        .unwrap_or("unavailable")
+                                    {
+                                        "redacted" => "Caller route redacted",
+                                        "ambiguous" => "Caller route ambiguous",
+                                        _ => "Caller route unavailable",
+                                    };
+                                    translations::text(locale, key).to_owned()
+                                })
+                        } else {
                             crate::records::display(&row[*field])
-                        )
+                        };
+                        format!("{}: {}", translations::text(locale, label), value)
                     })
                     .collect::<Vec<_>>()
                     .join(" · ");
@@ -1153,6 +1187,41 @@ pub fn project_progress(project: &Value) -> Option<f32> {
         .map(|x| x.clamp(0.0, 100.0) as f32 / 100.0)
 }
 
+fn realtime_watch_value(value: &Value, locale: crate::settings::Locale) -> String {
+    match value {
+        Value::Null => "—".into(),
+        Value::Bool(value) => {
+            translations::text(locale, if *value { "Yes" } else { "No" }).into()
+        }
+        _ => crate::records::display(value),
+    }
+}
+
+fn localized_project_state(value: &Value, locale: crate::settings::Locale) -> String {
+    let translated = value.as_str().and_then(|value| match value {
+        "queued" => Some("Queued"),
+        "running" => Some("Running"),
+        "waiting" => Some("Waiting"),
+        "ready" => Some("Ready"),
+        "paused" => Some("Paused"),
+        "error" => Some("Error"),
+        "degraded" => Some("Degraded"),
+        "unavailable" => Some("Unavailable"),
+        "unknown" => Some("Unknown"),
+        "missing" => Some("Missing"),
+        "inventory" => Some("Inventory"),
+        "indexing" => Some("Indexing"),
+        "complete" | "completed" => Some("Completed"),
+        "cancelled" => Some("Cancelled"),
+        "stopped" => Some("Stopped"),
+        _ => None,
+    });
+    translated.map_or_else(
+        || crate::records::display(value),
+        |label| translations::text(locale, label).to_owned(),
+    )
+}
+
 pub fn resident_inventory(snapshot: &Value) -> &'static str {
     if snapshot["snapshot_stale"].as_bool() == Some(true)
         || snapshot["loaded_model_inventory_stale"].as_bool() == Some(true)
@@ -1201,6 +1270,7 @@ pub fn resident_inventory(snapshot: &Value) -> &'static str {
 #[derive(Clone, Debug, PartialEq)]
 pub struct LiveTelemetrySample {
     pub scope: String,
+    pub observed_at_s: u64,
     pub requests: Option<u64>,
     pub p95_ms: Option<f64>,
     pub queue_ms: Option<f64>,
@@ -1229,11 +1299,19 @@ pub fn observe_live_telemetry(samples: &mut Vec<LiveTelemetrySample>, snapshot: 
     };
     let sample = LiveTelemetrySample {
         scope: scope.to_owned(),
+        observed_at_s: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|duration| duration.as_secs())
+            .unwrap_or_default(),
         requests: observability
             .pointer("/cohorts/agent_http/events")
             .and_then(Value::as_u64),
         p95_ms: nonnegative(&observability["cohorts"]["agent_http"]["p95_duration_ms"]),
-        queue_ms: nonnegative(&observability["avg_queue_wait_ms"]),
+        queue_ms: observability["wait_count"]
+            .as_u64()
+            .filter(|count| *count > 0)
+            .and_then(|_| nonnegative(&observability["avg_queue_wait_ms"])),
     };
     if samples
         .last()
@@ -1564,9 +1642,32 @@ pub fn render_realtime_watch_status(
                 "{}: {observability_state}",
                 translations::text(locale, "Observability")
             ));
-            ui.add_space(8.0);
-            // Each card preserves a complete accessible label, including unavailable
-            // values, instead of requiring interpretation of a decorative icon.
+            let active_requests = realtime_watch_value(
+                &observability["active_request_count"],
+                locale,
+            );
+            let queued = realtime_watch_value(&scheduler["queued"], locale);
+            let inflight = realtime_watch_value(&scheduler["inflight"], locale);
+            let active_model = realtime_watch_value(&scheduler["active_model"], locale);
+            ui.add(
+                egui::Label::new(format!(
+                    "{} · {} | {} · {} | {} · {} | {} · {}",
+                    translations::text(locale, "Active requests"),
+                    active_requests,
+                    translations::text(locale, "Queued"),
+                    queued,
+                    translations::text(locale, "Inflight"),
+                    inflight,
+                    translations::text(locale, "Active model"),
+                    active_model
+                ))
+                .wrap(),
+            );
+            ui.small(translations::text(
+                locale,
+                "Active request count covers the current Hub process.",
+            ));
+            ui.add_space(4.0);
             let groups = [
                 (
                     translations::text(locale, "Execution"),
@@ -1627,65 +1728,94 @@ pub fn render_realtime_watch_status(
                     ],
                 ),
             ];
-            let columns_count = if ui.available_width() >= 850.0 { 3 } else { 1 };
-            ui.columns(columns_count, |columns| {
-                for (index, (heading, facts)) in groups.iter().enumerate() {
-                    let ui = &mut columns[index % columns_count];
-                    crate::theme::section(ui, translations::text(locale, heading));
-                    for (label, value) in facts {
-                        ui.label(format!(
-                            "{}: {}",
-                            translations::text(locale, label),
-                            crate::records::display(value)
+            egui::CollapsingHeader::new(translations::text(locale, "Additional statistics"))
+                .id_salt("realtime_watch_additional_statistics")
+                .default_open(false)
+                .show(ui, |ui| {
+                    let columns_count = if ui.available_width() >= 850.0 { 3 } else { 1 };
+                    ui.columns(columns_count, |columns| {
+                        for (index, (heading, facts)) in groups.iter().enumerate() {
+                            let ui = &mut columns[index % columns_count];
+                            crate::theme::section(ui, translations::text(locale, heading));
+                            for (label, value) in facts {
+                                ui.label(format!(
+                                    "{}: {}",
+                                    translations::text(locale, label),
+                                    realtime_watch_value(value, locale)
+                                ));
+                            }
+                            ui.add_space(10.0);
+                        }
+                    });
+                });
+            let registered_projects = preprocessing["projects"]
+                .as_array()
+                .map(|projects| registered_project_rows(projects));
+            let projects_count = registered_projects.as_ref().map_or_else(
+                || translations::text(locale, "Unavailable").to_owned(),
+                |projects| projects.len().to_string(),
+            );
+            egui::CollapsingHeader::new(format!(
+                "{} ({projects_count})",
+                translations::text(locale, "Registered projects")
+            ))
+            .id_salt("realtime_watch_registered_projects")
+            .default_open(false)
+            .show(ui, |ui| {
+                if let Some(registered_projects) = &registered_projects {
+                    for project in registered_projects.iter().take(12) {
+                        let progress = project_progress(project);
+                        let progress_label = progress.map_or_else(
+                            || translations::text(locale, "Unavailable").to_owned(),
+                            |progress| format!("{:.1}%", progress * 100.0),
+                        );
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(format!(
+                                "{} · {} · {} · {} {}",
+                                crate::records::display(&project["project"]),
+                                localized_project_state(&project["status"], locale),
+                                localized_project_state(&project["phase"], locale),
+                                translations::text(locale, "progress"),
+                                progress_label
+                            ));
+                        });
+                        if let Some(progress) = progress {
+                            ui.add(
+                                egui::ProgressBar::new(progress).desired_height(8.0),
+                            );
+                        }
+                    }
+                } else {
+                    ui.small(format!(
+                        "{}: {}",
+                        translations::text(locale, "Projects"),
+                        translations::text(locale, "Unavailable")
+                    ));
+                }
+                if let Some(registered_projects) = &registered_projects {
+                    if registered_projects.len() > 12 {
+                        ui.small(format!(
+                            "{} {}",
+                            registered_projects.len() - 12,
+                            translations::text(locale, "more projects omitted")
                         ));
                     }
-                    ui.add_space(10.0);
                 }
             });
-            ui.small(translations::text(
-                locale,
-                "Active request count covers the current Hub process.",
-            ));
-            if let Some(projects) = preprocessing["projects"].as_array() {
-                ui.separator();
-                ui.strong(format!(
-                    "{} ({})",
-                    translations::text(locale, "Projects"),
-                    projects.len()
-                ));
-                for project in projects.iter().take(12) {
-                    ui.label(format!(
-                        "{} · {} · {} · {} {}",
-                        crate::records::display(&project["project"]),
-                        crate::records::display(&project["status"]),
-                        crate::records::display(&project["phase"]),
-                        translations::text(locale, "progress"),
-                        crate::records::display(&project["overall_progress_pct"])
-                    ));
-                    if let Some(progress) = project_progress(project) {
-                        ui.add(
-                            egui::ProgressBar::new(progress)
-                                .show_percentage()
-                                .desired_height(8.0),
-                        );
-                    }
-                }
-                if projects.len() > 12 {
-                    ui.small(format!(
-                        "{} {}",
-                        projects.len(),
-                        translations::text(locale, "more projects omitted")
-                    ));
-                }
-            } else {
-                ui.small(format!(
-                    "{}: {}",
-                    translations::text(locale, "Projects"),
-                    translations::text(locale, "Unavailable")
-                ));
-            }
         },
     );
+}
+
+fn registered_project_rows(projects: &[Value]) -> Vec<&Value> {
+    projects
+        .iter()
+        .filter(|project| {
+            project["registration_status"] != "unregistered"
+                && project["root"]
+                    .as_str()
+                    .is_some_and(|root| !root.trim().is_empty())
+        })
+        .collect()
 }
 
 fn recent_durations(snapshot: &Value, period: &str, now_epoch_seconds: f64) -> Vec<f64> {
@@ -1780,27 +1910,33 @@ fn render_health_workload(
                 "Server total"
             },
         ));
-        for (label, total_key, rows_key) in [
-            ("Queued jobs", "pending_jobs_total", "pending_jobs"),
-            ("Running jobs", "inflight_jobs_total", "inflight_jobs"),
+        for (label, total_key, alias_key, rows_key) in [
+            (
+                "Queued jobs",
+                "pending_jobs_total",
+                Some("queued"),
+                "pending_jobs",
+            ),
+            ("Running jobs", "inflight", None, "inflight_jobs"),
         ] {
-            let (value, detail) = workload_count(snapshot, total_key, rows_key)
-                .map(|(count, total)| {
-                    (
-                        count.to_string(),
-                        if total {
-                            "Server total"
-                        } else {
-                            "Rows returned"
-                        },
-                    )
-                })
-                .unwrap_or_else(|| {
-                    (
-                        translations::text(locale, "Unavailable").into(),
-                        "No current count",
-                    )
-                });
+            let (value, detail) =
+                workload_count_with_alias(snapshot, total_key, alias_key, rows_key)
+                    .map(|(count, total)| {
+                        (
+                            count.to_string(),
+                            if total {
+                                "Server total"
+                            } else {
+                                "Rows returned"
+                            },
+                        )
+                    })
+                    .unwrap_or_else(|| {
+                        (
+                            translations::text(locale, "Unavailable").into(),
+                            "No current count",
+                        )
+                    });
             metrics.push((label, value, detail));
         }
     }
@@ -2083,16 +2219,30 @@ fn render_token_efficiency(
                             (
                                 "Strict minimum estimate",
                                 amount("strict_min_usd"),
-                                "Estimated USD savings",
+                                "Estimated USD impact",
                             ),
                             (
                                 "Realistic estimate",
                                 amount("realistic_usd"),
-                                "Estimated USD savings",
+                                "Estimated USD impact",
                             ),
                         ],
                         locale,
                     );
+                    if let Some(profile) = profiles.get(&profile_id) {
+                        let rate = |key| {
+                            numeric(&profile[key])
+                                .map(|value| format!("${value:.4}"))
+                                .unwrap_or_else(|| translations::text(locale, "Unknown").into())
+                        };
+                        let rates = translations::text(
+                            locale,
+                            "Selected profile rates per million tokens: input {} · output {} · cache read {}",
+                        );
+                        let rates = rates.replacen("{}", &rate("input"), 1);
+                        let rates = rates.replacen("{}", &rate("output"), 1);
+                        ui.small(rates.replacen("{}", &rate("cache_read"), 1));
+                    }
                 } else {
                     ui.small(translations::text(
                         locale,
@@ -2140,7 +2290,8 @@ fn render_token_efficiency(
             }
             ui.collapsing(translations::text(locale, "How token savings are estimated"), |ui| {
                 ui.label(translations::text(locale, "Gross savings estimate the cloud tokens avoided by recorded local work. Net savings subtract the estimated tool request and response tokens."));
-                ui.label(translations::text(locale, "The realistic estimate also includes discovery turns the local work may have avoided. Dollar estimates use the selected pricing profile and are not billing data."));
+                ui.label(translations::text(locale, "Strict minimum prices recorded avoided input and output tokens after estimated tool traffic; it excludes discovery turns. Realistic also models avoided discovery turns, agent output, cache-read context, and slice tokens."));
+                ui.label(translations::text(locale, "Dollar estimates use the selected profile rates and are an estimated impact, not billing data."));
             });
         },
     );
@@ -2217,6 +2368,34 @@ fn metric_group_label(view: &str, row: &Value, label_key: &str) -> Option<String
     }
 }
 
+fn model_inference_attempt_series(
+    view: &str,
+    label_key: &str,
+    rows: &[Value],
+) -> (Vec<(String, f64)>, usize) {
+    let mut measured = Vec::new();
+    let mut unknown = 0;
+    for row in rows {
+        let label = metric_group_label(view, row, label_key);
+        let attempts = (row["inference_attempts_status"].as_str() == Some("observed"))
+            .then(|| row["inference_attempts"].as_u64())
+            .flatten()
+            .filter(|value| *value > 0);
+        match (label, attempts) {
+            (Some(label), Some(attempts)) => measured.push((label, attempts as f64)),
+            _ => unknown += 1,
+        }
+    }
+    (measured, unknown)
+}
+
+fn top_comparison_series(mut measured: Vec<(String, f64)>) -> (Vec<(String, f64)>, usize) {
+    measured.sort_by(|left, right| right.1.total_cmp(&left.1));
+    let total = measured.len();
+    measured.truncate(8);
+    (measured, total)
+}
+
 fn render_metric_comparison(
     ui: &mut egui::Ui,
     view: &str,
@@ -2254,7 +2433,11 @@ fn render_metric_comparison(
         ui,
         locale,
         heading,
-        "Largest reported counts · exact records remain below",
+        if view == "Model statistics" {
+            "Recorded events may include cached or shared results. Counts do not establish model launches."
+        } else {
+            "Largest reported counts · exact records remain below"
+        },
         |ui| {
             if aggregate_stale(snapshot) {
                 crate::theme::empty_state(
@@ -2283,35 +2466,95 @@ fn render_metric_comparison(
                 );
                 return;
             };
-            let mut measured: Vec<_> = rows
-                .iter()
-                .filter_map(|row| {
-                    Some((
-                        metric_group_label(view, row, label_key)?,
-                        numeric(&row[value_key]).filter(|value| *value >= 0.0)?,
-                    ))
-                })
-                .collect();
-            measured.sort_by(|left, right| right.1.total_cmp(&left.1));
-            let total = measured.len();
-            measured.truncate(8);
+            let mut attempts_selected = false;
+            let mut unknown_attempts = 0;
+            let (measured, unit) = if view == "Model statistics" {
+                let id = egui::Id::unique("summary_model_statistics_metric_events");
+                let mut show_events = ui
+                    .ctx()
+                    .data(|data| data.get_temp::<bool>(id).unwrap_or(false));
+                ui.horizontal_wrapped(|ui| {
+                    ui.selectable_value(
+                        &mut show_events,
+                        false,
+                        translations::text(locale, "Inference attempts"),
+                    );
+                    ui.selectable_value(
+                        &mut show_events,
+                        true,
+                        translations::text(locale, "Events"),
+                    );
+                });
+                ui.ctx().data_mut(|data| data.insert_temp(id, show_events));
+                if show_events {
+                    let events = rows
+                        .iter()
+                        .filter_map(|row| {
+                            Some((
+                                metric_group_label(view, row, label_key)?,
+                                numeric(&row[value_key]).filter(|value| *value >= 0.0)?,
+                            ))
+                        })
+                        .collect();
+                    (events, translations::text(locale, "events"))
+                } else {
+                    attempts_selected = true;
+                    let (attempts, unknown) =
+                        model_inference_attempt_series(view, label_key, rows);
+                    unknown_attempts = unknown;
+                    (attempts, translations::text(locale, "attempts"))
+                }
+            } else {
+                let reported = rows
+                    .iter()
+                    .filter_map(|row| {
+                        Some((
+                            metric_group_label(view, row, label_key)?,
+                            numeric(&row[value_key]).filter(|value| *value >= 0.0)?,
+                        ))
+                    })
+                    .collect();
+                (reported, value_key)
+            };
+            let (measured, total) = top_comparison_series(measured);
             if measured.is_empty() {
-                ui.weak(translations::text(
-                    locale,
-                    "No measured counts in the returned records",
+                if attempts_selected {
+                    crate::theme::empty_state(
+                        ui,
+                        translations::text(locale, "Inference attempts unknown"),
+                        translations::text(
+                            locale,
+                            "No observed inference attempts are available. Switch to Events to view recorded events, including cached or shared results.",
+                        ),
+                    );
+                } else {
+                    ui.weak(translations::text(
+                        locale,
+                        if view == "Model statistics" {
+                            "No measured event counts"
+                        } else {
+                            "No measured counts in the returned records"
+                        },
+                    ));
+                }
+            } else {
+                comparison_bars(ui, &measured, unit);
+            }
+            if attempts_selected && unknown_attempts > 0 && !measured.is_empty() {
+                ui.small(format!(
+                    "{}: {} · {}",
+                    translations::text(locale, "Unknown for models"),
+                    unknown_attempts,
+                    translations::text(locale, "Only observed attempts are charted"),
                 ));
             }
-            comparison_bars(ui, &measured, value_key);
             if total > 8 {
                 ui.small(format!(
                     "{} {} {} {}",
                     translations::text(locale, "Showing"),
+                    measured.len(),
+                    translations::text(locale, "of"),
                     total,
-                    translations::text(
-                        locale,
-                        "measured records. Use the inventory below for every returned record."
-                    ),
-                    ""
                 ));
             }
         },
@@ -2605,6 +2848,34 @@ fn render_laya(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings::Loc
     );
 }
 
+fn briefing_label(locale: crate::settings::Locale, key: &str) -> &str {
+    let label = match key {
+        "blocked" => "Blocked",
+        "planned" => "Planned",
+        "in_progress" => "In progress",
+        "ready" => "Ready",
+        "source_ready" => "Source ready",
+        "done" | "completed" => "Completed",
+        "cancelled" => "Cancelled",
+        "total" => "Total",
+        "active" => "Active",
+        "paused" => "Paused",
+        "draft" => "Draft",
+        "archived" => "Archived",
+        _ => return key,
+    };
+    translations::text(locale, label)
+}
+
+#[test]
+fn briefing_labels_localize_known_states_without_rewriting_unrecognized_fields() {
+    let cs = crate::settings::Locale::Czech;
+    assert_eq!(briefing_label(cs, "source_ready"), "Připraveno ke kontrole");
+    assert_eq!(briefing_label(cs, "active"), "Aktivní");
+    assert_eq!(briefing_label(cs, "blocked"), "Blokováno");
+    assert_eq!(briefing_label(cs, "future_state"), "future_state");
+}
+
 fn render_briefing(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings::Locale) {
     section_card(
         ui,
@@ -2624,15 +2895,26 @@ fn render_briefing(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings:
                 }
             }
             crate::theme::section(ui, translations::text(locale, "Board summary"));
-            if let Some(summary) = snapshot["board_summary"].as_object() {
+            if let Some(summary) = snapshot["board_summary"].as_object().filter(|s| !s.is_empty()) {
                 ui.horizontal_wrapped(|ui| {
-                    for (key, value) in summary.iter().take(40) {
-                        let color = crate::theme::accent(ui);
-                        crate::theme::badge(
-                            ui,
-                            &format!("{key}: {}", crate::records::display(value)),
-                            color,
-                        );
+                    if let Some(total) = summary.get("total") {
+                        ui.strong(format!("{} · {}", briefing_label(locale, "total"), crate::records::display(total)));
+                    }
+                    for (key, value) in summary.iter().filter(|(k, v)| k.as_str() != "total" && v.as_u64() != Some(0)).take(40) {
+                        let label = format!("{}\u{a0}·\u{a0}{}", briefing_label(locale, key), crate::records::display(value));
+                        if key == "blocked" && value.as_u64().is_some_and(|n| n > 0) {
+                            crate::theme::badge(ui, &label, ui.visuals().warn_fg_color);
+                        } else {
+                            ui.small(label);
+                        }
+                    }
+                    let empty: Vec<_> = summary.iter()
+                        .filter(|(key, value)| key.as_str() != "total" && value.as_u64() == Some(0))
+                        .map(|(key, _)| briefing_label(locale, key)).collect();
+                    if !empty.is_empty() {
+                        ui.collapsing(translations::text(locale, "States with no tasks"), |ui| {
+                            ui.label(empty.join(" · "));
+                        });
                     }
                 });
             } else {
@@ -2647,7 +2929,7 @@ fn render_briefing(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings:
                         let color = crate::theme::accent(ui);
                         crate::theme::badge(
                             ui,
-                            &crate::records::display(&plan["lifecycle"]),
+                            briefing_label(locale, &crate::records::display(&plan["lifecycle"])),
                             color,
                         );
                     });
@@ -2741,12 +3023,34 @@ pub fn render(
         render_circuit_breakers(ui, snapshot, locale);
     }
     if view == "Scheduler queue" {
+        let (pending_total, pending_detail) = workload_count_with_alias(
+            snapshot,
+            "pending_jobs_total",
+            Some("queued"),
+            "pending_jobs",
+        )
+        .map(|(count, total)| {
+                    (
+                        count.to_string(),
+                        if total {
+                            "Server total"
+                        } else {
+                            "Rows returned"
+                        },
+                    )
+                })
+                .unwrap_or_else(|| {
+                    (
+                        translations::text(locale, "Unavailable").into(),
+                        "No current count",
+                    )
+                });
         metric_grid(
             ui,
             &[(
                 "Pending total",
-                crate::records::display(&snapshot["scheduler"]["pending_jobs_total"]),
-                "Reported scheduler total",
+                pending_total,
+                pending_detail,
             )],
             locale,
         );
@@ -2853,13 +3157,24 @@ pub fn render(
     ) {
         let obs = &snapshot["observability"];
         if aggregate_stale(snapshot) || obs["data_available"] != true {
-            ui.colored_label(ui.visuals().warn_fg_color, translations::text(locale, "Aggregate freshness or availability is not established. Retained rows are not current runtime evidence."));
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(translations::text(
+                        locale,
+                        "Aggregate freshness or availability is not established. Retained rows are not current runtime evidence.",
+                    ))
+                    .color(ui.visuals().warn_fg_color),
+                )
+                .wrap(),
+            );
         }
-        ui.small(format!(
-            "{}: {}",
-            translations::text(locale, "Server metric scope"),
-            crate::records::display(&obs["scope"])
-        ));
+        if view != "Model statistics" {
+            ui.small(format!(
+                "{}: {}",
+                translations::text(locale, "Server metric scope"),
+                crate::records::display(&obs["scope"])
+            ));
+        }
         ui.add_space(8.0);
         render_metric_comparison(ui, view, snapshot, locale);
     }
@@ -2907,6 +3222,46 @@ mod tests {
         assert_eq!(project_display_name(r"C:\work\repo\"), "repo");
         assert_eq!(project_display_name("/work/repo/"), "repo");
         assert_eq!(project_display_name("relative"), "relative");
+    }
+
+    #[test]
+    fn realtime_watch_counts_registered_projects_not_index_only_workspaces() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::install(&ctx);
+        let mut projects: Vec<Value> = (0..24)
+            .map(|index| {
+                json!({
+                    "root": format!("/projects/{index}"),
+                    "project": format!("project-{index}"),
+                    "status":"ready"
+                })
+            })
+            .collect();
+        projects.push(json!({
+            "registration_status":"unregistered",
+            "files":869,
+            "blocks":3236
+        }));
+        let snapshot = json!({
+            "success":true,
+            "hub_online":true,
+            "preprocessing":{"projects":projects}
+        });
+        let output = crate::run_ui_frame(&ctx, Default::default(), |ui| {
+            render_realtime_watch_status(ui, &snapshot, crate::settings::Locale::English);
+        });
+        let labels: std::collections::HashSet<_> = output
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+            .collect();
+
+        assert!(labels.contains("Registered projects (24)"));
+        assert!(!labels.contains("Registered projects (25)"));
     }
 
     #[test]
@@ -3077,7 +3432,7 @@ mod tests {
         let current = json!({"observability": {
             "data_available":true, "scope":"process",
             "cohorts":{"agent_http":{"events":5,"p95_duration_ms":4}},
-            "avg_queue_wait_ms":0, "gross_cloud_tokens_avoided_est":999999,
+            "avg_queue_wait_ms":0, "wait_count":0, "gross_cloud_tokens_avoided_est":999999,
             "by_model":[{"model":"stale-model-must-not-be-charted","calls":2}]
         }});
         for pointer in [
@@ -3095,6 +3450,10 @@ mod tests {
             let mut samples = Vec::new();
             observe_live_telemetry(&mut samples, &current);
             assert_eq!(samples.len(), 1);
+            assert_eq!(
+                samples[0].queue_ms, None,
+                "Missing queue samples must not become a zero-wait trend"
+            );
             observe_live_telemetry(&mut samples, &stale);
             assert!(
                 samples.is_empty(),
@@ -3156,14 +3515,70 @@ mod tests {
     }
 
     #[test]
+    fn model_attempt_chart_requires_observed_positive_integer_attempts() {
+        let rows = vec![
+            json!({
+                "model":"observed", "inference_attempts":3,
+                "inference_attempts_status":"observed", "calls":8
+            }),
+            json!({
+                "model":"cache-only", "inference_attempts":0,
+                "inference_attempts_status":"unknown", "calls":5
+            }),
+            json!({"model":"missing","calls":2}),
+            json!({
+                "model":"zero", "inference_attempts":0,
+                "inference_attempts_status":"observed", "calls":1
+            }),
+            json!({
+                "model":"fractional", "inference_attempts":1.5,
+                "inference_attempts_status":"observed", "calls":1
+            }),
+        ];
+        let (attempts, unknown) =
+            model_inference_attempt_series("Model statistics", "model", &rows);
+        assert_eq!(attempts, vec![("observed".to_owned(), 3.0)]);
+        assert_eq!(unknown, 4);
+        let (cache_only_attempts, cache_only_unknown) =
+            model_inference_attempt_series("Model statistics", "model", &[rows[1].clone()]);
+        assert!(cache_only_attempts.is_empty());
+        assert_eq!(cache_only_unknown, 1);
+    }
+
+    #[test]
+    fn model_attempt_chart_limits_ten_observed_models_and_retains_unknown_count() {
+        let mut rows: Vec<_> = (0..10)
+            .map(|index| {
+                json!({
+                    "model":format!("model-{index}"),
+                    "inference_attempts":index + 1,
+                    "inference_attempts_status":"observed"
+                })
+            })
+            .collect();
+        rows.push(json!({
+            "model":"unmeasured",
+            "inference_attempts":0,
+            "inference_attempts_status":"unknown"
+        }));
+        let (attempts, unknown) =
+            model_inference_attempt_series("Model statistics", "model", &rows);
+        let (shown, total) = top_comparison_series(attempts);
+        assert_eq!(shown.len(), 8);
+        assert_eq!(total, 10);
+        assert_eq!(shown.first().map(|(_, value)| *value), Some(10.0));
+        assert_eq!(unknown, 1);
+    }
+
+    #[test]
     fn runtime_summary_primary_metrics_are_visible_without_expanding_sections() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         crate::theme::install(&ctx);
         let snapshot = json!({
             "hub_online": true,
-            "scheduler": {"pending_jobs_total": 11, "pending_jobs":[{}], "pending_jobs_truncated":true,
-                "inflight_jobs_total":2, "inflight_jobs":[{},{},{},{},{},{},{}]},
+            "scheduler": {"queued":9, "pending_jobs":[{}], "pending_jobs_truncated":true,
+                "inflight":7, "inflight_jobs":[{}]},
             "observability": {"active_requests": [{}, {}], "data_available": true,
                 "recent_http": [{"duration_ms": 12}], "scope": "process"},
             "async_jobs": {"counts": {"running": 1}},
@@ -3194,8 +3609,9 @@ mod tests {
             "Hub health",
             "Queued jobs",
             "Running jobs",
-            "11",
-            "2",
+            "9",
+            "7",
+            "Server total",
             "Active async jobs",
             "Recent request durations",
             "Open filtered Requests",
@@ -3216,6 +3632,52 @@ mod tests {
                 .any(|(_, node)| node.label().or_else(|| node.value()) == Some("Rows returned")),
             "Both scheduler counts must use the numeric producer totals, not row-count fallbacks"
         );
+    }
+
+    #[test]
+    fn scheduler_queue_shows_server_total_or_explicit_row_fallback() {
+        for (scheduler, expected_count, expected_detail) in [
+            (
+                json!({"queued":9,"pending_jobs":[{}],"pending_jobs_truncated":true}),
+                "9",
+                "Server total",
+            ),
+            (json!({"pending_jobs":[{}]}), "1", "Rows returned"),
+        ] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            crate::theme::install(&ctx);
+            let snapshot = json!({"hub_online":true,"scheduler":scheduler});
+            let output = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 700.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    render(
+                        ui,
+                        "Scheduler queue",
+                        &snapshot,
+                        &mut String::new(),
+                        &mut String::new(),
+                        crate::settings::Locale::English,
+                    );
+                },
+            );
+            let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+            for expected in ["Pending total", expected_count, expected_detail] {
+                assert!(
+                    nodes.iter().any(|(_, node)| {
+                        node.label() == Some(expected) || node.value() == Some(expected)
+                    }),
+                    "Missing scheduler queue metric {expected}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -3254,13 +3716,13 @@ mod tests {
     #[test]
     fn workload_totals_preserve_unknown_and_prefer_server_totals() {
         assert_eq!(
-            workload_count(&json!({}), "inflight_jobs_total", "inflight_jobs"),
+            workload_count(&json!({}), "inflight", "inflight_jobs"),
             None
         );
         assert_eq!(
             workload_count(
-                &json!({"scheduler":{"inflight_jobs_total":0,"inflight_jobs":[]}}),
-                "inflight_jobs_total",
+                &json!({"scheduler":{"inflight":0,"inflight_jobs":[]}}),
+                "inflight",
                 "inflight_jobs"
             ),
             Some((0, true))
@@ -3268,7 +3730,7 @@ mod tests {
         assert_eq!(
             workload_count(
                 &json!({"scheduler":{"inflight_jobs":[{},{}]}}),
-                "inflight_jobs_total",
+                "inflight",
                 "inflight_jobs"
             ),
             Some((2, false)),
@@ -3288,11 +3750,22 @@ mod tests {
         );
         assert_eq!(
             workload_count(
-                &json!({"scheduler":{"pending_jobs":[{},{}]}}),
+                &json!({"scheduler":{"inflight":7,"inflight_jobs":[{}]}}),
+                "inflight",
+                "inflight_jobs"
+            ),
+            Some((7, true)),
+            "The authoritative scheduler scalar wins over truncated job rows"
+        );
+        assert_eq!(
+            workload_count_with_alias(
+                &json!({"scheduler":{"queued":9,"pending_jobs":[{}]}}),
                 "pending_jobs_total",
+                Some("queued"),
                 "pending_jobs"
             ),
-            Some((2, false))
+            Some((9, true)),
+            "The scheduler queued scalar stays authoritative if total alias is absent"
         );
     }
     #[test]
@@ -3581,7 +4054,7 @@ mod tests {
                 &json!({"observability":{
                     "data_available":true,"scope":"process","stale":false,
                     "cohorts":{"agent_http":{"events":events,"p95_duration_ms":15.0}},
-                    "avg_queue_wait_ms":4.0
+                    "avg_queue_wait_ms":4.0,"wait_count":1
                 }}),
             );
         }
@@ -3594,7 +4067,7 @@ mod tests {
             &json!({"observability":{
                 "data_available":true,"scope":"window","stale":false,
                 "cohorts":{"agent_http":{"events":3,"p95_duration_ms":20.0}},
-                "avg_queue_wait_ms":5.0
+                "avg_queue_wait_ms":5.0,"wait_count":2
             }}),
         );
         assert_eq!(samples.len(), 1);
@@ -3605,7 +4078,7 @@ mod tests {
             &json!({"observability":{
                 "data_available":true,"scope":"window","stale":true,
                 "cohorts":{"agent_http":{"events":4,"p95_duration_ms":22.0}},
-                "avg_queue_wait_ms":6.0
+                "avg_queue_wait_ms":6.0,"wait_count":3
             }}),
         );
         assert!(samples.is_empty());
@@ -3628,6 +4101,7 @@ mod tests {
     fn live_telemetry_chart_labels_session_scope_and_unknown_metrics() {
         let samples = [LiveTelemetrySample {
             scope: "process".into(),
+            observed_at_s: 1,
             requests: Some(42),
             p95_ms: None,
             queue_ms: Some(5.0),
@@ -3656,44 +4130,137 @@ mod tests {
 
     #[test]
     fn realtime_watch_status_renders_health_and_keeps_missing_metrics_unavailable() {
-        let ctx = egui::Context::default();
-        ctx.enable_accesskit();
         let snapshot = json!({
             "success": true, "hub_online": true, "ollama_online": true,
             "scheduler": {"active_model": "qwen-local", "queued": 2, "inflight": 1},
             "observability": {"active_request_count": 4},
-            "preprocessing": {"paused": false, "steps": 9, "errors": 0, "yields": 1}
+            "preprocessing": {"paused": true, "steps": 9, "errors": 0, "yields": 1}
         });
-        let output = crate::run_ui_frame(&ctx, Default::default(), |ui| {
-            render_realtime_watch_status(ui, &snapshot, crate::settings::Locale::English);
-        });
-        let labels: std::collections::HashSet<_> = output
-            .platform_output
-            .accesskit_update
-            .unwrap()
-            .nodes
-            .iter()
-            .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
-            .collect();
-        for expected in [
-            "Hub: Live",
-            "Ollama: true",
-            "Active model: qwen-local",
-            "Queue: 2",
-            "Inflight: 1",
-            "Active requests: 4",
-            "Background queue: Unavailable",
-            "Preprocessing errors: 0",
+        for (locale, expected_paused, expected_ollama, expected_missing, expected_errors, expected_hub) in [
+            (
+                crate::settings::Locale::English,
+                "Preprocessing paused: Yes",
+                "Ollama: Yes",
+                "Background queue: —",
+                "Preprocessing errors: 0",
+                "Hub: Live",
+            ),
+            (
+                crate::settings::Locale::Czech,
+                "Předzpracování pozastaveno: Ano",
+                "Ollama: Ano",
+                "Fronta na pozadí: —",
+                "Chyby předzpracování: 0",
+                "Hub: Aktivní",
+            ),
         ] {
-            assert!(
-                labels.contains(expected),
-                "missing {expected:?} in {labels:?}"
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 800.0));
+            let frame = |events| {
+                crate::run_ui_frame(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| render_realtime_watch_status(ui, &snapshot, locale),
+                )
+            };
+            let _ = frame(vec![]);
+            let collapsed = frame(vec![]);
+            let tree = collapsed.platform_output.accesskit_update.unwrap();
+            let labels: std::collections::HashSet<_> = tree
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+                .collect();
+            let primary = labels
+                .iter()
+                .find(|label| {
+                    label.contains("Active requests") || label.contains("Aktivní požadavky")
+                })
+                .expect("Primary execution, queue and model summary");
+            for expected in ["qwen-local", "4", "2", "1"] {
+                assert!(primary.contains(expected), "missing {expected:?} in {primary:?}");
+            }
+            assert!(labels.contains(expected_hub));
+            assert!(labels.contains(translations::text(locale, "Additional statistics")));
+            assert!(!labels.iter().any(|label| label.starts_with("Ollama:")));
+            assert!(!labels.iter().any(|label| label.contains("Background queue")));
+
+            let disclosure_bounds = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.label().or_else(|| node.value()).is_some_and(|label| {
+                        label == translations::text(locale, "Additional statistics")
+                    })
+                })
+                .and_then(|(_, node)| node.bounds())
+                .expect("Additional statistics disclosure");
+            let position = egui::pos2(
+                ((disclosure_bounds.x0 + disclosure_bounds.x1) / 2.0) as f32,
+                ((disclosure_bounds.y0 + disclosure_bounds.y1) / 2.0) as f32,
             );
+            for pressed in [true, false] {
+                let _ = frame(vec![
+                    egui::Event::PointerMoved(position),
+                    egui::Event::PointerButton {
+                        pos: position,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]);
+            }
+            let expanded = frame(vec![]);
+            let expanded_labels: std::collections::HashSet<_> = expanded
+                .platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+                .collect();
+            let mut expected_statistics = vec![
+                expected_ollama.to_owned(),
+                expected_paused.to_owned(),
+                expected_missing.to_owned(),
+                expected_errors.to_owned(),
+            ];
+            for (label, value) in [
+                ("Active model", "qwen-local"),
+                ("Queue", "2"),
+                ("Inflight", "1"),
+                ("Supervisor", "—"),
+                ("Supervisor restarts", "—"),
+                ("Cache hits", "—"),
+                ("Fallbacks", "—"),
+                ("Net cloud token delta", "—"),
+                ("Agent protocol tokens", "—"),
+                ("Preprocessing steps", "9"),
+                ("Preprocessing yields", "1"),
+            ] {
+                expected_statistics.push(format!(
+                    "{}: {value}",
+                    translations::text(locale, label)
+                ));
+            }
+            for expected in expected_statistics {
+                assert!(
+                    expanded_labels.contains(expected.as_str()),
+                    "missing {expected:?} in {expanded_labels:?}"
+                );
+            }
         }
         let stale = json!({
             "success": true,
             "observability": {"enabled": true, "data_available": true, "stale": true}
         });
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
         let output = crate::run_ui_frame(&ctx, Default::default(), |ui| {
             render_realtime_watch_status(ui, &stale, crate::settings::Locale::English);
         });
@@ -3804,13 +4371,16 @@ mod tests {
         let snapshot = json!({"observability": {"data_available": true,
             "http_tail_latency": {"by_action": [{"action":"/api/test","events":2,"p50_duration_ms":1,"p95_duration_ms":5,"p99_duration_ms":7,"failures":0}]},
             "agent_slo": [{"agent":"codex","events":3,"p50_duration_ms":2,"p95_duration_ms":6,"p99_duration_ms":8}],
-            "provider_token_usage": [{"action":"review","task_type":"review","model":"m","input_tokens":11,"cache_read_tokens":0,"output_tokens":4}]
+            "provider_token_usage": [
+                {"action":"<path>","task_type":"review","model":"m","caller_route":"/api/reason","caller_route_status":"linked","input_tokens":11,"cache_read_tokens":0,"output_tokens":4},
+                {"action":"<path>","task_type":"reasoning","model":"m","caller_route":"","caller_route_status":"redacted","input_tokens":3,"cache_read_tokens":0,"output_tokens":1}
+            ]
         }});
-        let labels = |snapshot: &Value| {
+        let labels = |snapshot: &Value, locale| {
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
             let output = crate::run_ui_frame(&ctx, Default::default(), |ui| {
-                render_telemetry_breakdowns(ui, snapshot, crate::settings::Locale::English);
+                render_telemetry_breakdowns(ui, snapshot, locale);
             });
             output
                 .platform_output
@@ -3821,11 +4391,24 @@ mod tests {
                 .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
                 .collect::<Vec<_>>()
         };
-        let actual = labels(&snapshot);
+        let actual = labels(&snapshot, crate::settings::Locale::English);
         assert!(
             actual
                 .iter()
                 .any(|line| line.contains("/api/test") && line.contains("p95: 5")),
+            "{actual:?}"
+        );
+        assert!(
+            actual.iter().any(|line| {
+                line.contains("Action: Action redacted")
+                    && line.contains("Caller route: /api/reason")
+            }),
+            "{actual:?}"
+        );
+        assert!(
+            actual
+                .iter()
+                .any(|line| line.contains("Caller route: Caller route redacted")),
             "{actual:?}"
         );
         assert!(
@@ -3840,7 +4423,23 @@ mod tests {
                 && line.contains("Cache read: 0")),
             "{actual:?}"
         );
-        let unavailable = labels(&json!({"observability":{"data_available":false}}));
+        let localized = labels(&snapshot, crate::settings::Locale::Czech);
+        assert!(
+            localized.iter().any(|line| {
+                line.contains("Akce: Akce je skrytá") && line.contains("Trasa volání: /api/reason")
+            }),
+            "{localized:?}"
+        );
+        assert!(
+            localized
+                .iter()
+                .any(|line| line.contains("Trasa volání: Trasa volání je skrytá")),
+            "{localized:?}"
+        );
+        let unavailable = labels(
+            &json!({"observability":{"data_available":false}}),
+            crate::settings::Locale::English,
+        );
         assert!(
             unavailable
                 .iter()
@@ -3848,8 +4447,10 @@ mod tests {
                 .count()
                 >= 3
         );
-        let stale =
-            labels(&json!({"observability":{"data_available":true,"stale":true,"agent_slo":[]}}));
+        let stale = labels(
+            &json!({"observability":{"data_available":true,"stale":true,"agent_slo":[]}}),
+            crate::settings::Locale::English,
+        );
         assert!(stale.iter().any(|line| line == "Stale · last reported"));
     }
 

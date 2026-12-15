@@ -3,7 +3,7 @@
 #[path = "i18n/observability.rs"]
 mod translations;
 
-use super::{egui, inspector, theme, view_destination, Desktop, Value};
+use super::{Desktop, Value, egui, inspector, theme, view_destination};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Area {
@@ -34,9 +34,15 @@ impl Area {
 
 #[derive(Clone, Default)]
 struct State {
+    tab: usize,
+    inspected: Option<[String; 4]>,
     area: Area,
     query: String,
     all_signals: bool,
+}
+
+fn compact_health_viewport(ui: &egui::Ui) -> bool {
+    ui.ctx().input(|input| input.content_rect().height() < 1_000.0)
 }
 
 #[derive(Clone, Copy)]
@@ -526,6 +532,16 @@ struct Issue {
     title: String,
     detail: String,
     view: &'static str,
+    runtime_tab: Option<usize>,
+    critical: bool,
+}
+
+fn search_runtime_tab(name: &str) -> Option<usize> {
+    match name {
+        "embeddings" => Some(0),
+        "reranker" => Some(1),
+        _ => None,
+    }
 }
 
 fn dependency_destination(name: &str) -> &'static str {
@@ -540,7 +556,7 @@ fn dependency_destination(name: &str) -> &'static str {
         "work_orchestrator" => "Work orders",
         "recovery" => "Recovery journal",
         "agent_state" => "Agent storage",
-        "embeddings" | "reranker" => "Models & search",
+        "embeddings" | "reranker" => "Search runtimes",
         name if name.starts_with("preprocessing.") => "Projects",
         name if name.starts_with("ollama") => "Ollama management",
         _ => "Diagnostics",
@@ -577,6 +593,10 @@ fn issues(snapshot: Option<&Value>, locale: crate::settings::Locale) -> Vec<Issu
                 title: safe_text(&title, 110),
                 detail: safe_text(detail, 220),
                 view: dependency_destination(name),
+                runtime_tab: search_runtime_tab(name),
+                critical: state["critical"] == true
+                    || state["severity"] == "critical"
+                    || matches!(name.as_str(), "scheduler" | "recovery" | "model_execution"),
             });
         }
     }
@@ -591,6 +611,8 @@ fn issues(snapshot: Option<&Value>, locale: crate::settings::Locale) -> Vec<Issu
             )
             .into(),
             view: "Ollama management",
+            runtime_tab: None,
+            critical: true,
         });
     }
     if snapshot.pointer("/recovery/journal_available") == Some(&Value::Bool(false))
@@ -609,6 +631,8 @@ fn issues(snapshot: Option<&Value>, locale: crate::settings::Locale) -> Vec<Issu
                 220,
             ),
             view: "Recovery journal",
+            runtime_tab: None,
+            critical: true,
         });
     }
     if let Some(error) = snapshot
@@ -620,6 +644,8 @@ fn issues(snapshot: Option<&Value>, locale: crate::settings::Locale) -> Vec<Issu
                 title: translations::text(locale, "Trace storage needs attention").into(),
                 detail: safe_text(error, 220),
                 view: "Trace index",
+                runtime_tab: None,
+                critical: false,
             });
         }
     }
@@ -638,6 +664,8 @@ fn issues(snapshot: Option<&Value>, locale: crate::settings::Locale) -> Vec<Issu
                     )
                     .into(),
                     view: "Recovery journal",
+                    runtime_tab: None,
+                    critical: true,
                 });
             }
         }
@@ -651,9 +679,27 @@ fn issues(snapshot: Option<&Value>, locale: crate::settings::Locale) -> Vec<Issu
             )
             .into(),
             view: "Diagnostics",
+            runtime_tab: None,
+            critical: false,
         });
     }
+    result.sort_by(|left, right| right.critical.cmp(&left.critical));
     result
+}
+
+fn visible_issue_indices(items: &[Issue], show_all: bool) -> Vec<usize> {
+    if show_all {
+        return (0..items.len()).collect();
+    }
+    let mut visible: Vec<_> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, issue)| issue.critical.then_some(index))
+        .collect();
+    if visible.is_empty() && !items.is_empty() {
+        visible.push(0);
+    }
+    visible
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -998,6 +1044,408 @@ fn diagnostic_highlights(
     selected
 }
 
+fn error_guidance(error_type: &str) -> &'static str {
+    match error_type {
+        "model_timeout" | "timeout" | "deadline_exceeded" =>
+            "The time limit expired. Check the trace for queue and execution times before retrying.",
+        "model_output_truncated" =>
+            "The response was cut short. Inspect the output limit in the request trace.",
+        "request_journal_unavailable" =>
+            "The Hub could not access its journal. Check recovery status before repeating a write.",
+        "permission_denied" | "access_denied" =>
+            "Access was denied. Check the operation and its permissions.",
+        _ => "Check the source and time of the error against the log.",
+    }
+}
+
+fn error_group_key(group: &Value) -> Option<[String; 4]> {
+    let fingerprint = group["fingerprint"].as_str().filter(|s| !s.is_empty())?;
+    Some([
+        fingerprint.to_owned(),
+        group["error_type"].as_str()?.to_owned(),
+        group["component"].as_str()?.to_owned(),
+        group["operation"].as_str()?.to_owned(),
+    ])
+}
+
+fn unavailable_error_groups(ui: &mut egui::Ui, locale: crate::settings::Locale) {
+    ui.small(translations::text(locale, "Error groups are unavailable from this snapshot."));
+    ui.small(translations::text(locale, "Refresh status. If error recording is off, enable Detailed telemetry in Tools."));
+}
+
+fn recent_error_groups(
+    ui: &mut egui::Ui,
+    snapshot: Option<&Value>,
+    enabled: bool,
+    locale: crate::settings::Locale,
+    inspected: &mut Option<[String; 4]>,
+    log_context: &mut Option<String>,
+) -> Option<&'static str> {
+    let mut selected = None;
+    ui.label(theme::title(
+        translations::text(locale, "Recent error groups"),
+        14.0,
+    ));
+    ui.small(translations::text(
+        locale,
+        "Groups combine component and operation; Recent errors opens individual records.",
+    ));
+    let Some(snapshot) = snapshot else {
+        unavailable_error_groups(ui, locale);
+        return None;
+    };
+    let observability = &snapshot["observability"];
+    if observability["enabled"] == false {
+        ui.small(translations::text(locale, "Error recording is off. Enable Detailed telemetry in Tools to collect future errors."));
+    } else if observability["data_available"] != true
+        || stale(snapshot)
+        || snapshot["snapshot_cached"] == true
+        || snapshot["outcome_unknown"] == true
+        || snapshot["snapshot_warming"] == true
+        || snapshot["hub_online"] == false
+        || observability["stale"] == true
+        || observability["summary_cache_stale"] == true
+        || snapshot["dependency_status"]["telemetry.summary"]["stale"] == true
+        || snapshot["dependency_status"]["telemetry.summary"]["degraded"] == true
+    {
+        unavailable_error_groups(ui, locale);
+    } else {
+        match observability["recent_errors"].as_array() {
+            Some(groups) if groups.is_empty() => {
+                ui.small(translations::text(
+                    locale,
+                    "No error groups reported for this period.",
+                ));
+            }
+            Some(groups) => {
+                let mut ordered: Vec<_> = groups.iter().collect();
+                ordered.sort_by(|left, right| {
+                    right["last_seen"]
+                        .as_f64()
+                        .unwrap_or_default()
+                        .total_cmp(&left["last_seen"].as_f64().unwrap_or_default())
+                        .then_with(|| right["count"].as_u64().cmp(&left["count"].as_u64()))
+                        .then_with(|| {
+                            left["error_type"]
+                                .as_str()
+                                .cmp(&right["error_type"].as_str())
+                        })
+                });
+                for group in ordered {
+                    let error_type = group["error_type"]
+                        .as_str()
+                        .filter(|value| !value.is_empty())
+                        .unwrap_or(translations::text(locale, "Unknown"));
+                    let component = group["component"]
+                        .as_str()
+                        .filter(|value| !value.is_empty())
+                        .unwrap_or(translations::text(locale, "Unknown"));
+                    let operation = group["operation"]
+                        .as_str()
+                        .filter(|value| !value.is_empty())
+                        .unwrap_or(translations::text(locale, "Unknown"));
+                    ui.horizontal_wrapped(|ui| {
+                        if inspected.is_some() && error_group_key(group).as_ref() == inspected.as_ref() {
+                            theme::badge(ui, translations::text(locale, "Last inspected"), theme::muted(ui));
+                        }
+                        ui.strong(safe_text(error_type, 70));
+                        let count = group["count"].as_u64().map_or_else(
+                            || translations::text(locale, "Unknown").into(),
+                            |count| count.to_string(),
+                        );
+                        theme::badge(ui, &count, ui.visuals().warn_fg_color);
+                        ui.small(format!(
+                            "{} · {}",
+                            safe_text(component, 60),
+                            safe_text(operation, 60)
+                        ));
+                        if let Some(last_seen) = group["last_seen"].as_f64() {
+                            let now = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .ok()
+                                .map(|duration| duration.as_secs_f64());
+                            if let Some(relative) = super::records::localized_relative_time(
+                                locale,
+                                "last_seen",
+                                &Value::from(last_seen),
+                                now,
+                            ) {
+                                ui.small(format!(
+                                    "{}: {relative}",
+                                    translations::text(locale, "Last seen")
+                                ));
+                            }
+                        } else {
+                            ui.small(format!(
+                                "{}: {}",
+                                translations::text(locale, "Last seen"),
+                                translations::text(locale, "Unknown")
+                            ));
+                        }
+                    });
+                    if let Some(message) = group["safe_message"]
+                        .as_str()
+                        .filter(|value| !value.is_empty())
+                    {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(safe_text(message, 180))
+                                    .size(13.0)
+                                    .color(theme::muted(ui)),
+                            )
+                            .wrap(),
+                        );
+                    }
+                    ui.label(translations::text(locale, error_guidance(error_type)));
+                    if let (Some(count), Some(recovered)) =
+                        (group["count"].as_u64(), group["recovered_count"].as_u64())
+                    {
+                        if recovered <= count && count > 0 {
+                            ui.small(format!("{} {recovered} / {count}",
+                                translations::text(locale, "Recovered")));
+                        }
+                    }
+                    if ui.add_enabled(
+                        enabled,
+                        egui::Button::new(translations::text(locale, "Choose log source")),
+                    ).clicked() {
+                        *inspected = error_group_key(group);
+                        *log_context = Some(format!("{} · {} · {}",
+                            safe_text(error_type, 70), safe_text(component, 60), safe_text(operation, 60)));
+                    }
+                    ui.separator();
+                }
+            }
+            None => {
+                unavailable_error_groups(ui, locale);
+            }
+        }
+    }
+    if ui
+        .add_enabled(
+            enabled && view_destination("Recent errors").is_some(),
+            egui::Button::new(translations::text(locale, "Open recent errors")),
+        )
+        .clicked()
+    {
+        selected = Some("Recent errors");
+    }
+    selected
+}
+
+#[derive(Clone, Copy)]
+struct RuntimeTrendPoint {
+    observed_at: f64,
+    queued: Option<f64>,
+    running: Option<f64>,
+}
+
+fn runtime_trend_points(snapshot: Option<&Value>) -> Vec<RuntimeTrendPoint> {
+    let Some(rows) = snapshot
+        .and_then(|snapshot| snapshot["observability"]["runtime_work_snapshots"].as_array())
+    else {
+        return Vec::new();
+    };
+    let mut points = rows
+        .iter()
+        .filter_map(|row| {
+            let observed_at = row["created_at"].as_f64()?;
+            observed_at.is_finite().then_some(RuntimeTrendPoint {
+                observed_at,
+                queued: row["queued"].as_u64().map(|value| value as f64),
+                running: row["inflight"].as_u64().map(|value| value as f64),
+            })
+        })
+        .collect::<Vec<_>>();
+    points.sort_by(|left, right| left.observed_at.total_cmp(&right.observed_at));
+    points
+}
+
+fn draw_runtime_series(
+    ui: &egui::Ui,
+    plot: egui::Rect,
+    values: &[Option<f64>],
+    maximum: f64,
+    color: egui::Color32,
+) {
+    let denominator = values.len().saturating_sub(1).max(1) as f32;
+    let points = values
+        .iter()
+        .enumerate()
+        .map(|(index, value)| {
+            value
+                .filter(|value| value.is_finite() && *value >= 0.0)
+                .map(|value| {
+                    egui::pos2(
+                        plot.left() + plot.width() * index as f32 / denominator,
+                        plot.bottom() - (value / maximum) as f32 * plot.height(),
+                    )
+                })
+        })
+        .collect::<Vec<_>>();
+    for pair in points.windows(2) {
+        if let [Some(from), Some(to)] = pair {
+            ui.painter()
+                .line_segment([*from, *to], egui::Stroke::new(1.8, color));
+        }
+    }
+    for point in points.iter().flatten() {
+        ui.painter().circle_filled(*point, 2.5, color);
+    }
+}
+
+fn runtime_work_trend(
+    ui: &mut egui::Ui,
+    snapshot: Option<&Value>,
+    locale: crate::settings::Locale,
+) {
+    theme::card(ui).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        theme::section_heading(
+            ui,
+            translations::text(locale, "Runtime work trend"),
+            translations::text(
+                locale,
+                "Queued and running work from periodic Hub snapshots; values are job counts.",
+            ),
+        );
+        let Some(snapshot) = snapshot else {
+            ui.small(translations::text(
+                locale,
+                "Runtime trend unavailable from this snapshot.",
+            ));
+            return;
+        };
+        let observability = &snapshot["observability"];
+        if observability["enabled"] == false
+            || observability["data_available"] != true
+            || stale(snapshot)
+            || snapshot["snapshot_cached"] == true
+            || snapshot["outcome_unknown"] == true
+            || snapshot["snapshot_warming"] == true
+            || snapshot["hub_online"] == false
+            || observability["stale"] == true
+            || observability["summary_cache_stale"] == true
+            || snapshot["dependency_status"]["telemetry.summary"]["stale"] == true
+            || snapshot["dependency_status"]["telemetry.summary"]["degraded"] == true
+        {
+            ui.small(translations::text(
+                locale,
+                "Runtime trend unavailable from this snapshot.",
+            ));
+            return;
+        }
+        let points = runtime_trend_points(Some(snapshot));
+        let Some(latest) = points.last() else {
+            ui.small(translations::text(
+                locale,
+                "No runtime samples have been recorded.",
+            ));
+            return;
+        };
+        ui.horizontal_wrapped(|ui| {
+            for (label, value) in [
+                ("Queued jobs", latest.queued),
+                ("Running jobs", latest.running),
+            ] {
+                let value = value.map_or_else(
+                    || translations::text(locale, "Not reported").to_owned(),
+                    |value| format!("{value:.0}"),
+                );
+                ui.small(format!("{}: {value}", translations::text(locale, label)));
+            }
+        });
+        let queued = points.iter().map(|point| point.queued).collect::<Vec<_>>();
+        let running = points.iter().map(|point| point.running).collect::<Vec<_>>();
+        let has_trend = [queued.as_slice(), running.as_slice()]
+            .iter()
+            .any(|series| series.iter().filter(|value| value.is_some()).count() >= 2);
+        if points.len() < 2 {
+            ui.small(translations::text(
+                locale,
+                "One sample · trend needs another observation.",
+            ));
+        } else if !has_trend {
+            ui.small(translations::text(
+                locale,
+                "Not enough reported values to draw a trend.",
+            ));
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                theme::badge(
+                    ui,
+                    translations::text(locale, "Queued jobs"),
+                    theme::accent(ui),
+                );
+                theme::badge(
+                    ui,
+                    translations::text(locale, "Running jobs"),
+                    theme::status_color(ui, Some(true)),
+                );
+                ui.small(translations::text(locale, "Job counts"));
+            });
+            let (rect, _) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width().max(1.0), 72.0),
+                egui::Sense::hover(),
+            );
+            ui.painter()
+                .rect_filled(rect, 5.0, ui.visuals().faint_bg_color);
+            let plot = rect.shrink2(egui::vec2(8.0, 6.0));
+            let grid = egui::Stroke::new(1.0, ui.visuals().window_stroke.color.gamma_multiply(0.6));
+            for fraction in [0.0, 0.5, 1.0] {
+                let y = plot.bottom() - plot.height() * fraction;
+                ui.painter().line_segment(
+                    [egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)],
+                    grid,
+                );
+            }
+            let maximum = queued
+                .iter()
+                .chain(&running)
+                .flatten()
+                .copied()
+                .filter(|value| value.is_finite() && *value >= 0.0)
+                .fold(1.0, f64::max);
+            draw_runtime_series(ui, plot, &queued, maximum, theme::accent(ui));
+            draw_runtime_series(
+                ui,
+                plot,
+                &running,
+                maximum,
+                theme::status_color(ui, Some(true)),
+            );
+        }
+        let incomplete = points
+            .iter()
+            .filter(|point| point.queued.is_none() || point.running.is_none())
+            .count();
+        if incomplete > 0 {
+            ui.small(
+                translations::text(
+                    locale,
+                    "{incomplete} of {total} samples lack queued or running counts; gaps are not connected.",
+                )
+                .replace("{incomplete}", &incomplete.to_string())
+                .replace("{total}", &points.len().to_string()),
+            );
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|duration| duration.as_secs_f64());
+        let from =
+            super::records::relative_time("created_at", &Value::from(points[0].observed_at), now)
+                .unwrap_or_else(|| translations::text(locale, "Time unavailable").into());
+        let to = super::records::relative_time("created_at", &Value::from(latest.observed_at), now)
+            .unwrap_or_else(|| translations::text(locale, "Time unavailable").into());
+        ui.small(format!(
+            "{} {} · {from} → {to}",
+            points.len(),
+            translations::text(locale, "samples")
+        ));
+    });
+}
+
 fn interactive_card(
     ui: &mut egui::Ui,
     id: impl std::hash::Hash + std::fmt::Debug,
@@ -1005,7 +1453,7 @@ fn interactive_card(
     enabled: bool,
     content: impl FnOnce(&mut egui::Ui),
 ) -> egui::Response {
-    let compact = ui.clip_rect().height() < 500.0;
+    let compact = compact_health_viewport(ui);
     ui.add_enabled_ui(enabled, |ui| {
         let frame = theme::card(ui)
             .inner_margin(if compact { 8 } else { 12 })
@@ -1040,35 +1488,13 @@ fn quick_action(
     ui: &mut egui::Ui,
     title: &'static str,
     detail: &'static str,
-    icon: usize,
     view: &'static str,
     enabled: bool,
     locale: crate::settings::Locale,
 ) -> bool {
-    interactive_card(
-        ui,
-        ("observability_quick", view),
-        title,
+    ui.add_enabled(
         enabled && view_destination(view).is_some(),
-        |ui| {
-            ui.horizontal(|ui| {
-                let (rect, _) =
-                    ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
-                theme::icon(ui.painter(), rect.shrink(2.0), icon, theme::accent(ui));
-                ui.add(
-                    egui::Label::new(theme::title(translations::text(locale, title), 14.0))
-                        .truncate(),
-                );
-            });
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(translations::text(locale, detail))
-                        .size(11.0)
-                        .color(theme::muted(ui)),
-                )
-                .truncate(),
-            );
-        },
+        egui::Button::new(translations::text(locale, title)).small(),
     )
     .on_hover_text(translations::text(locale, detail))
     .clicked()
@@ -1080,9 +1506,9 @@ fn health_ribbon(
     snapshot: Option<&Value>,
     locale: crate::settings::Locale,
 ) {
-    let compact = ui.clip_rect().height() < 500.0;
+    let compact = compact_health_viewport(ui);
     theme::card(ui)
-        .inner_margin(if compact { 8 } else { 12 })
+        .inner_margin(if compact { 4 } else { 12 })
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 3.0;
@@ -1091,7 +1517,8 @@ fn health_ribbon(
                     ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
                 ui.painter()
                     .circle_filled(rect.center(), 4.0, health.color(ui));
-                ui.label(theme::title(health.title(locale), 15.0));
+                ui.label(theme::title(health.title(locale), if compact { 14.0 } else { 15.0 }))
+                    .on_hover_text(health.detail(locale));
                 {
                     let label = match health {
                         Health::Stale => translations::text(locale, "Stale"),
@@ -1106,15 +1533,17 @@ fn health_ribbon(
                     theme::badge(ui, label, health.color(ui));
                 }
             });
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(health.detail(locale))
-                        .size(12.0)
-                        .color(theme::muted(ui)),
+            if !compact {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(health.detail(locale))
+                            .size(12.0)
+                            .color(theme::muted(ui)),
+                    )
+                    .wrap(),
                 )
-                .wrap(),
-            )
-            .on_hover_text(health.detail(locale));
+                .on_hover_text(health.detail(locale));
+            }
         });
 }
 
@@ -1126,6 +1555,7 @@ fn attention(
     state: &mut State,
     enabled: bool,
     locale: crate::settings::Locale,
+    runtime_tab: &mut Option<usize>,
 ) -> Option<&'static str> {
     let mut selected = None;
     if items.is_empty() {
@@ -1155,23 +1585,33 @@ fn attention(
     } else {
         translations::text(locale, "Needs attention")
     };
+    let heading = format!("{heading} · {}", items.len());
+    let compact = compact_health_viewport(ui);
     ui.horizontal_wrapped(|ui| {
         ui.label(theme::title(heading, 13.0));
-        theme::badge(ui, &items.len().to_string(), ui.visuals().warn_fg_color);
-        if items.len() > 2
+        let visible = visible_issue_indices(items, state.all_signals).len();
+        let hidden = items.len().saturating_sub(visible);
+        if hidden > 0 {
+            if ui
+                .small_button(
+                    translations::text(locale, "Show more issues · {count}")
+                        .replace("{count}", &hidden.to_string()),
+                )
+                .clicked()
+            {
+                state.all_signals = true;
+            }
+        } else if state.all_signals
             && ui
-                .small_button(if state.all_signals {
-                    translations::text(locale, "Show less").into()
-                } else {
-                    format!("{} {}", translations::text(locale, "Show all"), items.len())
-                })
+                .small_button(translations::text(locale, "Show less"))
                 .clicked()
         {
-            state.all_signals = !state.all_signals;
+            state.all_signals = false;
         }
     });
-    let limit = if state.all_signals { items.len() } else { 2 };
-    for (index, issue) in items.iter().take(limit).enumerate() {
+    let visible_issues = visible_issue_indices(items, state.all_signals);
+    for index in visible_issues {
+        let issue = &items[index];
         let response = ui
             .add_enabled_ui(enabled && view_destination(issue.view).is_some(), |ui| {
                 let frame = egui::Frame::new()
@@ -1181,11 +1621,25 @@ fn attention(
                             .gamma_multiply(if ui.visuals().dark_mode { 0.08 } else { 0.04 }),
                     )
                     .corner_radius(8)
-                    .inner_margin(egui::Margin::symmetric(10, 6))
+                    .inner_margin(egui::Margin::symmetric(
+                        if compact { 8 } else { 10 },
+                        if compact { 3 } else { 6 },
+                    ))
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         ui.spacing_mut().item_spacing.y = 2.0;
-                        ui.add(egui::Label::new(theme::title(&issue.title, 12.0)).truncate());
+                        ui.horizontal_wrapped(|ui| {
+                            if issue.critical {
+                                theme::badge(
+                                    ui,
+                                    translations::text(locale, "Critical"),
+                                    ui.visuals().error_fg_color,
+                                );
+                            }
+                            ui.add(
+                                egui::Label::new(theme::title(&issue.title, 12.0)).truncate(),
+                            );
+                        });
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(&issue.detail)
@@ -1224,6 +1678,7 @@ fn attention(
             ));
         if response.clicked() {
             selected = Some(issue.view);
+            *runtime_tab = issue.runtime_tab;
         }
     }
     selected
@@ -1261,10 +1716,13 @@ fn workload(
         .map(|(_, path, dependency, _)| count(snapshot, service, path, dependency))
         .collect::<Vec<_>>();
     let mut selected = None;
-    ui.label(theme::title(
-        translations::text(locale, "Work in progress"),
-        13.0,
-    ));
+    let compact = compact_health_viewport(ui);
+    if !compact {
+        ui.label(theme::title(
+            translations::text(locale, "Work in progress"),
+            13.0,
+        ));
+    }
     let mut row = |ui: &mut egui::Ui, label, view, count: &Count| {
         let detail = count.detail(locale);
         let response = interactive_card(
@@ -1278,50 +1736,71 @@ fn workload(
             ),
             enabled && view_destination(view).is_some(),
             |ui| {
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(translations::text(locale, label))
-                            .size(11.0)
-                            .color(theme::muted(ui)),
-                    )
-                    .wrap(),
-                );
                 let color = if matches!(count, Count::Value(_)) {
                     ui.visuals().text_color()
                 } else {
                     theme::muted(ui)
                 };
-                ui.add(
-                    egui::Label::new(
-                        theme::title(
-                            count.label(locale),
-                            if matches!(count, Count::Value(_)) {
-                                24.0
-                            } else {
-                                17.0
-                            },
+                if compact {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(translations::text(locale, label))
+                                    .size(11.0)
+                                    .color(theme::muted(ui)),
+                            )
+                            .truncate(),
+                        );
+                        ui.label(theme::title(count.label(locale), 17.0).color(color))
+                            .on_hover_text(&detail);
+                    });
+                } else {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(translations::text(locale, label))
+                                .size(11.0)
+                                .color(theme::muted(ui)),
                         )
-                        .color(color),
+                        .wrap(),
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            theme::title(
+                                count.label(locale),
+                                if matches!(count, Count::Value(_)) {
+                                    24.0
+                                } else {
+                                    17.0
+                                },
+                            )
+                            .color(color),
+                        )
+                        .wrap(),
                     )
-                    .wrap(),
-                )
-                .on_hover_text(count.label(locale));
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(&detail)
-                            .size(10.5)
-                            .color(theme::muted(ui)),
+                    .on_hover_text(count.label(locale));
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&detail)
+                                .size(10.5)
+                                .color(theme::muted(ui)),
+                        )
+                        .wrap(),
                     )
-                    .wrap(),
-                )
-                .on_hover_text(detail);
+                    .on_hover_text(detail);
+                }
             },
         );
         if response.clicked() {
             selected = Some(view);
         }
     };
-    if ui.available_width() < 450.0 {
+    if compact {
+        ui.columns(3, |columns| {
+            for ((ui, (label, _, _, view)), count) in columns.iter_mut().zip(metrics).zip(&counts) {
+                row(ui, label, view, count);
+            }
+        });
+    } else if ui.available_width() < 450.0 {
         for ((label, _, _, view), count) in metrics.into_iter().zip(&counts) {
             row(ui, label, view, count);
         }
@@ -1456,6 +1935,11 @@ fn directory(
 }
 
 impl Desktop {
+    pub(super) fn health_tab(&self, ctx: &egui::Context) -> usize {
+        let id = egui::Id::unique(("observability_overview", self.scope_id));
+        ctx.data_mut(|data| data.get_temp::<State>(id).map_or(0, |state| state.tab))
+    }
+
     pub(super) fn observability_overview(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let state_id = egui::Id::unique(("observability_overview", self.scope_id));
         let mut state = ctx.data_mut(|data| data.get_temp::<State>(state_id).unwrap_or_default());
@@ -1466,89 +1950,81 @@ impl Desktop {
         let health = Health::from_snapshot(snapshot, self.service, &signals);
         let enabled = self.can_navigate();
         let can_refresh = self.can_edit_context() && !self.current_read_is_pending();
+        let mut log_context = None;
         let mut refresh = false;
         let mut selected = None;
+        let mut selected_runtime_tab = None;
         ui.scope(|ui| {
-            let short = ui.clip_rect().height() < 500.0;
+            let short = compact_health_viewport(ui);
             ui.spacing_mut().item_spacing = egui::vec2(10.0, if short { 2.0 } else { 8.0 });
-            health_ribbon(ui, &health, snapshot, self.locale);
-            if matches!(
-                health,
-                Health::Unavailable | Health::Unverified | Health::Stale
-            ) {
-                refresh = ui
-                    .add_enabled_ui(can_refresh, |ui| {
-                        theme::primary_button(
-                            ui,
-                            translations::text(self.locale, "Check Hub status"),
-                        )
-                    })
-                    .inner
-                    .clicked();
-            }
-            selected = attention(
-                ui,
-                &signals,
-                snapshot,
-                &health,
-                &mut state,
-                enabled,
-                self.locale,
-            )
-            .or(selected);
-            selected = workload(ui, snapshot, self.service, enabled, self.locale).or(selected);
-            if !short {
-                ui.add_space(3.0);
-            }
-            let shortcuts = [
-                ("Logs", "Live tail & retained logs", 2, "Service health"),
-                (
-                    "Request traces",
-                    "Stages, timings & failures",
-                    5,
-                    "Trace index",
-                ),
-                (
-                    "Recent errors",
-                    "Structured error records",
-                    0,
-                    "Recent errors",
-                ),
-            ];
-            let mut action = |ui: &mut egui::Ui, (title, detail, icon, view)| {
-                let clicked = if short {
-                    ui.add_enabled(
-                        enabled && view_destination(view).is_some(),
-                        egui::Button::new(translations::text(self.locale, title))
-                            .min_size(egui::vec2(0.0, 26.0)),
-                    )
-                    .on_hover_text(translations::text(self.locale, detail))
-                    .clicked()
-                } else {
-                    quick_action(ui, title, detail, icon, view, enabled, self.locale)
-                };
-                if clicked {
-                    selected = Some(view);
+            ui.horizontal_wrapped(|ui| {
+                for (index, label) in ["Status", "Error groups", "Trends", "Tools"].iter().enumerate() {
+                    if theme::tab(ui, translations::text(self.locale, label), state.tab == index).clicked() {
+                        state.tab = index;
+                    }
                 }
-            };
-            if short {
+            });
+            if state.tab == 1 {
+                selected = recent_error_groups(
+                    ui, snapshot, enabled, self.locale, &mut state.inspected, &mut log_context,
+                );
+                return;
+            }
+            if state.tab == 2 {
+                runtime_work_trend(ui, snapshot, self.locale);
+                selected = diagnostic_highlights(ui, snapshot, enabled, self.locale);
+                return;
+            }
+            if state.tab == 0 {
+                health_ribbon(ui, &health, snapshot, self.locale);
+                if matches!(
+                    health,
+                    Health::Unavailable | Health::Unverified | Health::Stale
+                ) {
+                    refresh = ui
+                        .add_enabled_ui(can_refresh, |ui| {
+                            theme::primary_button(
+                                ui,
+                                translations::text(self.locale, "Check Hub status"),
+                            )
+                        })
+                        .inner
+                        .clicked();
+                }
+                selected = attention(
+                    ui,
+                    &signals,
+                    snapshot,
+                    &health,
+                    &mut state,
+                    enabled,
+                    self.locale,
+                    &mut selected_runtime_tab,
+                )
+                .or(selected);
+                selected = workload(ui, snapshot, self.service, enabled, self.locale).or(selected);
+                if !short {
+                    ui.add_space(3.0);
+                }
+                let shortcuts = [
+                    ("Logs", "Live tail & retained logs", "Service health"),
+                    ("Request traces", "Stages, timings & failures", "Trace index"),
+                    ("Error records", "Open individual error records", "Recent errors"),
+                ];
+                let mut action = |ui: &mut egui::Ui, (title, detail, view)| {
+                    let clicked =
+                        quick_action(ui, title, detail, view, enabled, self.locale);
+                    if clicked {
+                        selected = Some(view);
+                    }
+                };
                 ui.horizontal_wrapped(|ui| {
                     for shortcut in shortcuts {
                         action(ui, shortcut);
                     }
                 });
-            } else if ui.available_width() < 450.0 {
-                for shortcut in shortcuts {
-                    action(ui, shortcut);
-                }
-            } else {
-                ui.columns(3, |columns| {
-                    for (ui, shortcut) in columns.iter_mut().zip(shortcuts) {
-                        action(ui, shortcut);
-                    }
-                });
+                return;
             }
-            selected = diagnostic_highlights(ui, snapshot, enabled, self.locale).or(selected);
             let (telemetry, traces) = recording_labels(snapshot, self.locale);
             ui.horizontal_wrapped(|ui| {
                 let recording_stale = snapshot.is_some_and(|snapshot| {
@@ -1582,9 +2058,17 @@ impl Desktop {
             selected = directory(ui, &mut state, enabled, self.locale).or(selected);
         });
         ctx.data_mut(|data| data.insert_temp(state_id, state));
-        if refresh {
+        if let Some(context) = log_context {
+            self.open_error_logs(ctx, context);
+        } else if refresh {
             self.refresh(ctx);
         } else if let Some((page, view)) = selected.and_then(view_destination) {
+            if selected == Some("Search runtimes") {
+                if let Some(index) = selected_runtime_tab {
+                    let id = egui::Id::unique(("runtime_tab", self.scope_id, "Search runtimes"));
+                    ctx.data_mut(|data| data.insert_temp(id, index));
+                }
+            }
             self.open_destination(ctx, page, view);
         }
     }
@@ -1779,14 +2263,16 @@ mod tests {
         theme::install(&ctx);
         ctx.enable_accesskit();
         let output = crate::run_ui_frame(&ctx, Default::default(), |ui| {
-            assert!(workload(
-                ui,
-                Some(&snapshot),
-                Some(true),
-                true,
-                crate::settings::Locale::English
-            )
-            .is_none());
+            assert!(
+                workload(
+                    ui,
+                    Some(&snapshot),
+                    Some(true),
+                    true,
+                    crate::settings::Locale::English
+                )
+                .is_none()
+            );
         });
         let update = output.platform_output.accesskit_update.unwrap();
         for label in [
@@ -1816,20 +2302,76 @@ mod tests {
     #[test]
     fn attention_only_uses_reported_failures_and_exact_destinations() {
         assert!(issues(Some(&json!({})), crate::settings::Locale::English).is_empty());
-        assert!(issues(
-            Some(&json!({"snapshot_warming":true,"degraded":true})),
-            crate::settings::Locale::English
-        )
-        .is_empty());
+        assert!(
+            issues(
+                Some(&json!({"snapshot_warming":true,"degraded":true})),
+                crate::settings::Locale::English
+            )
+            .is_empty()
+        );
         let snapshot = json!({"dependency_status":{"scheduler":{"degraded":true,"reason":"deadline exceeded"},"telemetry.summary":{"degraded":false}},"circuit_breakers":{"model":{"open":true},"embeddings":{"open":false}},"debug_traces":{"enabled":false}});
         let signals = issues(Some(&snapshot), crate::settings::Locale::English);
         assert_eq!(signals.len(), 2);
         assert_eq!(signals[0].view, "Scheduler queue");
         assert_eq!(signals[1].view, "Recovery journal");
         assert_eq!(signals[0].detail, "deadline exceeded");
-        assert!(signals
-            .iter()
-            .all(|signal| view_destination(signal.view).is_some()));
+        assert!(
+            signals
+                .iter()
+                .all(|signal| view_destination(signal.view).is_some())
+        );
+    }
+
+    #[test]
+    fn search_runtime_failures_select_the_matching_runtime_tab() {
+        let snapshot = json!({"dependency_status": {
+            "embeddings": {"degraded": true},
+            "reranker": {"degraded": true}
+        }});
+        let signals = issues(Some(&snapshot), crate::settings::Locale::English);
+        let embeddings = signals.iter().find(|signal| signal.runtime_tab == Some(0)).unwrap();
+        let reranker = signals.iter().find(|signal| signal.runtime_tab == Some(1)).unwrap();
+        assert_eq!(embeddings.view, "Search runtimes");
+        assert_eq!(embeddings.runtime_tab, Some(0));
+        assert_eq!(reranker.view, "Search runtimes");
+        assert_eq!(reranker.runtime_tab, Some(1));
+        assert_eq!(search_runtime_tab("other"), None);
+    }
+
+    #[test]
+    fn critical_issues_stay_visible_and_hidden_issues_are_counted() {
+        let issues = vec![
+            Issue {
+                title: "Secondary issue".into(),
+                detail: "details".into(),
+                view: "Diagnostics",
+                runtime_tab: None,
+                critical: false,
+            },
+            Issue {
+                title: "Critical issue".into(),
+                detail: "details".into(),
+                view: "Recovery journal",
+                runtime_tab: None,
+                critical: true,
+            },
+        ];
+
+        assert_eq!(visible_issue_indices(&issues, false), vec![1]);
+        assert_eq!(issues.len() - visible_issue_indices(&issues, false).len(), 1);
+        assert_eq!(visible_issue_indices(&issues, true), vec![0, 1]);
+    }
+
+    #[test]
+    fn health_names_error_groups_and_individual_records_distinctly_in_both_locales() {
+        for locale in [
+            crate::settings::Locale::English,
+            crate::settings::Locale::Czech,
+        ] {
+            let groups = translations::text(locale, "Error groups");
+            let records = translations::text(locale, "Error records");
+            assert_ne!(groups, records);
+        }
     }
 
     #[test]
@@ -1861,10 +2403,12 @@ mod tests {
             ("support", "Project and diagnostics archives"),
             ("swarm", "Agent swarms"),
         ] {
-            assert!(DESTINATIONS
-                .iter()
-                .any(|destination| destination.view == target
-                    && matches(destination, query, crate::settings::Locale::English)));
+            assert!(
+                DESTINATIONS
+                    .iter()
+                    .any(|destination| destination.view == target
+                        && matches(destination, query, crate::settings::Locale::English))
+            );
         }
     }
 
@@ -2090,9 +2634,11 @@ mod tests {
                     translations::text(locale, "Unknown")
                 ))
             }));
-            assert!(labels
-                .iter()
-                .any(|label| { label.contains(translations::text(locale, "Technical details")) }));
+            assert!(
+                labels.iter().any(|label| {
+                    label.contains(translations::text(locale, "Technical details"))
+                })
+            );
             assert!(!labels.iter().any(|label| label.contains("future_scope_v2")));
         }
     }
@@ -2133,6 +2679,248 @@ mod tests {
         app
     }
 
+    #[test]
+    fn runtime_trend_missing_sample_messages_are_localized() {
+        use crate::settings::Locale;
+
+        assert_eq!(
+            translations::text(Locale::Czech, "Not enough reported values to draw a trend."),
+            "Není hlášeno dost hodnot pro zobrazení trendu."
+        );
+        assert_eq!(
+            translations::text(
+                Locale::Czech,
+                "{incomplete} of {total} samples lack queued or running counts; gaps are not connected.",
+            ),
+            "U {incomplete} z {total} vzorků chybí počet čekajících nebo běžících úloh; mezery se nespojují."
+        );
+    }
+
+    #[test]
+    fn inspected_group_requires_all_identity_fields_and_survives_count_changes() {
+        let mut group = json!({"fingerprint":"f1","error_type":"timeout","component":"worker",
+            "operation":"refresh","count":2});
+        let key = error_group_key(&group).unwrap();
+        group["count"] = json!(3);
+        assert_eq!(error_group_key(&group).as_ref(), Some(&key));
+        for field in ["fingerprint", "error_type", "component", "operation"] {
+            let mut other = group.clone();
+            other[field] = json!("other");
+            assert_ne!(error_group_key(&other).as_ref(), Some(&key));
+            other[field] = Value::Null;
+            assert!(error_group_key(&other).is_none());
+        }
+    }
+
+    #[test]
+    fn error_groups_show_unknown_last_seen_in_both_locales() {
+        for (locale, expected) in [
+            (
+                crate::settings::Locale::English,
+                "Last seen: Unknown",
+            ),
+            (
+                crate::settings::Locale::Czech,
+                "Naposledy zaznamenáno: Neznámé",
+            ),
+        ] {
+            let snapshot = json!({
+                "hub_online": true,
+                "observability": {
+                    "enabled": true,
+                    "data_available": true,
+                    "recent_errors": [{
+                        "error_type": "timeout",
+                        "component": "worker",
+                        "operation": "refresh",
+                        "count": 1
+                    }]
+                },
+                "dependency_status": {"telemetry.summary": {"stale": false, "degraded": false}}
+            });
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let output = crate::run_ui_frame(
+                &ctx,
+                input(egui::vec2(390.0, 620.0), vec![]),
+                |ui| {
+                    recent_error_groups(
+                        ui,
+                        Some(&snapshot),
+                        true,
+                        locale,
+                        &mut None,
+                        &mut None,
+                    );
+                },
+            );
+            let rendered = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(rendered.contains(expected), "Missing {expected}: {rendered}");
+        }
+    }
+
+    #[test]
+    fn runtime_health_shows_telemetry_error_groups_and_hides_stale_rows() {
+        let error = json!({
+            "error_type":"model_timeout",
+            "component":"model_runtime",
+            "operation":"inference",
+            "count":3,
+            "last_seen":1_800_000_000.0,
+            "safe_message":"Model request timed out"
+        });
+        let older_error = json!({
+            "error_type":"older_error",
+            "component":"background",
+            "operation":"refresh",
+            "count":10,
+            "last_seen":1_700_000_000.0,
+            "safe_message":"Older error group"
+        });
+        let runtime_samples = json!([
+            {"created_at":1_800_000_000.0,"queued":0,"inflight":3},
+            {"created_at":1_700_000_000.0,"queued":1,"inflight":2}
+        ]);
+        let points = runtime_trend_points(Some(&json!({
+            "observability":{"runtime_work_snapshots":runtime_samples.clone()}
+        })));
+        assert_eq!(points.len(), 2);
+        assert_eq!(points[0].observed_at, 1_700_000_000.0);
+        assert_eq!(points[1].observed_at, 1_800_000_000.0);
+        for (snapshot, expected) in vec![
+            (
+                json!({
+                    "success":true,
+                    "hub_online":true,
+                    "observability":{"enabled":true,"data_available":true,"recent_errors":[older_error,error.clone()],"runtime_work_snapshots":runtime_samples.clone()},
+                    "dependency_status":{"telemetry.summary":{"degraded":false,"stale":false}}
+                }),
+                vec![
+                    "Recent error groups",
+                    "model_timeout",
+                    "model_runtime",
+                    "3",
+                    "Model request timed out",
+                    "older_error",
+                    "Older error group",
+                    "Runtime work trend",
+                    "2 samples",
+                ],
+            ),
+            (
+                json!({
+                    "success":true,
+                    "hub_online":true,
+                    "snapshot_stale":true,
+                    "observability":{"enabled":true,"data_available":true,"recent_errors":[error.clone()],"runtime_work_snapshots":runtime_samples.clone()},
+                    "dependency_status":{"telemetry.summary":{"degraded":false,"stale":false}}
+                }),
+                vec![
+                    "Recent error groups",
+                    "Error groups are unavailable from this snapshot.",
+                    "Runtime trend unavailable from this snapshot.",
+                ],
+            ),
+            (
+                json!({
+                    "success":true,
+                    "hub_online":true,
+                    "observability":{"enabled":true,"data_available":true,"runtime_work_snapshots":[
+                        {"created_at":1_800_000_000.0,"queued":0,"inflight":0}
+                    ]},
+                    "dependency_status":{"telemetry.summary":{"degraded":false,"stale":false}}
+                }),
+                vec![
+                    "Runtime work trend",
+                    "Queued jobs: 0",
+                    "Running jobs: 0",
+                    "One sample · trend needs another observation.",
+                ],
+            ),
+            (
+                json!({
+                    "success":true,
+                    "hub_online":true,
+                    "observability":{"enabled":true,"data_available":true,"runtime_work_snapshots":[
+                        {"created_at":1_700_000_000.0,"queued":0},
+                        {"created_at":1_750_000_000.0,"inflight":2},
+                        {"created_at":1_800_000_000.0,"queued":3,"inflight":1}
+                    ]},
+                    "dependency_status":{"telemetry.summary":{"degraded":false,"stale":false}}
+                }),
+                vec![
+                    "Runtime work trend",
+                    "2 of 3 samples lack queued or running counts; gaps are not connected.",
+                    "3 samples",
+                ],
+            ),
+            (
+                json!({
+                    "success":true,
+                    "hub_online":true,
+                    "observability":{"enabled":true,"data_available":true,"runtime_work_snapshots":[
+                        {"created_at":1_700_000_000.0,"queued":0},
+                        {"created_at":1_800_000_000.0,"inflight":2}
+                    ]},
+                    "dependency_status":{"telemetry.summary":{"degraded":false,"stale":false}}
+                }),
+                vec![
+                    "Runtime work trend",
+                    "Not enough reported values to draw a trend.",
+                    "2 of 2 samples lack queued or running counts; gaps are not connected.",
+                ],
+            ),
+        ] {
+            let mut app = app(snapshot);
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let id = egui::Id::unique(("observability_overview", app.scope_id));
+            let mut rendered = String::new();
+            for tab in 0..=2 {
+                ctx.data_mut(|d| d.insert_temp(id, State { tab, ..Default::default() }));
+                let output =
+                    crate::run_ui_frame(&ctx, input(egui::vec2(1200.0, 900.0), vec![]), |ui| {
+                        app.observability_overview(ui, &ctx)
+                    });
+                let text = output.shapes.iter().filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text()),
+                    _ => None,
+                }).collect::<Vec<_>>().join("\n");
+                if tab != 1 {
+                    assert!(!text.contains("Recent error groups"));
+                }
+                if tab != 2 {
+                    assert!(!text.contains("Runtime work trend"));
+                }
+                rendered.push_str(&text);
+            }
+            for &label in &expected {
+                assert!(rendered.contains(label), "Missing {label}: {rendered}");
+            }
+            if expected.contains(&"Not enough reported values to draw a trend.") {
+                assert!(
+                    !rendered.contains("One sample · trend needs another observation."),
+                    "multiple partial observations must not be called one sample: {rendered}"
+                );
+            }
+            if rendered.contains("Error groups are unavailable from this snapshot.") {
+                assert!(!rendered.contains("Model request timed out"));
+            } else {
+                assert!(
+                    rendered.find("model_timeout").unwrap() < rendered.find("older_error").unwrap()
+                );
+            }
+        }
+    }
+
     fn input(size: egui::Vec2, events: Vec<egui::Event>) -> egui::RawInput {
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
@@ -2164,16 +2952,27 @@ mod tests {
     #[test]
     fn first_health_signal_and_primary_actions_are_painted_inside_compact_window() {
         for size in [
-            egui::vec2(390.0, 820.0),
+            egui::vec2(390.0, 900.0),
             egui::vec2(800.0, 500.0),
             egui::vec2(1200.0, 760.0),
         ] {
             let ctx = egui::Context::default();
             theme::install(&ctx);
             ctx.enable_accesskit();
-            let mut app = app(
-                json!({"hub_online":true,"dependency_status":{"scheduler":{"degraded":true,"reason":"deadline exceeded"}},"scheduler":{"pending_jobs_total":6,"inflight":2},"observability":{"active_request_count":3,"enabled":true,"mode":"minimal"},"debug_traces":{"enabled":false}}),
+            let snapshot = json!({"hub_online":true,"dependency_status":{"scheduler":{"degraded":true,"reason":"deadline exceeded"},"telemetry.summary":{"degraded":false}},"scheduler":{"pending_jobs_total":6,"inflight":2},"observability":{"active_request_count":3,"enabled":true,"mode":"minimal"},"debug_traces":{"enabled":false,"error":"trace storage unavailable"}});
+            let reported_issues = issues(Some(&snapshot), crate::settings::Locale::English);
+            assert_eq!(
+                reported_issues
+                    .iter()
+                    .map(|issue| (issue.view, issue.title.as_str(), issue.critical))
+                    .collect::<Vec<_>>(),
+                [
+                    ("Scheduler queue", "Scheduler needs attention", true),
+                    ("Trace index", "Trace storage needs attention", false),
+                ],
+                "the fixture reports one critical scheduler issue and one trace-storage issue"
             );
+            let mut app = app(snapshot);
             let _ = crate::run_ui_frame(&ctx, input(size, vec![]), |ui| app.render_ui(ui));
             let output = crate::run_ui_frame(&ctx, input(size, vec![]), |ui| app.render_ui(ui));
             let priority = button_bounds(&output, "Scheduler needs attention");
@@ -2191,7 +2990,8 @@ mod tests {
                 &[
                     "Logs",
                     "Request traces",
-                    "Recent errors",
+                    "Error records",
+                    "Show more issues · 1",
                     "Scheduler needs attention",
                 ]
             };
@@ -2202,7 +3002,59 @@ mod tests {
                     "{title} must fit in the initial viewport: {bounds:?}"
                 );
             }
-            for text in ["Signals need attention", "deadline exceeded"] {
+            assert!(output
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|(_, node)| {
+                    node.role() == egui::Role::Label
+                        && [node.label(), node.value()]
+                            .into_iter()
+                            .flatten()
+                            .any(|text| text == "Critical")
+                }),
+                "critical badge must be exposed as a label or value on an accessible label node"
+            );
+            let nodes = &output.platform_output.accesskit_update.as_ref().unwrap().nodes;
+            let accessible_nodes = nodes
+                .iter()
+                .flat_map(|(_, node)| {
+                    [node.label(), node.value()]
+                        .into_iter()
+                        .flatten()
+                        .map(move |text| format!("{:?}: {text}", node.role()))
+                })
+                .collect::<Vec<_>>();
+            let label_bounds = |label: &str| {
+                nodes
+                    .iter()
+                    .find_map(|(_, node)| {
+                        (matches!(
+                            node.role(),
+                            egui::accesskit::Role::Label | egui::accesskit::Role::Heading
+                        ) && [node.label(), node.value()]
+                            .into_iter()
+                            .flatten()
+                            .any(|text| text == label))
+                        .then(|| node.bounds())
+                        .flatten()
+                    })
+            };
+            let _attention_bounds = label_bounds("Needs attention · 2").unwrap_or_else(|| {
+                panic!("Missing accessible combined heading; nodes: {accessible_nodes:?}")
+            });
+            assert!(
+                label_bounds("Needs attention").is_none(),
+                "the bare heading must not be duplicated; nodes: {accessible_nodes:?}"
+            );
+            for text in [
+                "Signals need attention",
+                "Needs attention · 2",
+                "deadline exceeded",
+            ] {
                 assert!(
                     output.shapes.iter().any(|clipped| match &clipped.shape {
                         egui::Shape::Text(shape) =>
@@ -2280,7 +3132,8 @@ mod tests {
         let _ = crate::run_ui_frame(&ctx, input(size, vec![]), |ui| {
             app.observability_overview(ui, &ctx)
         });
-        for key in [egui::Key::Tab, egui::Key::Enter] {
+        // Four section tabs precede the first workload action.
+        for key in [egui::Key::Tab; 5].into_iter().chain([egui::Key::Enter]) {
             let _ = crate::run_ui_frame(
                 &ctx,
                 input(

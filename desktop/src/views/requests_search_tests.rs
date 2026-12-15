@@ -2,9 +2,10 @@ use super::super::super::*;
 use super::{trace_content_label, TRACE_SEARCH_SCOPE_NOTICE};
 
 #[test]
-fn trace_search_explains_full_filtering_before_paging() {
-    assert!(TRACE_SEARCH_SCOPE_NOTICE.contains("full retained set before paging"));
-    assert!(TRACE_SEARCH_SCOPE_NOTICE.contains("request ID and other filters"));
+fn trace_filter_scope_notice_is_compact_and_precedes_paging() {
+    assert!(TRACE_SEARCH_SCOPE_NOTICE.contains("selected request ID"));
+    assert!(TRACE_SEARCH_SCOPE_NOTICE.contains("before paging"));
+    assert!(!TRACE_SEARCH_SCOPE_NOTICE.contains("full retained set"));
 }
 
 #[test]
@@ -109,7 +110,7 @@ fn trace_inventory_keeps_common_actions_visible_and_technical_tools_in_the_works
     let mut app = Desktop::new();
     app.auto_probe = false;
     (app.page, app.view) = view_destination("Trace index").unwrap();
-    let frame = |app: &mut Desktop| {
+    let frame = |app: &mut Desktop, events| {
         crate::run_ui_frame(
             &ctx,
             egui::RawInput {
@@ -117,6 +118,7 @@ fn trace_inventory_keeps_common_actions_visible_and_technical_tools_in_the_works
                     egui::Pos2::ZERO,
                     egui::vec2(1200.0, 1000.0),
                 )),
+                events,
                 ..Default::default()
             },
             |ui| app.requests(ui, &ctx),
@@ -132,14 +134,15 @@ fn trace_inventory_keeps_common_actions_visible_and_technical_tools_in_the_works
             .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
             .collect::<Vec<_>>()
     };
-    let _ = frame(&mut app);
-    let inventory = labels(frame(&mut app));
+    let _ = frame(&mut app, vec![]);
+    let inventory = labels(frame(&mut app, vec![]));
     for label in [
         "All traces",
         "Running",
         "Failed",
-        "Open trace",
         "Trace tools",
+        "Telemetry settings",
+        "Filters",
     ] {
         assert!(
             inventory.iter().any(|value| value == label),
@@ -147,6 +150,7 @@ fn trace_inventory_keeps_common_actions_visible_and_technical_tools_in_the_works
         );
     }
     for label in [
+        "Open trace",
         "After sequence",
         "Before sequence (0 = unset)",
         "Read stored content page",
@@ -157,9 +161,39 @@ fn trace_inventory_keeps_common_actions_visible_and_technical_tools_in_the_works
             "Technical control leaked into inventory: {label}"
         );
     }
-    app.shell.expanded_actions = true;
-    let advanced = labels(frame(&mut app));
+    let tools = frame(&mut app, vec![]);
+    let bounds = tools
+        .platform_output
+        .accesskit_update
+        .unwrap()
+        .nodes
+        .iter()
+        .find(|(_, node)| {
+            node.label().or_else(|| node.value()) == Some("Trace tools")
+        })
+        .and_then(|(_, node)| node.bounds())
+        .expect("Trace tools disclosure should be available");
+    let pos = egui::pos2(
+        ((bounds.x0 + bounds.x1) / 2.0) as f32,
+        ((bounds.y0 + bounds.y1) / 2.0) as f32,
+    );
+    for pressed in [true, false] {
+        let _ = frame(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    let advanced = labels(frame(&mut app, vec![]));
     for label in [
+        "Open trace",
         "After sequence",
         "Before sequence (0 = unset)",
         "Read stored content page",
@@ -190,13 +224,14 @@ fn active_request_records_keep_exact_identity_and_report_age_instead_of_latency(
 fn request_filters_have_no_duplicate_apply_action_beside_request_identity() {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
-    ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
     let mut app = Desktop::new();
     app.auto_probe = false;
     let (page, view) = view_destination("Requests").unwrap();
     assert!(app.navigate(page, view));
     app.telemetry_before = 100;
     app.telemetry_page_back = vec![0];
+    let panel_id = egui::Id::unique(("request_history_panel", app.scope_id));
+    ctx.data_mut(|data| data.insert_temp(panel_id, super::RequestPanel::Filters));
     app.snapshot_view = "Requests".into();
     app.snapshot = Some(json!({
         "success":true,
@@ -235,19 +270,170 @@ fn request_filters_have_no_duplicate_apply_action_beside_request_identity() {
 
     assert!(labels.iter().any(|label| label == "Newest requests"));
     assert!(labels.iter().any(|label| label == "Reset filters"));
-    let status_row = bounds("Request status").expect("request status filter bounds");
-    let period_row = bounds("Time period").expect("time period filter bounds");
+    let control_bounds = |value| {
+        nodes.iter().find_map(|(_, node)| {
+            (node.role() == egui::accesskit::Role::ComboBox && node.value() == Some(value))
+                .then(|| node.bounds())
+                .flatten()
+        })
+    };
+    let status_row = control_bounds("All HTTP statuses").expect("request status control bounds");
+    let period_row = control_bounds("All loaded").expect("time period control bounds");
     assert!(
-        period_row.y0 > status_row.y0,
-        "secondary filters should start on a separate row at 1200 px: {status_row:?} {period_row:?}"
+        (period_row.y0 - status_row.y0).abs() <= 1.0 && period_row.x0 > status_row.x1,
+        "status and period should share a row without overlapping at 1200 px: {status_row:?} {period_row:?}"
     );
-    assert!(labels
+    assert!(!labels.iter().any(|label| {
+        label == "All projects · Search and filters apply to this page."
+    }));
+    let summary_ctx = egui::Context::default();
+    summary_ctx.enable_accesskit();
+    let mut summary_app = Desktop::new();
+    summary_app.auto_probe = false;
+    let (page, view) = view_destination("Requests").unwrap();
+    assert!(summary_app.navigate(page, view));
+    summary_app.snapshot_view = "Requests".into();
+    summary_app.snapshot = Some(json!({
+        "success":true,
+        "enabled":true,
+        "timeline":[{"request_id":"summary-row","action":"local_ai_repo","status_code":200}],
+        "has_more":false
+    }));
+    let summary_output = crate::run_ui_frame(
+        &summary_ctx,
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 1000.0),
+            )),
+            ..Default::default()
+        },
+        |ui| summary_app.render_ui(ui),
+    );
+    let summary_update = summary_output
+        .platform_output
+        .accesskit_update
+        .unwrap();
+    let summary_labels: Vec<_> = summary_update
+        .nodes
         .iter()
-        .any(|label| { label == "Search and filters apply to the requests loaded on this page." }));
+        .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+        .collect();
+    assert!(summary_labels.iter().any(|label| label == "1 loaded · Across all projects"));
+    assert!(!summary_labels.iter().any(|label| label == "1 loaded"));
+    assert!(bounds("Model, project, agent and route").is_some());
+    let first = bounds("Model contains").unwrap();
+    for label in ["Project or path contains", "Agent contains", "Route or action contains"] {
+        let field = bounds(label).unwrap();
+        assert!((first.y0 - field.y0).abs() <= 1.0, "misaligned {label}");
+    }
+    assert!(bounds("Exact action").is_none());
+    assert!(bounds("Selected request (click a row or enter its ID)").is_none());
+    ctx.data_mut(|data| data.insert_temp(panel_id, super::RequestPanel::Options));
+    let options = frame(&mut app).platform_output.accesskit_update.unwrap();
+    let option_labels: Vec<_> = options.nodes.iter()
+        .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+        .collect();
+    assert!(option_labels.contains(&"Exact action"));
+    assert!(option_labels.contains(&"Selected request (click a row or enter its ID)"));
+    assert!(!option_labels.contains(&"Model contains"));
     assert!(
         !labels.iter().any(|label| label == "Apply request filters"),
         "Filtering is immediate on the loaded page; paging controls already return to newest: {labels:?}"
     );
+}
+
+#[test]
+fn request_field_filters_intersect_and_reset_to_newest() {
+    let mut app = Desktop::new();
+    app.request_fields.model = " QWEN ".into();
+    app.request_fields.project = "alpha".into();
+    app.request_fields.agent = "editor".into();
+    app.request_fields.route = "/reason".into();
+    assert_eq!(app.request_fields.active_count(), 4);
+    {
+        let matches = app.request_fields.predicate();
+        let row = json!({"model":"qwen:7b","root":"/repo/Alpha","agent":"Editor A","route":"/api/reason"});
+        assert!(matches(&row));
+        assert!(matches(&json!({"model":"qwen","project":"Alpha","agent":"editor","action":"/api/reason"})));
+        for field in ["model", "root", "agent", "route"] {
+            let mut other = row.clone();
+            other[field] = Value::Null;
+            assert!(!matches(&other), "missing {field} matched");
+        }
+    }
+    app.telemetry_page_older(500);
+    app.reset_request_filters();
+    assert_eq!(app.request_fields.active_count(), 0);
+    assert_eq!(app.telemetry_before, 0);
+    assert!(app.telemetry_page_back.is_empty());
+    assert!(app.request_fields.predicate()(&json!({})));
+    app.request_fields.model = "previous".into();
+    app.select_failed_request_history();
+    assert_eq!(app.request_status, "failed");
+    assert_eq!(app.request_fields.active_count(), 0);
+    app.request_fields.project = "old-project".into();
+    app.reset_scope();
+    assert_eq!(app.request_fields.active_count(), 0);
+    assert_eq!(app.request_status, "all");
+}
+
+#[test]
+fn request_history_keeps_advanced_fields_out_of_the_default_view() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut app = Desktop::new();
+    app.auto_probe = false;
+    let (page, view) = view_destination("Requests").unwrap();
+    assert!(app.navigate(page, view));
+    app.snapshot_view = "Requests".into();
+    app.snapshot = Some(json!({"enabled":true, "timeline":[], "has_more":false}));
+    let output = crate::run_ui_frame(&ctx, Default::default(), |ui| app.requests(ui, &ctx));
+    let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+    let labels: Vec<_> = nodes.iter()
+        .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+        .collect();
+    assert!(labels.contains(&"Model, project, agent and route"));
+    assert!(labels.contains(&"Sorting, page size and ID"));
+    assert!(!labels.contains(&"Reset filters"));
+    assert!(!labels.contains(&"Exact action"));
+    assert!(!labels.contains(&"Selected request (click a row or enter its ID)"));
+    assert!(!labels.contains(&"Older requests"));
+
+    app.request_status = "failed".into();
+    let active = crate::run_ui_frame(&ctx, Default::default(), |ui| app.requests(ui, &ctx));
+    let active_labels: Vec<_> = active
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+        .collect();
+    assert!(active_labels.contains(&"Reset filters"));
+}
+
+#[test]
+fn request_history_off_without_rows_prioritizes_privacy_and_settings() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut app = Desktop::new();
+    app.auto_probe = false;
+    let (page, view) = view_destination("Requests").unwrap();
+    assert!(app.navigate(page, view));
+    app.snapshot_view = "Requests".into();
+    app.snapshot = Some(json!({"enabled":false, "timeline":[]}));
+    let output = crate::run_ui_frame(&ctx, Default::default(), |ui| app.requests(ui, &ctx));
+    let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+    let labels: Vec<_> = nodes.iter()
+        .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+        .collect();
+    assert!(labels.contains(&"Open telemetry settings"));
+    assert!(labels.iter().any(|label| label.contains("sensitive data")));
+    assert!(!labels.contains(&"Request status"));
+    assert!(!labels.contains(&"Reset filters"));
+    assert!(app.operations.is_empty());
 }
 
 #[test]
@@ -286,6 +472,8 @@ fn active_and_historical_request_details_open_exact_traces_despite_previous_filt
         ctx.enable_accesskit();
         let mut app = Desktop::new();
         app.auto_probe = false;
+        app.installation_open = false;
+        app.installation_error = None;
         app.install.root = PathBuf::from("/nonexistent-request-link-test-installation");
         app.repo = "/an-unrelated-selected-project".into();
         let (page, view) = view_destination("Trace index").unwrap();
@@ -329,12 +517,17 @@ fn active_and_historical_request_details_open_exact_traces_despite_previous_filt
         let _ = frame(&mut app, vec![]);
         let output = frame(&mut app, vec![]);
         let tree = output.platform_output.accesskit_update.unwrap();
+        let expected_trace_action = super::translations::text(
+            app.locale,
+            "Search trace events for request {}",
+        )
+        .replace("{}", request_id);
         let bounds = tree
             .nodes
             .iter()
             .find(|(_, node)| {
                 node.role() == egui::accesskit::Role::Button
-                    && node.label() == Some("Search trace events for this request")
+                    && node.label() == Some(expected_trace_action.as_str())
             })
             .and_then(|(_, node)| node.bounds())
             .unwrap_or_else(|| panic!("Missing exact request trace action in {source}"));
@@ -342,20 +535,24 @@ fn active_and_historical_request_details_open_exact_traces_despite_previous_filt
             ((bounds.x0 + bounds.x1) / 2.0) as f32,
             ((bounds.y0 + bounds.y1) / 2.0) as f32,
         );
-        for pressed in [true, false] {
-            let _ = frame(
-                &mut app,
-                vec![
-                    egui::Event::PointerMoved(pos),
-                    egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ],
-            );
-        }
+        let _ = frame(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
         assert_eq!(app.current(), "Trace index");
         assert_eq!(app.trace_request_id, request_id);
         assert!(app.trace_kind.is_empty());

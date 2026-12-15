@@ -6,10 +6,16 @@ mod translations;
 #[path = "home_global.rs"]
 mod global;
 
-fn metric(snapshot: Option<&Value>, path: &str) -> String {
-    snapshot
-        .filter(|snapshot| snapshot["success"] != false)
-        .and_then(|snapshot| snapshot.pointer(path))
+#[cfg(test)]
+fn metric(
+    snapshot: Option<&Value>,
+    component: &str,
+    dependency: &str,
+    field: &str,
+) -> String {
+    global::component(snapshot, component, dependency)
+        .filter(|value| value["enabled"] != false)
+        .and_then(|value| value.get(field))
         .and_then(Value::as_u64)
         .map(|value| value.to_string())
         .unwrap_or_else(|| "—".into())
@@ -67,6 +73,16 @@ fn home_primary_action(
     }
 }
 
+fn show_home_heading_title(
+    ui: &egui::Ui,
+    locale: settings::Locale,
+    title: &str,
+    shell_heading_visible: bool,
+) -> bool {
+    title != translations::text(locale, "Hub overview")
+        || (!shell_heading_visible && ui.available_width() >= 640.0)
+}
+
 fn home_heading(
     ui: &mut egui::Ui,
     locale: settings::Locale,
@@ -74,10 +90,13 @@ fn home_heading(
     subtitle: &str,
     root: &str,
     connection: HomeConnection,
+    shell_heading_visible: bool,
 ) {
-    ui.add(egui::Label::new(theme::title(title, 28.0)).truncate())
-        .on_hover_text(if root.is_empty() { title } else { root });
     ui.horizontal_wrapped(|ui| {
+        if !root.is_empty() || show_home_heading_title(ui, locale, title, shell_heading_visible) {
+            ui.add(egui::Label::new(theme::title(title, 28.0)).truncate())
+                .on_hover_text(if root.is_empty() { title } else { root });
+        }
         let color = match connection.status {
             settings::HubEntryStatus::Error => ui.visuals().error_fg_color,
             settings::HubEntryStatus::Checking => theme::accent(ui),
@@ -92,7 +111,9 @@ fn home_heading(
             ui.spinner();
         }
     });
-    ui.add(egui::Label::new(egui::RichText::new(subtitle).color(theme::muted(ui))).wrap());
+    if !subtitle.is_empty() {
+        ui.add(egui::Label::new(egui::RichText::new(subtitle).color(theme::muted(ui))).wrap());
+    }
 }
 
 fn home_action_card(
@@ -103,86 +124,42 @@ fn home_action_card(
     action: &'static str,
     icon: usize,
 ) -> bool {
-    let frame = theme::card(ui).inner_margin(15).show(ui, |ui| {
-        ui.set_min_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 6.0;
-        ui.horizontal(|ui| {
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(34.0, 34.0), egui::Sense::hover());
+    let row = ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), 34.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let (icon_rect, _) =
+                ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
             ui.painter()
-                .rect_filled(rect, 9.0, ui.visuals().selection.bg_fill);
-            theme::icon(ui.painter(), rect.shrink(7.0), icon, theme::accent(ui));
-            ui.add(egui::Label::new(theme::title(translations::text(locale, title), 16.0)).wrap());
-        });
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(translations::text(locale, detail))
-                    .size(12.0)
-                    .color(theme::muted(ui)),
-            )
-            .wrap(),
-        );
-        ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new(translations::text(locale, action))
-                    .size(12.0)
-                    .color(theme::accent(ui)),
+                .rect_filled(icon_rect, 7.0, ui.visuals().selection.bg_fill);
+            theme::icon(
+                ui.painter(),
+                icon_rect.shrink(6.0),
+                icon,
+                theme::accent(ui),
             );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(egui::RichText::new("›").size(18.0).color(theme::accent(ui)));
-            });
-        });
-    });
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(translations::text(locale, action))
+                        .size(13.0)
+                        .color(theme::accent(ui)),
+                )
+                .wrap(),
+            );
+        },
+    );
     let response = ui
         .interact(
-            frame.response.rect,
+            row.response.rect,
             ui.make_persistent_id(("home_tool_card", action)),
-            egui::Sense::click(),
-        )
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::Role::Button,
-            ui.is_enabled(),
-            translations::text(locale, action),
-        )
-    });
-    if response.hovered() || response.has_focus() {
-        ui.painter().rect_stroke(
-            frame.response.rect,
-            12.0,
-            egui::Stroke::new(1.5, theme::accent(ui)),
-            egui::StrokeKind::Inside,
-        );
-    }
-    response.clicked()
-}
-
-fn home_metric_link(
-    ui: &mut egui::Ui,
-    locale: settings::Locale,
-    label: &'static str,
-    value: &str,
-    action: &'static str,
-) -> bool {
-    let frame = egui::Frame::new()
-        .inner_margin(egui::Margin::symmetric(4, 6))
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.small(translations::text(locale, label));
-            ui.add(egui::Label::new(theme::title(value, 27.0)).truncate())
-                .on_hover_text(value);
-        });
-    let response = ui
-        .interact(
-            frame.response.rect,
-            ui.make_persistent_id(("home_metric", action)),
             egui::Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(format!(
-            "{} {} · {value}",
-            translations::text(locale, "Open"),
-            translations::text(locale, action)
+            "{} · {}",
+            translations::text(locale, title),
+            translations::text(locale, detail)
         ));
     response.widget_info(|| {
         egui::WidgetInfo::labeled(
@@ -193,9 +170,9 @@ fn home_metric_link(
     });
     if response.hovered() || response.has_focus() {
         ui.painter().rect_stroke(
-            frame.response.rect,
-            6.0,
-            egui::Stroke::new(1.0, theme::accent(ui)),
+            row.response.rect,
+            7.0,
+            egui::Stroke::new(1.5, theme::accent(ui)),
             egui::StrokeKind::Inside,
         );
     }
@@ -213,51 +190,349 @@ fn home_latency_values(samples: &[summary::LiveTelemetrySample]) -> Vec<Option<f
         .collect()
 }
 
-fn home_latency_chart(
+fn home_http_event_label(scope: &str) -> &'static str {
+    match scope {
+        "process" => "Total HTTP events since Hub restart",
+        "window" => "Total HTTP events in selected period",
+        _ => "HTTP events in selected period",
+    }
+}
+
+fn home_latest_metric(
+    ui: &mut egui::Ui,
+    locale: settings::Locale,
+    label: &'static str,
+    compact_label: &'static str,
+    value: Option<String>,
+) {
+    let has_value = value.is_some();
+    let value = value.unwrap_or_else(|| "—".to_owned());
+    let full_label = if has_value {
+        format!("{} · {value}", translations::text(locale, label))
+    } else {
+        format!(
+            "{} · {value}. {}",
+            translations::text(locale, label),
+            translations::text(locale, "No sample reported for this metric.")
+        )
+    };
+    let title = translations::text(locale, label);
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let color = ui.visuals().text_color();
+    let needed = ui.fonts_mut(|fonts| {
+        fonts.layout_no_wrap(full_label.clone(), font, color).size().x
+    });
+    let visible = if needed + 12.0 <= ui.available_width() {
+        title
+    } else {
+        translations::text(locale, compact_label)
+    };
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(visible)
+                    .text_style(egui::TextStyle::Small)
+                    .strong(),
+            )
+            .truncate(),
+        )
+        .on_hover_text(&full_label)
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, title));
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(&value)
+                    .text_style(egui::TextStyle::Small)
+                    .strong(),
+            )
+            .truncate(),
+        )
+        .on_hover_text(&full_label);
+    });
+}
+
+pub(super) fn home_live_charts(
     ui: &mut egui::Ui,
     locale: settings::Locale,
     samples: &[summary::LiveTelemetrySample],
     sampling: bool,
 ) {
-    let values = home_latency_values(samples);
-    let latest = values.last().copied().flatten();
-    ui.horizontal_wrapped(|ui| {
-        ui.label(theme::title(
-            translations::text(locale, "Response time"),
-            13.0,
-        ));
-        ui.small(translations::text(locale, "p95 latency"))
-            .on_hover_text(translations::text(
-                locale,
-                "95% of requests finished within this time.",
+    let request_values = samples
+        .iter()
+        .map(|sample| sample.requests.map(|value| value as f64))
+        .collect::<Vec<_>>();
+    let latency_values = home_latency_values(samples);
+    let wait_values = samples
+        .iter()
+        .map(|sample| {
+            sample
+                .queue_ms
+                .filter(|value| value.is_finite() && *value >= 0.0)
+        })
+        .collect::<Vec<_>>();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|duration| duration.as_secs());
+    let sample_ages = samples
+        .iter()
+        .map(|sample| home_observation_age(sample.observed_at_s, now, locale))
+        .collect::<Vec<_>>();
+    let series = [
+        (
+            home_http_event_label(samples.last().map_or("", |sample| sample.scope.as_str())),
+            "HTTP events",
+            request_values,
+            "events",
+            theme::status_color(ui, Some(true)),
+        ),
+        (
+            "Response time · p95",
+            "Response time · p95",
+            latency_values,
+            "ms",
+            ui.visuals().warn_fg_color,
+        ),
+        ("Average queue wait", "Queue wait", wait_values, "ms", theme::accent(ui)),
+    ];
+    if samples.is_empty() {
+        ui.small(translations::text(locale, "No current-session telemetry samples."));
+        return;
+    }
+    if let Some(sample) = samples.last() {
+        let period = match sample.scope.as_str() {
+            "process" => translations::text(locale, "Since Hub restart"),
+            "window" => translations::text(locale, "Selected period"),
+            _ => translations::text(locale, "Current-session samples"),
+        };
+        let age = home_observation_age(sample.observed_at_s, now, locale);
+        let updated = if age == translations::text(locale, "Updated time unavailable") {
+            age
+        } else if locale == settings::Locale::Czech {
+            format!("{} před {age}", translations::text(locale, "Updated"))
+        } else {
+            format!("{} {age} ago", translations::text(locale, "Updated"))
+        };
+        if samples.len() == 1 {
+            let request_value = sample.requests.map(|value| value.to_string());
+            let latency_value = sample
+                .p95_ms
+                .filter(|value| value.is_finite() && *value >= 0.0)
+                .map(|value| format!("{value} ms"));
+            let queue_value = sample
+                .queue_ms
+                .filter(|value| value.is_finite() && *value >= 0.0)
+                .map(|value| format!("{value} ms"));
+            let metrics = [
+                (home_http_event_label(&sample.scope), "HTTP events", request_value),
+                ("Response time · p95", "Response time · p95", latency_value),
+                ("Average queue wait", "Queue wait", queue_value),
+            ];
+            let width_metrics = metrics.each_ref().map(|(full, short, value)| {
+                (*full, *short, value.as_deref().unwrap_or("—").to_owned())
+            });
+            let columns = home_metric_columns(ui, locale, &width_metrics);
+            ui.columns(columns, |uis| {
+                for (index, (label, short, value)) in metrics.iter().enumerate() {
+                    home_latest_metric(
+                        &mut uis[index % columns],
+                        locale,
+                        label,
+                        short,
+                        value.clone(),
+                    );
+                }
+            });
+            ui.small(format!(
+                "{period} · {updated} · {}",
+                translations::text(locale, "One sample · trend needs another observation.")
             ));
-        if let Some(value) = latest {
-            ui.label(theme::title(format!("{value:.0} ms"), 13.0));
+        } else {
+            let metric_headers = [
+                (
+                    home_http_event_label(samples.last().map_or("", |sample| sample.scope.as_str())),
+                    "HTTP events",
+                    samples.last().and_then(|sample| sample.requests).map(|value| value as f64).map_or_else(
+                        || "—".to_owned(),
+                        |value| format!("{value:.0}"),
+                    ),
+                ),
+                (
+                    "Response time · p95",
+                    "Response time · p95",
+                    samples.last().and_then(|sample| sample.p95_ms).filter(|value| value.is_finite() && *value >= 0.0).map_or_else(
+                        || "—".to_owned(), |value| format!("{value:.1} ms")
+                    ),
+                ),
+                (
+                    "Average queue wait",
+                    "Queue wait",
+                    samples.last().and_then(|sample| sample.queue_ms).filter(|value| value.is_finite() && *value >= 0.0).map_or_else(
+                        || "—".to_owned(), |value| format!("{value:.1} ms")
+                    ),
+                ),
+            ];
+            let columns = home_metric_columns(ui, locale, &metric_headers);
+            ui.columns(columns, |uis| {
+                for (index, (label, short, values, unit, color)) in series.iter().enumerate() {
+                    home_mini_chart(
+                        &mut uis[index % columns],
+                        locale,
+                        label,
+                        short,
+                        values,
+                        unit,
+                        *color,
+                        &sample_ages,
+                    );
+                }
+            });
+            ui.small(format!(
+                "{} · {} · {} · {}",
+                period,
+                if sampling {
+                    translations::text(locale, "Focused current-session samples")
+                } else {
+                    translations::text(locale, "Current-session samples")
+                },
+                samples.len(),
+                updated
+            ));
         }
+        home_sample_history(ui, locale, samples, &sample_ages);
+    }
+}
+
+fn home_metric_columns(
+    ui: &mut egui::Ui,
+    locale: settings::Locale,
+    metrics: &[(&str, &'static str, String); 3],
+) -> usize {
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let spacing = ui.spacing().item_spacing.x;
+    let color = ui.visuals().text_color();
+    let widths = metrics.iter().map(|(_, short, value)| {
+        ui.fonts_mut(|fonts| {
+            let label_width = fonts.layout_no_wrap(
+                translations::text(locale, short).to_owned(), font.clone(), color,
+            ).size().x;
+            let value_width = fonts.layout_no_wrap(
+                value.clone(), font.clone(), color,
+            ).size().x;
+            label_width + value_width + spacing + 18.0
+        })
+    }).collect::<Vec<_>>();
+    let three_column_width = widths.iter().copied().fold(0.0, f32::max) * 3.0 + spacing * 2.0;
+    let two_column_width = widths.iter().copied().fold(0.0, f32::max) * 2.0 + spacing;
+    if ui.available_width() >= three_column_width {
+        3
+    } else if ui.available_width() >= two_column_width {
+        2
+    } else {
+        1
+    }
+}
+
+fn home_observation_age(observed_at_s: u64, now: Option<u64>, locale: settings::Locale) -> String {
+    now.map_or_else(
+        || translations::text(locale, "Updated time unavailable").to_owned(),
+        |now| {
+            let Some(seconds) = now.checked_sub(observed_at_s) else {
+                return translations::text(locale, "Updated time unavailable").to_owned();
+            };
+            if seconds < 60 {
+                format!("{seconds} s")
+            } else if seconds < 3_600 {
+                format!("{} min", seconds / 60)
+            } else if seconds < 86_400 {
+                format!("{} h", seconds / 3_600)
+            } else if locale == settings::Locale::Czech {
+                let days = seconds / 86_400;
+                let unit = if days == 1 {
+                    "den"
+                } else if days <= 4 {
+                    "dny"
+                } else {
+                    "dní"
+                };
+                format!("{days} {unit}")
+            } else {
+                let days = seconds / 86_400;
+                let unit = if days == 1 { "day" } else { "days" };
+                format!("{days} {unit}")
+            }
+        },
+    )
+}
+
+fn home_chart_value(value: f64, unit: &'static str, locale: settings::Locale) -> String {
+    if unit == "events" {
+        format!("{value:.0}")
+    } else {
+        format!("{value:.1} {}", translations::text(locale, unit))
+    }
+}
+
+fn home_mini_chart(
+    ui: &mut egui::Ui,
+    locale: settings::Locale,
+    label: &'static str,
+    compact_label: &'static str,
+    values: &[Option<f64>],
+    unit: &'static str,
+    color: egui::Color32,
+    sample_ages: &[String],
+) {
+    let latest = values.last().copied().flatten();
+    let metric_label = translations::text(locale, label);
+    let value_text = latest.map_or_else(
+        || "—".to_owned(),
+        |value| home_chart_value(value, unit, locale),
+    );
+    let heading = format!("{metric_label} · {value_text}");
+    ui.horizontal(|ui| {
+        let response = ui.add(
+            egui::Label::new(
+                egui::RichText::new(translations::text(locale, compact_label))
+                    .text_style(egui::TextStyle::Small)
+                    .strong(),
+            ).truncate(),
+        ).on_hover_text(&heading);
+        response.widget_info(|| {
+        let label = if latest.is_some() {
+            metric_label.to_owned()
+        } else {
+            format!(
+                "{heading}. {}",
+                translations::text(locale, "No sample reported for this metric.")
+            )
+        };
+        egui::WidgetInfo::labeled(egui::Role::Label, true, label)
+        });
+        ui.add(egui::Label::new(
+            egui::RichText::new(&value_text).text_style(egui::TextStyle::Small).strong(),
+        ).truncate()).on_hover_text(&heading);
     });
     if values.iter().all(Option::is_none) {
-        ui.add(egui::Label::new(egui::RichText::new(translations::text(locale, "No response-time samples yet.")).size(12.0).color(theme::muted(ui))).wrap())
-            .on_hover_text(translations::text(locale, "Latency appears after requests are recorded. An unavailable measurement is not a zero response time."));
         return;
     }
     let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width().max(1.0), 62.0),
+        egui::vec2(ui.available_width().max(1.0), 40.0),
         egui::Sense::hover(),
     );
     ui.painter()
-        .rect_filled(rect, 6.0, ui.visuals().faint_bg_color);
-    let plot = rect.shrink2(egui::vec2(10.0, 8.0));
-    let line = egui::Stroke::new(1.0, ui.visuals().window_stroke.color.gamma_multiply(0.6));
+        .rect_filled(rect, 5.0, ui.visuals().faint_bg_color);
+    let plot = rect.shrink2(egui::vec2(8.0, 6.0));
+    let grid = egui::Stroke::new(1.0, ui.visuals().window_stroke.color.gamma_multiply(0.6));
     for fraction in [0.0, 0.5, 1.0] {
         let y = plot.bottom() - plot.height() * fraction;
         ui.painter().line_segment(
             [egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)],
-            line,
+            grid,
         );
     }
     let max = values.iter().flatten().copied().fold(1.0, f64::max);
     let denominator = values.len().saturating_sub(1).max(1) as f32;
-    let points: Vec<_> = values
+    let points = values
         .iter()
         .enumerate()
         .map(|(index, value)| {
@@ -268,178 +543,301 @@ fn home_latency_chart(
                 )
             })
         })
-        .collect();
-    let color = theme::accent(ui);
+        .collect::<Vec<_>>();
     for pair in points.windows(2) {
         if let [Some(from), Some(to)] = pair {
             ui.painter()
-                .line_segment([*from, *to], egui::Stroke::new(2.0, color));
+                .line_segment([*from, *to], egui::Stroke::new(1.8, color));
         }
     }
     for point in points.iter().flatten() {
-        ui.painter().circle_filled(*point, 2.2, color);
+        ui.painter().circle_filled(*point, 2.0, color);
     }
     if let Some(pointer) = response.hover_pos() {
         let index = (((pointer.x - plot.left()) / plot.width().max(1.0)).clamp(0.0, 1.0)
             * denominator)
             .round() as usize;
-        response.on_hover_text(match values.get(index).copied().flatten() {
-            Some(value) => format!(
-                "{} {} · p95 {value:.1} ms",
-                translations::text(locale, "Observation"),
-                index + 1
-            ),
-            None => {
-                translations::text(locale, "No latency measurement for this observation").into()
+        let detail = values.get(index).copied().flatten().map_or_else(
+            || translations::text(locale, "No sample reported for this metric.").to_owned(),
+            |value| {
+                let age = sample_ages
+                    .get(index)
+                    .map(String::as_str)
+                    .unwrap_or(translations::text(locale, "Updated time unavailable"));
+                format!(
+                    "{} · {} {} · {} · {age}",
+                    metric_label,
+                    translations::text(locale, "Observation"),
+                    index + 1,
+                    home_chart_value(value, unit, locale)
+                )
+            },
+        );
+        response.on_hover_text(detail);
+    }
+}
+
+fn home_sample_history(
+    ui: &mut egui::Ui,
+    locale: settings::Locale,
+    samples: &[summary::LiveTelemetrySample],
+    sample_ages: &[String],
+) {
+    let title = format!(
+        "{} · {}",
+        translations::text(locale, "Sample history"),
+        samples.len()
+    );
+    let id = ui.make_persistent_id("home_live_sample_history");
+    if ui.memory(|memory| memory.focused()) == Some(id) {
+        let requested_open = ui.input(|input| {
+            if input.key_pressed(egui::Key::ArrowRight) {
+                Some(true)
+            } else if input.key_pressed(egui::Key::ArrowLeft) {
+                Some(false)
+            } else if input.key_pressed(egui::Key::Enter) || input.key_pressed(egui::Key::Space) {
+                let state = egui::containers::collapsing_header::CollapsingState::load_with_default_open(
+                    ui.ctx(), id, false,
+                );
+                Some(!state.is_open())
+            } else {
+                None
             }
         });
+        if let Some(open) = requested_open {
+            let mut state = egui::containers::collapsing_header::CollapsingState::load_with_default_open(
+                ui.ctx(), id, false,
+            );
+            state.set_open(open);
+            state.store(ui.ctx());
+            ui.ctx().request_repaint();
+        }
     }
-    ui.small(if sampling {
-        translations::text(
-            locale,
-            "Updates while this window is focused · current session",
-        )
+    egui::CollapsingHeader::new(title.clone())
+        .id_salt("home_live_sample_history")
+        .show(ui, |ui| {
+            egui::Grid::new("home_live_sample_history_grid")
+                .striped(true)
+                .show(ui, |ui| {
+                    for (short, full) in [
+                        ("Age", "Sample age"),
+                        ("HTTP", "HTTP events"),
+                        ("p95", "Response time · p95"),
+                        ("Queue wait", "Average queue wait"),
+                    ] {
+                        let label = translations::text(locale, short);
+                        ui.strong(label)
+                            .on_hover_text(translations::text(locale, full))
+                            .widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::Role::Label,
+                                    true,
+                                    translations::text(locale, full),
+                                )
+                            });
+                    }
+                    ui.end_row();
+                    for (index, sample) in samples.iter().enumerate() {
+                        ui.label(
+                            sample_ages
+                                .get(index)
+                                .map(String::as_str)
+                                .unwrap_or(translations::text(locale, "Updated time unavailable")),
+                        );
+                        home_history_value(
+                            ui,
+                            sample.requests.map(|value| {
+                                format!("{value} {}", translations::text(locale, "events"))
+                            }),
+                            locale,
+                        );
+                        home_history_value(
+                            ui,
+                            sample
+                                .p95_ms
+                                .filter(|value| value.is_finite() && *value >= 0.0)
+                                .map(|value| format!("{value:.1} ms")),
+                            locale,
+                        );
+                        home_history_value(
+                            ui,
+                            sample
+                                .queue_ms
+                                .filter(|value| value.is_finite() && *value >= 0.0)
+                                .map(|value| format!("{value:.1} ms")),
+                            locale,
+                        );
+                        ui.end_row();
+                    }
+                });
+        });
+}
+
+fn home_history_value(ui: &mut egui::Ui, value: Option<String>, locale: settings::Locale) {
+    if let Some(value) = value {
+        ui.label(value);
     } else {
-        translations::text(locale, "Sampling paused · current session observations")
-    });
+        let unavailable = translations::text(locale, "No sample reported for this metric.");
+        ui.label("—").on_hover_text(unavailable).widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Label, true, unavailable)
+        });
+    }
 }
 
 impl Desktop {
-    fn home_projects_summary(
+    pub(crate) fn home_global_links(
         &mut self,
         ui: &mut egui::Ui,
         ctx: &egui::Context,
-        show_request_history: bool,
+        show_overview_actions: bool,
     ) -> bool {
-        let inventory = self.home_projects_inventory();
-        let pending = self.home_projects_pending();
-        let mut browse = false;
-        let mut requests = false;
-        theme::card(ui).inner_margin(10).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.label(theme::title(
-                    translations::text(self.locale, "Project overview"),
-                    17.0,
-                ));
-                browse = ui
-                    .add_enabled(
-                        self.can_navigate(),
-                        egui::Button::new(translations::text(self.locale, "Browse projects")),
-                    )
-                    .clicked();
-                if show_request_history {
-                    requests = ui
-                        .add_enabled(
-                            self.can_navigate(),
-                            egui::Button::new(translations::text(self.locale, "View all requests"))
-                                .frame(false),
-                        )
-                        .clicked();
-                }
-            });
-            let rows = inventory.and_then(|(value, _)| value["projects"].as_array());
-            let Some(rows) = rows else {
-                let overview = self
-                    .snapshot
-                    .as_ref()
-                    .filter(|_| self.snapshot_view == "Overview");
-                if global::project_overview_totals(ui, self.locale, overview) {
-                    if pending {
-                        ui.small(translations::text(
-                            self.locale,
-                            "Loading project inventory…",
-                        ));
-                    }
-                } else if pending {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(translations::text(
-                            self.locale,
-                            "Loading project inventory…",
-                        ));
-                    });
-                } else {
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(translations::text(
-                                self.locale,
-                                "Project inventory unavailable. Browse projects to load it.",
-                            ))
-                            .color(theme::muted(ui)),
-                        )
-                        .wrap(),
-                    );
-                }
-                return;
+        let mut destination = None;
+        if show_overview_actions {
+            let requests_label = translations::text(self.locale, "View all requests");
+            let projects_label = translations::text(self.locale, "Browse projects");
+            let short_labels = {
+                let font = egui::TextStyle::Button.resolve(ui.style());
+                let color = ui.visuals().text_color();
+                let requests_width = ui
+                    .painter()
+                    .layout_no_wrap(requests_label.to_owned(), font.clone(), color)
+                    .size()
+                    .x;
+                let projects_width = ui
+                    .painter()
+                    .layout_no_wrap(projects_label.to_owned(), font, color)
+                    .size()
+                    .x;
+                requests_width + projects_width + 48.0 > ui.available_width()
             };
-            if inventory.is_some_and(|(_, age)| age >= std::time::Duration::from_secs(30)) {
-                ui.colored_label(
-                    ui.visuals().warn_fg_color,
-                    translations::text(
-                        self.locale,
-                        "Cached project data. Refresh the Projects page to update it.",
-                    ),
-                );
+            let requests_visible = if short_labels {
+                translations::text(self.locale, "All requests")
+            } else {
+                requests_label
+            };
+            let request_button = ui
+                .add_enabled(
+                    self.can_navigate(),
+                    egui::Button::new(
+                        egui::RichText::new(requests_visible).color(theme::accent(ui)),
+                    )
+                    .frame(false),
+                )
+                .on_hover_text(requests_label);
+            request_button.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::Role::Button,
+                    self.can_navigate(),
+                    requests_label,
+                )
+            });
+            if request_button.clicked() {
+                destination = Some("Requests");
             }
-            if rows.is_empty() {
-                ui.add_space(6.0);
-                ui.label(translations::text(
-                    self.locale,
-                    "No project folders are registered yet.",
-                ));
-                ui.small(translations::text(
-                    self.locale,
-                    "Choose a folder in Projects to register it and begin indexing.",
-                ));
-                return;
-            }
-            let groups = records::group_project_rows(rows.clone(), true);
-            let active = groups
-                .iter()
-                .filter(|group| {
-                    group.iter().any(|project| {
-                        matches!(
-                            records::project_state(project),
-                            "running" | "queued" | "waiting"
-                        )
-                    })
-                })
-                .count();
-            let attention = groups
-                .iter()
-                .filter(|group| {
-                    group.iter().any(|project| {
-                        matches!(
-                            records::project_state(project),
-                            "missing" | "error" | "degraded" | "unavailable" | "paused" | "unknown"
-                        )
-                    })
-                })
-                .count();
-            let worktrees = rows
-                .iter()
-                .filter(|project| project["is_worktree"] == true)
-                .count();
-            let summary = [
-                ("Project groups", groups.len()),
-                ("Registered folders", rows.len()),
-                ("Worktrees", worktrees),
-                ("Groups with indexing work", active),
-                ("Groups needing attention", attention),
-            ]
-            .map(|(label, value)| format!("{} {value}", translations::text(self.locale, label)))
-            .join(" · ");
-            ui.add(egui::Label::new(egui::RichText::new(summary).size(12.0)).wrap());
-        });
-        if requests {
-            self.open_home_request_history(ctx);
-        } else if browse {
-            if let Some((page, view)) = view_destination("Projects") {
-                self.open_destination(ctx, page, view);
+            ui.add_space(8.0);
+            let projects_visible = if short_labels {
+                translations::text(self.locale, "All projects")
+            } else {
+                projects_label
+            };
+            let browse = ui
+                .add_enabled(
+                    self.can_navigate(),
+                    egui::Button::new(
+                        egui::RichText::new(projects_visible).color(theme::accent(ui)),
+                    )
+                    .frame(false)
+                    .wrap_mode(egui::TextWrapMode::Wrap)
+                    .min_size(egui::vec2(0.0, 32.0)),
+                )
+                .on_hover_text(projects_label);
+            browse.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::Role::Button,
+                    self.can_navigate(),
+                    projects_label,
+                )
+            });
+            if browse.clicked() {
+                destination = Some("Projects");
             }
         }
-        browse || requests
+        match destination {
+            Some("Requests") => self.open_home_request_history(ctx),
+            Some(destination) => {
+                let (page, view) = view_destination(destination).expect("Home destination");
+                self.open_destination(ctx, page, view);
+            }
+            None => {}
+        }
+        destination.is_some()
+    }
+
+    pub(crate) fn home_links_in_shell(&self, ctx: &egui::Context) -> bool {
+        if !self.repo.is_empty()
+            || self.current() != "Overview"
+            || self.raw_view
+            || !self.draft_inventory().is_empty()
+            || self.overview_toolbar_controls(ctx)
+            || ctx.input(|input| input.content_rect().width()) < 740.0
+            || ctx
+                .data(|data| data.get_temp::<bool>(egui::Id::unique(("home_insights", self.scope_id))))
+                .unwrap_or(false)
+        {
+            return false;
+        }
+        let snapshot = self
+            .snapshot
+            .as_ref()
+            .filter(|_| self.snapshot_view == "Overview");
+        let failed = self.probe_failed;
+        let reported_online = if failed {
+            None
+        } else {
+            self.service
+                .or_else(|| snapshot.and_then(|value| value["hub_online"].as_bool()))
+        };
+        let checking = self.operations.iter().any(|operation| {
+            operation.scope_id == self.scope_id
+                && matches!(operation.label.as_str(), "Check service" | "Overview")
+        });
+        let status = settings::HubEntryStatus::from_signals(reported_online, checking, failed);
+        reported_online == Some(true)
+            && (status == settings::HubEntryStatus::Online
+                || (checking
+                    && snapshot.is_some()
+                    && status == settings::HubEntryStatus::Checking))
+    }
+
+    fn home_projects_summary(
+        &self,
+        ui: &mut egui::Ui,
+        preprocessing: Option<&Value>,
+        status_stale: bool,
+    ) {
+        ui.scope(|ui| {
+            ui.set_min_width(ui.available_width());
+            if !global::project_overview_totals(ui, self.locale, preprocessing, status_stale) {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(theme::title(
+                        translations::text(self.locale, "Project groups"),
+                        17.0,
+                    ));
+                    ui.strong("—");
+                    ui.separator();
+                    ui.add(
+                        egui::Label::new(format!(
+                            "{} · {}",
+                            translations::text(self.locale, "Registered roots: {}")
+                                .replace("{}", "—"),
+                            translations::text(self.locale, "Worktrees: {}")
+                                .replace("{}", "—"),
+                        ))
+                        .wrap(),
+                    );
+                });
+            }
+        });
     }
 
     fn continue_working(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> bool {
@@ -499,7 +897,21 @@ impl Desktop {
             .is_some_and(|entry| self.resume_draft(ctx, entry))
     }
 
+    pub(crate) fn home_overview_scroll_key(&self, ctx: &egui::Context) -> &'static str {
+        global::home_panel_scroll_key(ctx, self.scope_id)
+    }
+
+    #[cfg(test)]
     pub(crate) fn home(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        self.home_with_heading(ui, ctx, false);
+    }
+
+    pub(crate) fn home_with_heading(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        shell_heading_visible: bool,
+    ) {
         let insight_id = egui::Id::unique(("home_insights", self.scope_id));
         let insights = ctx
             .data(|data| data.get_temp::<bool>(insight_id))
@@ -555,12 +967,13 @@ impl Desktop {
             .snapshot
             .as_ref()
             .filter(|_| self.snapshot_view == "Overview");
-        let check_failed = self.status.starts_with("Status check:");
-        let reported_online = self.service.or_else(|| {
-            (!check_failed)
-                .then(|| snapshot.and_then(|value| value["hub_online"].as_bool()))
-                .flatten()
-        });
+        let check_failed = self.probe_failed;
+        let reported_online = if check_failed {
+            None
+        } else {
+            self.service
+                .or_else(|| snapshot.and_then(|value| value["hub_online"].as_bool()))
+        };
         let checking = self.operations.iter().any(|operation| {
             operation.scope_id == self.scope_id
                 && matches!(operation.label.as_str(), "Check service" | "Overview")
@@ -574,7 +987,7 @@ impl Desktop {
         let drafts = self.draft_inventory();
         let primary = home_primary_action(entry, !self.repo.is_empty(), !drafts.is_empty());
         let title = if self.repo.is_empty() {
-            translations::text(self.locale, "All projects").to_owned()
+            translations::text(self.locale, "Hub overview").to_owned()
         } else {
             shell::repository_name(&self.repo).to_owned()
         };
@@ -587,6 +1000,9 @@ impl Desktop {
                 HomePrimaryAction::StartHub => {
                     "Start the local Hub to load project data and run operations."
                 }
+                HomePrimaryAction::ChooseProject if self.repo.is_empty() => {
+                    "Hub health and current work across all registered projects."
+                }
                 HomePrimaryAction::ChooseProject => "Choose a project to open its tasks and plans.",
                 HomePrimaryAction::CheckConnection => {
                     "Check the connection to load current project data."
@@ -594,6 +1010,17 @@ impl Desktop {
                 HomePrimaryAction::OpenTasks => "Open project tasks or choose a workspace below.",
             },
         );
+        let subtitle = if primary == HomePrimaryAction::OpenTasks
+            || (primary == HomePrimaryAction::Resume
+                && connection.status == settings::HubEntryStatus::Online)
+        {
+            ""
+        } else {
+            subtitle
+        };
+        let show_header_action = !(primary == HomePrimaryAction::Resume
+            && connection.status == settings::HubEntryStatus::Online)
+            && !(self.repo.is_empty() && primary == HomePrimaryAction::ChooseProject);
         let can_act = if matches!(
             primary,
             HomePrimaryAction::Resume | HomePrimaryAction::ChooseProject
@@ -604,7 +1031,41 @@ impl Desktop {
         };
         let mut primary_clicked = false;
         let wide = ui.available_width() >= 680.0;
-        if wide {
+        let compact = self.repo.is_empty()
+            && primary == HomePrimaryAction::ChooseProject
+            && connection.online == Some(true)
+            && (!connection.checking || snapshot.is_some());
+        if compact {
+            let show_title = show_home_heading_title(
+                ui,
+                self.locale,
+                &title,
+                shell_heading_visible,
+            );
+            let shell_has_links = shell_heading_visible && self.home_links_in_shell(ctx);
+            let compact_header_has_content = show_title || !shell_has_links;
+            let navigated = if compact_header_has_content {
+                ui.horizontal_wrapped(|ui| {
+                    if show_title {
+                        ui.label(theme::title(&title, 23.0)).on_hover_text(subtitle);
+                    }
+                    if show_title {
+                        ui.add_space(12.0);
+                    }
+                    if shell_has_links {
+                        false
+                    } else {
+                        self.home_global_links(ui, ctx, true)
+                    }
+                })
+                .inner
+            } else {
+                false
+            };
+            if navigated {
+                return;
+            }
+        } else if wide && show_header_action {
             ui.horizontal_top(|ui| {
                 let text_width = (ui.available_width() - 176.0).max(0.0);
                 ui.allocate_ui_with_layout(
@@ -612,11 +1073,18 @@ impl Desktop {
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
                         ui.set_width(text_width);
-                        home_heading(ui, self.locale, &title, subtitle, &self.repo, connection);
+                        home_heading(
+                            ui,
+                            self.locale,
+                            &title,
+                            subtitle,
+                            &self.repo,
+                            connection,
+                            shell_heading_visible,
+                        );
                     },
                 );
                 ui.vertical(|ui| {
-                    ui.add_space(17.0);
                     primary_clicked = ui
                         .add_enabled_ui(can_act, |ui| {
                             theme::primary_button(ui, primary.label(self.locale))
@@ -626,14 +1094,24 @@ impl Desktop {
                 });
             });
         } else {
-            home_heading(ui, self.locale, &title, subtitle, &self.repo, connection);
-            ui.add_space(3.0);
-            primary_clicked = ui
-                .add_enabled_ui(can_act, |ui| {
-                    theme::primary_button(ui, primary.label(self.locale))
-                })
-                .inner
-                .clicked();
+            home_heading(
+                ui,
+                self.locale,
+                &title,
+                subtitle,
+                &self.repo,
+                connection,
+                shell_heading_visible,
+            );
+            if show_header_action {
+                ui.add_space(3.0);
+                primary_clicked = ui
+                    .add_enabled_ui(can_act, |ui| {
+                        theme::primary_button(ui, primary.label(self.locale))
+                    })
+                    .inner
+                    .clicked();
+            }
         }
         if primary_clicked {
             match primary {
@@ -659,15 +1137,16 @@ impl Desktop {
                 }
             }
         }
-        ui.add_space(16.0);
+        ui.add_space(6.0);
         if self.continue_working(ui, ctx) {
             return;
         }
         if self.repo.is_empty() {
-            if self.home_projects_summary(ui, ctx, primary == HomePrimaryAction::ChooseProject) {
+            if !compact && ui.horizontal_wrapped(|ui| {
+                self.home_global_links(ui, ctx, primary == HomePrimaryAction::ChooseProject)
+            }).inner {
                 return;
             }
-            ui.add_space(10.0);
             self.home_global_overview(ui, ctx, connection, insight_id);
             return;
         }
@@ -684,7 +1163,10 @@ impl Desktop {
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
                         ui.set_width(tools_width);
-                        target = self.home_project_tools(ui);
+                        target = self.home_project_tools(
+                            ui,
+                            primary != HomePrimaryAction::OpenTasks,
+                        );
                     },
                 );
                 ui.allocate_ui_with_layout(
@@ -699,7 +1181,10 @@ impl Desktop {
                 );
             });
         } else {
-            target = self.home_project_tools(ui);
+            target = self.home_project_tools(
+                ui,
+                primary != HomePrimaryAction::OpenTasks,
+            );
             ui.add_space(14.0);
             target = self
                 .home_health_card(ui, ctx, connection, primary, insight_id)
@@ -819,13 +1304,17 @@ impl Desktop {
         target
     }
 
-    fn home_project_tools(&mut self, ui: &mut egui::Ui) -> Option<&'static str> {
+    fn home_project_tools(
+        &mut self,
+        ui: &mut egui::Ui,
+        include_open_tasks: bool,
+    ) -> Option<&'static str> {
         let mut target = None;
         ui.label(theme::title(
             translations::text(self.locale, "Workspaces"),
-            19.0,
+            16.0,
         ));
-        ui.add_space(7.0);
+        ui.add_space(3.0);
         let columns = if ui.available_width() >= 470.0 { 2 } else { 1 };
         ui.columns(columns, |uis| {
             for (index, (title, detail, action, destination, icon)) in [
@@ -865,7 +1354,7 @@ impl Desktop {
                 if home_action_card(ui, self.locale, title, detail, action, icon) {
                     target = Some(destination);
                 }
-                ui.add_space(8.0);
+                ui.add_space(2.0);
             }
         });
         ui.add_space(5.0);
@@ -876,6 +1365,9 @@ impl Desktop {
                 ("Plans", "Plans"),
                 ("Settings", "Settings"),
             ] {
+                if destination == "Tasks" && !include_open_tasks {
+                    continue;
+                }
                 if theme::quiet_button(ui, translations::text(self.locale, label)).clicked() {
                     target = Some(destination);
                 }
@@ -898,16 +1390,25 @@ impl Desktop {
             ..
         } = connection;
         let mut target = None;
+        let mut trace_request = None;
+        let snapshot_value = self
+            .snapshot
+            .as_ref()
+            .filter(|_| self.snapshot_view == "Overview")
+            .cloned();
+        let snapshot = snapshot_value.as_ref();
+        let observability = global::component(snapshot, "observability", "telemetry.summary");
+        let scheduler = global::component(snapshot, "scheduler", "scheduler");
+        let measured = global::measured_summary(observability);
         theme::card(ui).inner_margin(16).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.label(theme::title(translations::text(self.locale, "At a glance"), 17.0));
-            let snapshot = self.snapshot.as_ref().filter(|_| self.snapshot_view == "Overview");
             if let Some(profile) = snapshot.and_then(|value| value["hardware_profile"].as_str()) {
                 ui.small(format!("{}: {profile}", translations::text(self.locale, "Hardware profile")));
             }
             if let Some(snapshot) = snapshot {
                 let (health, notes) = summary::health(snapshot, self.locale);
-                if health == "Attention" {
+                if health == translations::text(self.locale, "Attention") {
                     ui.horizontal_wrapped(|ui| {
                         theme::badge(ui, translations::text(self.locale, "Needs attention"), ui.visuals().warn_fg_color);
                         if ui.small_button(translations::text(self.locale, "Inspect health")).clicked() { target = Some("Runtime health"); }
@@ -919,26 +1420,27 @@ impl Desktop {
                 }
             }
             self.home_metrics_period(ui, ctx);
-            let snapshot = self.snapshot.as_ref().filter(|_| self.snapshot_view == "Overview");
-            let values = [
-                ("Active requests", metric(snapshot, "/observability/active_request_count"), "Active API requests", "Active requests"),
-                ("Queued jobs", metric(snapshot, "/scheduler/pending_jobs_total"), "Queued work", "Scheduler queue"),
-                ("Running jobs", metric(snapshot, "/scheduler/inflight"), "Running work", "Scheduler running"),
-            ];
-            let missing_count = values.iter().any(|(_, value, _, _)| value == "—");
-            ui.add_space(6.0);
-            let count = if ui.available_width() >= 300.0 { 3 } else { 1 };
-            ui.columns(count, |columns| {
-                for (index, (label, value, action, destination)) in values.into_iter().enumerate() {
-                    let ui = &mut columns[index % count];
-                    if home_metric_link(ui, self.locale, label, &value, action) { target = Some(destination); }
+            if snapshot.is_none() {
+                global::current_work_not_reported(ui, self.locale);
+            } else {
+                if let Some(action) = global::current_work(
+                    ui,
+                    self.locale,
+                    snapshot,
+                    observability,
+                    scheduler,
+                    measured,
+                    self.can_navigate(),
+                    None,
+                    Some(ctx),
+                    None,
+                ) {
+                    match action {
+                        global::Action::Trace(id) => trace_request = Some(id),
+                        global::Action::View(view) => target = Some(view),
+                        global::Action::Project(_) | global::Action::Endpoints(_) => {}
+                    }
                 }
-            });
-            ui.add_space(9.0);
-            home_latency_chart(ui, self.locale, &self.live_telemetry_samples, self.auto_probe);
-            ui.add_space(6.0);
-            if missing_count {
-                ui.small(translations::text(self.locale, "— means the Hub did not report a count."));
             }
             if snapshot.is_some() && reported_online != Some(true) {
                 ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale, "Last reported · Showing cached observations. Refresh after the Hub reconnects."));
@@ -946,6 +1448,7 @@ impl Desktop {
             if snapshot.is_some_and(|value| value["snapshot_stale"] == true || value["snapshot_warming"] == true) {
                 ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale, "These observations are stale or warming. Refresh before acting on them."));
             }
+            home_live_charts(ui, self.locale, &self.live_telemetry_samples, self.auto_probe);
             ui.horizontal_wrapped(|ui| {
                 if theme::quiet_button(ui, translations::text(self.locale, "Performance & health")).clicked() {
                     ctx.data_mut(|data| data.insert_temp(insight_id, true));
@@ -963,6 +1466,26 @@ impl Desktop {
                 }
             });
         });
+        target = global::runtime_metrics(
+            ui,
+            self.locale,
+            measured,
+            &mut self.selected_pricing_profile,
+        )
+        .and_then(|action| match action {
+            global::Action::View(view) => Some(view),
+            _ => None,
+        })
+        .or(target);
+        if let Some(global::Action::Endpoints(group)) = global::endpoint_metrics(ui, self.locale, snapshot, false) {
+            self.open_endpoint_group(ctx, group);
+            return None;
+        }
+        if let Some(id) = trace_request {
+            global::clear_overview_restore_target(ctx, self.scope_id);
+            self.open_request_trace_search(ctx, id);
+            return None;
+        }
         target
     }
 
@@ -998,6 +1521,107 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn degraded_home_health_matches_the_localized_attention_action() {
+        let snapshot = json!({
+            "hub_online": true,
+            "dependency_status": {"scheduler": {"degraded": true}}
+        });
+        for locale in [
+            crate::settings::Locale::English,
+            crate::settings::Locale::Czech,
+        ] {
+            let (health, _) = summary::health(&snapshot, locale);
+            assert_eq!(health, translations::text(locale, "Attention"));
+        }
+    }
+
+    #[test]
+    fn degraded_home_health_action_is_visible_and_opens_runtime_health_in_czech() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.locale = crate::settings::Locale::Czech;
+        app.snapshot_view = "Overview".into();
+        app.snapshot = Some(json!({
+            "hub_online": true,
+            "dependency_status": {"scheduler": {"degraded": true}}
+        }));
+        let insight_id = egui::Id::unique("home-health-test");
+        let connection = HomeConnection {
+            status: settings::HubEntryStatus::Online,
+            online: Some(true),
+            checking: false,
+        };
+        let screen_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 900.0));
+        let render = |app: &mut Desktop, events| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(screen_rect),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ = app.home_health_card(
+                        ui,
+                        &ctx,
+                        connection,
+                        HomePrimaryAction::OpenTasks,
+                        insight_id,
+                    );
+                },
+            )
+        };
+
+        let initial = render(&mut app, vec![]);
+        let action = initial
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == egui::Role::Button && node.label() == Some("Zkontrolovat stav"))
+            .expect("Degraded Czech health must expose Inspect health");
+        let bounds = action.1.bounds().expect("Inspect health must have bounds");
+        let pos = egui::pos2(
+            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+        );
+        let mut target = None;
+        for pressed in [true, false] {
+            let _ = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(screen_rect),
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    target = app.home_health_card(
+                        ui,
+                        &ctx,
+                        connection,
+                        HomePrimaryAction::OpenTasks,
+                        insight_id,
+                    )
+                },
+            );
+        }
+        assert_eq!(target, Some("Runtime health"));
+    }
 
     fn edited_plan(plan_id: &str, title: &str) -> PlanDraft {
         let observed = json!({
@@ -1182,23 +1806,18 @@ mod tests {
             },
             |ui| app.home(ui, &context),
         );
-        let labels: Vec<_> = output
-            .platform_output
-            .accesskit_update
-            .unwrap()
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let labels: Vec<_> = tree
             .nodes
             .iter()
             .filter_map(|(_, node)| node.value().map(str::to_owned))
             .collect();
-        assert!(labels
-            .iter()
-            .any(|label| { label == "Choose a project to open its tasks and plans." }));
+        assert!(labels.iter().any(|label| label == "Current work"));
+        assert!(labels.iter().any(|label| label == "Hub overview"));
         assert!(labels.iter().any(|label| {
             label.starts_with("Overview not loaded · Refresh to load registered projects")
         }));
-        assert!(labels
-            .iter()
-            .any(|label| label == "Project inventory not reported"));
+        assert!(!labels.iter().any(|label| label == "Project inventory not reported"));
         assert!(!labels
             .iter()
             .any(|label| label.contains("Loading projects")));
@@ -1218,6 +1837,7 @@ mod tests {
         .into_iter()
         .map(|p95_ms| summary::LiveTelemetrySample {
             scope: "fixture-project".into(),
+            observed_at_s: 1,
             requests: None,
             p95_ms,
             queue_ms: None,
@@ -1231,11 +1851,383 @@ mod tests {
         assert_eq!(
             metric(
                 Some(&json!({"success":false,"observability":{"active_request_count":0}})),
-                "/observability/active_request_count"
+                "observability",
+                "telemetry.summary",
+                "active_request_count"
             ),
             "—",
             "Failed observations must not look like a healthy empty queue"
         );
+        assert_eq!(
+            metric(
+                Some(&json!({
+                    "success":true,
+                    "observability":{"active_request_count":0},
+                    "dependency_status":{"telemetry.summary":{"degraded":true}}
+                })),
+                "observability",
+                "telemetry.summary",
+                "active_request_count"
+            ),
+            "—",
+            "A degraded telemetry source must not look like an empty queue"
+        );
+        assert_eq!(
+            metric(
+                Some(&json!({
+                    "success":true,
+                    "scheduler":{"pending_jobs_total":0,"inflight":2},
+                    "dependency_status":{"scheduler":{"degraded":true}}
+                })),
+                "scheduler",
+                "scheduler",
+                "pending_jobs_total"
+            ),
+            "—",
+            "A degraded scheduler must not report its old total as current"
+        );
+        assert_eq!(
+            metric(
+                Some(&json!({
+                    "success":true,
+                    "observability":{"active_request_count":0},
+                    "scheduler":{"pending_jobs_total":0},
+                    "dependency_status":{"telemetry.summary":{"degraded":false},"scheduler":{"degraded":false}}
+                })),
+                "observability",
+                "telemetry.summary",
+                "active_request_count"
+            ),
+            "0",
+            "An explicit zero from a healthy source remains visible"
+        );
+    }
+
+    #[test]
+    fn overview_chart_values_keep_count_and_duration_units_distinct() {
+        assert_eq!(
+            home_chart_value(7.0, "events", settings::Locale::English),
+            "7"
+        );
+        assert_eq!(
+            home_chart_value(12.5, "ms", settings::Locale::English),
+            "12.5 ms"
+        );
+        assert_eq!(
+            home_chart_value(7.0, "events", settings::Locale::Czech),
+            "7"
+        );
+        assert_eq!(
+            translations::text(settings::Locale::Czech, "HTTP events"),
+            "Události HTTP"
+        );
+    }
+
+    #[test]
+    fn overview_chart_summaries_expose_sample_age_values_and_missing_metrics() {
+        use eframe::egui;
+
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let samples = vec![
+            summary::LiveTelemetrySample {
+                scope: "fixture-project".into(),
+                observed_at_s: now.saturating_sub(90),
+                requests: Some(4),
+                p95_ms: Some(12.5),
+                queue_ms: None,
+            },
+            summary::LiveTelemetrySample {
+                scope: "fixture-project".into(),
+                observed_at_s: now,
+                requests: None,
+                p95_ms: None,
+                queue_ms: Some(0.0),
+            },
+        ];
+        let context = egui::Context::default();
+        theme::install(&context);
+        context.enable_accesskit();
+        let output = crate::run_ui_frame(
+            &context,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(535.0, 500.0),
+                )),
+                ..Default::default()
+            },
+            |ui| home_live_charts(ui, crate::settings::Locale::English, &samples, false),
+        );
+        let update = output.platform_output.accesskit_update.unwrap();
+        let labels = update
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.value().or_else(|| node.label()).map(str::to_owned))
+            .collect::<Vec<_>>();
+        assert!(labels.iter().any(|label| label.contains("Sample history · 2")));
+        assert!(update.nodes.iter().any(|(_, node)| {
+            node.role() == egui::accesskit::Role::DisclosureTriangle
+                && node.label() == Some("Sample history · 2")
+                && node.is_expanded() == Some(false)
+        }));
+        assert!(
+            labels.iter().any(|label| label == "Response time · p95")
+                && labels.iter().any(|label| label == "—"),
+            "Missing p95 label or unavailable value in chart accessibility output: {labels:?}"
+        );
+        assert!(
+            labels.iter().any(|label| label == "Average queue wait")
+                && labels.iter().any(|label| label == "0.0 ms"),
+            "Missing queue-wait label or zero value with milliseconds in chart accessibility output: {labels:?}"
+        );
+        assert!(!labels.iter().any(|label| label.contains("Recent observations")));
+        assert!(!labels.iter().any(|label| label.contains("12.5 ms")));
+
+        let keyboard_input = |key| egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(535.0, 500.0),
+            )),
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let _ = crate::run_ui_frame(&context, keyboard_input(egui::Key::Tab), |ui| {
+            home_live_charts(ui, crate::settings::Locale::English, &samples, false)
+        });
+        let expanded = crate::run_ui_frame(&context, keyboard_input(egui::Key::Enter), |ui| {
+            home_live_charts(ui, crate::settings::Locale::English, &samples, false)
+        });
+        let expanded_update = expanded.platform_output.accesskit_update.unwrap();
+        let expanded_labels = expanded_update
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.value().or_else(|| node.label()).map(str::to_owned))
+            .collect::<Vec<_>>();
+        assert!(expanded_update.nodes.iter().any(|(_, node)| {
+            node.role() == egui::accesskit::Role::DisclosureTriangle
+                && node.label() == Some("Sample history · 2")
+                && node.is_expanded() == Some(true)
+        }));
+        assert!(expanded_labels.iter().any(|label| label.contains("12.5 ms")));
+        assert!(expanded_labels.iter().any(|label| label.contains("4 events")));
+        assert!(expanded_labels.iter().any(|label| label.contains("No sample reported")));
+
+        let czech_context = egui::Context::default();
+        theme::install(&czech_context);
+        czech_context.enable_accesskit();
+        let czech_output = crate::run_ui_frame(
+            &czech_context,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(535.0, 500.0),
+                )),
+                ..Default::default()
+            },
+            |ui| home_live_charts(ui, crate::settings::Locale::Czech, &samples, false),
+        );
+        let czech_update = czech_output.platform_output.accesskit_update.unwrap();
+        let czech_labels = czech_update
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.value().or_else(|| node.label()))
+            .collect::<Vec<_>>();
+        assert!(czech_labels.iter().any(|label| label.contains("Historie vzorků · 2")));
+        assert!(czech_labels.iter().any(|label| label.contains("Aktualizováno před 0 s")));
+        assert!(!czech_labels.iter().any(|label| label.contains("Nedávná pozorování")));
+    }
+
+    #[test]
+    fn overview_live_charts_choose_readable_measured_columns_at_compact_widths() {
+        use eframe::egui;
+
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let samples = [
+            summary::LiveTelemetrySample {
+                scope: "process".into(),
+                observed_at_s: now.saturating_sub(30),
+                requests: Some(5),
+                p95_ms: Some(10.0),
+                queue_ms: Some(2.0),
+            },
+            summary::LiveTelemetrySample {
+                scope: "process".into(),
+                observed_at_s: now,
+                requests: Some(7),
+                p95_ms: Some(12.5),
+                queue_ms: Some(3.0),
+            },
+        ];
+        for (locale, width) in [
+            (settings::Locale::English, 535.0),
+            (settings::Locale::English, 659.0),
+            (settings::Locale::Czech, 535.0),
+            (settings::Locale::Czech, 659.0),
+        ] {
+            let context = egui::Context::default();
+            theme::install(&context);
+            context.enable_accesskit();
+            let output = crate::run_ui_frame(
+                &context,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 420.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| home_live_charts(ui, locale, &samples, false),
+            );
+            let update = output.platform_output.accesskit_update.unwrap();
+            let find = |expected: &str| {
+                update.nodes.iter()
+                    .find(|(_, node)| node.label() == Some(expected) || node.value() == Some(expected))
+                    .and_then(|(_, node)| node.bounds())
+                    .unwrap_or_else(|| panic!("Missing chart value {expected} at {width}pt / {locale:?}"))
+            };
+            let full_labels = [
+                translations::text(locale, "Total HTTP events since Hub restart").to_owned(),
+                translations::text(locale, "Response time · p95").to_owned(),
+                translations::text(locale, "Average queue wait").to_owned(),
+            ];
+            let values = ["7", "12.5 ms", "3.0 ms"];
+            let bounds = [
+                find(full_labels[0].as_str()),
+                find(values[0]),
+                find(full_labels[1].as_str()),
+                find(values[1]),
+                find(full_labels[2].as_str()),
+                find(values[2]),
+            ];
+            let centers = [
+                (bounds[0].y0 + bounds[0].y1) / 2.0,
+                (bounds[2].y0 + bounds[2].y1) / 2.0,
+                (bounds[4].y0 + bounds[4].y1) / 2.0,
+            ];
+            let first_row_count = centers.iter().filter(|center| (**center - centers[0]).abs() < 5.0).count();
+            assert!(first_row_count >= 2, "charts should avoid a full vertical tower at {width}pt / {locale:?}: {centers:?}");
+            if width >= 659.0 {
+                assert!(centers.iter().all(|center| (*center - centers[0]).abs() < 5.0),
+                    "three charts should share one row when translated headers fit at {width}pt / {locale:?}: {centers:?}");
+            }
+            assert!(bounds.iter().all(|rect| rect.x0 >= 0.0 && rect.x1 <= f64::from(width)),
+                "chart labels/values must remain within viewport at {width}pt / {locale:?}: {bounds:?}");
+        }
+
+        let context = egui::Context::default();
+        theme::install(&context);
+        context.enable_accesskit();
+        context.style_mut_of(context.theme(), |style| {
+            if let Some(font) = style.text_styles.get_mut(&egui::TextStyle::Small) {
+                font.size *= 1.7;
+            }
+        });
+        let output = crate::run_ui_frame(
+            &context,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(535.0, 500.0),
+                )),
+                ..Default::default()
+            },
+            |ui| home_live_charts(ui, settings::Locale::Czech, &samples, false),
+        );
+        let nodes = output.platform_output.accesskit_update.unwrap();
+        for expected in [
+            "Celkem událostí HTTP od restartu Hubu",
+            "7",
+            "Doba odezvy · p95",
+            "12.5 ms",
+            "Průměrné čekání ve frontě",
+            "3.0 ms",
+        ] {
+            assert!(nodes.nodes.iter().any(|(_, node)| {
+                node.label() == Some(expected) || node.value() == Some(expected)
+            }), "enlarged Czech chart label missing: {expected}");
+        }
+    }
+
+    #[test]
+    fn overview_http_event_chart_names_cumulative_scope() {
+        use eframe::egui;
+
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        for (scope, locale, expected) in [
+            (
+                "process",
+                settings::Locale::English,
+                "Total HTTP events since Hub restart",
+            ),
+            (
+                "window",
+                settings::Locale::English,
+                "Total HTTP events in selected period",
+            ),
+            (
+                "process",
+                settings::Locale::Czech,
+                "Celkem událostí HTTP od restartu Hubu",
+            ),
+            (
+                "window",
+                settings::Locale::Czech,
+                "Celkem událostí HTTP ve zvoleném období",
+            ),
+        ] {
+            let samples = [summary::LiveTelemetrySample {
+                scope: scope.into(),
+                observed_at_s: now,
+                requests: Some(4),
+                p95_ms: Some(12.5),
+                queue_ms: Some(0.0),
+            }];
+            for width in [800.0, 1200.0] {
+                let context = egui::Context::default();
+                theme::install(&context);
+                context.enable_accesskit();
+                let output = crate::run_ui_frame(
+                    &context,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 500.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| home_live_charts(ui, locale, &samples, false),
+                );
+                let labels = output
+                    .platform_output
+                    .accesskit_update
+                    .unwrap()
+                    .nodes
+                    .iter()
+                    .filter_map(|(_, node)| {
+                        node.value().or_else(|| node.label()).map(str::to_owned)
+                    })
+                    .collect::<Vec<_>>();
+                assert!(
+                    labels.iter().any(|label| label == expected),
+                    "missing {expected} for {scope} at {width}px"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1303,6 +2295,7 @@ mod tests {
         app.live_telemetry_samples
             .push(summary::LiveTelemetrySample {
                 scope: "fixture-project".into(),
+                observed_at_s: 1,
                 requests: Some(3),
                 p95_ms: Some(17.0),
                 queue_ms: Some(0.0),
@@ -1327,7 +2320,7 @@ mod tests {
             "Open knowledge",
             "Open activity",
             "Explore models",
-            "Response time",
+            "Response time · p95",
             "17 ms",
             "Browse projects",
         ] {
@@ -1346,6 +2339,23 @@ mod tests {
         }
         {
             let label = "Browse projects";
+            assert!(
+                output.shapes.iter().any(|clipped| {
+                    if let egui::Shape::Text(text) = &clipped.shape {
+                        text.galley.text() == label
+                            && clipped.clip_rect.contains_rect(egui::Rect::from_min_size(
+                                text.pos,
+                                text.galley.size(),
+                            ))
+                    } else {
+                        false
+                    }
+                }),
+                "{label} must be painted inside the first overview viewport"
+            );
+        }
+        {
+            let label = "17 ms";
             assert!(
                 output.shapes.iter().any(|clipped| {
                     if let egui::Shape::Text(text) = &clipped.shape {
@@ -1431,6 +2441,62 @@ mod tests {
             assert_eq!(restored.revision, "reviewed-plan-revision");
             assert!(app.operations.is_empty() && app.pending.is_none());
         }
+    }
+
+    #[test]
+    fn online_resume_header_keeps_project_and_draft_without_duplicate_action() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.repo = "/fixture-repository".into();
+        app.service = Some(true);
+        app.parked_plan_drafts
+            .push_back(edited_plan("plan_desktop", "Finish the native task editor"));
+        let context = egui::Context::default();
+        theme::install(&context);
+        context.enable_accesskit();
+        let output = crate::run_ui_frame(
+            &context,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 700.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        );
+        let update = output.platform_output.accesskit_update.unwrap();
+        let labels: Vec<_> = update
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        assert!(labels.contains(&"fixture-repository"));
+        assert!(labels.contains(&"Online"));
+        assert!(labels.contains(&"Continue working"));
+        assert!(labels.contains(&"Finish the native task editor"));
+        assert!(labels.contains(&"Resume"));
+        assert!(!labels.contains(&"Continue draft"));
+        assert!(!labels.contains(&"Continue where you left off. Your draft is still open."));
+    }
+
+    #[test]
+    fn global_home_header_groups_history_and_project_browse_actions() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        let output = crate::run_ui_frame(&context, Default::default(), |ui| {
+            assert!(!app.home_global_links(ui, &context, true));
+        });
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let labels: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        assert!(labels.contains(&"View all requests"));
+        assert!(labels.contains(&"Browse projects"));
     }
 
     #[test]
@@ -1548,10 +2614,9 @@ mod tests {
                     label == project_name
                         || label == value
                         || label == "Online"
-                        || matches!(
-                            label,
-                            "Active API requests" | "Queued work" | "Running work"
-                        )
+                        || label.starts_with("Active requests · ")
+                        || label.starts_with("Queued jobs · ")
+                        || label.starts_with("Running jobs · ")
                 }) {
                     let bounds = node.bounds().unwrap();
                     assert!(
@@ -1621,8 +2686,9 @@ mod tests {
     fn failed_service_check_does_not_reuse_a_cached_online_label() {
         let mut app = Desktop::new();
         app.auto_probe = false;
+        app.locale = crate::settings::Locale::Czech;
+        app.probe_failed = true;
         app.service = None;
-        app.status = "Status check: connection unavailable".into();
         app.snapshot_view = "Overview".into();
         app.snapshot = Some(json!({"hub_online":true}));
         let context = egui::Context::default();
@@ -1636,80 +2702,183 @@ mod tests {
             .iter()
             .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
             .collect();
-        assert!(labels.iter().any(|text| text == "Check failed"));
-        assert!(!labels.iter().any(|text| text == "Online"));
+        assert!(labels.iter().any(|text| text == "Kontrola selhala"));
+        assert!(!labels.iter().any(|text| text == "Online" || text == "Připojeno"));
     }
 
     #[test]
-    fn empty_project_inventory_explains_how_to_add_the_first_folder() {
-        for (locale, title, detail) in [
-            (
-                crate::settings::Locale::English,
-                "No project folders are registered yet.",
-                "Choose a folder in Projects to register it and begin indexing.",
-            ),
-            (
-                crate::settings::Locale::Czech,
-                "Zatím nejsou zaregistrované žádné složky projektu.",
-                "Vyberte složku v Projektech, zaregistrujte ji a spusťte indexování.",
-            ),
-        ] {
+    fn shell_heading_hides_only_duplicate_global_home_title() {
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.service = Some(false);
+        app.snapshot_view = "Overview".into();
+        app.snapshot = Some(json!({"hub_online":false}));
+        let size = egui::vec2(650.0, 500.0);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        let output = crate::run_ui_frame(
+            &context,
+            egui::RawInput { screen_rect: Some(screen), ..Default::default() },
+            |ui| app.home_with_heading(ui, &context, true),
+        );
+        let labels: Vec<_> = output
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+            .collect();
+        assert!(!labels.iter().any(|text| text == "Hub overview"));
+        assert!(labels.iter().any(|text| text == "Offline"));
+        assert!(labels.iter().any(|text| text == "Start Hub"));
+        assert!(!labels.iter().any(|text| text == "View all requests"));
+
+        app.service = Some(true);
+        app.snapshot = Some(json!({"hub_online":true}));
+        let online = crate::run_ui_frame(
+            &context,
+            egui::RawInput { screen_rect: Some(screen), ..Default::default() },
+            |ui| app.home_with_heading(ui, &context, true),
+        );
+        let nodes = online.platform_output.accesskit_update.unwrap().nodes;
+        for action in ["Browse projects", "View all requests"] {
+            assert!(nodes.iter().any(|(_, node)| node.label() == Some(action)));
+        }
+
+        let mut scoped = Desktop::new();
+        scoped.auto_probe = false;
+        scoped.service = Some(true);
+        scoped.repo = "C:/projects/atlas".into();
+        scoped.snapshot_view = "Overview".into();
+        scoped.snapshot = Some(json!({"hub_online":true}));
+        let output = crate::run_ui_frame(
+            &context,
+            egui::RawInput { screen_rect: Some(screen), ..Default::default() },
+            |ui| scoped.home_with_heading(ui, &context, true),
+        );
+        let labels: Vec<_> = output
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+            .collect();
+        assert!(labels.iter().any(|text| text == "atlas"));
+        assert!(labels.iter().any(|text| text == "Online"));
+        assert!(!labels.iter().any(|text| text == "Hub overview"));
+    }
+
+    #[test]
+    fn empty_project_overview_exposes_one_browse_route_in_both_locales() {
+        for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
             let mut app = Desktop::new();
             app.auto_probe = false;
             app.locale = locale;
-            app.snapshot_view = "Projects".into();
-            app.snapshot = Some(json!({"success":true,"projects":[]}));
+            app.service = Some(true);
+            (app.page, app.view) = view_destination("Overview").unwrap();
+            app.snapshot_view = "Overview".into();
+            app.snapshot = Some(json!({
+                "success":true,
+                "hub_online":true,
+                "preprocessing":{"success":true,"enabled":false,"projects":[]},
+                "observability":{"enabled":true,"active_request_count":0,"active_requests":[]},
+                "scheduler":{"enabled":true,"inflight":0,"pending_jobs_total":0,"pending_jobs":[]}
+            }));
             app.inventory_loaded_at = Some(std::time::Instant::now());
             let context = egui::Context::default();
             theme::install(&context);
             context.enable_accesskit();
-            let output = crate::run_ui_frame(
-                &context,
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(800.0, 500.0),
-                    )),
-                    ..Default::default()
-                },
-                |ui| {
-                    assert!(!app.home_projects_summary(ui, &context, false));
-                },
+            let size = egui::vec2(800.0, 500.0);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            let render = |app: &mut Desktop| {
+                crate::run_ui_frame(
+                    &context,
+                    egui::RawInput { screen_rect: Some(screen), ..Default::default() },
+                    |ui| app.home(ui, &context),
+                )
+            };
+            let _ = render(&mut app);
+            let initial = render(&mut app);
+            let initial_tree = initial.platform_output.accesskit_update.unwrap();
+            let browse = translations::text(locale, "Browse projects");
+            let projects_tab_label = match locale {
+                crate::settings::Locale::English => "Projects",
+                crate::settings::Locale::Czech => "Projekty",
+            };
+            let accessible_has_text = |node: &egui::accesskit::Node, expected: &str| {
+                [node.label(), node.value()].into_iter().flatten().any(|text| {
+                    !text.trim().is_empty() && text.starts_with(expected)
+                })
+            };
+            assert_eq!(
+                initial_tree.nodes.iter().filter(|(_, node)| {
+                    node.role() == egui::Role::Button
+                        && accessible_has_text(node, browse)
+                }).count(),
+                1,
+                "Overview should expose one project route for {locale:?}"
             );
+            let directory_tab = initial_tree.nodes.iter().find(|(_, node)| {
+                accessible_has_text(node, projects_tab_label)
+            }).and_then(|(_, node)| node.bounds()).unwrap_or_else(|| {
+                let accessible: Vec<_> = initial_tree.nodes.iter().map(|(_, node)| {
+                    (node.role(), node.label(), node.value())
+                }).collect();
+                panic!("Projects tab unavailable for {locale:?}; accessible role/label/value: {accessible:?}")
+            });
+            click_button(&context, directory_tab, screen, |ui| app.home(ui, &context));
+            let output = render(&mut app);
             let update = output.platform_output.accesskit_update.unwrap();
-            let labels: Vec<_> = update
-                .nodes
-                .iter()
-                .filter_map(|(_, node)| node.label().or_else(|| node.value()))
-                .collect();
-            assert!(labels.contains(&title));
-            assert!(labels.contains(&detail));
-            assert!(labels.contains(&translations::text(locale, "Browse projects")));
+            let project_groups_label = match locale {
+                crate::settings::Locale::English => "Project groups",
+                crate::settings::Locale::Czech => "Skupiny projektů",
+            };
+            assert!(
+                update.nodes.iter().any(|(_, node)| accessible_has_text(node, project_groups_label)),
+                "Projects panel was not selected for {locale:?}; accessible role/label/value: {:?}",
+                update.nodes.iter().map(|(_, node)| (node.role(), node.label(), node.value())).collect::<Vec<_>>()
+            );
+            let empty_state_label = match locale {
+                crate::settings::Locale::English => "No registered projects yet",
+                crate::settings::Locale::Czech => "Zatím nejsou registrované žádné projekty",
+            };
+            assert!(
+                update.nodes.iter().any(|(_, node)| accessible_has_text(node, empty_state_label)),
+                "Empty project state was not exposed for {locale:?}; expected {empty_state_label:?}, accessible role/label/value: {:?}",
+                update.nodes.iter().map(|(_, node)| (node.role(), node.label(), node.value())).collect::<Vec<_>>()
+            );
+            assert_eq!(
+                update.nodes.iter().filter(|(_, node)| {
+                    node.role() == egui::Role::Button
+                        && accessible_has_text(node, browse)
+                }).count(),
+                1,
+                "Project picker must not be duplicated in the empty-project panel"
+            );
+            let browse_bounds = update.nodes.iter().find(|(_, node)| {
+                node.role() == egui::Role::Button
+                    && accessible_has_text(node, browse)
+            }).and_then(|(_, node)| node.bounds()).expect("Browse projects action");
+            click_button(&context, browse_bounds, screen, |ui| app.home(ui, &context));
+            assert_eq!(app.current(), "Projects");
         }
     }
 
     #[test]
-    fn project_overview_summarizes_repository_groups_and_worktrees() {
-        for (locale, expected_labels) in [
+    fn project_group_heading_scopes_root_and_worktree_counts() {
+        for (locale, group_label, scoped_counts) in [
             (
                 crate::settings::Locale::English,
-                [
-                    "Project groups",
-                    "Registered folders",
-                    "Worktrees",
-                    "Groups with indexing work",
-                    "Groups needing attention",
-                ],
+                "Project groups",
+                "Registered roots: 3 · Worktrees: 1",
             ),
             (
                 crate::settings::Locale::Czech,
-                [
-                    "Skupiny projektů",
-                    "Registrované složky",
-                    "Pracovní stromy",
-                    "Skupiny s prací na indexu",
-                    "Skupiny vyžadující pozornost",
-                ],
+                "Skupiny projektů",
+                "Registrované kořenové složky: 3 · Pracovní stromy: 1",
             ),
         ] {
             let mut app = Desktop::new();
@@ -1755,7 +2924,16 @@ mod tests {
                     )),
                     ..Default::default()
                 },
-                |ui| assert!(!app.home_projects_summary(ui, &context, false)),
+                |ui| {
+                    assert!(!app.home_global_links(ui, &context, false));
+                    app.home_projects_summary(
+                        ui,
+                        app.snapshot.as_ref(),
+                        app.snapshot
+                            .as_ref()
+                            .is_some_and(crate::records::preprocessing_status_stale),
+                    );
+                },
             );
             let update = output.platform_output.accesskit_update.unwrap();
             let labels: Vec<_> = update
@@ -1763,14 +2941,15 @@ mod tests {
                 .iter()
                 .filter_map(|(_, node)| node.label().or_else(|| node.value()))
                 .collect();
-            for (label, count) in expected_labels.into_iter().zip([2, 3, 1, 1, 1]) {
-                assert!(
-                    labels
-                        .iter()
-                        .any(|text| text.contains(&format!("{label} {count}"))),
-                    "overview should expose {label} {count}: {labels:?}"
-                );
-            }
+            let heading_count = update.nodes.iter().filter(|(_, node)| {
+                node.role() == egui::accesskit::Role::Label
+                    && node.label().or_else(|| node.value()) == Some(group_label)
+            }).count();
+            assert_eq!(heading_count, 1, "one rendered group heading: {labels:?}");
+            assert!(labels.iter().any(|text| *text == "2"), "group count should be 2: {labels:?}");
+            assert!(labels.iter().any(|text| text.contains(scoped_counts)), "root and worktree scope should be explicit: {labels:?}");
+            assert!(!labels.iter().any(|text| text.starts_with("Project overview")));
+            assert!(!labels.iter().any(|text| text.starts_with("Přehled projektů")));
         }
     }
 }
