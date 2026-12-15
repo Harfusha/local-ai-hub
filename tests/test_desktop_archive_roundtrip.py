@@ -142,13 +142,22 @@ def test_desktop_project_archive_roundtrip_uses_isolated_hub_and_preserves_rows(
         assert restored.get("success") is True
         assert restored.get("status") == "complete"
         assert restored.get("files_imported") == len(payloads)
+        assert restored.get("reindex_required") is True
+        assert restored.get("indexing_status") == "queued"
         assert restored["desktop_transfer"]["root"] == str(target.resolve())
         assert restored["desktop_transfer"]["bytes"] == archive_path.stat().st_size
         assert _file_refs(app, target) == expected_hashes
         assert {name: (target / name).read_bytes() for name in payloads} == target_before_import
-        target_results = _lexical_results(app, target, "archive search beacon amber")
-        assert any(row.get("path") == "alpha.py" and "beacon amber" in row.get("text", "")
-                   for row in target_results)
+
+        def assert_target_searchable():
+            target_results = _lexical_results(app, target, "archive search beacon amber")
+            assert any(row.get("path") == "alpha.py" and "beacon amber" in row.get("text", "")
+                       for row in target_results)
+
+        assert_target_searchable()
+        target_reindex = app.rag.index(str(target))
+        assert target_reindex.get("success") is True, target_reindex
+        assert_target_searchable()
         _assert_complete_progress(import_progress, "upload", archive_path.stat().st_size)
 
         occupied = tmp_path / "already-exists.zip"
