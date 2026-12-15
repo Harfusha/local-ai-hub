@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,207 @@ def test_registration_call_shape_replays_identical_completed_request(tmp_path: P
     assert replay["status_code"] == 200
     assert replay["response"] == response
     assert replay["payload_fingerprint"] == owner["payload_fingerprint"]
+
+
+@pytest.mark.parametrize(
+    ("field", "unavailable_value"),
+    [
+        ("_journal_unavailable", True),
+        ("_writer_error", OSError("writer failed")),
+        ("_writer_overflowed", True),
+        ("_writer_closing", True),
+    ],
+)
+def test_available_is_metadata_only_and_covers_all_write_failures(
+    tmp_path: Path,
+    monkeypatch,
+    field: str,
+    unavailable_value: object,
+) -> None:
+    journal = RecoveryJournal(tmp_path / "state")
+    monkeypatch.setattr(journal, "_connect", lambda: pytest.fail("availability must not read journal rows"))
+
+    assert journal.available is True
+    setattr(journal, field, unavailable_value)
+    assert journal.available is False
+
+
+def test_status_reports_unavailable_without_opening_or_creating_journal_database(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    (state_dir / "recovery.unavailable").touch()
+    journal = RecoveryJournal(state_dir)
+    database = state_dir / "recovery.sqlite3"
+    assert database.exists() is False
+    monkeypatch.setattr(journal, "_connect", lambda: pytest.fail("unavailable status must not open the journal database"))
+
+    status = journal.status()
+
+    assert status["counts"] == {}
+    assert status["recent"] == []
+    assert status["journal_available"] is False
+    assert status["journal_unavailable_reason"] == "request journal is unavailable"
+    assert database.exists() is False
+
+
+def test_status_discards_rows_if_journal_becomes_unavailable_during_read(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    journal = RecoveryJournal(tmp_path / "state")
+    journal.begin("request-1", action="/api/search", payload={"query": "safe"})
+    connect = journal._connect
+
+    def connect_then_mark_unavailable():
+        connection = connect()
+        journal._journal_unavailable = True
+        return connection
+
+    monkeypatch.setattr(journal, "_connect", connect_then_mark_unavailable)
+
+    status = journal.status()
+
+    assert status["counts"] == {}
+    assert status["recent"] == []
+    assert status["journal_available"] is False
+    assert status["journal_unavailable_reason"] == "request journal is unavailable"
+
+
+def test_missing_recovery_database_after_initialization_fails_closed_without_recreation(
+    tmp_path: Path,
+) -> None:
+    journal = RecoveryJournal(tmp_path / "state")
+    database = journal.path
+    database.unlink()
+
+    assert journal.available is False
+    status = journal.status()
+    assert status["counts"] == {}
+    assert status["recent"] == []
+    assert status["journal_available"] is False
+    assert status["journal_unavailable_reason"] == "request journal is unavailable"
+    assert database.exists() is False
+
+    with pytest.raises(sqlite3.DatabaseError, match="refusing mutation dispatch"):
+        journal.begin("request-after-loss", action="/api/search", payload={"query": "safe"})
+    assert database.exists() is False
+
+
+def test_status_handles_database_loss_between_availability_check_and_open(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    journal = RecoveryJournal(tmp_path / "state")
+    database = journal.path
+    connect = journal._connect
+
+    def remove_database_then_open():
+        database.unlink()
+        return connect()
+
+    monkeypatch.setattr(journal, "_connect", remove_database_then_open)
+
+    status = journal.status()
+
+    assert status["counts"] == {}
+    assert status["recent"] == []
+    assert status["journal_available"] is False
+    assert status["journal_unavailable_reason"] == "request journal is unavailable"
+    assert database.exists() is False
+
+
+def test_missing_database_after_process_restart_is_not_treated_as_first_initialization(
+    tmp_path: Path,
+) -> None:
+    state_dir = tmp_path / "state"
+    first_process = RecoveryJournal(state_dir)
+    database = state_dir / "recovery.sqlite3"
+    initialized = state_dir / "recovery.initialized"
+    assert database.is_file()
+    assert initialized.is_file()
+
+    database.unlink()
+    next_process = RecoveryJournal(state_dir)
+
+    assert next_process.available is False
+    status = next_process.status()
+    assert status["counts"] == {}
+    assert status["recent"] == []
+    assert status["journal_available"] is False
+    assert status["journal_unavailable_reason"] == "request journal database is missing"
+    with pytest.raises(sqlite3.DatabaseError, match="refusing mutation dispatch"):
+        next_process.begin("request-after-restart", action="/api/search", payload={"query": "safe"})
+    assert database.exists() is False
+
+
+def test_existing_legacy_journal_is_marked_initialized_after_schema_validation(
+    tmp_path: Path,
+) -> None:
+    state_dir = tmp_path / "state"
+    first_process = RecoveryJournal(state_dir)
+    initialized = state_dir / "recovery.initialized"
+    assert initialized.is_file()
+    initialized.unlink()
+
+    upgraded_process = RecoveryJournal(state_dir)
+
+    assert upgraded_process.available is True
+    assert initialized.is_file()
+    assert upgraded_process.path.is_file()
+
+
+def test_initialization_marker_write_failure_keeps_journal_unavailable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state_dir = tmp_path / "state"
+    initialized = state_dir / "recovery.initialized"
+    original_touch = Path.touch
+
+    def fail_initialized_marker(path: Path, *args: object, **kwargs: object) -> None:
+        if path == initialized:
+            raise OSError("marker storage unavailable")
+        original_touch(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "touch", fail_initialized_marker)
+
+    journal = RecoveryJournal(state_dir)
+
+    assert journal.path.is_file()
+    assert initialized.is_file() is False
+    assert journal.available is False
+    status = journal.status()
+    assert status["journal_available"] is False
+    assert status["journal_unavailable_reason"] == (
+        "request journal initialization marker could not be persisted"
+    )
+    assert status["counts"] == {}
+    assert status["recent"] == []
+    with pytest.raises(sqlite3.DatabaseError, match="refusing mutation dispatch"):
+        journal.begin("request-without-init-marker", action="/api/search", payload={})
+
+
+def test_corrupt_database_is_preserved_in_backup_without_blank_replacement(
+    tmp_path: Path,
+) -> None:
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    database = state_dir / "recovery.sqlite3"
+    original = b"not a sqlite database"
+    database.write_bytes(original)
+
+    journal = RecoveryJournal(state_dir)
+
+    assert journal.available is False
+    assert database.exists() is False
+    assert journal.status()["journal_available"] is False
+    assert database.exists() is False
+    backups = list(state_dir.glob("recovery.corrupt-*.sqlite3"))
+    assert len(backups) == 1
+    assert backups[0].read_bytes() == original
 
 
 @pytest.mark.parametrize(

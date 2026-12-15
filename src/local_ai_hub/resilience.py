@@ -327,8 +327,17 @@ class RecoveryJournal:
         self._changed = threading.Condition(self._lock)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._journal_unavailable_marker = self.path.with_suffix(".unavailable")
-        self._journal_unavailable = self._journal_unavailable_marker.exists() or any(self.path.parent.glob("recovery.corrupt-*.sqlite3"))
-        self._journal_unavailable_reason: str | None = None
+        self._journal_initialized_marker = self.path.with_suffix(".initialized")
+        previously_initialized = self._journal_initialized_marker.is_file()
+        database_missing = previously_initialized and not self.path.is_file()
+        self._journal_unavailable = (
+            self._journal_unavailable_marker.exists()
+            or any(self.path.parent.glob("recovery.corrupt-*.sqlite3"))
+            or database_missing
+        )
+        self._journal_unavailable_reason: str | None = (
+            "request journal database is missing" if database_missing else None
+        )
         self._init_db()
         # A newly constructed journal belongs to a fresh hub process. No request can
         # legitimately still be executing at this point, so any prior "running" row
@@ -351,7 +360,23 @@ class RecoveryJournal:
         self._write_batch_interval = 0.1
 
     def _connect(self) -> sqlite3.Connection:
-        return connect_sqlite(self.path, timeout_seconds=5.0)
+        # All post-initialization access must fail instead of recreating an empty
+        # journal if its durable file disappears. Schema creation uses the normal
+        # create-capable path explicitly in _create_schema.
+        uri = f"{self.path.resolve().as_uri()}?mode=rw"
+        return connect_sqlite(uri, uri=True, timeout_seconds=5.0)
+
+    @property
+    def available(self) -> bool:
+        """Return journal write-path readiness without reading request rows."""
+        with self._changed:
+            return not (
+                self._journal_unavailable
+                or not self.path.is_file()
+                or self._writer_error is not None
+                or self._writer_overflowed
+                or self._writer_closing
+            )
 
     _REQUIRED_REQUEST_COLUMNS = frozenset({
         "request_id", "action", "payload_fingerprint", "state",
@@ -407,7 +432,7 @@ class RecoveryJournal:
     def _create_schema(self) -> bool:
         # Inspect existing durable journal read-only before WAL setup or any DDL.
         self._verify_existing_schema()
-        with closing(self._connect()) as con:
+        with closing(connect_sqlite(self.path, timeout_seconds=5.0)) as con:
             initialize_wal(con)
             con.execute("""CREATE TABLE IF NOT EXISTS requests (
                 request_id TEXT PRIMARY KEY, action TEXT NOT NULL,
@@ -435,9 +460,21 @@ class RecoveryJournal:
             with closing(self._connect()) as con:
                 if not quick_sanity_check(con):
                     raise sqlite3.DatabaseError("recovery sanity check failed")
+            if not self._journal_initialized_marker.is_file():
+                try:
+                    self._journal_initialized_marker.touch(exist_ok=True)
+                except OSError:
+                    self._journal_unavailable = True
+                    self._journal_unavailable_reason = (
+                        "request journal initialization marker could not be persisted"
+                    )
         except _IncompatibleRecoveryJournalSchema as exc:
             self._journal_unavailable = True
             self._journal_unavailable_reason = str(exc)
+            try:
+                self._journal_unavailable_marker.touch(exist_ok=True)
+            except OSError:
+                pass
         except sqlite3.DatabaseError as exc:
             # Lock contention is not corruption. Do not rename a valid journal just because
             # another process is finishing its final transaction during startup.
@@ -452,10 +489,6 @@ class RecoveryJournal:
                 pass
             try: self.path.replace(self.path.with_suffix(f".corrupt-{int(time.time())}.sqlite3"))
             except OSError: pass
-            try:
-                self._create_schema()
-            except sqlite3.DatabaseError:
-                pass
 
     @staticmethod
     def fingerprint_payload(payload: Any) -> str:
@@ -480,8 +513,8 @@ class RecoveryJournal:
     ) -> dict[str, Any]:
         """Atomically claim a request ID or return its recorded outcome."""
         request_id = self.validate_request_id(request_id)
-        if self._journal_unavailable:
-            reason = getattr(self, "_journal_unavailable_reason", "request journal is unavailable")
+        if not self.available:
+            reason = getattr(self, "_journal_unavailable_reason", None) or "request journal is unavailable"
             raise sqlite3.DatabaseError(f"{reason}; refusing mutation dispatch")
         now = time.time()
         fingerprint = self.fingerprint_payload(payload)
@@ -659,8 +692,14 @@ class RecoveryJournal:
         def write(completions: list[tuple[str, str, float, str, int, str, int]]) -> None:
             with closing(self._connect()) as con:
                 with write_transaction(con, max_duration_seconds=5.0, rollback_label=label):
-                    updates: list[tuple[str, float, str, int, str, str]] = []
                     for request_id, state, updated_at, detail, status_code, response_json, _sequence in completions:
+                        cursor = con.execute(
+                            "UPDATE requests SET state=?, updated_at=?, detail=?, status_code=?, response_json=? "
+                            "WHERE request_id=? AND state='running'",
+                            (state, updated_at, detail, status_code, response_json, request_id),
+                        )
+                        if cursor.rowcount == 1:
+                            continue
                         existing = con.execute(
                             "SELECT state,detail,status_code,response_json FROM requests WHERE request_id=?",
                             (request_id,),
@@ -668,7 +707,15 @@ class RecoveryJournal:
                         if existing is None:
                             raise ValueError("request row missing during completion")
                         if str(existing[0]) == "running":
-                            updates.append((state, updated_at, detail, status_code, response_json, request_id))
+                            # Preserve the old fallback if a driver reports zero for
+                            # the conditional update despite the row still being live.
+                            cursor = con.execute(
+                                "UPDATE requests SET state=?, updated_at=?, detail=?, status_code=?, response_json=? "
+                                "WHERE request_id=? AND state='running'",
+                                (state, updated_at, detail, status_code, response_json, request_id),
+                            )
+                            if cursor.rowcount != 1:
+                                raise ValueError("conflicting completion for request id")
                             continue
                         try:
                             existing_response = (
@@ -701,14 +748,6 @@ class RecoveryJournal:
                             or not same_response
                         ):
                             raise ValueError("conflicting completion for request id")
-                    if updates:
-                        cursor = con.executemany(
-                            "UPDATE requests SET state=?, updated_at=?, detail=?, status_code=?, response_json=? "
-                            "WHERE request_id=? AND state='running'",
-                            updates,
-                        )
-                        if cursor.rowcount != len(updates):
-                            raise ValueError("conflicting completion for request id")
 
         def persist(completions: list[tuple[str, str, float, str, int, str, int]]) -> None:
             try:
@@ -716,10 +755,13 @@ class RecoveryJournal:
             except TimeoutError as exc:
                 # The bounded writer has already rolled this transaction back.
                 # A single slow completion or any other failure still stops dispatch.
-                if len(completions) < 2 or not str(exc).startswith(
-                    f"SQLite write transaction exceeded its duration budget ({label};"
-                ):
+                timeout_prefix = f"SQLite write transaction exceeded its duration budget ({label};"
+                if not str(exc).startswith(timeout_prefix):
                     raise
+                if len(completions) < 2:
+                    # Preserve a safe diagnostic that distinguishes an individual
+                    # completion from a batch timeout without exposing request data.
+                    raise TimeoutError(f"{exc} completion_count=1") from exc
                 middle = len(completions) // 2
                 persist(completions[:middle])
                 persist(completions[middle:])
@@ -908,22 +950,41 @@ class RecoveryJournal:
             return changed
 
     def status(self, limit: int = 20) -> dict[str, Any]:
-        with closing(self._connect()) as con:
-            counts = {row[0]: int(row[1]) for row in con.execute("SELECT state,COUNT(*) FROM requests GROUP BY state")}
-            recent = [
-                {"request_id": r[0], "action": r[1], "state": r[2], "updated_at": r[3], "detail": r[4]}
-                for r in con.execute(
-                    "SELECT request_id,action,state,updated_at,detail FROM requests ORDER BY updated_at DESC LIMIT ?",
-                    (max(1, min(int(limit), 100)),),
+        metadata = self._status_metadata()
+        if not metadata["journal_available"]:
+            return {"counts": {}, "recent": [], **metadata}
+
+        try:
+            with closing(self._connect()) as con:
+                counts = {row[0]: int(row[1]) for row in con.execute("SELECT state,COUNT(*) FROM requests GROUP BY state")}
+                recent = [
+                    {"request_id": r[0], "action": r[1], "state": r[2], "updated_at": r[3], "detail": r[4]}
+                    for r in con.execute(
+                        "SELECT request_id,action,state,updated_at,detail FROM requests ORDER BY updated_at DESC LIMIT ?",
+                        (max(1, min(int(limit), 100)),),
+                    )
+                ]
+        except sqlite3.OperationalError:
+            # The file can disappear after the metadata check. The rw-only URI
+            # prevents recreation; report unavailable instead of surfacing a
+            # status exception or manufacturing a new journal.
+            if self.path.is_file():
+                raise
+            with self._changed:
+                self._journal_unavailable = True
+                self._journal_unavailable_reason = self._journal_unavailable_reason or (
+                    "request journal is unavailable"
                 )
-            ]
+            return {"counts": {}, "recent": [], **self._status_metadata()}
+        metadata = self._status_metadata()
+        if not metadata["journal_available"]:
+            counts = {}
+            recent = []
+        return {"counts": counts, "recent": recent, **metadata}
+
+    def _status_metadata(self) -> dict[str, Any]:
         with self._changed:
-            available = not (
-                self._journal_unavailable
-                or self._writer_error is not None
-                or self._writer_overflowed
-                or self._writer_closing
-            )
+            available = self.available
             reason = self._journal_unavailable_reason
             if not available and not reason:
                 reason = "request journal is unavailable"
@@ -931,8 +992,6 @@ class RecoveryJournal:
             writer_pending = len(self._pending_writes)
             writer_in_flight = len(self._in_flight_writes)
         return {
-            "counts": counts,
-            "recent": recent,
             "journal_available": available,
             "journal_unavailable_reason": reason if not available else None,
             "writer_error_type": writer_error_type,
