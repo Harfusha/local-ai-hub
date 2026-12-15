@@ -92,7 +92,7 @@ On **Right now**, select a request with an ID to find its trace. Below endpoint 
 
 In **Project summary**, the first read can take a moment. Press **F5** to refresh. During a refresh of the same view, previously reported counts can remain visible. Check freshness warnings before acting. A missing count means the source did not report it. If the Hub is offline, use the connection action at the top.
 
-With a project selected, project tools sit on the left and **At a glance** on the right in a wide workspace; narrow windows stack them. Entire tool cards and workload metrics are clickable, with keyboard focus outlines. At a glance shows the connection state, loaded workload counts and available latency observations. An empty latency history uses a compact explanation until actual samples arrive. **Performance & health** opens detailed workload, request latency, hardware, token-efficiency and live-sample summaries; **Back to overview** returns to the entry screen.
+With a project selected, workspace links appear below its name. **At a glance** uses the full width for current work, model use and measured trends. The top bar shows the Hub connection. Select a workload count for details. An empty latency history explains when samples will appear. **Performance & health** opens detailed workload, request latency, hardware, token-efficiency and live-sample summaries. **Back to overview** returns to the entry screen.
 
 Home also shows the reported hardware profile and any observed health warnings. **Monitor & troubleshoot** opens live requests, request traces, service logs and Changes & commits directly. Missing measurements stay separate from a reported zero.
 
@@ -108,6 +108,8 @@ Use search, status filters and **Sort & group** to narrow the list. The indexing
 Open the project's menu for **Settings**. Check the save state before changing indexing scope, model settings or file handling. Review the changes and confirm the save. The Hub checks the revision before applying changes.
 
 ### Preferences and project archives
+
+Under **Settings → Client integrations**, select a project and choose the client by name. **Preview client configuration** shows the proposed configuration. Select **VS Code** to see **Apply VS Code configuration**. Changing the selection alone does not write client files.
 
 In **Settings → Preferences**, select **Desktop** for language, theme and startup. Language and theme change immediately. Startup registration is a separate system change. Closing the window hides it when the tray is available. **Telemetry** controls the detail retained for requests. Read the notice about sensitive content before confirming detailed recording. **Hub settings** keeps edits in a draft until you review and confirm the save.
 
@@ -138,6 +140,8 @@ Speed measurements, prompt templates and route comparisons keep separate drafts.
 In **Models overview**, start with the status summary and loaded-model preview. **Installed models** is the primary action for browsing exact tags. The sidebar groups related views under **Models**, **Hardware**, **Telemetry** and **Laya / search**. In a narrow window, open **Views** to see those groups. The last ordinary response is under **Data → Results**.
 
 Search the inventory by name. Select the exact tag to inspect its details or copy the name. Loaded models show the runtime, memory, GPU share and context size when reported. If only some runtimes respond, the list marks the confirmed rows as incomplete. A model in the library may be idle or unavailable.
+
+**Models overview** links directly to **Installed models** and **Loaded models**. A list marked **Last known from Loaded models** comes from an earlier read in the same scope. Open **Loaded models** and refresh to check what is in memory now.
 
 Choose **Benchmark…** on the row or in the detail to prepare that tag. Check the prompt and limits before confirming. Benchmark runs and history use detailed telemetry.
 
@@ -321,9 +325,10 @@ On **Overview**, select **Used**, **Unused**, **Slow** or **Failing** under
 **API and MCP usage**. The list opens for the same repository, or for all
 projects when no repository is selected. Each shortcut clears earlier text
 and type filters. These counters cover the period since statistics were
-reset, independent of the runtime chart period. They include some reads by
-the Hub monitor. For example, refreshing the list of loaded models can
-increase the resident inventory count. Use request details to identify
+reset, independent of the runtime chart period. Opening or refreshing
+**Loaded models** counts as a manual read. The tray checks resources and
+resident models in the background without adding those checks to workload
+counts. Earlier records remain until reset. Use request details to identify
 the caller before attributing activity to an agent.
 
 An item can be both slow and failing. The Hub assigns those groups from
@@ -364,6 +369,8 @@ Open **Service status** for scheduler and indexing information. Select an
 event title to inspect its details and press Escape to return to the list.
 
 ### Understand a task
+
+In **Work Center**, use **Choose a task** to open the project's task list. In **Plan execution**, use **Choose a plan** to browse the project's plans. Both views also accept an exact ID.
 
 In **Activity**, open a task event and choose **Find retained task content** when the event has a verified request ID. If the search finds one matching trace, choose **Read retained input** or **Read retained output** and confirm the field you want. If several traces match, open the relevant trace by its full ID. The reader reports when the selected field was never retained.
 

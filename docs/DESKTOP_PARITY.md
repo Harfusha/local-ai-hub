@@ -21,37 +21,61 @@ not evidence that the current candidate has passed a release gate.
 [Mapa ověření](#automated-evidence-map) ·
 [Zbývající ověření](#remaining-release-acceptance)
 
-**Stav 15. 12. 2026.** Desktop na masteru `500b78b9`, bez instalace.
+**Stav 15. 12. 2026.** Desktop na masteru `d91e66f9`, bez instalace.
 Mapa pokrývá všech 72 položek sedmi sekcí `PAGES`. Kontrola HTML parserem
-na `02e052d6` našla všech 124 pojmenovaných ovladačů ve srovnání níže.
-Další krok je oddělit automatické čtení monitoru v Core a zopakovat
-kontrolu rozsahu statistik níže. Do té doby oba pohledy upozorňují na
-monitorovací čtení. Starší měření a otevřené body v denících níže platí pro
+na `02e052d6` našla ve srovnání níže všech 124 ID tlačítek, voleb a vstupů
+i samostatné víceřádkové pole `visionPrompt`.
+Před sestavením z čistého checkoutu ověřit začlenění změn Core pro
+`HubClient.get(desktop_monitor=True)`, vyloučení monitoru ze začátku
+i konce telemetrie a pole `gpu_reservation` v odpovědi GET na
+`/api/desktop/resources`. Při
+kontrole byly součástí společného pracovního stromu, mimo commity desktopu.
+Při vydání zbývá kliknutí na ikonu v systémové liště a umístění okna na
+druhém monitoru. Starší měření a otevřené body v denících níže platí pro
 tehdejší sestavy. Aktuální výsledky mají přednost.
 
 **Kontroly.** `cargo test --manifest-path desktop/Cargo.toml --locked --offline -j 2 -- --test-threads=3`
-prošel včetně české větve Details a světlé fixture. 1195 úspěchů, dvě
-vynechaná měření. Offline debug build uspěl. Python měl 717 úspěchů při
+prošel včetně české větve Details a světlé fixture. 1200 úspěchů, dvě
+vynechaná měření. Offline debug build uspěl. Python měl 723 úspěchů při
 `python -m pytest -q tests/test_desktop_control.py tests/test_desktop_observability.py tests/test_desktop_archive_roundtrip.py tests/test_desktop_rag_search.py tests/test_desktop_smoke_activity.py tests/test_desktop_smoke_inventory.py tests/test_desktop_smoke_refresh.py --tb=short`.
-Výsledky z různých oken níže nejsou jedním průchodem všech 72 cílů na
-posledním sestavení. Nad 125 % DPI ani na samostatném velkém monitoru
-nebylo rozložení fyzicky ověřeno.
+
+**Kontrola šířky a navigace.** Z vyhledávače pohledů ve verzi `ed71b0b6`
+bylo v okně 1200 × 760 otevřeno všech 72 položek. Kontrola zachytila
+počáteční stav jednotlivých stránek včetně prázdných dat a chyb.
+Projekt beta/Shared neměl Git ani inicializovaný katalog pro paměť.
+Diagnostiku bylo třeba znovu otevřít po překrytí vyhledávačem.
+Po opravách se opakovaly dotčené cesty. Nešlo o provedení každé akce.
+Zvětšení aplikace na 125 % při systémovém DPI 125 % se ověřilo
+samostatným souborem RON včetně historie, endpointů, instalovaných modelů,
+benchmarku, předvoleb a klientů. V 800 × 600 zůstalo pět celých řádků
+knihovny. Při dalším průchodu mělo okno 96 DPI a aplikace zvětšení
+125 %. V 800 × 600 se v EN i CZ vešlo řazení, směr i sloupec p95 (ms).
+Ve světlém českém okně ukázala obnova „Analýza endpointů: odpověď přijata“
+a po změně jazyka zůstala zpráva o předvolbách česky. Při zvětšení okna
+na 1784 × 931 byly vedle sebe medián, 95. a 99. percentil. Vyšší systémové
+DPI než 125 % ani druhý fyzický monitor se nezkoušely.
 
 **Kontrola ve Windows 15. 12.** Vývojové sestavy od rozpracovaného
-`5d887e8f` po desktop `500b78b9`. Použitý byl `tools.desktop_smoke.isolated_hub`
+`5d887e8f` po desktop `d91e66f9`. Použitý byl `tools.desktop_smoke.isolated_hub`
 s volbami health, requests, projects, inventory_fixture a activity_fixture,
 samostatným portem, stavem a soubory RON. Měření vychází z klientské
-plochy v logických bodech při 125 %. Pro každý úkon se kontroloval proces
+plochy v logických bodech při 125 %, pokud není výše uvedeno jiné měřítko.
+Pro každý úkon se kontroloval proces
 a handle vlastního okna. Průchody využily UI Automation, zprávy klávesnice
 a pro výběr modelu také myš. Nejde o uživatelský test ani instalaci.
 
 | Cesta | Co ukázalo okno a kontrola výsledku |
 | --- | --- |
-| 01 · Přehled | All projects ukázalo bez posunu jeden živý požadavek smoke-beta, stáří a načtený model alpha bez doložené inference. Aktivní řádek z Hubu neobsahoval model ani důvod čekání. Find trace otevřelo správný filtr podle ID jediným krokem. Pro tento syntetický požadavek nebyly události, okno ukázalo prázdný výsledek. Back vrátil Přehled. |
+| 01 · Přehled | All projects ukázalo bez posunu jeden živý požadavek smoke-beta, stáří a načtený model alpha bez doložené inference. Aktivní řádek z Hubu neobsahoval model ani důvod čekání. Find trace otevřelo správný filtr podle ID jediným krokem. Pro tento syntetický požadavek nebyly události, okno ukázalo prázdný výsledek. Back vrátil Přehled. V projektu beta/Shared jsou zkratky pod jménem a provozní údaje přes celou šířku. Z původního úzkého sloupce se všechny tři grafy dostaly do společné řady. |
+| 02 · Nečinnost | Zavření okno skrylo na 65 sekund. Během této doby se počet obsloužených čtení rezidentních modelů zvýšil ze dvou na čtyři. Počty volání endpointů se nezměnily. Před i po bylo nula aktivních požadavků. Událost levého tlačítka na tray_icon_app téhož PID obnovila stejné okno. |
 | 01, 08 · Modely | Stejných 13 syntetických tagů, EN, tmavý motiv. Při 800 × 600 vzrostl počet celých řádků ze 6 na 8 a při 1200 × 760 z 9 na 11. Trvalá nápověda při prvním pokusu ubrala řádek, proto je název odkazem a vysvětlení se ukáže při najetí. Ze statistik s filtrem sekce „Model statistics“ a focusem na této položce vedly čtyři Tab a Enter do knihovny. Starších 15 Tab nemá shodnou výchozí pozici. Myš otevřela druhý tag, Escape vrátil seznam. Benchmark připravil přesné `smoke/beta:latest` bez spuštění. |
 | 02–03 · Historie a stopa | Filtr Failures ukázal 1 ze 16. Druhý syntetický požadavek na /api/command měl HTTP 422 a 318 ms. Přes jeho ID se našla jediná odpovídající stopa, tři události, konkrétní chyba validace, vstup i výstup. Návrat obnovil stejný řádek a filtr. V Aktivitě Older events načetlo 54–103 před 104–153, Follow latest pokračovalo 154–161, Pause updates sledování zastavilo. |
 | 02 · Klávesnice | Na poslední sestavě v obou velikostech okna výběr Command request po Failures ponechal jeden z devíti záznamů. Tři Tab přes stav a období zvýraznily Reset filters. Enter vrátil všech devět. Před opravou se focus přesunul do navigace. |
-| 01–03 · Endpointy | Pomalé i chybující měly po jedné shodě, společný /api/command měl 3 volání, úspěšnost 66,7 % a p95 2275 ms. Shoda seznamu a žebříčku pro uložené období od resetu. Pro kontrolu monitoru načti Endpoint analytics, třikrát Resident inventory a znovu Endpoint analytics přes HubControl. Jediná změna byla /api/models/resident +3. Core dostal reprodukci. Dokud nerozliší původ čtení, tyto počty nelze vydávat za práci agentů. |
+| 01–03 · Endpointy | Pomalé i chybující měly po jedné shodě, společný /api/command měl 3 volání, úspěšnost 66,7 % a p95 2275 ms. Shoda seznamu a žebříčku pro uložené období od resetu. Počty zahrnují ruční čtení a historická měření před změnou monitoru. |
+| 01–03 · Monitor | V izolaci nejprve tři obnovy traye přidaly tři POST dotazy na rezervaci GPU. Po jejich odstranění zůstávalo po každém čtení prostředků jedno aktivní ID. Po opravě Core vykázaly tři dokončené `desktop_dispatch.dispatch` s `tray_snapshot` nulovou změnu počtů i nula aktivních požadavků po každém volání. Tři ruční čtení každého z Resident inventory a Tray resources přidala přesně tři na každé cestě. Stav free přišel z `resources.gpu_reservation` bez POST. |
+| 04–05 · Výběr | V projektu beta/Shared otevřelo Choose a task seznam Tasks a Choose a plan seznam Plans. Back vrátil správný formulář pro přesné ID v obou případech. |
+| 08 · Inventář | Při prvním průchodu nebyl GET /api/models/manage pokryt syntetickým adaptérem. Okno načetlo 18 názvů z místní Ollamy. Žádné operace s modely neproběhly. Po opravě v `ae0d897d` zobrazila správa 13 syntetických modelů a smoke/alpha:latest v paměti. Návrat z Loaded models do Models overview označil zdroj jako poslední známý stav. |
+| 10 · Klienti | Výběr OpenCode zavřel nabídku a ponechal náhled konfigurace bez zápisu do VS Code. Po výběru VS Code se jeho akce zobrazila. Obsluha události levého tlačítka na vlastním skrytém okně traye obnovila původní okno. Ovládání cizích klientů ani fyzický výběr systémové ikony se nezkoušely. |
 | 04–06 · Projekt a zápisy | Výběr beta/Shared vedle alpha/Shared, inicializace katalogu, vytvoření Test Beta 42, vyhledání, úprava přes náhled, potvrzení a nové čtení. Dvě okna nad stejným dočasným Hubem prokázala odmítnutí zastaralého zápisu. V prvním zůstal návrh 44, druhé znovu načetlo změnu 45. Úloha si přes Plans a Back uchovala cíl 1234 i kritérium 5678. Reload this incident vrátil shodné ID z náhledu, třídu SyntheticFailure42 i popis ve správné kopii. |
 | 07 · Příkazy | V GUI uspělo Supervisor status přes Approved actions a View result. Do izolovaného brokeru byl samostatně zadán git --version a neregistrovaná testovací akce. Commands zobrazily úspěch s kódem 0, stáří, dobu, limit 5 s i pracovní složku. Blocked správně vysvětlilo jedno odmítnutí zásadami. GUI nepřijímá libovolný příkaz. |
 | 09–10 · Diagnostika a nastavení | V Error groups byly tři skupiny. Při obnově zdroj dočasně zmizel, log byl otevřen přes Service logs. Hub stderr a exportovaný JSON obsahovaly tutéž pětiřádkovou chybu včetně posledního řádku. Čeština i světlý motiv přežily ukončení a nový proces. Zavření skrylo okno, druhé spuštění se stejným úložištěm obnovilo původní proces. Kliknutí přímo na ikonu traye zůstává neověřené. Změnu Active na Maintenance ověřilo okno i /api/mode s revizí 1, potom byl obnoven Active. |
@@ -2349,10 +2373,14 @@ výběru nebo širší časovou osu, formuláře neroztahuj přes celý monitor.
 
 ```text
 P  Přehled
-   1200  Název   [období] [Obnovit]    | stav a čas
-         hlavní údaj · dopad           | trend se stupnicí
-         krátký seznam příčin          | [otevřít zdroj]
-    800  Název [Obnovit] / stav a čas / [období] / trend / příčiny
+   1200  [projekt] [Zpět] [Vpřed] [Najít zobrazení]       [Obnovit] [Data] stav
+         název projektu                                       [Otevřít úkoly]
+         [plán] [znalosti] [aktivita] [modely] [projekty] [plány] [nastavení]
+         zdraví a období / počty práce / model v paměti a použití / řádky práce
+         počet HTTP událostí | odezva p95 v ms | čekání ve frontě
+    800  Název / zalomené odkazy / stav a období / práce / model / trendy
+         Bez projektu nahraď odkazy kartami Teď, Spotřeba, Požadavky,
+         Projekty a Nástroje. Přehled využití API a MCP dej před trendy.
 
 S  Seznam
    1200  Název [hlavní akce] / [hledání] [filtry] [reset] počet
@@ -4322,8 +4350,9 @@ the process remained resident; the isolated test process was then stopped.
 Use the [last pre-cutover revision](https://github.com/Harfusha/local-ai-hub/blob/02e052d6aca917e2a85ffcb6a1074d3f43aea1d4/src/local_ai_hub/ui_static/dashboard.html)
 as the user-facing baseline; merge `232a4e23b0554d7e96fd51f4a891d9309cfb18b4`
 is the migration boundary. The baseline HTML contains 82 buttons, 21 selects
-and 34 inputs, with 124 unique IDs across those controls. An exact-source
-comparison confirms all 124 baseline IDs are represented in this crosswalk.
+and 34 inputs, with 124 unique IDs across those controls. The additional
+textarea `visionPrompt` brings the total to 125. An exact-source
+comparison confirms all 125 baseline IDs are represented in this crosswalk.
 The baseline-only `agentOsRecordIncBtn` is mapped to the native reviewed
 incident-creation flow even though it is absent from the later snapshot.
 
