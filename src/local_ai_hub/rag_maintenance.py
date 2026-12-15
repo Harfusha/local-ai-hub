@@ -4,6 +4,7 @@ from contextlib import closing
 import hashlib
 import os
 from pathlib import Path
+import re
 import sqlite3
 import time
 from typing import Any
@@ -139,6 +140,114 @@ class RAGMaintenanceMixin:
             con.commit()
         return removed
 
+    def _document_workspace_embedding_space(
+        self, con: sqlite3.Connection, workspace: str,
+    ) -> str | None:
+        """Resolve a missing workspace identity only from consistent document rows."""
+        document_rows = con.execute(
+            "SELECT path,language,route_id,content_hash FROM rag_documents WHERE workspace=?",
+            (workspace,),
+        ).fetchall()
+        file_rows = con.execute(
+            "SELECT path,content_hash,source_hash,language,route_id,chunk_count "
+            "FROM files WHERE workspace=?",
+            (workspace,),
+        ).fetchall()
+        if not document_rows or len(document_rows) != len(file_rows):
+            return None
+        if con.execute(
+            "SELECT 1 FROM project_file_owners WHERE workspace=? LIMIT 1", (workspace,),
+        ).fetchone() is not None:
+            return None
+
+        documents: dict[str, tuple[Any, Any, Any]] = {}
+        for row in document_rows:
+            path, language, route_id, content_hash = row
+            if (not isinstance(path, str) or "\0" in path or not path.startswith("doc:")
+                    or not path[4:].strip() or path in documents):
+                return None
+            if language is not None:
+                try:
+                    if self._document_language(language) != language:
+                        return None
+                except (TypeError, ValueError):
+                    return None
+            if route_id is not None and (
+                language is None or not isinstance(route_id, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", route_id)
+            ):
+                return None
+            if not isinstance(content_hash, str) or not re.fullmatch(r"[0-9a-f]{40}", content_hash):
+                return None
+            documents[path] = (language, route_id, content_hash)
+
+        files: dict[str, tuple[Any, ...]] = {}
+        for row in file_rows:
+            path = str(row[0])
+            if not path.startswith("doc:") or path not in documents or path in files:
+                return None
+            language, route_id, source_hash = documents[path]
+            if (row[3] != language or row[4] != route_id or row[2] != source_hash
+                    or row[1] != stable_hash({
+                        "content_hash": source_hash, "language": language, "route_id": route_id,
+                    })):
+                return None
+            if type(row[5]) is not int or row[5] < 1:
+                return None
+            files[path] = tuple(row)
+        if set(files) != set(documents):
+            return None
+
+        chunk_rows = con.execute(
+            "SELECT path,chunk_no,content_hash,text,embedding,embedding_space "
+            "FROM chunks WHERE workspace=? ORDER BY path,chunk_no",
+            (workspace,),
+        )
+        chunk_counts = {path: 0 for path in files}
+        has_chunks = False
+        observed_spaces: set[str] = set()
+        vector_spaces: set[str] = set()
+        for row in chunk_rows:
+            has_chunks = True
+            path, chunk_no, content_hash, text_value, raw_embedding, raw_space = row
+            if (not isinstance(path, str) or path not in documents
+                    or type(chunk_no) is not int or chunk_no != chunk_counts.get(path)
+                    or not isinstance(text_value, str)
+                    or content_hash != _fragment_hash(text_value)):
+                return None
+            chunk_counts[path] += 1
+            if raw_space is None or not isinstance(raw_space, str) or raw_space != raw_space.strip():
+                return None
+            space = raw_space
+            if space:
+                if not re.fullmatch(r"[0-9a-f]{64}", space):
+                    return None
+                observed_spaces.add(space)
+
+            if raw_embedding is None:
+                has_vector = False
+            elif isinstance(raw_embedding, str):
+                vector_text = raw_embedding.strip()
+                has_vector = bool(vector_text) and vector_text != "[]"
+            elif isinstance(raw_embedding, (bytes, bytearray, memoryview)):
+                vector_bytes = bytes(raw_embedding)
+                has_vector = bool(vector_bytes) and vector_bytes != b"[]"
+            else:
+                return None
+            if has_vector:
+                language, route_id, _content_hash = documents[path]
+                if not space or language is None or route_id is None:
+                    return None
+                vector_spaces.add(space)
+
+        if not has_chunks or len(vector_spaces) != 1 or len(observed_spaces) > 1:
+            return None
+        for path, file_row in files.items():
+            expected_count = int(file_row[5])
+            if chunk_counts[path] != expected_count:
+                return None
+        return next(iter(vector_spaces))
+
     def index_paths_step(
         self,
         root: str,
@@ -231,6 +340,21 @@ class RAGMaintenanceMixin:
                         (workspace,),
                     ).fetchone()
                     if unbound_vectors is not None:
+                        document_space = self._document_workspace_embedding_space(con, workspace)
+                        if document_space is not None:
+                            with write_transaction(
+                                con, max_duration_seconds=5.0,
+                                rollback_label="RAG document embedding-space recovery",
+                            ):
+                                current_space = self._stored_workspace_embedding_space(con, workspace)
+                                current_target = self._stored_workspace_reindex_target(con, workspace)
+                                if current_space is None and not current_target:
+                                    if self._document_workspace_embedding_space(con, workspace) == document_space:
+                                        self._store_workspace_embedding_space(con, workspace, document_space)
+                                        self._bump_workspace_index_generation(con, workspace)
+                            stored_space = self._stored_workspace_embedding_space(con, workspace)
+                            reindex_target = self._stored_workspace_reindex_target(con, workspace)
+                    if unbound_vectors is not None and stored_space is None and not reindex_target:
                         return {
                             "success": False, "workspace": workspace,
                             "error": "embedding_space_rebuild_required",

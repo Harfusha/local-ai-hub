@@ -144,6 +144,21 @@ class PreprocessRAGMixin:
                 pending = (reindex_pending + list(pending))[:limit]
         if not pending:
             force = bool(row.get("force_refresh"))
+            rag_store = getattr(self, "rag", None)
+            from .rag import RAGStore
+            if isinstance(rag_store, RAGStore) and self._project_phase_allowed(root, "rag"):
+                try:
+                    authorized_workspace = rag_store.workspace_id(root) == workspace
+                    if authorized_workspace:
+                        rag_store.require_workspace_root(workspace=workspace, root=root)
+                except (OSError, ValueError):
+                    authorized_workspace = False
+                if authorized_workspace:
+                    from .rag_document_migration import migrate_document_batch
+                    if migrate_document_batch(
+                        rag_store, workspace, should_yield=self._yield,
+                    ):
+                        return True
             with self._db_lock, services_module.closing(self._connect()) as con:
                 rev_row = con.execute(
                     "SELECT revision FROM file_refs_revision WHERE root=?", (root,),

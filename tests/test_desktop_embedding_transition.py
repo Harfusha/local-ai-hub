@@ -1,6 +1,10 @@
 from contextlib import closing
 
+import pytest
+
+from local_ai_hub.cache import stable_hash
 from local_ai_hub.rag import RAGStore
+from local_ai_hub.rag_chunking import _fragment_hash
 
 
 class _TransitionEmbedder:
@@ -25,6 +29,11 @@ class _TransitionEmbedder:
             "model_digest": identity["model_digest"],
             "embeddings": [vector for _ in texts],
         }
+
+
+class _NoEmbeddingService:
+    def embed(self, *_args, **_kwargs):
+        raise AssertionError("document-only recovery must not call embedding model")
 
 
 def test_incremental_reindex_pins_observed_target_until_all_old_vectors_are_replaced(
@@ -111,3 +120,75 @@ def test_incremental_reindex_pins_observed_target_until_all_old_vectors_are_repl
             ).fetchall()
         }
     assert spaces == {"space-b"}
+
+
+def _seed_unbound_document_workspace(tmp_path, kind):
+    root = tmp_path / "repo"
+    root.mkdir()
+    store = RAGStore(
+        {
+            "server": {"state_dir": str(tmp_path / "state")},
+            "models": {"embedding": "test-embedding", "embedding_dimension": 3},
+        },
+        services=_NoEmbeddingService(),
+    )
+    workspace = store.workspace_id(str(root))
+    store.require_workspace_root(workspace=workspace, root=str(root.resolve()))
+    store._publish_ingest_workspace_binding(root.resolve(), workspace)
+    doc_path = "doc:Archive inspection"
+    indexed_text = "Title: Archive inspection\nContent:\nVerified archive notes."
+    document_hash = _fragment_hash(indexed_text)
+    language = "en"
+    route_id = "a" * 64
+    stored_path = "guide.md" if kind == "file" else doc_path
+    chunk_paths = ["doc:orphan"] if kind == "orphan" else [stored_path]
+    chunk_texts = ["Archive chunk.", "Second archive chunk."] if kind == "mixed" else ["Archive chunk."]
+    spaces = ["b" * 64, "c" * 64] if kind == "mixed" else ["" if kind == "blank" else "b" * 64]
+    with closing(store._connect()) as con:
+        if kind != "file":
+            con.execute(
+                "INSERT INTO rag_documents(workspace,path,language,route_id,content_hash) VALUES(?,?,?,?,?)",
+                (workspace, doc_path, language, route_id, document_hash),
+            )
+        con.execute(
+            """INSERT INTO files(
+                workspace,path,mtime_ns,size,content_hash,source_hash,language,route_id,chunk_count
+            ) VALUES(?,?,?,?,?,?,?,?,?)""",
+            (workspace, stored_path, 1, len(indexed_text.encode("utf-8")),
+             stable_hash({"content_hash": document_hash, "language": language, "route_id": route_id}),
+             document_hash, language, route_id, len(chunk_texts)),
+        )
+        con.executemany(
+            "INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) "
+            "VALUES(?,?,?,?,?,?,?)",
+            [
+                (workspace, chunk_paths[min(index, len(chunk_paths) - 1)], index,
+                 _fragment_hash(text), text, "[1.0,0.0,0.0]", spaces[index])
+                for index, text in enumerate(chunk_texts)
+            ],
+        )
+        con.commit()
+    return store, root, workspace
+
+
+def test_doc_only_workspace_recovers_missing_space_from_matching_persisted_provenance(tmp_path):
+    store, root, workspace = _seed_unbound_document_workspace(tmp_path, "valid")
+
+    result = store.index_paths_step(str(root), workspace=workspace, paths=[])
+
+    assert result["success"] is True
+    with closing(store._connect()) as con:
+        assert store._stored_workspace_embedding_space(con, workspace) == "b" * 64
+        assert store._stored_workspace_reindex_target(con, workspace) is None
+
+
+@pytest.mark.parametrize("kind", ["file", "mixed", "blank", "orphan"])
+def test_unbound_workspace_with_unsafe_vector_provenance_still_requires_rebuild(tmp_path, kind):
+    store, root, workspace = _seed_unbound_document_workspace(tmp_path, kind)
+
+    result = store.index_paths_step(str(root), workspace=workspace, paths=[])
+
+    assert result["success"] is False
+    assert result["error_code"] == "embedding_space_rebuild_required"
+    with closing(store._connect()) as con:
+        assert store._stored_workspace_embedding_space(con, workspace) is None

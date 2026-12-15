@@ -474,6 +474,22 @@ class RAGWorkspaceMixin:
                             con,
                             [(clean_ws, doc_path, r["chunk_no"], r["text"]) for r in records],
                         )
+                    if observed_embedding_space and not lexical_only:
+                        stored_space = self._stored_workspace_embedding_space(con, clean_ws)
+                        reindex_target = self._stored_workspace_reindex_target(con, clean_ws)
+                        if stored_space is None and not reindex_target:
+                            conflicting_vectors = con.execute(
+                                """SELECT 1 FROM chunks WHERE workspace=?
+                                   AND embedding IS NOT NULL AND length(embedding)>0
+                                   AND NOT (typeof(embedding)='text' AND trim(embedding)='[]')
+                                   AND NOT (typeof(embedding)='blob' AND embedding=X'5B5D')
+                                   AND COALESCE(embedding_space,'')<>? LIMIT 1""",
+                                (clean_ws, observed_embedding_space),
+                            ).fetchone()
+                            if conflicting_vectors is None:
+                                self._store_workspace_embedding_space(
+                                    con, clean_ws, observed_embedding_space,
+                                )
                     self._bump_workspace_index_generation(con, clean_ws)
 
         try:

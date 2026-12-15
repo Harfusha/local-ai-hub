@@ -261,6 +261,27 @@ def test_desktop_rag_ingest_persists_auto_route_vectors_without_runtime_digest(t
             assert document[1] == app.rag._document_route_id(persisted_route)
             assert chunks and all(row[0] and row[1] for row in chunks)
 
+        with closing(app.rag._connect()) as connection:
+            stored_space = app.rag._stored_workspace_embedding_space(connection, workspace)
+            document_spaces = {
+                row[0] for row in connection.execute(
+                    "SELECT DISTINCT embedding_space FROM chunks WHERE workspace=? AND path LIKE 'doc:%'",
+                    (workspace,),
+                ).fetchall()
+            }
+        assert stored_space
+        assert document_spaces == {stored_space}
+
+        source_file = repository / "first.py"
+        source_file.write_text("def indexed_after_document_ingest():\n    return 'searchable'\n", encoding="utf-8")
+        incremental = app.rag.index_paths_step(
+            str(repository.resolve()), workspace=workspace, paths=["first.py"],
+        )
+        assert incremental.get("success") is True, incremental
+        assert incremental.get("error_code") != "embedding_space_rebuild_required"
+        with closing(app.rag._connect()) as connection:
+            assert app.rag._stored_workspace_embedding_space(connection, workspace) == stored_space
+
         observed_revisions[0] = revision + "-conflict"
         conflicting = app.rag.ingest_document(
             root=str(repository.resolve()),
@@ -277,4 +298,5 @@ def test_desktop_rag_ingest_persists_auto_route_vectors_without_runtime_digest(t
                 (workspace, "doc:Conflicting revision"),
             ).fetchone()
         assert stored_conflict is None
-        assert len(calls) == 3 and all(query is False for _texts, query in calls)
+        assert len(calls) == 4 and all(query is False for _texts, query in calls)
+        assert any("indexed_after_document_ingest" in text for text in calls[2][0])
