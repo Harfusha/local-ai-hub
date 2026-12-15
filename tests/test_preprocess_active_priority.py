@@ -271,6 +271,16 @@ def test_recent_activity_does_not_permanently_starve_another_project(scheduler, 
     assert instance._next_cpu_project()["root"] == "waiting"
 
 
+def test_serviced_queued_root_loses_recent_request_priority_to_stale_peer(scheduler):
+    instance, connect = scheduler
+    instance.max_preprocessing_projects = 2
+    add(connect, "stale", "queued", 9000, 9000, phase="files")
+    add(connect, "recently-served", "queued", 9999, 9990, phase="files")
+
+    assert instance._next_cpu_project()["root"] == "stale"
+    assert instance._next_gpu_project()["root"] == "stale"
+
+
 def test_gpu_does_not_select_a_project_in_retry_cooldown(scheduler):
     instance, connect = scheduler
     instance._file_card_enrichment_enabled = lambda: False

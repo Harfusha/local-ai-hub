@@ -18,8 +18,8 @@ class PreprocessSchedulerMixin:
     def _scheduler_order(now: float) -> tuple[str, tuple[float, ...]]:
         """Share bounded age, activity, and phase ordering across workers."""
         return (
-            """CASE WHEN status='queued' AND last_requested_at>=? THEN 0 ELSE 1 END,
-               CASE WHEN status='queued' AND last_requested_at>=? THEN last_requested_at END DESC,
+            """CASE WHEN status='queued' AND last_requested_at>=? AND last_requested_at>=updated_at THEN 0 ELSE 1 END,
+               CASE WHEN status='queued' AND last_requested_at>=? AND last_requested_at>=updated_at THEN last_requested_at END DESC,
                CASE WHEN updated_at<=? THEN 0 ELSE 1 END,
                CASE WHEN updated_at<=? AND last_requested_at>=? THEN 0 ELSE 1 END,
                CASE WHEN updated_at<=? AND last_requested_at>=? THEN last_requested_at END DESC,
