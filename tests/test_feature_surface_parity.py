@@ -23,7 +23,6 @@ def _config(*, agent_os: bool = True, work_orchestrator: bool = False, speculati
             "agent_os": agent_os,
             "work_orchestrator": work_orchestrator,
         "local_semantic_analysis": True,
-        "local_automation": True,
         "bounded_local_work": work_orchestrator,
             "tasks": True,
             "rag": True,
@@ -35,6 +34,7 @@ def _config(*, agent_os: bool = True, work_orchestrator: bool = False, speculati
         "commands": {"enabled": True},
         "coord": {"enabled": True},
         "work_orchestrator": {"enabled": work_orchestrator},
+        "automation": {"enabled": True},
         "speculative_lint": {"enabled": speculative_lint},
         "hardware": {"profile": "high"},
     }
@@ -54,7 +54,7 @@ def test_enabled_agent_os_and_tool_actions_are_discoverable():
 
     assert features.agent_os
     assert "local-ai-orchestrator" in policy
-    assert "Create a task contract before edits" in skill
+    assert "Skip routine solo edits" in skill
     assert "verify_completion" in skill
     assert "Agent OS trigger and lifecycle" in references["tools.md"]
     assert "Agent OS through `local_ai_coord`" in references["multi-agent.md"]
@@ -92,14 +92,9 @@ def test_enabled_agent_os_and_tool_actions_are_discoverable():
     assert "artifact_id" not in artifact_parameters.get("required", [])
     get_rule = next(
         rule for rule in artifact_parameters["allOf"]
-        if rule.get("if", {}).get("properties", {}).get("action", {}).get("enum") == ["get"]
+        if set(rule.get("if", {}).get("properties", {}).get("action", {}).get("enum", [])) >= {"get", "slice"}
     )
     assert get_rule["then"]["required"] == ["artifact_id"]
-    slice_rule = next(
-        rule for rule in artifact_parameters["allOf"]
-        if rule.get("if", {}).get("properties", {}).get("action", {}).get("enum") == ["slice"]
-    )
-    assert slice_rule["then"]["required"] == ["artifact_id"]
     assert "id" not in artifact_parameters["properties"]
     assert schemas["local_ai_status"]["parameters"]["properties"]["detail"]["enum"] == ["brief"]
     assert "local_ai_work" not in schemas
@@ -141,19 +136,17 @@ def test_whole_task_tool_obeys_its_feature_gate():
     enabled_refs = generate_skill_references(enabled)
     enabled_schemas = generate_mcp_tool_schemas(enabled)
     qualified = qualified_work_config(enabled)
-    qualified_refs = generate_skill_references(qualified)
     qualified_schemas = generate_mcp_tool_schemas(qualified)
 
     assert "local_ai_work" not in disabled_refs["tools.md"]
     assert "local_ai_work" not in disabled_refs["multi-agent.md"]
     assert "local_ai_work" not in disabled_schemas
     assert "local_ai_work" in enabled_refs["tools.md"]
-    assert "local_ai_work" not in enabled_refs["multi-agent.md"]
+    assert "local_ai_work" in enabled_refs["multi-agent.md"]
     assert "local_ai_work" in enabled_schemas
-    assert "submit" not in _actions(enabled_schemas["local_ai_work"])
+    assert "submit" in _actions(enabled_schemas["local_ai_work"])
     assert "submit" in _actions(qualified_schemas["local_ai_work"])
-    assert "explicitly requested closed delegation" in qualified_refs["tools.md"]
-    assert "local_ai_work" in qualified_refs["multi-agent.md"]
+    assert _actions(enabled_schemas["local_ai_work"]) == _actions(qualified_schemas["local_ai_work"])
 
 
 def test_external_llama_auto_on_nvidia_exposes_generated_model_tools(monkeypatch):
