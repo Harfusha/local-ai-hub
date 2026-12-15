@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Mapping, cast
 
 
@@ -33,16 +33,52 @@ def _pinned_revision(revision: object) -> bool:
 
 
 def _valid_hash_manifest(hashes: Mapping[str, str]) -> bool:
-    return bool(hashes) and all(
-        isinstance(relative, str)
-        and bool(relative)
-        and "\x00" not in relative
-        and not Path(relative).is_absolute()
-        and ".." not in Path(relative).parts
-        and isinstance(digest, str)
-        and re.fullmatch(r"[0-9a-f]{64}", digest) is not None
-        for relative, digest in hashes.items()
-    )
+    if not hashes:
+        return False
+    for relative, digest in hashes.items():
+        if not isinstance(relative, str) or not relative or "\x00" in relative:
+            return False
+        posix_path = PurePosixPath(relative)
+        windows_path = PureWindowsPath(relative)
+        if (
+            posix_path.is_absolute() or posix_path.root
+            or windows_path.is_absolute() or windows_path.root or windows_path.drive
+            or ".." in posix_path.parts or ".." in windows_path.parts
+        ):
+            return False
+        if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+            return False
+    return True
+
+
+def verify_hash_manifest(directory: str | Path, hashes: Mapping[str, str]) -> dict[str, str]:
+    """Verify every declared artifact and return its observed SHA-256 digest."""
+    if not isinstance(hashes, Mapping) or not _valid_hash_manifest(hashes):
+        raise ValueError("trained model hash manifest is invalid")
+    root = Path(directory).resolve(strict=True)
+    if not root.is_dir():
+        raise NotADirectoryError("trained model snapshot is not a directory")
+    verified: dict[str, str] = {}
+    for relative, expected in sorted(hashes.items()):
+        path = root / relative
+        if not path.is_file():
+            raise FileNotFoundError(f"required trained model file is absent: {relative}")
+        actual = hashlib.sha256()
+        with path.open("rb") as source:
+            for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                actual.update(chunk)
+        observed = actual.hexdigest()
+        if observed != expected:
+            raise ValueError(f"trained model SHA-256 mismatch: {relative}")
+        verified[relative] = observed
+    return verified
+
+
+def selected_model_revision(revision: object) -> str:
+    """Return a configured immutable Hugging Face commit, rejecting moving refs."""
+    if not _pinned_revision(revision):
+        raise ValueError("trained model revision must be a pinned Hugging Face commit")
+    return cast(str, revision)
 
 
 def laya_checkpoint_configuration(config: Mapping[str, object]) -> tuple[str | None, tuple[str, ...]]:
@@ -52,10 +88,15 @@ def laya_checkpoint_configuration(config: Mapping[str, object]) -> tuple[str | N
     hashes = config.get("expected_sha256", {})
     if checkpoint_path != "" or revision != "" or hashes != {}:
         path = Path(checkpoint_path) if isinstance(checkpoint_path, str) and "\x00" not in checkpoint_path else None
+        has_model_identity = (
+            isinstance(hashes, dict)
+            and _valid_hash_manifest(hashes)
+            and {"model.safetensors", "tokenizer/tokenizer.json"}.issubset(hashes)
+        )
         fields = {
             "checkpoint_path": path is not None and path.is_absolute(),
             "revision": isinstance(revision, str) and bool(revision) and path is not None and path.name == revision,
-            "expected_sha256": isinstance(hashes, dict) and _valid_hash_manifest(hashes),
+            "expected_sha256": has_model_identity,
         }
         return "local", tuple(field for field, valid in fields.items() if not valid)
 
@@ -63,10 +104,15 @@ def laya_checkpoint_configuration(config: Mapping[str, object]) -> tuple[str | N
     revision = config.get("hf_revision", "")
     hashes = config.get("hf_sha256", {})
     if repo_id != "" or revision != "" or hashes != {}:
+        has_model_identity = (
+            isinstance(hashes, dict)
+            and _valid_hash_manifest(hashes)
+            and {"model.safetensors", "tokenizer/tokenizer.json"}.issubset(hashes)
+        )
         fields = {
             "hf_repo_id": isinstance(repo_id, str) and repo_id in TRAINED_MODEL_FILES,
             "hf_revision": _pinned_revision(revision),
-            "hf_sha256": isinstance(hashes, dict) and _valid_hash_manifest(hashes),
+            "hf_sha256": has_model_identity,
         }
         return "hf", tuple(field for field, valid in fields.items() if not valid)
     return None, ("checkpoint_path", "revision", "expected_sha256")
@@ -87,6 +133,16 @@ def download_trained_model(
         raise ValueError("trained model revision must be a pinned Hugging Face commit")
     if type(allow_download) is not bool:
         raise ValueError("allow_download must be a boolean")
+    if isinstance(expected_sha256, str):
+        expected = {"model.safetensors": expected_sha256}
+    elif isinstance(expected_sha256, Mapping):
+        expected = dict(expected_sha256)
+    else:
+        raise ValueError("trained model hash manifest is invalid")
+    if not expected:
+        raise ValueError("trained model artifact hashes are required")
+    if not _valid_hash_manifest(expected):
+        raise ValueError("trained model hash manifest is invalid")
     from huggingface_hub import snapshot_download
 
     snapshot = Path(snapshot_download(
@@ -95,22 +151,7 @@ def download_trained_model(
         allow_patterns=patterns,
         local_files_only=not allow_download,
     ))
-    expected = ({"model.safetensors": expected_sha256}
-                if isinstance(expected_sha256, str) else dict(expected_sha256))
-    if not expected:
-        raise ValueError("trained model artifact hashes are required")
-    if not _valid_hash_manifest(expected):
-        raise ValueError("trained model hash manifest is invalid")
-    for relative, digest in expected.items():
-        path = snapshot / relative
-        if not path.is_file():
-            raise FileNotFoundError(f"required trained model file is absent: {relative}")
-        actual = hashlib.sha256()
-        with path.open("rb") as source:
-            for chunk in iter(lambda: source.read(1024 * 1024), b""):
-                actual.update(chunk)
-        if actual.hexdigest() != digest:
-            raise ValueError(f"trained model SHA-256 mismatch: {relative}")
+    verify_hash_manifest(snapshot, expected)
     return snapshot
 
 
@@ -135,7 +176,7 @@ def resolve_laya_checkpoint(
         )
 
     repo_id = cast(str, runtime_cfg["hf_repo_id"])
-    hf_revision = cast(str, runtime_cfg["hf_revision"])
+    hf_revision = cast(str, runtime_cfg.get("hf_revision", ""))
     hf_sha256 = cast(dict[str, str], runtime_cfg["hf_sha256"])
     checkpoint = download_trained_model(
         repo_id,
