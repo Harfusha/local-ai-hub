@@ -418,8 +418,10 @@ impl Desktop {
             if !valid_id(&self.entity) {
                 if !self.entity.is_empty() {
                     ui.label(t("Remove spaces around the task ID."));
+                } else {
+                    ui.small(t("No task selected. Enter its exact ID or choose a task from this project."));
                 }
-                if theme::quiet_button(ui, t("Choose a task")).clicked() {
+                if theme::primary_button(ui, t("Choose a task")).clicked() {
                     let (page, view) = view_destination("Tasks").expect("task list");
                     self.open_destination(ctx, page, view);
                 }
@@ -522,17 +524,48 @@ impl Desktop {
             {
                 self.reset_execution_target(false);
             }
-            if ui
-                .add_enabled(
-                    !self.plan_execution_id.trim().is_empty(),
-                    egui::Button::new(translations::text(
-                        self.locale,
-                        "Load / refresh plan execution",
-                    )),
-                )
-                .clicked()
-            {
+            let plan_id_valid = valid_id(&self.plan_execution_id);
+            if !plan_id_valid {
+                ui.small(translations::text(
+                    self.locale,
+                    if self.plan_execution_id.is_empty() {
+                        "No plan selected. Enter its exact ID or choose a plan from this project."
+                    } else {
+                        "Remove spaces around the repository plan ID."
+                    },
+                ));
+            }
+            let mut load_plan = false;
+            let mut choose_plan = false;
+            ui.horizontal_wrapped(|ui| {
+                if plan_id_valid {
+                    load_plan = ui
+                        .add(egui::Button::new(translations::text(
+                            self.locale,
+                            "Load / refresh plan execution",
+                        )))
+                        .clicked();
+                    choose_plan = theme::quiet_button(
+                        ui,
+                        translations::text(self.locale, "Choose a plan"),
+                    )
+                    .clicked();
+                } else {
+                    choose_plan = theme::primary_button(
+                        ui,
+                        translations::text(self.locale, "Choose a plan"),
+                    )
+                    .clicked();
+                }
+            });
+            if choose_plan {
+                let (page, view) = view_destination("Plans").expect("plan list");
+                self.open_destination(ctx, page, view);
+                return;
+            }
+            if load_plan {
                 self.refresh(ctx);
+                return;
             }
             let snapshot = self
                 .snapshot

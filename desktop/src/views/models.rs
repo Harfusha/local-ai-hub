@@ -627,14 +627,23 @@ fn model_use_preview(
     });
 }
 
-fn loaded_models_preview(ui: &mut egui::Ui, locale: crate::settings::Locale, snapshot: Option<&Value>) {
+fn loaded_models_preview(
+    ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
+    snapshot: Option<&Value>,
+    last_known: bool,
+    missing_snapshot_message: &'static str,
+) {
     let t = |key| translations::text(locale, key);
     theme::card(ui).inner_margin(12).show(ui, |ui| {
         ui.label(theme::title(t("Loaded models"), 16.0));
         let Some(snapshot) = snapshot else {
-            ui.small(t("Loaded model inventory is not reported."));
+            ui.small(t(missing_snapshot_message));
             return;
         };
+        if last_known {
+            ui.small(t("Last known from Loaded models"));
+        }
         let inventory = snapshot.get("overview_resident_models").unwrap_or(snapshot);
         let dependency = &snapshot["dependency_status"]["runtime.loaded_model_details"];
         let stale = snapshot["snapshot_stale"] == true
@@ -651,7 +660,7 @@ fn loaded_models_preview(ui: &mut egui::Ui, locale: crate::settings::Locale, sna
             || stale || inventory["loaded_models_available"] == false
             || inventory["model_inventory_available"] == false
         {
-            ui.small(t("Loaded model inventory is not reported."));
+            ui.small(t("Loaded model inventory is unavailable or stale."));
             return;
         }
         let names = inventory["loaded_models"].as_array().into_iter().flatten()
@@ -668,7 +677,7 @@ fn loaded_models_preview(ui: &mut egui::Ui, locale: crate::settings::Locale, sna
             {
                 ui.small(t("None loaded"));
             } else {
-                ui.small(t("Loaded model inventory is not reported."));
+                ui.small(t("Loaded model inventory is not included in this snapshot."));
             }
         } else {
             let count = names.len();
@@ -718,6 +727,14 @@ impl Desktop {
             {
                 destination = view_destination("Model inventory");
             }
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(6.0);
+            if theme::quiet_button(ui, translations::text(self.locale, "Loaded models"))
+                .clicked()
+            {
+                destination = view_destination("Resident inventory");
+            }
         });
         ui.add_space(10.0);
         let snapshot = self
@@ -728,6 +745,44 @@ impl Desktop {
                     && self.response_error.is_none()
                     && self.service != Some(false)
             });
+        let resident_view = self.view_cache.iter().rev().find(|(scope, view, cache)| {
+            *scope == self.scope_id
+                && view == "Resident inventory"
+                && cache.snapshot_view == "Resident inventory"
+        });
+        let overview_resident_snapshot = snapshot
+            .and_then(|data| data.get("overview_resident_models"))
+            .or_else(|| {
+                snapshot.filter(|data| {
+                    [
+                        "loaded_models",
+                        "loaded_model_details",
+                        "loaded_models_available",
+                        "model_inventory_available",
+                    ]
+                    .iter()
+                    .any(|key| data.get(*key).is_some())
+                })
+            });
+        let cached_resident_snapshot = resident_view
+            .filter(|(_, _, cache)| {
+                self.service != Some(false) && cache.response_error.is_none()
+            })
+            .and_then(|(_, _, cache)| cache.snapshot.as_ref());
+        let used_last_known_inventory =
+            overview_resident_snapshot.is_none() && cached_resident_snapshot.is_some();
+        let resident_snapshot = overview_resident_snapshot.or(cached_resident_snapshot);
+        let missing_inventory_message = if self.service == Some(false) {
+            "Loaded model inventory unavailable or stale."
+        } else if resident_view
+            .is_some_and(|(_, _, cache)| cache.response_error.is_some())
+        {
+            "Loaded model inventory could not be retrieved. Refresh to retry."
+        } else if snapshot.is_some() {
+            "Loaded model inventory is not included in this overview snapshot."
+        } else {
+            "Loaded model inventory has not been loaded yet."
+        };
         if self.service == Some(false) {
             if ui.button(translations::text(self.locale, "Check service health")).clicked() {
                 destination = view_destination("Runtime health");
@@ -760,11 +815,23 @@ impl Desktop {
         if ui.available_width() >= 680.0 {
             ui.columns(2, |columns| {
                 model_use_preview(&mut columns[0], self.locale, snapshot, &self.metrics_period);
-                loaded_models_preview(&mut columns[1], self.locale, snapshot);
+                loaded_models_preview(
+                    &mut columns[1],
+                    self.locale,
+                    resident_snapshot,
+                    used_last_known_inventory,
+                    missing_inventory_message,
+                );
             });
         } else {
             model_use_preview(ui, self.locale, snapshot, &self.metrics_period);
-            loaded_models_preview(ui, self.locale, snapshot);
+            loaded_models_preview(
+                ui,
+                self.locale,
+                resident_snapshot,
+                used_last_known_inventory,
+                missing_inventory_message,
+            );
         }
         if let Some((page, view)) = destination {
             self.open_destination(ctx, page, view);
@@ -1842,9 +1909,30 @@ mod tests {
                 bounds.x0 >= 0.0 && bounds.x1 <= f64::from(width),
                 "Primary model action overflows at {width}: {primary} at {bounds:?}"
             );
+            let loaded = super::translations::text(locale, "Loaded models");
+            let loaded_buttons: Vec<_> = update
+                .nodes
+                .iter()
+                .filter(|(_, node)| {
+                    node.role() == egui::accesskit::Role::Button
+                        && node.label() == Some(loaded)
+                })
+                .collect();
+            assert_eq!(loaded_buttons.len(), 1, "Missing direct loaded-model route");
+            let loaded_bounds = loaded_buttons[0].1.bounds().unwrap();
+            assert!(
+                loaded_bounds.x0 >= 0.0 && loaded_bounds.x1 <= f64::from(width),
+                "Loaded-model action overflows at {width}: {loaded} at {loaded_bounds:?}"
+            );
+            assert!(update.nodes.iter().any(|(_, node)| {
+                node.label().or_else(|| node.value())
+                    == Some(super::translations::text(
+                        locale,
+                        "Loaded model inventory has not been loaded yet.",
+                    ))
+            }));
 
             for label in [
-                "Resident models",
                 "Model activity",
                 "Configured routes",
                 "Prepare benchmark",
@@ -1860,6 +1948,40 @@ mod tests {
                     && node.label().is_none_or(|label| label.trim().is_empty())
             }), "Models & search must not expose an unnamed ComboBox");
             assert!(!update.nodes.iter().any(|(_, node)| node.role() == egui::accesskit::Role::Button && node.label() == Some("Manage Ollama")));
+            assert!(app.operations.is_empty());
+        }
+    }
+
+    #[test]
+    fn model_overview_distinguishes_unloaded_from_omitted_inventory() {
+        for (snapshot, expected) in [
+            (
+                None,
+                "Loaded model inventory has not been loaded yet.",
+            ),
+            (
+                Some(json!({"success":true})),
+                "Loaded model inventory is not included in this overview snapshot.",
+            ),
+        ] {
+            let mut app = crate::Desktop::new();
+            app.auto_probe = false;
+            app.snapshot_view = "Models & search".into();
+            app.snapshot = snapshot;
+            let context = egui::Context::default();
+            crate::theme::install(&context);
+            context.enable_accesskit();
+            let output = crate::run_ui_frame(&context, Default::default(), |ui| {
+                app.model_overview(ui, &context)
+            });
+            let update = output.platform_output.accesskit_update.unwrap();
+            assert!(update.nodes.iter().any(|(_, node)| {
+                node.label().or_else(|| node.value()) == Some(expected)
+            }), "Missing clear loaded-inventory state: {expected}");
+            assert!(update.nodes.iter().any(|(_, node)| {
+                node.role() == egui::accesskit::Role::Button
+                    && node.label() == Some("Loaded models")
+            }), "Direct loaded-model route must remain available");
             assert!(app.operations.is_empty());
         }
     }
@@ -1975,10 +2097,14 @@ mod tests {
     fn model_overview_uses_scheduler_producer_totals_instead_of_job_row_counts() {
         let mut app = crate::Desktop::new();
         app.auto_probe = false;
+        (app.page, app.view) = crate::view_destination("Resident inventory").unwrap();
+        app.snapshot_view = "Resident inventory".into();
+        app.snapshot = Some(json!({"success":true,"loaded_models_available":true,
+            "model_inventory_available":true,"loaded_models":["resident-qwen"]}));
+        assert!(app.cache_current_view());
+        (app.page, app.view) = crate::view_destination("Models & search").unwrap();
         app.snapshot_view = "Models & search".into();
         app.snapshot = Some(json!({"success":true,
-            "overview_resident_models":{"success":true,"loaded_models_available":true,
-                "model_inventory_available":true,"loaded_models":["resident-qwen"]},
             "observability":{"enabled":true,"data_available":true,"scope":"process","inference_events":7,
                 "by_model":[{"model":"used-llama","calls":7,"last_used_at":1700000000.0}]},
             "scheduler":{"inflight":7,"inflight_jobs":[{},{},{},{},{},{},{}],
@@ -1996,6 +2122,7 @@ mod tests {
             "Queued: 11",
             "used-llama",
             "resident-qwen",
+            "Last known from Loaded models",
             "Events 7",
             "Since restart",
         ] {

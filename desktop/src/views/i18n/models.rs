@@ -7,8 +7,13 @@ const CATALOG: &[(&str, &str)] = &[
     ("Recorded activity", "Zaznamenaná aktivita"),
     ("More tools", "Další nástroje"),
     ("Loaded models", "Načtené modely"),
+    ("Last known from Loaded models", "Poslední známý stav z pohledu Načtené modely"),
     ("None loaded", "Žádný model není načtený"),
-    ("Loaded model inventory is not reported.", "Seznam načtených modelů není nahlášen."),
+    ("Loaded model inventory has not been loaded yet.", "Seznam modelů v paměti zatím nebyl načten."),
+    ("Loaded model inventory is not included in this overview snapshot.", "Tento přehled neobsahuje seznam modelů v paměti."),
+    ("Loaded model inventory could not be retrieved. Refresh to retry.", "Seznam modelů v paměti se nepodařilo načíst. Obnovte jej a zkuste to znovu."),
+    ("Loaded model inventory unavailable or stale.", "Seznam modelů v paměti není dostupný nebo je zastaralý."),
+    ("Loaded model inventory is not included in this snapshot.", "Tento snímek neobsahuje seznam modelů v paměti."),
     ("One request", "Jeden požadavek"),
     ("Events", "Události"),
     ("Failures", "Chyby"),
@@ -226,6 +231,10 @@ mod tests {
     #[test]
     fn czech_model_recovery_copy_is_translated() {
         for (english, czech) in [
+            ("Last known from Loaded models", "Poslední známý stav z pohledu Načtené modely"),
+            ("Loaded model inventory has not been loaded yet.", "Seznam modelů v paměti zatím nebyl načten."),
+            ("Loaded model inventory is not included in this overview snapshot.", "Tento přehled neobsahuje seznam modelů v paměti."),
+            ("Loaded model inventory could not be retrieved. Refresh to retry.", "Seznam modelů v paměti se nepodařilo načíst. Obnovte jej a zkuste to znovu."),
             ("Installed models", "Nainstalované modely"),
             ("The Hub returned no workspace list. Check the Hub connection, then refresh.", "Hub nevrátil seznam pracovních prostorů. Zkontrolujte připojení k Hubu a seznam obnovte."),
             ("Installed-model inventory is unknown. Refresh to retrieve model data.", "Seznam nainstalovaných modelů se ještě nenačetl. Obnovte jej."),

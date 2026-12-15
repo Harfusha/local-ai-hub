@@ -71,8 +71,12 @@ const CATALOG: &[(&str, &str)] = &[
     ),
     ("Configuration", "Konfigurace"),
     (
-        "Apply the integration settings for the selected client.",
-        "Použijte nastavení integrace pro vybraného klienta.",
+        "Preview configuration for the selected client.",
+        "Zobrazte náhled konfigurace vybraného klienta.",
+    ),
+    (
+        "To apply VS Code configuration, select VS Code above.",
+        "Konfiguraci VS Code použijete výběrem VS Code výše.",
     ),
     ("Activity mode", "Režim aktivity"),
     ("Applies to the whole Hub.", "Platí pro celý Hub."),

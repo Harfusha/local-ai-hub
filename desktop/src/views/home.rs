@@ -97,86 +97,25 @@ fn home_heading(
             ui.add(egui::Label::new(theme::title(title, 28.0)).truncate())
                 .on_hover_text(if root.is_empty() { title } else { root });
         }
-        let color = match connection.status {
-            settings::HubEntryStatus::Error => ui.visuals().error_fg_color,
-            settings::HubEntryStatus::Checking => theme::accent(ui),
-            _ => theme::status_color(ui, connection.online),
-        };
-        theme::badge(
-            ui,
-            translations::text(locale, connection.status.label()),
-            color,
-        );
-        if connection.checking {
-            ui.spinner();
+        if root.is_empty() {
+            let color = match connection.status {
+                settings::HubEntryStatus::Error => ui.visuals().error_fg_color,
+                settings::HubEntryStatus::Checking => theme::accent(ui),
+                _ => theme::status_color(ui, connection.online),
+            };
+            theme::badge(
+                ui,
+                translations::text(locale, connection.status.label()),
+                color,
+            );
+            if connection.checking {
+                ui.spinner();
+            }
         }
     });
     if !subtitle.is_empty() {
         ui.add(egui::Label::new(egui::RichText::new(subtitle).color(theme::muted(ui))).wrap());
     }
-}
-
-fn home_action_card(
-    ui: &mut egui::Ui,
-    locale: settings::Locale,
-    title: &'static str,
-    detail: &'static str,
-    action: &'static str,
-    icon: usize,
-) -> bool {
-    let row = ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), 34.0),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let (icon_rect, _) =
-                ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
-            ui.painter()
-                .rect_filled(icon_rect, 7.0, ui.visuals().selection.bg_fill);
-            theme::icon(
-                ui.painter(),
-                icon_rect.shrink(6.0),
-                icon,
-                theme::accent(ui),
-            );
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(translations::text(locale, action))
-                        .size(13.0)
-                        .color(theme::accent(ui)),
-                )
-                .wrap(),
-            );
-        },
-    );
-    let response = ui
-        .interact(
-            row.response.rect,
-            ui.make_persistent_id(("home_tool_card", action)),
-            egui::Sense::click(),
-        )
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(format!(
-            "{} · {}",
-            translations::text(locale, title),
-            translations::text(locale, detail)
-        ));
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::Role::Button,
-            ui.is_enabled(),
-            translations::text(locale, action),
-        )
-    });
-    if response.hovered() || response.has_focus() {
-        ui.painter().rect_stroke(
-            row.response.rect,
-            7.0,
-            egui::Stroke::new(1.5, theme::accent(ui)),
-            egui::StrokeKind::Inside,
-        );
-    }
-    response.clicked()
 }
 
 fn home_latency_values(samples: &[summary::LiveTelemetrySample]) -> Vec<Option<f64>> {
@@ -1150,47 +1089,11 @@ impl Desktop {
             self.home_global_overview(ui, ctx, connection, insight_id);
             return;
         }
-        let mut target = None;
-        if ui.available_width() >= 820.0 {
-            let spacing = 18.0;
-            let available = ui.available_width();
-            let tools_width = (available - spacing) * 0.56;
-            let health_width = available - spacing - tools_width;
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = spacing;
-                ui.allocate_ui_with_layout(
-                    egui::vec2(tools_width, 0.0),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        ui.set_width(tools_width);
-                        target = self.home_project_tools(
-                            ui,
-                            primary != HomePrimaryAction::OpenTasks,
-                        );
-                    },
-                );
-                ui.allocate_ui_with_layout(
-                    egui::vec2(health_width, 0.0),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        ui.set_width(health_width);
-                        target = self
-                            .home_health_card(ui, ctx, connection, primary, insight_id)
-                            .or(target);
-                    },
-                );
-            });
-        } else {
-            target = self.home_project_tools(
-                ui,
-                primary != HomePrimaryAction::OpenTasks,
-            );
-            ui.add_space(14.0);
-            target = self
-                .home_health_card(ui, ctx, connection, primary, insight_id)
-                .or(target);
-        }
-        ui.add_space(14.0);
+        let mut target = self
+            .home_project_tools(ui, primary != HomePrimaryAction::OpenTasks);
+        ui.add_space(8.0);
+        target = self.home_health_card(ui, ctx, connection, primary, insight_id).or(target);
+        ui.add_space(8.0);
         target = self.home_monitoring_shortcuts(ui).or(target);
         if let Some(destination) = target {
             let (page, view) = view_destination(destination).unwrap();
@@ -1310,56 +1213,17 @@ impl Desktop {
         include_open_tasks: bool,
     ) -> Option<&'static str> {
         let mut target = None;
-        ui.label(theme::title(
-            translations::text(self.locale, "Workspaces"),
-            16.0,
-        ));
-        ui.add_space(3.0);
-        let columns = if ui.available_width() >= 470.0 { 2 } else { 1 };
-        ui.columns(columns, |uis| {
-            for (index, (title, detail, action, destination, icon)) in [
-                (
-                    "Plan board",
-                    "See next steps and blockers.",
-                    "View plan board",
-                    "Plan board",
-                    2,
-                ),
-                (
-                    "Project knowledge",
-                    "Find notes and decisions.",
-                    "Open knowledge",
-                    "Knowledge",
-                    3,
-                ),
-                (
-                    "Recent activity",
-                    "Review recent runs.",
-                    "Open activity",
-                    "Activity",
-                    0,
-                ),
-                (
-                    "Models",
-                    "Find models and routes.",
-                    "Explore models",
-                    "Models & search",
-                    4,
-                ),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let ui = &mut uis[index % columns];
-                if home_action_card(ui, self.locale, title, detail, action, icon) {
-                    target = Some(destination);
-                }
-                ui.add_space(2.0);
-            }
-        });
-        ui.add_space(5.0);
         ui.horizontal_wrapped(|ui| {
+            ui.label(
+                egui::RichText::new(translations::text(self.locale, "Workspaces"))
+                    .strong()
+                    .size(13.0),
+            );
             for (label, destination) in [
+                ("View plan board", "Plan board"),
+                ("Open knowledge", "Knowledge"),
+                ("Open activity", "Activity"),
+                ("Explore models", "Models & search"),
                 ("Browse projects", "Projects"),
                 ("Open tasks", "Tasks"),
                 ("Plans", "Plans"),
@@ -1667,38 +1531,28 @@ mod tests {
     }
 
     #[test]
-    fn home_tool_opens_from_card_padding_and_keyboard_focus() {
+    fn project_workspace_link_row_supports_pointer_and_keyboard_navigation() {
         let ctx = egui::Context::default();
         theme::install(&ctx);
         ctx.enable_accesskit();
-        let mut activations = 0;
-        let frame = |activations: &mut usize, events| {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(720.0, 160.0));
+        let mut app = Desktop::new();
+        app.locale = settings::Locale::English;
+        let mut destination = None;
+        let mut render = |app: &mut Desktop, events| {
             crate::run_ui_frame(
                 &ctx,
                 egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(360.0, 240.0),
-                    )),
+                    screen_rect: Some(screen),
                     events,
                     ..Default::default()
                 },
-                |ui| {
-                    if home_action_card(
-                        ui,
-                        settings::Locale::English,
-                        "Plans & tasks",
-                        "Organize tasks and next steps.",
-                        "View plan board",
-                        2,
-                    ) {
-                        *activations += 1;
-                    }
-                },
+                |ui| destination = app.home_project_tools(ui, true),
             )
         };
-        let _ = frame(&mut activations, vec![]);
-        let output = frame(&mut activations, vec![]);
+        let _ = render(&mut app, vec![]);
+        let output = render(&mut app, vec![]);
+        drop(render);
         let tree = output.platform_output.accesskit_update.unwrap();
         let bounds = tree
             .nodes
@@ -1708,45 +1562,37 @@ mod tests {
             })
             .and_then(|(_, node)| node.bounds())
             .unwrap();
-        let padding = egui::pos2(bounds.x0 as f32 + 3.0, bounds.y0 as f32 + 3.0);
-        for pressed in [true, false] {
-            let _ = frame(
-                &mut activations,
-                vec![
-                    egui::Event::PointerMoved(padding),
-                    egui::Event::PointerButton {
-                        pos: padding,
-                        button: egui::PointerButton::Primary,
-                        pressed,
+        click_button(&ctx, bounds, screen, |ui| {
+            destination = app.home_project_tools(ui, true);
+        });
+        assert_eq!(destination, Some("Plan board"));
+
+        let keyboard_context = egui::Context::default();
+        theme::install(&keyboard_context);
+        let mut keyboard_app = Desktop::new();
+        keyboard_app.locale = settings::Locale::English;
+        let mut keyboard_destination = None;
+        for key in [egui::Key::Tab, egui::Key::Enter] {
+            let _ = crate::run_ui_frame(
+                &keyboard_context,
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events: vec![egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
                         modifiers: egui::Modifiers::NONE,
-                    },
-                ],
+                    }],
+                    ..Default::default()
+                },
+                |ui| keyboard_destination = keyboard_app.home_project_tools(ui, true),
             );
         }
-        assert_eq!(activations, 1, "The whole card should open its destination");
-        let _ = frame(
-            &mut activations,
-            vec![egui::Event::Key {
-                key: egui::Key::Tab,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            }],
-        );
-        let _ = frame(
-            &mut activations,
-            vec![egui::Event::Key {
-                key: egui::Key::Enter,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            }],
-        );
         assert_eq!(
-            activations, 2,
-            "Keyboard focus must expose the same card action"
+            keyboard_destination,
+            Some("Plan board"),
+            "Keyboard focus must activate the first production workspace link"
         );
     }
 
@@ -2472,12 +2318,16 @@ mod tests {
             .filter_map(|(_, node)| node.label().or_else(|| node.value()))
             .collect();
         assert!(labels.contains(&"fixture-repository"));
-        assert!(labels.contains(&"Online"));
+        assert!(
+            !labels.contains(&"Online") && !labels.contains(&"Připojeno"),
+            "Project Home must not duplicate the shell connection status: {labels:?}"
+        );
         assert!(labels.contains(&"Continue working"));
         assert!(labels.contains(&"Finish the native task editor"));
         assert!(labels.contains(&"Resume"));
         assert!(!labels.contains(&"Continue draft"));
         assert!(!labels.contains(&"Continue where you left off. Your draft is still open."));
+        assert!(!labels.contains(&"Start Hub") && !labels.contains(&"Check connection"));
     }
 
     #[test]
@@ -2607,13 +2457,11 @@ mod tests {
             let update = output.platform_output.accesskit_update.unwrap();
             let value = u64::MAX.to_string();
             let mut inspected = 0;
-            let mut workspace = None;
-            let mut status = None;
             for (_, node) in &update.nodes {
                 if node.label().or_else(|| node.value()).is_some_and(|label| {
                     label == project_name
                         || label == value
-                        || label == "Online"
+                        || label == "View plan board"
                         || label.starts_with("Active requests · ")
                         || label.starts_with("Queued jobs · ")
                         || label.starts_with("Running jobs · ")
@@ -2625,12 +2473,6 @@ mod tests {
                         node.label().or_else(|| node.value())
                     );
                     inspected += 1;
-                    if node.value() == Some(project_name.as_str()) {
-                        workspace = Some(bounds);
-                    }
-                    if node.value() == Some("Online") {
-                        status = Some(bounds);
-                    }
                 }
             }
             assert!(
@@ -2642,13 +2484,11 @@ mod tests {
                     .filter_map(|(_, node)| node.label())
                     .collect::<Vec<_>>()
             );
-            let (workspace, status) = workspace.zip(status).unwrap();
             assert!(
-                workspace.x1 <= status.x0
-                    || status.x1 <= workspace.x0
-                    || workspace.y1 <= status.y0
-                    || status.y1 <= workspace.y0,
-                "Project title overlaps Hub status: {workspace:?}, {status:?}"
+                !update.nodes.iter().any(|(_, node)| {
+                    matches!(node.label().or_else(|| node.value()), Some("Online" | "Připojeno"))
+                }),
+                "Scoped Home should leave connection status to the shell"
             );
             assert!(app.operations.is_empty());
         }
@@ -2673,13 +2513,17 @@ mod tests {
             .iter()
             .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
             .collect();
-        assert!(labels.iter().any(|text| text == "Offline"));
         assert!(labels.iter().any(|text| text == "Metrics period"));
         assert!(labels.iter().any(|text| text.starts_with("Last reported")));
         assert!(labels
             .iter()
             .any(|text| text.contains("cached observations")));
-        assert!(!labels.iter().any(|text| text == "Online"));
+        assert!(
+            !labels
+                .iter()
+                .any(|text| matches!(text.as_str(), "Online" | "Offline" | "Připojeno")),
+            "Project Home should leave the connection badge to the shell: {labels:?}"
+        );
     }
 
     #[test]
@@ -2767,7 +2611,10 @@ mod tests {
             .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
             .collect();
         assert!(labels.iter().any(|text| text == "atlas"));
-        assert!(labels.iter().any(|text| text == "Online"));
+        assert!(
+            !labels.iter().any(|text| text == "Online" || text == "Připojeno"),
+            "Project overview repeated the shell connection status: {labels:?}"
+        );
         assert!(!labels.iter().any(|text| text == "Hub overview"));
     }
 

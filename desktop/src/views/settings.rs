@@ -114,6 +114,25 @@ fn observed_activity_mode(snapshot: Option<&Value>) -> Option<&str> {
         .then_some(mode)
 }
 
+fn client_display_name(client: &str) -> &str {
+    match client {
+        "antigravity" | "gemini-antigravity" | "gemini_antigravity" => "Antigravity",
+        "claude" => "Claude",
+        "codex" => "Codex",
+        "copilot" | "vscode" => "VS Code",
+        "cursor" => "Cursor",
+        "gemini" | "gemini_cli" => "Gemini CLI",
+        "multigravity" => "Multigravity",
+        "opencode" => "OpenCode",
+        "windsurf" => "Windsurf",
+        other => other,
+    }
+}
+
+fn client_has_vscode_configuration(client: &str) -> bool {
+    matches!(client, "vscode" | "copilot")
+}
+
 impl Desktop {
     fn agent_setup(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.small(translations::text(self.locale, "Generate current agent integration files. Deployment is an explicit, confirmed choice."));
@@ -193,27 +212,43 @@ impl Desktop {
             return;
         }
 
-        ui.horizontal(|ui| {
+        let mut selection_changed = false;
+        let selector = ui.horizontal(|ui| {
             let label = ui.label(translations::text(self.locale, "Agent client"));
             egui::ComboBox::from_id_salt("client_integration_target")
                 .selected_text(if self.client_name.is_empty() {
                     translations::text(self.locale, "Auto-detect")
                 } else {
-                    &self.client_name
+                    client_display_name(&self.client_name)
                 })
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(
+                    let auto = ui.selectable_value(
                         &mut self.client_name,
                         String::new(),
                         translations::text(self.locale, "Auto-detect"),
                     );
+                    if auto.clicked() {
+                        selection_changed = true;
+                        ui.close();
+                    }
                     for client in &clients {
-                        ui.selectable_value(&mut self.client_name, (*client).to_owned(), *client);
+                        let option = ui.selectable_value(
+                            &mut self.client_name,
+                            (*client).to_owned(),
+                            client_display_name(client),
+                        );
+                        if option.clicked() {
+                            selection_changed = true;
+                            ui.close();
+                        }
                     }
                 })
                 .response
-                .labelled_by(label.id);
+                .labelled_by(label.id)
         });
+        if selection_changed {
+            selector.inner.request_focus();
+        }
         let root_ready = !self.repo.trim().is_empty();
         if !root_ready {
             ui.label(translations::text(
@@ -222,6 +257,7 @@ impl Desktop {
             ));
         }
 
+        let vscode_configuration_selected = client_has_vscode_configuration(&self.client_name);
         for (title, description, operations) in [
             (
                 "Status and discovery",
@@ -235,7 +271,7 @@ impl Desktop {
             ),
             (
                 "Configuration",
-                "Apply the integration settings for the selected client.",
+                "Preview configuration for the selected client.",
                 &CLIENT_OPERATIONS[6..],
             ),
         ] {
@@ -246,8 +282,17 @@ impl Desktop {
                     translations::text(self.locale, title),
                     translations::text(self.locale, description),
                 );
+                if title == "Configuration" && !vscode_configuration_selected {
+                    ui.small(translations::text(
+                        self.locale,
+                        "To apply VS Code configuration, select VS Code above.",
+                    ));
+                }
                 ui.horizontal_wrapped(|ui| {
                     for &(label, name) in operations {
+                        if name == "Apply VS Code config" && !vscode_configuration_selected {
+                            continue;
+                        }
                         self.client_operation_button(
                             ui,
                             ctx,
@@ -1354,6 +1399,85 @@ mod activity_mode_tests {
             translations::text(settings::Locale::Czech, "Not in the loaded Hub catalog"),
             "Není v načteném katalogu Hubu"
         );
+        assert_eq!(
+            translations::text(
+                settings::Locale::English,
+                "To apply VS Code configuration, select VS Code above."
+            ),
+            "To apply VS Code configuration, select VS Code above."
+        );
+        assert_eq!(
+            translations::text(
+                settings::Locale::Czech,
+                "To apply VS Code configuration, select VS Code above."
+            ),
+            "Konfiguraci VS Code použijete výběrem VS Code výše."
+        );
+    }
+
+    #[test]
+    fn vscode_configuration_action_matches_selected_client_and_known_names_are_readable() {
+        assert_eq!(client_display_name("opencode"), "OpenCode");
+        assert_eq!(client_display_name("vscode"), "VS Code");
+        assert_eq!(client_display_name("unlisted-client"), "unlisted-client");
+        assert!(client_has_vscode_configuration("vscode"));
+        assert!(client_has_vscode_configuration("copilot"));
+        assert!(!client_has_vscode_configuration("opencode"));
+
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.repo = "selected-project".into();
+        app.client_name = "opencode".into();
+        app.operator_catalog = vec![
+            json!({
+                "name": "Client status",
+                "fields": [{"choices": ["opencode", "vscode"]}]
+            }),
+            json!({"name": "Apply VS Code config"}),
+        ];
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let render = |app: &mut Desktop| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 900.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.client_integrations(ui, &ctx),
+            )
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+        };
+
+        let opencode_nodes = render(&mut app);
+        assert!(opencode_nodes.iter().any(|(_, node)| {
+            node.label() == Some("OpenCode") || node.value() == Some("OpenCode")
+        }));
+        assert!(opencode_nodes.iter().any(|(_, node)| {
+            node.label() == Some("To apply VS Code configuration, select VS Code above.")
+                || node.value() == Some("To apply VS Code configuration, select VS Code above.")
+        }));
+        assert!(!opencode_nodes.iter().any(|(_, node)| {
+            node.role() == egui::accesskit::Role::Button
+                && node.label() == Some("Apply VS Code configuration")
+        }));
+
+        app.client_name = "vscode".into();
+        let vscode_nodes = render(&mut app);
+        assert!(vscode_nodes.iter().any(|(_, node)| {
+            node.label() == Some("VS Code") || node.value() == Some("VS Code")
+        }));
+        assert!(vscode_nodes.iter().any(|(_, node)| {
+            node.role() == egui::accesskit::Role::Button
+                && node.label() == Some("Apply VS Code configuration")
+                && !node.is_disabled()
+        }));
     }
 }
 
