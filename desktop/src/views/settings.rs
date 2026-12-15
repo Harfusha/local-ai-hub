@@ -169,10 +169,6 @@ impl Desktop {
     }
 
     fn client_integrations(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.small(translations::text(
-            self.locale,
-            "Inspect and manage agent-client integration through named, scoped workflows.",
-        ));
         if self.operator_catalog.is_empty() {
             if ui
                 .button(translations::text(
@@ -500,36 +496,43 @@ impl Desktop {
                     "Create a candidate before applying any changes.",
                 ),
             );
-            ui.small(translations::text(self.locale, "Stage generates a local candidate and semantic review without replacing source files. Inspect the exact manifest before apply or restore; the reviewed digest must match."));
-            ui.horizontal(|ui| {
-                let label = ui.label(translations::text(self.locale, "Model override (optional)"));
-                ui.text_edit_singleline(&mut self.compression_model)
-                    .labelled_by(label.id);
-            });
-            ui.horizontal(|ui| {
-                let label = ui.label(translations::text(
-                    self.locale,
-                    "Staging directory override (optional)",
-                ));
-                if ui
-                    .text_edit_singleline(&mut self.compression_staging_dir)
-                    .labelled_by(label.id)
-                    .changed()
-                {
-                    self.revision.clear();
-                    self.clear_response();
-                }
-                if ui
-                    .button(translations::text(self.locale, "Choose folder…"))
-                    .clicked()
-                {
-                    if let Some(path) = rfd::FileDialog::new().pick_folder() {
-                        self.compression_staging_dir = path.to_string_lossy().into_owned();
-                        self.revision.clear();
-                        self.clear_response();
-                    }
-                }
-            });
+            let has_overrides = !self.compression_model.trim().is_empty()
+                || !self.compression_staging_dir.trim().is_empty();
+            egui::CollapsingHeader::new(translations::text(self.locale, "Advanced options"))
+                .id_salt(("instruction_compression_advanced", self.scope_id))
+                .default_open(has_overrides)
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let label =
+                            ui.label(translations::text(self.locale, "Model override (optional)"));
+                        ui.text_edit_singleline(&mut self.compression_model)
+                            .labelled_by(label.id);
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        let label = ui.label(translations::text(
+                            self.locale,
+                            "Staging directory override (optional)",
+                        ));
+                        if ui
+                            .text_edit_singleline(&mut self.compression_staging_dir)
+                            .labelled_by(label.id)
+                            .changed()
+                        {
+                            self.revision.clear();
+                            self.clear_response();
+                        }
+                        if ui
+                            .button(translations::text(self.locale, "Choose folder…"))
+                            .clicked()
+                        {
+                            if let Some(path) = rfd::FileDialog::new().pick_folder() {
+                                self.compression_staging_dir = path.to_string_lossy().into_owned();
+                                self.revision.clear();
+                                self.clear_response();
+                            }
+                        }
+                    });
+                });
             ui.checkbox(
                 &mut self.compression_all_agents,
                 translations::text(
@@ -569,55 +572,49 @@ impl Desktop {
                     ),
                 );
             }
-            ui.add_space(12.0);
-            ui.separator();
-            theme::section_heading(
-                ui,
-                translations::text(self.locale, "2. Review the candidate"),
-                translations::text(
-                    self.locale,
-                    "Select the generated manifest and inspect its exact contents.",
-                ),
-            );
-            if ui
-                .button(translations::text(self.locale, "Choose staged manifest…"))
-                .clicked()
-            {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter(
-                        translations::text(self.locale, "Instruction manifest"),
-                        &["json"],
-                    )
-                    .set_file_name("manifest.json")
-                    .pick_file()
+            ui.add_space(8.0);
+            ui.strong(translations::text(self.locale, "2. Review the candidate"));
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .button(translations::text(self.locale, "Choose staged manifest…"))
+                    .clicked()
                 {
-                    if path.file_name().and_then(|name| name.to_str()) == Some("manifest.json") {
-                        self.entity = path.to_string_lossy().into_owned();
-                        self.revision.clear();
-                        self.clear_response();
-                    } else {
-                        self.status = translations::text(
-                            self.locale,
-                            "Select manifest.json from an instruction staging folder.",
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter(
+                            translations::text(self.locale, "Instruction manifest"),
+                            &["json"],
                         )
-                        .into();
+                        .set_file_name("manifest.json")
+                        .pick_file()
+                    {
+                        if path.file_name().and_then(|name| name.to_str()) == Some("manifest.json") {
+                            self.entity = path.to_string_lossy().into_owned();
+                            self.revision.clear();
+                            self.clear_response();
+                        } else {
+                            self.status = translations::text(
+                                self.locale,
+                                "Select manifest.json from an instruction staging folder.",
+                            )
+                            .into();
+                        }
                     }
                 }
-            }
+                if ui
+                    .add_enabled(
+                        !self.repo.trim().is_empty() && !self.entity.trim().is_empty(),
+                        egui::Button::new(translations::text(self.locale, "Review staged bytes")),
+                    )
+                    .clicked()
+                {
+                    self.refresh(ctx);
+                }
+            });
             ui.label(if self.entity.is_empty() {
                 translations::text(self.locale, "No staged manifest selected.")
             } else {
                 &self.entity
             });
-            if ui
-                .add_enabled(
-                    !self.repo.trim().is_empty() && !self.entity.trim().is_empty(),
-                    egui::Button::new(translations::text(self.locale, "Review staged bytes")),
-                )
-                .clicked()
-            {
-                self.refresh(ctx);
-            }
             let status = self
                 .snapshot
                 .as_ref()
@@ -630,16 +627,8 @@ impl Desktop {
                 .unwrap_or("");
             let staged = status == "staged";
             let applied = status == "applied";
-            ui.add_space(12.0);
-            ui.separator();
-            theme::section_heading(
-                ui,
-                translations::text(self.locale, "3. Apply or restore"),
-                translations::text(
-                    self.locale,
-                    "Use the reviewed candidate, or restore its original files.",
-                ),
-            );
+            ui.add_space(6.0);
+            ui.strong(translations::text(self.locale, "3. Apply or restore"));
             ui.horizontal_wrapped(|ui| {
                 for (title, action, allowed) in [
                     (translations::text(self.locale, "Apply reviewed instructions"), "apply", staged),
@@ -1478,6 +1467,65 @@ mod activity_mode_tests {
                 && node.label() == Some("Apply VS Code configuration")
                 && !node.is_disabled()
         }));
+    }
+
+    #[test]
+    fn compression_hides_empty_overrides_and_keeps_review_actions_visible() {
+        for (locale, model_override, staging_override) in [
+            (settings::Locale::English, "", ""),
+            (settings::Locale::Czech, "model-local", "C:\\staging"),
+        ] {
+            let mut app = Desktop::new();
+            app.auto_probe = false;
+            app.repo = "selected-project".into();
+            app.locale = locale;
+            app.compression_model = model_override.into();
+            app.compression_staging_dir = staging_override.into();
+            let (page, view) = view_destination("Instruction compression").unwrap();
+            assert!(app.navigate(page, view));
+
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let nodes = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900.0, 800.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.settings(ui, &ctx),
+            )
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes;
+            let has_text = |text| {
+                nodes
+                    .iter()
+                    .any(|(_, node)| node.label() == Some(text) || node.value() == Some(text))
+            };
+            let model_label = translations::text(locale, "Model override (optional)");
+            let staging_label = translations::text(locale, "Staging directory override (optional)");
+            let advanced = translations::text(locale, "Advanced options");
+
+            assert!(has_text(advanced));
+            assert_eq!(has_text(model_label), !model_override.is_empty());
+            assert_eq!(has_text(staging_label), !staging_override.is_empty());
+            for label in [
+                translations::text(locale, "Scan configured agent directories across detected user homes"),
+                translations::text(locale, "Stage compressed instructions"),
+                translations::text(locale, "2. Review the candidate"),
+                translations::text(locale, "Choose staged manifest…"),
+                translations::text(locale, "Review staged bytes"),
+                translations::text(locale, "3. Apply or restore"),
+                translations::text(locale, "Apply reviewed instructions"),
+                translations::text(locale, "Restore original instructions"),
+            ] {
+                assert!(has_text(label), "Missing compression control {label:?} in {locale:?}");
+            }
+        }
     }
 }
 

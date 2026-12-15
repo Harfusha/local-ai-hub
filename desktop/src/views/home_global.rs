@@ -1110,13 +1110,9 @@ pub(super) fn current_work(
         ("Models used · calls in period", used, "Model statistics"),
     ];
     ui.horizontal_wrapped(|ui| {
-        ui.label(theme::title(t("Current work"), 15.0))
-            .on_hover_text(t("Running requests and scheduler jobs · separate from history."));
+        ui.label(theme::title(t("Current work"), 15.0));
         if api_reports_zero && scheduler_reports_zero {
-            ui.label(egui::RichText::new(t("No current work reported")).color(theme::muted(ui)))
-                .on_hover_text(t(
-                    "This snapshot reports no running requests or queued and running scheduler jobs.",
-                ));
+            ui.label(egui::RichText::new(t("No current work reported")).color(theme::muted(ui)));
         }
     });
     let metric_spacing = ui.spacing().item_spacing.y;
@@ -1492,7 +1488,7 @@ pub(super) fn current_work(
             let note = t("Not reported in these rows: {}.").replace("{}", &omitted_fields.join(", "));
             ui.label(egui::RichText::new(note).small().color(theme::muted(ui)));
         }
-    } else if ui.available_width() >= 540.0 {
+    } else if ui.available_width() >= 680.0 {
         for (index, row) in rows.iter().enumerate() {
             ui.push_id(("home_current_work_medium", index), |ui| {
                 let width = ui.available_width();

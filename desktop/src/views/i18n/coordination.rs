@@ -97,6 +97,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Choose a plan or board card to see its details and next actions.", "Vyberte plán nebo kartu nástěnky a zobrazte podrobnosti a další kroky."),
     ("Load the selected item to edit its details and use its current revision.", "Načtěte vybranou položku, abyste mohli upravit podrobnosti podle aktuální revize."),
     ("Open selected plan board", "Otevřít nástěnku vybraného plánu"),
+    ("Open plan execution", "Otevřít provádění plánu"),
     ("Load selected details", "Načíst podrobnosti výběru"),
     ("Plan maintenance", "Údržba plánu"),
     ("Plan ID", "ID plánu"),

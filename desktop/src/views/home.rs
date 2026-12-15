@@ -94,7 +94,8 @@ fn home_heading(
 ) {
     ui.horizontal_wrapped(|ui| {
         if !root.is_empty() || show_home_heading_title(ui, locale, title, shell_heading_visible) {
-            ui.add(egui::Label::new(theme::title(title, 28.0)).truncate())
+            let size = if root.is_empty() { 28.0 } else { 23.0 };
+            ui.add(egui::Label::new(theme::title(title, size)).truncate())
                 .on_hover_text(if root.is_empty() { title } else { root });
         }
         if root.is_empty() {
@@ -116,6 +117,65 @@ fn home_heading(
     if !subtitle.is_empty() {
         ui.add(egui::Label::new(egui::RichText::new(subtitle).color(theme::muted(ui))).wrap());
     }
+}
+
+fn home_workspace_button(
+    ui: &mut egui::Ui,
+    locale: settings::Locale,
+    label: &'static str,
+    icon: usize,
+) -> egui::Response {
+    let label = translations::text(locale, label);
+    let mut font = egui::TextStyle::Button.resolve(ui.style());
+    font.size = 13.0;
+    let text_color = ui.visuals().text_color();
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, text_color);
+    let pad_x = 9.0;
+    let icon_size = 14.0;
+    let gap = 7.0;
+    let available_width = ui.available_width().max(1.0);
+    let width = (pad_x * 2.0 + icon_size + gap + galley.size().x).min(available_width);
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(width, 30.0),
+        egui::Sense::click(),
+    );
+    let hovered = response.hovered();
+    let focused = response.has_focus();
+    let fill = if hovered || focused {
+        ui.visuals().widgets.hovered.bg_fill
+    } else {
+        ui.visuals().faint_bg_color
+    };
+    let stroke = if focused {
+        egui::Stroke::new(1.0, theme::accent(ui))
+    } else {
+        ui.visuals().widgets.inactive.bg_stroke
+    };
+    ui.painter().rect_filled(rect, 6.0, fill);
+    ui.painter()
+        .rect_stroke(rect, 6.0, stroke, egui::StrokeKind::Inside);
+    let icon_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + pad_x + icon_size * 0.5, rect.center().y),
+        egui::vec2(icon_size, icon_size),
+    );
+    theme::icon(ui.painter(), icon_rect, icon, theme::accent(ui));
+    let text_rect = egui::Rect::from_min_max(
+        egui::pos2(icon_rect.right() + gap, rect.top()),
+        egui::pos2((rect.right() - pad_x).max(icon_rect.right() + gap), rect.bottom()),
+    );
+    ui.painter()
+        .with_clip_rect(text_rect)
+        .galley(
+            egui::pos2(text_rect.left(), rect.center().y - galley.size().y * 0.5),
+            galley,
+            text_color,
+        );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
+    });
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 fn home_latency_values(samples: &[summary::LiveTelemetrySample]) -> Vec<Option<f64>> {
@@ -241,6 +301,7 @@ pub(super) fn home_live_charts(
         let period = match sample.scope.as_str() {
             "process" => translations::text(locale, "Since Hub restart"),
             "window" => translations::text(locale, "Selected period"),
+            scope if !scope.is_empty() => scope,
             _ => translations::text(locale, "Current-session samples"),
         };
         let age = home_observation_age(sample.observed_at_s, now, locale);
@@ -325,17 +386,17 @@ pub(super) fn home_live_charts(
                     );
                 }
             });
-            ui.small(format!(
-                "{} · {} · {} · {}",
-                period,
-                if sampling {
-                    translations::text(locale, "Focused current-session samples")
-                } else {
-                    translations::text(locale, "Current-session samples")
-                },
-                samples.len(),
-                updated
-            ));
+            let sample_kind = if sampling {
+                translations::text(locale, "Focused current-session samples")
+            } else {
+                translations::text(locale, "Current-session samples")
+            };
+            let caption = if period == sample_kind {
+                format!("{period} · {} · {updated}", samples.len())
+            } else {
+                format!("{period} · {sample_kind} · {} · {updated}", samples.len())
+            };
+            ui.small(caption);
         }
         home_sample_history(ui, locale, samples, &sample_ages);
     }
@@ -1214,25 +1275,27 @@ impl Desktop {
     ) -> Option<&'static str> {
         let mut target = None;
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(7.0, 6.0);
             ui.label(
                 egui::RichText::new(translations::text(self.locale, "Workspaces"))
                     .strong()
-                    .size(13.0),
+                    .size(12.0),
             );
-            for (label, destination) in [
-                ("View plan board", "Plan board"),
-                ("Open knowledge", "Knowledge"),
-                ("Open activity", "Activity"),
-                ("Explore models", "Models & search"),
-                ("Browse projects", "Projects"),
-                ("Open tasks", "Tasks"),
-                ("Plans", "Plans"),
-                ("Settings", "Settings"),
+            ui.separator();
+            for (label, destination, icon) in [
+                ("View plan board", "Plan board", 2),
+                ("Open knowledge", "Knowledge", 3),
+                ("Open activity", "Activity", 5),
+                ("Explore models", "Models & search", 4),
+                ("Browse projects", "Projects", 1),
+                ("Open tasks", "Tasks", 2),
+                ("Plans", "Plans", 2),
+                ("Settings", "Settings", 6),
             ] {
                 if destination == "Tasks" && !include_open_tasks {
                     continue;
                 }
-                if theme::quiet_button(ui, translations::text(self.locale, label)).clicked() {
+                if home_workspace_button(ui, self.locale, label, icon).clicked() {
                     target = Some(destination);
                 }
             }
@@ -1355,24 +1418,31 @@ impl Desktop {
 
     fn home_metrics_period(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let previous = self.metrics_period.clone();
+        let locale = self.locale;
+        let scope_id = self.scope_id;
         ui.add_enabled_ui(self.can_edit_context(), |ui| {
-            egui::ComboBox::from_label(translations::text(self.locale, "Metrics period"))
-                .selected_text(if self.metrics_period == "process" {
-                    translations::text(self.locale, "Since restart")
-                } else {
-                    translations::text(self.locale, "Last 30 days")
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(
-                        &mut self.metrics_period,
-                        "process".into(),
-                        translations::text(self.locale, "Since restart"),
-                    );
-                    ui.selectable_value(
-                        &mut self.metrics_period,
-                        "window".into(),
-                        translations::text(self.locale, "Last 30 days"),
-                    );
+            ui.horizontal_wrapped(|ui| {
+                let period_label = ui.label(translations::text(locale, "Metrics period"));
+                egui::ComboBox::from_id_salt(("home_metrics_period", scope_id))
+                    .selected_text(if self.metrics_period == "process" {
+                        translations::text(locale, "Since restart")
+                    } else {
+                        translations::text(locale, "Last 30 days")
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.metrics_period,
+                            "process".into(),
+                            translations::text(locale, "Since restart"),
+                        );
+                        ui.selectable_value(
+                            &mut self.metrics_period,
+                            "window".into(),
+                            translations::text(locale, "Last 30 days"),
+                        );
+                    })
+                    .response
+                    .labelled_by(period_label.id);
                 });
         });
         if self.metrics_period != previous {
@@ -1569,6 +1639,7 @@ mod tests {
 
         let keyboard_context = egui::Context::default();
         theme::install(&keyboard_context);
+        keyboard_context.enable_accesskit();
         let mut keyboard_app = Desktop::new();
         keyboard_app.locale = settings::Locale::English;
         let mut keyboard_destination = None;
@@ -1594,6 +1665,131 @@ mod tests {
             Some("Plan board"),
             "Keyboard focus must activate the first production workspace link"
         );
+    }
+
+    #[test]
+    fn project_workspace_shortcuts_stay_distinct_inside_narrow_windows() {
+        for locale in [settings::Locale::English, settings::Locale::Czech] {
+            for width in [390.0, 800.0, 1200.0] {
+                let context = egui::Context::default();
+                theme::install(&context);
+                context.enable_accesskit();
+                let mut app = Desktop::new();
+                app.locale = locale;
+                let output = crate::run_ui_frame(
+                    &context,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 220.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let _ = app.home_project_tools(ui, true);
+                    },
+                );
+                let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+                for label in [
+                    "View plan board",
+                    "Open knowledge",
+                    "Open activity",
+                    "Explore models",
+                    "Browse projects",
+                    "Open tasks",
+                    "Plans",
+                    "Settings",
+                ] {
+                    let label = translations::text(locale, label);
+                    let bounds = nodes
+                        .iter()
+                        .find(|(_, node)| {
+                            node.role() == egui::Role::Button && node.label() == Some(label)
+                        })
+                        .and_then(|(_, node)| node.bounds())
+                        .unwrap_or_else(|| panic!("Missing {label} shortcut at {width}px"));
+                    assert!(
+                        bounds.x0 >= 0.0 && bounds.x1 <= f64::from(width),
+                        "{label} shortcut overflows {width}px: {bounds:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn narrow_current_work_keeps_reported_rows_and_unknown_scheduler_state_visible() {
+        let snapshot = json!({
+            "hub_online":true,
+            "observability":{
+                "enabled":true,
+                "active_request_count":1,
+                "active_requests":[{
+                    "request_id":"current-narrow",
+                    "request_id_exact":true,
+                    "action":"local_ai_repo",
+                    "agent":"codex",
+                    "age_ms":1200
+                }]
+            }
+        });
+        let context = egui::Context::default();
+        theme::install(&context);
+        context.enable_accesskit();
+        let width = 620.0;
+        let output = crate::run_ui_frame(
+            &context,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 420.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = global::current_work(
+                    ui,
+                    settings::Locale::English,
+                    Some(&snapshot),
+                    Some(&snapshot["observability"]),
+                    None,
+                    None,
+                    true,
+                    None,
+                    None,
+                    None,
+                );
+            },
+        );
+        let update = output.platform_output.accesskit_update.unwrap();
+        let labels = update
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect::<Vec<_>>();
+        for expected in [
+            "Current work",
+            "API request",
+            "Active requests",
+            "Running jobs",
+            "Queued jobs",
+            "Scheduler state not reported.",
+            "Find trace",
+        ] {
+            assert!(
+                labels.contains(&expected),
+                "Missing {expected} at {width}px: {labels:?}"
+            );
+        }
+        for (_, node) in &update.nodes {
+            if matches!(node.label().or_else(|| node.value()), Some("API request" | "Find trace")) {
+                let bounds = node.bounds().unwrap();
+                assert!(
+                    bounds.x0 >= 0.0 && bounds.x1 <= f64::from(width),
+                    "Current-work operation overflows {width}px: {bounds:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1867,6 +2063,12 @@ mod tests {
         assert!(expanded_labels.iter().any(|label| label.contains("4 events")));
         assert!(expanded_labels.iter().any(|label| label.contains("No sample reported")));
 
+        let czech_now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let mut czech_samples = samples.clone();
+        czech_samples[1].observed_at_s = czech_now.saturating_sub(30);
         let czech_context = egui::Context::default();
         theme::install(&czech_context);
         czech_context.enable_accesskit();
@@ -1879,7 +2081,7 @@ mod tests {
                 )),
                 ..Default::default()
             },
-            |ui| home_live_charts(ui, crate::settings::Locale::Czech, &samples, false),
+            |ui| home_live_charts(ui, crate::settings::Locale::Czech, &czech_samples, false),
         );
         let czech_update = czech_output.platform_output.accesskit_update.unwrap();
         let czech_labels = czech_update
@@ -1888,7 +2090,22 @@ mod tests {
             .filter_map(|(_, node)| node.value().or_else(|| node.label()))
             .collect::<Vec<_>>();
         assert!(czech_labels.iter().any(|label| label.contains("Historie vzorků · 2")));
-        assert!(czech_labels.iter().any(|label| label.contains("Aktualizováno před 0 s")));
+        let updated_age = czech_labels.iter().find_map(|label| {
+            label
+                .split_once("Aktualizováno před ")
+                .and_then(|(_, updated)| updated.split_once(" s"))
+                .map(|(age, _)| age)
+                .and_then(|age| age.parse::<u64>().ok())
+        });
+        let age_limit = 30 + std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            .saturating_sub(czech_now);
+        assert!(
+            updated_age.is_some_and(|age| (30..=age_limit).contains(&age)),
+            "Expected measured Czech sample age in 30..={age_limit}s, got {updated_age:?}: {czech_labels:?}"
+        );
         assert!(!czech_labels.iter().any(|label| label.contains("Nedávná pozorování")));
     }
 
@@ -2505,19 +2722,32 @@ mod tests {
         let context = egui::Context::default();
         context.enable_accesskit();
         let output = crate::run_ui_frame(&context, Default::default(), |ui| app.home(ui, &context));
-        let labels: Vec<_> = output
-            .platform_output
-            .accesskit_update
-            .unwrap()
+        let update = output.platform_output.accesskit_update.unwrap();
+        let period_label = translations::text(app.locale, "Metrics period");
+        let cached_warning = translations::text(
+            app.locale,
+            "Last reported · Showing cached observations. Refresh after the Hub reconnects.",
+        );
+        let labels: Vec<_> = update
             .nodes
             .iter()
             .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
             .collect();
-        assert!(labels.iter().any(|text| text == "Metrics period"));
-        assert!(labels.iter().any(|text| text.starts_with("Last reported")));
-        assert!(labels
+        assert!(labels.iter().any(|text| text == period_label));
+        let period_label_id = update
+            .nodes
             .iter()
-            .any(|text| text.contains("cached observations")));
+            .find(|(_, node)| {
+                node.role() == egui::accesskit::Role::Label
+                    && node.label().or_else(|| node.value()) == Some(period_label)
+            })
+            .map(|(id, _)| id.to_owned())
+            .unwrap_or_else(|| panic!("{} label should be rendered", period_label));
+        assert!(update.nodes.iter().any(|(_, node)| {
+            node.role() == egui::accesskit::Role::ComboBox
+                && node.labelled_by().contains(&period_label_id)
+        }), "Overview metrics period ComboBox must be labelled by {period_label}");
+        assert!(labels.iter().any(|text| text == cached_warning));
         assert!(
             !labels
                 .iter()

@@ -22,10 +22,6 @@ const CATALOG: &[(&str, &str)] = &[
     ),
     ("Generate agent files", "Vygenerovat soubory agentů"),
     (
-        "Inspect and manage agent-client integration through named, scoped workflows.",
-        "Prohlížejte a spravujte integraci klientů agentů pomocí pojmenovaných, vymezených postupů.",
-    ),
-    (
         "Load client integration actions",
         "Načíst akce integrace klientů",
     ),
@@ -135,10 +131,7 @@ const CATALOG: &[(&str, &str)] = &[
         "Create a candidate before applying any changes.",
         "Před použitím změn nejprve vytvořte návrh.",
     ),
-    (
-        "Stage generates a local candidate and semantic review without replacing source files. Inspect the exact manifest before apply or restore; the reviewed digest must match.",
-        "Příprava vytvoří místní návrh a sémantickou kontrolu, aniž by nahradila zdrojové soubory. Před použitím nebo obnovením zkontrolujte přesný manifest; kontrolovaný otisk se musí shodovat.",
-    ),
+    ("Advanced options", "Pokročilé volby"),
     ("Model override (optional)", "Přepsání modelu (volitelné)"),
     (
         "Staging directory override (optional)",
@@ -162,10 +155,6 @@ const CATALOG: &[(&str, &str)] = &[
         "Připravit komprimované pokyny",
     ),
     ("2. Review the candidate", "2. Kontrola návrhu"),
-    (
-        "Select the generated manifest and inspect its exact contents.",
-        "Vyberte vygenerovaný manifest a zkontrolujte jeho přesný obsah.",
-    ),
     ("Choose staged manifest…", "Vybrat připravený manifest…"),
     ("Instruction manifest", "Manifest pokynů"),
     (
@@ -178,10 +167,6 @@ const CATALOG: &[(&str, &str)] = &[
     ),
     ("Review staged bytes", "Zkontrolovat připravený obsah"),
     ("3. Apply or restore", "3. Použití nebo obnovení"),
-    (
-        "Use the reviewed candidate, or restore its original files.",
-        "Použijte zkontrolovaný návrh nebo obnovte původní soubory.",
-    ),
     ("Apply reviewed instructions", "Použít zkontrolované pokyny"),
     ("Restore original instructions", "Obnovit původní pokyny"),
     ("This device", "Toto zařízení"),

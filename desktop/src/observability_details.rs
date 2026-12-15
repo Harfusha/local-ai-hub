@@ -799,6 +799,17 @@ fn capability_reason(cell: &Value, locale: crate::settings::Locale) -> String {
     }
 }
 
+fn capability_quality(cell: &Value, locale: crate::settings::Locale) -> String {
+    match cell["quality"].as_str().map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("unknown") => translations::text(locale, "Unknown").into(),
+        Some("not reported" | "not_reported") | None => {
+            translations::text(locale, "Not reported").into()
+        }
+        Some("unavailable") => translations::text(locale, "Unavailable").into(),
+        _ => display_text(locale, &cell["quality"]),
+    }
+}
+
 fn capability_envelope(route: &Value, locale: crate::settings::Locale) -> String {
     let limits = &route["limits"];
     let mut parts = vec![
@@ -1136,40 +1147,53 @@ impl Desktop {
         egui::ScrollArea::vertical().id_salt(("insight", self.current())).auto_shrink([false, false]).show(ui, |ui| {
             let current = self.current();
             if matches!(current, "Task blackboard" | "Managed processes") {
-                if current == "Task blackboard" && self.insights.task_id.trim().is_empty() {
-                    let mut choose = false;
-                    ui.add_enabled_ui(enabled, |ui| {
-                        ui.label(theme::title(translations::text(self.locale, "Choose a task to read shared notes"), 18.0));
-                        ui.label(translations::text(self.locale, "Open a task and choose Blackboard, or enter a registered task ID."));
-                        ui.horizontal_wrapped(|ui| {
-                            choose = theme::primary_button(ui, translations::text(self.locale, "Choose from Tasks")).clicked();
-                            let id = egui::Id::unique(("blackboard_task", self.scope_id));
-                            let label = ui.label(translations::text(self.locale, "Task"));
-                            ui.add(egui::TextEdit::singleline(&mut self.insights.task_id).id(id)
-                                .hint_text(translations::text(self.locale, "Registered task ID")).desired_width(220.0)).labelled_by(label.id);
-                        });
-                    });
-                    if choose { self.open_observability_target(ctx, "Tasks"); }
-                    return;
-                }
                 let mut changed = false;
                 let mut load = false;
                 let previous_task = self.insights.task_id.clone();
+                if self.insights.task_id.trim().is_empty() {
+                    ui.label(theme::title(translations::text(self.locale, if current == "Task blackboard" { "Choose a task to read shared notes" } else { "Choose a task to inspect managed processes" }), 18.0));
+                    ui.small(translations::text(self.locale, "Select a task to see its scoped data."));
+                    if ui.add_enabled_ui(enabled, |ui| theme::primary_button(ui, translations::text(self.locale, "Choose from Tasks"))).inner.clicked() {
+                        self.open_observability_target(ctx, "Tasks");
+                        return;
+                    }
+                } else {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.small(translations::text(self.locale, "Task"));
+                        ui.add(egui::Label::new(egui::RichText::new(self.insights.task_id.trim()).small().monospace()).truncate())
+                            .on_hover_text(self.insights.task_id.trim());
+                        load |= theme::primary_button(ui, translations::text(self.locale, "Load task data")).clicked();
+                    });
+                }
+                let manual_label = if self.insights.task_id.trim().is_empty() { "Enter task ID manually" } else { "Change task ID manually" };
+                let mut choose_task = false;
+                egui::CollapsingHeader::new(translations::text(self.locale, manual_label))
+                    .id_salt(("observability_task_id_manual", current, self.scope_id))
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        ui.add_enabled_ui(enabled, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                let label = ui.label(translations::text(self.locale, "Task"));
+                                let edit = egui::TextEdit::singleline(&mut self.insights.task_id);
+                                let edit = if current == "Task blackboard" { edit.id(egui::Id::unique(("blackboard_task", self.scope_id))) } else { edit };
+                                let field = ui.add(edit.hint_text(translations::text(self.locale, "Registered task ID")).desired_width(220.0)).labelled_by(label.id);
+                                changed |= field.changed();
+                                load |= field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                load |= ui.add_enabled_ui(!self.insights.task_id.trim().is_empty(), |ui| theme::primary_button(ui, translations::text(self.locale, "Load task data"))).inner.clicked();
+                                choose_task = ui.button(translations::text(self.locale, "Choose from Tasks")).clicked();
+                            });
+                        });
+                    });
+                if choose_task {
+                    self.open_observability_target(ctx, "Tasks");
+                    return;
+                }
+                if self.insights.task_id.trim().is_empty() {
+                    return;
+                }
                 theme::card(ui).inner_margin(12).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.add_enabled_ui(enabled, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            let label = ui.label(translations::text(self.locale, "Task"));
-                            let edit = egui::TextEdit::singleline(&mut self.insights.task_id);
-                            let edit = if current == "Task blackboard" {
-                                edit.id(egui::Id::unique(("blackboard_task", self.scope_id)))
-                            } else { edit };
-                            let field = ui.add(edit.hint_text(translations::text(self.locale, "Registered task ID")).desired_width(220.0)).labelled_by(label.id);
-                            changed |= field.changed();
-                            load |= field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                            load |= ui.add_enabled_ui(!self.insights.task_id.trim().is_empty(), |ui| theme::primary_button(ui, translations::text(self.locale, "Load task data"))).inner.clicked();
-                            if ui.button(translations::text(self.locale, "Choose from Tasks")).clicked() { self.open_observability_target(ctx, "Tasks"); }
-                        });
                         if current == "Task blackboard" {
                             ui.horizontal_wrapped(|ui| {
                                 let label = ui.label(translations::text(self.locale, "Board"));
@@ -1218,10 +1242,8 @@ impl Desktop {
             let data = self.snapshot.as_ref().filter(|_| self.snapshot_view == current).cloned();
             let Some(data) = data else {
                 if busy { ui.horizontal(|ui| { ui.spinner(); ui.label(translations::text(self.locale, "Loading diagnostic evidence…")); }); }
-                else if self.response_error.is_none() {
-                    theme::empty_state(ui, translations::text(self.locale, "Ready to inspect"), if matches!(current, "Task blackboard" | "Managed processes") {
-                        translations::text(self.locale, "Open a task and choose its Blackboard or Processes, or enter its ID above.")
-                    } else { translations::text(self.locale, "Refresh to load the current source data.") });
+                else if self.response_error.is_none() && !matches!(current, "Task blackboard" | "Managed processes") {
+                    theme::empty_state(ui, translations::text(self.locale, "Ready to inspect"), translations::text(self.locale, "Refresh to load the current source data."));
                 }
                 return;
             };
@@ -1289,19 +1311,23 @@ impl Desktop {
                 ));
             });
             ui.small(translations::text(self.locale, "Eligibility uses task evidence and host measurements. Resource admission is checked for each request."));
-            ui.horizontal_wrapped(|ui| {
-                ui.small(translations::text(self.locale, "Capability generation"));
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(display_text(self.locale, &manifest["generation_id"]))
-                            .monospace()
-                            .size(10.0),
-                    )
-                    .truncate()
-                    .selectable(true),
-                )
-                .on_hover_text(display_text(self.locale, &manifest["generation_id"]));
-            });
+            egui::CollapsingHeader::new(translations::text(self.locale, "Generation details"))
+                .id_salt(("capability-generation", manifest["generation_id"].as_str()))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.small(translations::text(self.locale, "Capability generation"));
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(display_text(self.locale, &manifest["generation_id"]))
+                                    .monospace()
+                                    .size(10.0),
+                            )
+                            .truncate()
+                            .selectable(true),
+                        )
+                        .on_hover_text(display_text(self.locale, &manifest["generation_id"]));
+                    });
+                });
             ui.horizontal_wrapped(|ui| {
                 for (state, label) in [
                     ("green", "eligible"),
@@ -1321,13 +1347,6 @@ impl Desktop {
                 }
             });
             ui.add_space(8.0);
-            let columns = if ui.available_width() >= 900.0 {
-                3
-            } else if ui.available_width() >= 520.0 {
-                2
-            } else {
-                1
-            };
             let mut rows: Vec<_> = tasks.iter().collect();
             rows.sort_by_key(|(kind, cell)| {
                 (
@@ -1340,64 +1359,90 @@ impl Desktop {
                     *kind,
                 )
             });
-            for row in rows.chunks(columns) {
-                ui.columns(row.len(), |columns| {
-                    for (ui, (kind, cell)) in columns.iter_mut().zip(row) {
-                        theme::card(ui).inner_margin(12).show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            ui.horizontal_wrapped(|ui| {
-                                ui.strong(translations::capability_task_label(self.locale, kind))
-                                    .on_hover_text(*kind);
-                                let (state, label) = capability_state(cell);
-                                theme::badge(ui, translations::text(self.locale, label), capability_color(ui, state));
-                            });
-                            ui.add(egui::Label::new(capability_reason(cell, self.locale)).wrap());
-                            ui.small(format!("{} {}", translations::text(self.locale, "Task evidence:"), display_text(self.locale, &cell["quality"])));
-                            if let Some(routes) = cell["routes"].as_array() {
-                                if !routes.is_empty() {
-                                    egui::CollapsingHeader::new(format!(
-                                        "{} · {}",
-                                        translations::text(self.locale, "Qualified routes"),
-                                        routes.len()
-                                    ))
-                                    .id_salt(("capability-routes", *kind))
-                                    .show(ui, |ui| {
-                                        for (index, route) in routes.iter().take(8).enumerate() {
-                                            ui.separator();
-                                            ui.add(egui::Label::new(egui::RichText::new(display_text(self.locale, &route["model"])).strong()).wrap());
-                                            ui.add(egui::Label::new(format!("{} {}", translations::text(self.locale, "Purpose:"), display_text(self.locale, &route["purpose"]))).wrap());
-                                            ui.small(format!("{} · {} · {}", display_text(self.locale, &route["language"]), display_text(self.locale, &route["domain"]), display_text(self.locale, &route["modality"])));
-                                            ui.add(egui::Label::new(capability_envelope(route, self.locale)).wrap());
-                                            ui.small(format!("{} · {} · {}", display_text(self.locale, &route["provider"]), display_text(self.locale, &route["device_kind"]), display_text(self.locale, &route["device"])));
-                                            egui::CollapsingHeader::new(translations::text(self.locale, "Qualification evidence"))
-                                                .id_salt(("capability-evidence", *kind, index))
-                                                .show(ui, |ui| {
-                                                    for field in ["receipt_id", "model_digest"] {
-                                                        ui.add(egui::Label::new(format!("{}: {}", title(self.locale, field), display_text(self.locale, &route[field]))).wrap().selectable(true));
-                                                    }
-                                                    if let Some(p95) = route["p95_total_ms"].as_f64().filter(|value| value.is_finite() && *value > 0.0) {
-                                                        ui.small(format!("{} {p95:.0} ms; {}", translations::text(self.locale, "Host p95 estimate:"), translations::text(self.locale, "current queue and reservations are checked at admission.")));
-                                                    }
-                                                    evidence(ui, self.locale, &route["limits"]);
-                                                });
-                                        }
-                                        if routes.len() > 8 {
-                                            ui.small(format!(
-                                                "{} {}",
-                                                routes.len() - 8,
-                                                translations::text(
-                                                    self.locale,
-                                                    "additional qualified routes in this snapshot are not shown"
-                                                )
-                                            ));
-                                        }
-                                    });
-                                }
-                            }
-                            if cell["routes_truncated"] == true {
-                                ui.small(translations::text(self.locale, "Additional qualified routes were omitted from this bounded snapshot."));
+            let mut groups: std::collections::BTreeMap<String, Vec<(&str, &Value)>> =
+                std::collections::BTreeMap::new();
+            for (kind, cell) in rows {
+                groups
+                    .entry(capability_reason(cell, self.locale))
+                    .or_default()
+                    .push((kind, cell));
+            }
+            for (reason, group) in groups {
+                ui.group(|ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(egui::Label::new(egui::RichText::new(reason).strong()).wrap());
+                        theme::badge(
+                            ui,
+                            &format!("{} {}", group.len(), translations::text(self.locale, "tasks")),
+                            theme::muted(ui),
+                        );
+                    });
+                    let qualities: std::collections::BTreeSet<_> = group
+                        .iter()
+                        .map(|(_, cell)| capability_quality(cell, self.locale))
+                        .collect();
+                    let shared_quality = (qualities.len() == 1)
+                        .then(|| qualities.iter().next().cloned())
+                        .flatten();
+                    if let Some(quality) = shared_quality.as_deref() {
+                        ui.small(format!("{} {quality}", translations::text(self.locale, "Task evidence:")));
+                    }
+                    for (kind, cell) in &group {
+                        ui.separator();
+                        ui.horizontal_wrapped(|ui| {
+                            ui.strong(translations::capability_task_label(self.locale, kind))
+                                .on_hover_text(*kind);
+                            let (state, label) = capability_state(cell);
+                            theme::badge(ui, translations::text(self.locale, label), capability_color(ui, state));
+                            if shared_quality.is_none() {
+                                ui.small(format!("{} {}", translations::text(self.locale, "Task evidence:"), capability_quality(cell, self.locale)));
                             }
                         });
+                        if let Some(routes) = cell["routes"].as_array() {
+                            if !routes.is_empty() {
+                                egui::CollapsingHeader::new(format!(
+                                    "{} · {}",
+                                    translations::text(self.locale, "Qualified routes"),
+                                    routes.len()
+                                ))
+                                .id_salt(("capability-routes", *kind))
+                                .show(ui, |ui| {
+                                    for (index, route) in routes.iter().take(8).enumerate() {
+                                        ui.separator();
+                                        ui.add(egui::Label::new(egui::RichText::new(display_text(self.locale, &route["model"])).strong()).wrap());
+                                        ui.add(egui::Label::new(format!("{} {}", translations::text(self.locale, "Purpose:"), display_text(self.locale, &route["purpose"]))).wrap());
+                                        ui.small(format!("{} · {} · {}", display_text(self.locale, &route["language"]), display_text(self.locale, &route["domain"]), display_text(self.locale, &route["modality"])));
+                                        ui.add(egui::Label::new(capability_envelope(route, self.locale)).wrap());
+                                        ui.small(format!("{} · {} · {}", display_text(self.locale, &route["provider"]), display_text(self.locale, &route["device_kind"]), display_text(self.locale, &route["device"])));
+                                        egui::CollapsingHeader::new(translations::text(self.locale, "Qualification evidence"))
+                                            .id_salt(("capability-evidence", *kind, index))
+                                            .show(ui, |ui| {
+                                                for field in ["receipt_id", "model_digest"] {
+                                                    ui.add(egui::Label::new(format!("{}: {}", title(self.locale, field), display_text(self.locale, &route[field]))).wrap().selectable(true));
+                                                }
+                                                if let Some(p95) = route["p95_total_ms"].as_f64().filter(|value| value.is_finite() && *value > 0.0) {
+                                                    ui.small(format!("{} {p95:.0} ms; {}", translations::text(self.locale, "Host p95 estimate:"), translations::text(self.locale, "current queue and reservations are checked at admission.")));
+                                                }
+                                                evidence(ui, self.locale, &route["limits"]);
+                                            });
+                                    }
+                                    if routes.len() > 8 {
+                                        ui.small(format!(
+                                            "{} {}",
+                                            routes.len() - 8,
+                                            translations::text(
+                                                self.locale,
+                                                "additional qualified routes in this snapshot are not shown"
+                                            )
+                                        ));
+                                    }
+                                });
+                            }
+                        }
+                        if cell["routes_truncated"] == true {
+                            ui.small(translations::text(self.locale, "Additional qualified routes were omitted from this bounded snapshot."));
+                        }
                     }
                 });
                 ui.add_space(6.0);
@@ -2389,7 +2434,7 @@ mod tests {
         for expected in [
             "Qualified local tasks",
             "Classification",
-            "generation-a",
+            "Generation details",
             "1 eligible",
             "1 unknown",
             "Qualified routes · 9",
@@ -2400,10 +2445,36 @@ mod tests {
                 "missing capability evidence: {expected} in {content}"
             );
         }
+        assert!(!content.contains("generation-a"));
         assert!(!content.contains("tiny-specialist"));
         assert!(!content.contains("Purpose: log_level"));
         assert!(!content.contains("Input ≤ 2048 tokens"));
-        let position = disclosure(&output, "Qualified routes · 9").center();
+        let generation_details = disclosure(&output, "Generation details").center();
+        for pressed in [true, false] {
+            let _ = crate::run_ui_frame(
+                &ctx,
+                input(
+                    size,
+                    vec![
+                        egui::Event::PointerMoved(generation_details),
+                        egui::Event::PointerButton {
+                            pos: generation_details,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                ),
+                |ui| app.render_ui(ui),
+            );
+        }
+        let _ = crate::run_ui_frame(&ctx, input(size, vec![]), |ui| app.render_ui(ui));
+        let mut opened_generation = crate::run_ui_frame(&ctx, input(size, vec![]), |ui| app.render_ui(ui));
+        for _ in 0..4 {
+            opened_generation = crate::run_ui_frame(&ctx, input(size, vec![]), |ui| app.render_ui(ui));
+        }
+        assert!(painted(&opened_generation).contains("generation-a"));
+        let position = disclosure(&opened_generation, "Qualified routes · 9").center();
         for pressed in [true, false] {
             let _ = crate::run_ui_frame(
                 &ctx,
@@ -2470,6 +2541,51 @@ mod tests {
         );
         assert!(!content.contains("Capability models"));
         assert!(!content.contains("Configured on"));
+    }
+
+    #[test]
+    fn capability_rows_share_common_reason_and_evidence_in_english_and_czech() {
+        let mut tasks = serde_json::Map::new();
+        for id in [
+            "semantic_analysis", "repository_review", "cross_file_design", "code_generation",
+            "vision", "automation", "reranking", "bounded_local_work", "search_summaries",
+            "extract", "summarize", "compress", "preprocess", "embedding", "laya_advice",
+            "transcription", "classify",
+        ] {
+            tasks.insert(id.into(), json!({
+                "state":"grey", "quality":"unknown", "reason":"insufficient_task_evidence", "routes":[]
+            }));
+        }
+        tasks.insert("conditional_task".into(), json!({
+            "state":"amber", "quality":"partial", "reason":"compatible_host_envelope_missing", "routes":[]
+        }));
+        let data = json!({"version":"test","features":{"tasks":true},
+            "capability_generation":"long-generation-identity-0123456789",
+            "execution_capabilities":{"schema_version":2,"generation_id":"long-generation-identity-0123456789",
+                "profile":"cpu","tasks":tasks}});
+        for (locale, common_reason, common_quality, conditional, unknown, varied_quality) in [
+            (crate::settings::Locale::English,
+                "Current task qualification is missing or insufficient.",
+                "Task evidence: Unknown", "Conditional", "Unknown", "Task evidence: partial"),
+            (crate::settings::Locale::Czech,
+                "Aktuální kvalifikace úlohy chybí nebo je nedostatečná.",
+                "Důkazy o úloze: Neznámé", "Podmíněné", "Neznámé", "Důkazy o úloze: partial"),
+        ] {
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let mut app = app("Capabilities", data.clone());
+            app.locale = locale;
+            let output = crate::run_ui_frame(&ctx, input(egui::vec2(1000.0, 2400.0), vec![]), |ui| {
+                app.capability_cards(ui, &ctx, &data);
+            });
+            let rendered = painted(&output);
+            assert_eq!(rendered.matches(common_reason).count(), 1, "{rendered}");
+            assert_eq!(rendered.matches(common_quality).count(), 1, "{rendered}");
+            assert!(rendered.contains(conditional), "{rendered}");
+            assert!(rendered.contains(unknown), "{rendered}");
+            assert!(rendered.contains(varied_quality), "{rendered}");
+            assert!(!rendered.contains("long-generation-identity-0123456789"));
+        }
     }
 
     #[test]
@@ -2631,6 +2747,16 @@ mod tests {
         let text = painted(&output);
         assert!(text.contains("Choose from Tasks"));
         assert!(!text.contains("old note") && !text.contains("Load task data"));
+        (app.page, app.view) = view_destination("Managed processes").unwrap();
+        app.insights.task_id.clear();
+        assert!(app.insight_request().is_none());
+        let output = crate::run_ui_frame(&ctx, input(egui::vec2(680.0, 420.0), vec![]), |ui| {
+            assert!(app.render_insight(ui, &ctx));
+        });
+        let text = painted(&output);
+        assert!(text.contains("Choose from Tasks"));
+        assert!(!text.contains("Launch") && !text.contains("Start process"));
+        assert!(app.insight_request().is_none());
         (app.page, app.view) = view_destination("Agent swarms").unwrap();
         app.insights.swarm_id = "previous".into();
         app.insights.swarm_offset = 100;

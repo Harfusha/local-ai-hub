@@ -1230,6 +1230,16 @@ impl Desktop {
 
     fn selected_plan_actions(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.current() == "Plans"
+            && ui.add_enabled_ui(
+                self.can_navigate() && !self.repo.trim().is_empty() && !self.entity.trim().is_empty(),
+                |ui| theme::quiet_button(ui, translations::text(self.locale, "Open plan execution")),
+            ).inner.clicked()
+        {
+            let plan_id = self.entity.clone();
+            self.open_plan_execution(ctx, &plan_id);
+            return;
+        }
+        if self.current() == "Plans"
             && ui
                 .add_enabled(
                     !self.repo.trim().is_empty() && !self.entity.trim().is_empty(),

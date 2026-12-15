@@ -377,6 +377,22 @@ impl Desktop {
         self.refresh(ctx);
     }
 
+    pub(crate) fn open_plan_execution(&mut self, ctx: &egui::Context, plan_id: &str) {
+        if self.repo.trim().is_empty() || !valid_id(plan_id) || !self.can_navigate() {
+            return;
+        }
+        let (page, view) = view_destination("Plan execution").expect("plan execution");
+        if !self.navigate(page, view) {
+            return;
+        }
+        if self.plan_execution_id != plan_id {
+            self.plan_execution_id = plan_id.to_owned();
+            // Plan editor drafts belong to coordination state and survive this read-only deep link.
+            self.reset_execution_target(false);
+        }
+        self.refresh(ctx);
+    }
+
     pub(super) fn execution(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.repo.trim().is_empty() {
             if theme::quiet_button(ui, translations::text(self.locale, "Choose project")).clicked() {
@@ -389,11 +405,7 @@ impl Desktop {
             let dirty = self.execution.has_draft();
             let locale = self.locale;
             let t = |key| translations::text(locale, key);
-            if ui.add_enabled_ui(editable && !dirty, |ui| {
-                labelled_input(ui, t("Agent OS task ID"), &mut self.entity)
-            }).inner.changed() {
-                self.reset_execution_target(true);
-            }
+            let had_task = valid_id(&self.entity);
             // Keep the same UI scope when typing creates the draft.
             ui.scope(|ui| {
                 if dirty {
@@ -415,16 +427,57 @@ impl Desktop {
                     });
                 }
             });
-            if !valid_id(&self.entity) {
-                if !self.entity.is_empty() {
-                    ui.label(t("Remove spaces around the task ID."));
-                } else {
-                    ui.small(t("No task selected. Enter its exact ID or choose a task from this project."));
+            if had_task {
+                let mut choose_task = false;
+                ui.horizontal_wrapped(|ui| {
+                    ui.small(t("Agent OS task ID"));
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&self.entity).small().monospace(),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(&self.entity);
+                    choose_task = theme::quiet_button(ui, t("Choose a task")).clicked();
+                });
+                if choose_task {
+                    let (page, view) = view_destination("Tasks").expect("task list");
+                    self.open_destination(ctx, page, view);
+                    return;
                 }
+            } else {
+                ui.small(t(if self.entity.is_empty() {
+                    "Choose a task from this project, or enter its exact ID manually."
+                } else {
+                    "Remove spaces around the task ID."
+                }));
                 if theme::primary_button(ui, t("Choose a task")).clicked() {
                     let (page, view) = view_destination("Tasks").expect("task list");
                     self.open_destination(ctx, page, view);
+                    return;
                 }
+            }
+            let manual_id_label = if had_task {
+                "Change task ID manually"
+            } else {
+                "Enter task ID manually"
+            };
+            let mut task_id_changed = false;
+            egui::CollapsingHeader::new(manual_id_label)
+                .id_salt(("work_center_id_manual", self.scope_id))
+                .default_open(!self.entity.is_empty() && !had_task)
+                .show(ui, |ui| {
+                task_id_changed = ui
+                    .add_enabled_ui(editable && !dirty, |ui| {
+                        labelled_input(ui, t("Agent OS task ID"), &mut self.entity)
+                    })
+                    .inner
+                    .changed();
+                });
+            if task_id_changed {
+                self.reset_execution_target(true);
+            }
+            if !valid_id(&self.entity) {
                 return;
             }
             let mut action = None;
@@ -515,26 +568,34 @@ impl Desktop {
                 self.work_center_mutations(ui, ctx, &snapshot);
             }
         } else {
-            if labelled_input(
-                ui,
-                translations::text(self.locale, "Repository plan ID"),
-                &mut self.plan_execution_id,
-            )
-            .changed()
-            {
-                self.reset_execution_target(false);
-            }
             let plan_id_valid = valid_id(&self.plan_execution_id);
+            if plan_id_valid {
+                ui.horizontal_wrapped(|ui| {
+                    ui.small(translations::text(self.locale, "Repository plan ID"));
+                    ui.add(egui::Label::new(egui::RichText::new(&self.plan_execution_id).small().monospace()).truncate())
+                        .on_hover_text(&self.plan_execution_id);
+                });
+            }
             if !plan_id_valid {
                 ui.small(translations::text(
                     self.locale,
                     if self.plan_execution_id.is_empty() {
-                        "No plan selected. Enter its exact ID or choose a plan from this project."
+                        "Choose a plan from this project, or enter its exact ID manually."
                     } else {
                         "Remove spaces around the repository plan ID."
                     },
                 ));
             }
+            let manual_id_label = if plan_id_valid { "Change plan ID manually" } else { "Enter plan ID manually" };
+            let mut plan_id_changed = false;
+            egui::CollapsingHeader::new(translations::text(self.locale, manual_id_label))
+                .id_salt(("plan_execution_id_manual", self.scope_id))
+                .default_open(!self.plan_execution_id.is_empty() && !plan_id_valid)
+                .show(ui, |ui| {
+                    plan_id_changed = labelled_input(ui, translations::text(self.locale, "Repository plan ID"), &mut self.plan_execution_id).changed();
+                });
+            if plan_id_changed { self.reset_execution_target(false); }
+            let plan_id_valid = valid_id(&self.plan_execution_id);
             let mut load_plan = false;
             let mut choose_plan = false;
             ui.horizontal_wrapped(|ui| {
@@ -1025,6 +1086,31 @@ mod integration_tests {
         app.execution.reset_form();
         assert!(!app.execution.has_draft());
         assert_eq!(app.execution.work_center_offset, 12);
+    }
+
+    #[test]
+    fn selected_plan_deep_link_keeps_editor_draft_and_requests_only_that_plan() {
+        let ctx = egui::Context::default();
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.repo = "fixture".into();
+        let (plans_page, plans_view) = view_destination("Plans").unwrap();
+        assert!(app.navigate(plans_page, plans_view));
+        app.entity = "plan_exact".into();
+        let value = json!({"success":true,"file_revision":"rev1","plan":{
+            "id":"plan_exact","title":"Release","description":"Drafted description",
+            "tasks":{"task_ui":{"title":"Review","description":"Review the app","acceptance_criteria":["Useful UI"]}}}});
+        let mut draft = crate::plan_draft::PlanDraft::from_response(&value, "plan_exact", "").unwrap();
+        draft.edited.insert("description".into(), json!("Keep this draft"));
+        app.plan_draft = Some(draft);
+        app.open_plan_execution(&ctx, "plan_exact");
+        assert_eq!(app.current(), "Plan execution");
+        assert_eq!(app.plan_execution_id, "plan_exact");
+        let request_key = &app.operations.last().unwrap().key;
+        assert!(request_key.starts_with("execution_plan:"));
+        assert!(request_key.contains("plan_exact") && request_key.contains("fixture"));
+        assert!(app.navigate(plans_page, plans_view));
+        assert_eq!(app.plan_draft.as_ref().unwrap().edited["description"], "Keep this draft");
     }
 
     #[test]

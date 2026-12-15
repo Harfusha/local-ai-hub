@@ -1374,14 +1374,6 @@ impl Desktop {
                 self.knowledge_limit,
             );
         if search.is_none() && !self.knowledge_workflow.editor.loaded {
-            ui.add_space(8.0);
-            ui.label(
-                egui::RichText::new(translations::text(
-                    self.locale,
-                    "Declarations capture behavior and requirements; indexed files find code and documentation passages.",
-                ))
-                .color(theme::muted(ui)),
-            );
             return;
         }
         ui.add_space(4.0);
@@ -2161,6 +2153,11 @@ impl Desktop {
             })
             .inner;
         ui.menu_button(translations::text(self.locale, "Search options"), |ui| {
+            ui.small(translations::text(
+                self.locale,
+                "Declarations capture behavior and requirements; indexed files find code and documentation passages.",
+            ));
+            ui.separator();
             ui.horizontal(|ui| {
                 let label = ui.label(translations::text(self.locale, "Result limit"));
                 ui.add(egui::DragValue::new(&mut self.knowledge_limit).range(1..=32))
@@ -3421,6 +3418,42 @@ mod tests {
         assert!(labels.contains(&"Select another project"));
         assert!(labels.contains(&"Error details"));
         assert!(!labels.contains(&"Browse all"));
+    }
+
+    #[test]
+    fn uninitialized_knowledge_catalog_has_localized_recovery_without_raw_error() {
+        for locale in [
+            crate::settings::Locale::English,
+            crate::settings::Locale::Czech,
+        ] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            app.knowledge_workflow.editor.loaded = false;
+            app.knowledge_workflow.editor.draft = None;
+            app.knowledge_workflow.editor.notice =
+                Some("FileNotFoundError: catalog not found".into());
+            let context = egui::Context::default();
+            context.enable_accesskit();
+            theme::install(&context);
+
+            let output = editor_frame(&mut app, &context, vec![]);
+            let visible = rendered_text(&output);
+            assert!(visible.contains(translations::text(
+                locale,
+                "The knowledge catalog is not available. Initialize knowledge for this project, then load it again.",
+            )));
+            assert!(visible.contains(translations::text(locale, "Open initialization form")));
+            assert!(visible.contains(translations::text(locale, "Technical details")));
+            assert!(!visible.contains("FileNotFoundError"));
+
+            click_editor_control(
+                &mut app,
+                &context,
+                translations::text(locale, "Open initialization form"),
+            );
+            assert!(app.knowledge_workflow.section == Section::Advanced);
+            assert!(app.operations.is_empty() && app.pending.is_none());
+        }
     }
 
     #[test]
