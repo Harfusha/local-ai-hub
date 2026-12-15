@@ -911,124 +911,148 @@ impl Desktop {
             return;
         }
         if self.current() == "Agent event stream" {
-            let scope_ready = !self.repo.trim().is_empty() && !self.stream_id.trim().is_empty();
-            theme::section_heading(
-                ui,
-                translations::text(self.locale, "Event stream"),
-                translations::text(
-                    self.locale,
-                    "Read a recorded page or collect live activity for the selected stream.",
-                ),
-            );
-            let label = ui.label(translations::text(
+            let project_root = self.repo.clone();
+            let choose_task = ui
+                .add_enabled(
+                    !project_root.trim().is_empty() && self.can_navigate(),
+                    egui::Button::new(translations::text(self.locale, "Choose a task")),
+                )
+                .clicked();
+            ui.label(translations::text(
                 self.locale,
-                "Scoped agent event stream ID (repository root required)",
+                "Choose a task in this project, then open its Run events. The task ID and project are checked before events load.",
             ));
-            if ui
-                .text_edit_singleline(&mut self.stream_id)
-                .labelled_by(label.id)
-                .changed()
-            {
-                self.event_cursor = 0;
-                self.event_kind_filter.clear();
-                self.event_severity_filter.clear();
-                self.event_source_filter.clear();
-                self.clear_response();
+            if project_root.trim().is_empty() {
+                ui.small(translations::text(self.locale, "Select a project to browse task events."));
+            } else {
+                ui.small(
+                    translations::text(self.locale, "Selected project: {root}")
+                        .replace("{root}", &project_root),
+                );
             }
-            ui.horizontal_wrapped(|ui| {
-                egui::ComboBox::from_label(translations::text(self.locale, "Event severity"))
-                    .selected_text(if self.event_severity_filter.is_empty() {
-                        translations::text(self.locale, "All severities")
-                    } else {
-                        event_severity_label(self.locale, &self.event_severity_filter)
-                    })
-                    .show_ui(ui, |ui| {
-                        for (value, label) in [
-                            ("", translations::text(self.locale, "All severities")),
-                            ("failure", translations::text(self.locale, "Failures")),
-                            ("warning", translations::text(self.locale, "Warnings")),
-                            ("success", translations::text(self.locale, "Successful")),
-                            (
-                                "info",
-                                translations::text(
-                                    self.locale,
-                                    "Informational / result unreported",
-                                ),
-                            ),
-                        ] {
+            if choose_task {
+                let (page, view) =
+                    crate::navigation::view_destination("Tasks").expect("Tasks view exists");
+                self.open_destination(ctx, page, view);
+                return;
+            }
+
+            egui::CollapsingHeader::new(translations::text(self.locale, "Advanced stream options"))
+                .id_salt(("agent_event_advanced", self.scope_id))
+                .default_open(!self.stream_id.trim().is_empty())
+                .show(ui, |ui| {
+                    ui.small(translations::text(
+                        self.locale,
+                        "Use this when you already know the stream ID.",
+                    ));
+                    let scope_ready =
+                        !self.repo.trim().is_empty() && !self.stream_id.trim().is_empty();
+                    let label = ui.label(translations::text(self.locale, "Stream ID"));
+                    if ui
+                        .text_edit_singleline(&mut self.stream_id)
+                        .labelled_by(label.id)
+                        .changed()
+                    {
+                        self.event_cursor = 0;
+                        self.event_kind_filter.clear();
+                        self.event_severity_filter.clear();
+                        self.event_source_filter.clear();
+                        self.clear_response();
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        egui::ComboBox::from_label(translations::text(self.locale, "Event severity"))
+                            .selected_text(if self.event_severity_filter.is_empty() {
+                                translations::text(self.locale, "All severities")
+                            } else {
+                                event_severity_label(self.locale, &self.event_severity_filter)
+                            })
+                            .show_ui(ui, |ui| {
+                                for (value, label) in [
+                                    ("", translations::text(self.locale, "All severities")),
+                                    ("failure", translations::text(self.locale, "Failures")),
+                                    ("warning", translations::text(self.locale, "Warnings")),
+                                    ("success", translations::text(self.locale, "Successful")),
+                                    (
+                                        "info",
+                                        translations::text(
+                                            self.locale,
+                                            "Informational / result unreported",
+                                        ),
+                                    ),
+                                ] {
+                                    ui.selectable_value(
+                                        &mut self.event_severity_filter,
+                                        value.to_owned(),
+                                        label,
+                                    );
+                                }
+                            });
+                        let label = ui.label(translations::text(self.locale, "Event source"));
+                        ui.text_edit_singleline(&mut self.event_source_filter)
+                            .labelled_by(label.id);
+                    });
+                    let kinds: BTreeSet<String> = self
+                        .snapshot
+                        .as_ref()
+                        .filter(|_| self.snapshot_view == "Agent event stream")
+                        .and_then(|value| value["events"].as_array())
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|event| event["kind"].as_str().map(str::to_owned))
+                        .collect();
+                    egui::ComboBox::from_label(translations::text(self.locale, "Event kind filter"))
+                        .selected_text(if self.event_kind_filter.is_empty() {
+                            translations::text(self.locale, "All event kinds")
+                        } else {
+                            &self.event_kind_filter
+                        })
+                        .show_ui(ui, |ui| {
                             ui.selectable_value(
-                                &mut self.event_severity_filter,
-                                value.to_owned(),
-                                label,
+                                &mut self.event_kind_filter,
+                                String::new(),
+                                translations::text(self.locale, "All event kinds"),
                             );
+                            for kind in kinds {
+                                ui.selectable_value(&mut self.event_kind_filter, kind.clone(), kind);
+                            }
+                        });
+                    ui.small(translations::text(
+                        self.locale,
+                        "Filter events by severity, source or type.",
+                    ));
+                    ui.horizontal_wrapped(|ui| {
+                        let label = ui.label(translations::text(self.locale, "Start after event"));
+                        if ui
+                            .add(egui::DragValue::new(&mut self.event_cursor).range(0..=i64::MAX))
+                            .labelled_by(label.id)
+                            .changed()
+                        {
+                            self.auto_live = false;
+                            self.live_events.clear();
+                        }
+                        if ui
+                            .add_enabled(
+                                scope_ready,
+                                egui::Button::new(translations::text(self.locale, "Read event history")),
+                            )
+                            .clicked()
+                        {
+                            self.auto_live = false;
+                            self.live_events.clear();
+                            self.refresh(ctx);
+                        }
+                        if ui
+                            .add_enabled(
+                                scope_ready,
+                                egui::Button::new(translations::text(self.locale, "Listen for live events (5 seconds)")),
+                            )
+                            .clicked()
+                        {
+                            self.submit(ctx, "Agent event stream".into(), request("event_stream",
+                                json!({"root": self.repo, "stream": self.stream_id, "after": self.event_cursor})));
                         }
                     });
-                let label = ui.label(translations::text(self.locale, "Event source"));
-                ui.text_edit_singleline(&mut self.event_source_filter)
-                    .labelled_by(label.id);
-            });
-            let kinds: BTreeSet<String> = self
-                .snapshot
-                .as_ref()
-                .filter(|_| self.snapshot_view == "Agent event stream")
-                .and_then(|value| value["events"].as_array())
-                .into_iter()
-                .flatten()
-                .filter_map(|event| event["kind"].as_str().map(str::to_owned))
-                .collect();
-            egui::ComboBox::from_label(translations::text(self.locale, "Event kind filter"))
-                .selected_text(if self.event_kind_filter.is_empty() {
-                    translations::text(self.locale, "All event kinds")
-                } else {
-                    &self.event_kind_filter
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(
-                        &mut self.event_kind_filter,
-                        String::new(),
-                        translations::text(self.locale, "All event kinds"),
-                    );
-                    for kind in kinds {
-                        ui.selectable_value(&mut self.event_kind_filter, kind.clone(), kind);
-                    }
                 });
-            ui.small(translations::text(
-                self.locale,
-                "Filter by event kind; open a record for its full detail.",
-            ));
-            ui.horizontal_wrapped(|ui| {
-                let label = ui.label(translations::text(self.locale, "Resume after sequence"));
-                if ui
-                    .add(egui::DragValue::new(&mut self.event_cursor).range(0..=i64::MAX))
-                    .labelled_by(label.id)
-                    .changed()
-                {
-                    self.auto_live = false;
-                    self.live_events.clear();
-                }
-                if ui
-                    .add_enabled(
-                        scope_ready,
-                        egui::Button::new(translations::text(self.locale, "Read history page")),
-                    )
-                    .clicked()
-                {
-                    self.auto_live = false;
-                    self.live_events.clear();
-                    self.refresh(ctx);
-                }
-                if ui
-                    .add_enabled(
-                        scope_ready,
-                        egui::Button::new(translations::text(self.locale, "Collect live SSE (5 seconds)")),
-                    )
-                    .clicked()
-                {
-                    self.submit(ctx, "Agent event stream".into(), request("event_stream",
-                        json!({"root": self.repo, "stream": self.stream_id, "after": self.event_cursor})));
-                }
-            });
-            ui.small(translations::text(self.locale, "Retention gaps and cursor resets are reported in Raw fields. Live follow is opt-in, pauses when hidden or unfocused, and retains at most 500 records."));
         }
     }
 }
@@ -1325,16 +1349,23 @@ mod tests {
                 combo.bounds().is_some(),
                 "ComboBox should have visible bounds"
             );
-            for key in [egui::Key::Tab, egui::Key::Tab, egui::Key::Enter] {
+            let bounds = combo.bounds().expect("ComboBox has bounds");
+            let position = egui::pos2(
+                ((bounds.x0 + bounds.x1) * 0.5) as f32,
+                ((bounds.y0 + bounds.y1) * 0.5) as f32,
+            );
+            for pressed in [true, false] {
                 let _ = frame(
                     &mut app,
-                    vec![egui::Event::Key {
-                        key,
-                        physical_key: None,
-                        pressed: true,
-                        repeat: false,
-                        modifiers: egui::Modifiers::NONE,
-                    }],
+                    vec![
+                        egui::Event::PointerMoved(position),
+                        egui::Event::PointerButton {
+                            pos: position,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
                 );
             }
             let opened = frame(&mut app, vec![]);
@@ -1611,7 +1642,7 @@ mod tests {
         app.locale = crate::settings::Locale::English;
         (app.page, app.view) = crate::navigation::view_destination("Agent event stream").unwrap();
         app.repo.clear();
-        app.stream_id.clear();
+        app.stream_id = "stream-1".into();
 
         let frame = |app: &mut Desktop| {
             crate::run_ui_frame(
@@ -1628,7 +1659,7 @@ mod tests {
         };
         let _ = frame(&mut app);
         let tree = frame(&mut app).platform_output.accesskit_update.unwrap();
-        for label in ["Read history page", "Collect live SSE (5 seconds)"] {
+        for label in ["Read event history", "Listen for live events (5 seconds)"] {
             let button = tree
                 .nodes
                 .iter()
@@ -1641,10 +1672,9 @@ mod tests {
         }
 
         app.repo = "/repo".into();
-        app.stream_id = "stream-1".into();
         let _ = frame(&mut app);
         let tree = frame(&mut app).platform_output.accesskit_update.unwrap();
-        for label in ["Read history page", "Collect live SSE (5 seconds)"] {
+        for label in ["Read event history", "Listen for live events (5 seconds)"] {
             let button = tree
                 .nodes
                 .iter()
@@ -1655,6 +1685,85 @@ mod tests {
                 "{label} needs an accepted project and stream"
             );
         }
+
+        app.stream_id.clear();
+        let _ = frame(&mut app);
+        let tree = frame(&mut app).platform_output.accesskit_update.unwrap();
+        for label in ["Read event history", "Listen for live events (5 seconds)"] {
+            let button = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == egui::Role::Button && node.label() == Some(label))
+                .unwrap_or_else(|| panic!("Missing {label}"));
+            assert!(button.1.is_disabled(), "{label} needs a stream ID");
+        }
+    }
+
+    #[test]
+    fn agent_event_stream_offers_task_selection_in_the_current_project() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.locale = crate::settings::Locale::English;
+        app.repo = "C:/projects/verified-task-root".into();
+        app.stream_id.clear();
+        (app.page, app.view) = crate::navigation::view_destination("Agent event stream").unwrap();
+
+        let frame = |app: &mut Desktop, events| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 800.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.activity(ui, &ctx),
+            )
+        };
+
+        let _ = frame(&mut app, vec![]);
+        let output = frame(&mut app, vec![]);
+        let tree = output.platform_output.accesskit_update.unwrap();
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.label() == Some("Choose a task") && !node.is_disabled()
+        }));
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.label().or_else(|| node.value())
+                == Some("Selected project: C:/projects/verified-task-root")
+        }));
+        assert!(!tree.nodes.iter().any(|(_, node)| node.label() == Some("Stream ID")));
+
+        let bounds = tree.nodes.iter().find_map(|(_, node)| {
+            (node.label() == Some("Choose a task"))
+                .then(|| node.bounds())
+                .flatten()
+        }).expect("task chooser button has bounds");
+        let position = egui::pos2(
+            ((bounds.x0 + bounds.x1) * 0.5) as f32,
+            ((bounds.y0 + bounds.y1) * 0.5) as f32,
+        );
+        for pressed in [true, false] {
+            let _ = frame(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(position),
+                    egui::Event::PointerButton {
+                        pos: position,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert_eq!(app.current(), "Tasks");
+        assert_eq!(app.repo, "C:/projects/verified-task-root");
+        assert!(app.stream_id.is_empty());
     }
 
     #[test]

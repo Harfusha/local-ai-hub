@@ -1987,12 +1987,25 @@ impl Desktop {
                 }
             }
             let endpoint_content_width = ui.available_width();
-            let compact_endpoint_filters = endpoint_content_width < 500.0;
+            let compact_endpoint_filters = endpoint_content_width < 620.0;
             let narrow_endpoint_sort = endpoint_content_width < 850.0;
             let short_sort_label = narrow_endpoint_sort;
             let ranking_id = Self::endpoint_rankings_id(self.scope_id, &self.endpoint_scope);
             let show_rankings = self.endpoint_scope != "unused"
                 && ui.data_mut(|data| data.get_temp::<bool>(ranking_id).unwrap_or(false));
+            let options_id = egui::Id::unique(("endpoint_options", self.scope_id));
+            let options_open = ui.data_mut(|data| data.get_temp::<bool>(options_id).unwrap_or(false));
+            let reset_endpoint_filters = self.endpoint_scope != "all"
+                || self.endpoint_type != "all"
+                || self.endpoint_sort != "calls"
+                || !self.endpoint_desc
+                || !self.filter.trim().is_empty();
+            let options_active = reset_endpoint_filters || options_open;
+            let options_label = if options_active {
+                translations::text(self.locale, "Filter & sort · active")
+            } else {
+                translations::text(self.locale, "Filter & sort")
+            };
             let sort_locale = self.locale;
             let sort_scope = self.scope_id;
             let draw_sort = |ui: &mut egui::Ui, sort: &mut String, descending: &mut bool| {
@@ -2052,8 +2065,6 @@ impl Desktop {
                 {
                     ui.data_mut(|data| data.insert_temp(ranking_id, true));
                 }
-                let options_id = egui::Id::unique(("endpoint_options", self.scope_id));
-                let options_open = ui.data_mut(|data| data.get_temp::<bool>(options_id).unwrap_or(false));
                 if !compact_endpoint_filters
                     && ui
                         .selectable_label(
@@ -2093,17 +2104,7 @@ impl Desktop {
                         .labelled_by(label.id);
                 };
                 if compact_endpoint_filters {
-                    let type_label = match self.endpoint_type.as_str() {
-                        "endpoint" => translations::text(self.locale, "HTTP endpoints"),
-                        "mcp" => translations::text(self.locale, "MCP tools"),
-                        _ => "",
-                    };
-                    let filter_label = if type_label.is_empty() {
-                        translations::text(self.locale, "Filters").to_owned()
-                    } else {
-                        format!("{} · {type_label}", translations::text(self.locale, "Filters"))
-                    };
-                    ui.menu_button(filter_label, |ui| {
+                    ui.menu_button(options_label, |ui| {
                         ui.horizontal_wrapped(|ui| draw_type(ui, &mut self.endpoint_type));
                         if !show_rankings {
                             ui.horizontal_wrapped(|ui| {
@@ -2123,7 +2124,22 @@ impl Desktop {
                         }
                     })
                     .response
-                    .on_hover_text(translations::text(self.locale, "Filter endpoint type and list order"));
+                    .on_hover_text(translations::text(
+                        self.locale,
+                        "Filter, sort and manage endpoint statistics",
+                    ));
+                    if reset_endpoint_filters
+                        && ui
+                            .button(translations::text(self.locale, "Reset filters"))
+                            .clicked()
+                    {
+                        self.endpoint_scope = "all".into();
+                        self.endpoint_type = "all".into();
+                        self.endpoint_sort = "calls".into();
+                        self.endpoint_desc = true;
+                        self.filter.clear();
+                        ui.data_mut(|data| data.insert_temp(options_id, false));
+                    }
                 } else {
                     draw_type(ui, &mut self.endpoint_type);
                     if !show_rankings && !narrow_endpoint_sort {
@@ -3424,45 +3440,116 @@ mod endpoint_filter_combo_accessibility_tests {
     }
 
     #[test]
-    fn constrained_endpoint_sort_keeps_controls_inside_530_px_content() {
-        for (locale, full_p95_label) in [
-            (Locale::English, "95th percentile (ms)"),
-            (Locale::Czech, "95. percentil (ms)"),
-        ] {
+    fn constrained_endpoint_options_collapse_controls_and_keep_reset_accessible() {
+        for locale in [Locale::English, Locale::Czech] {
             let mut app = Desktop::new();
             app.auto_probe = false;
             app.locale = locale;
+            app.endpoint_type = "endpoint".into();
             app.endpoint_sort = "p95_ms".into();
+            app.endpoint_desc = false;
+            app.filter = "/api".into();
             let (page, view) = crate::view_destination("Endpoint analytics").unwrap();
             assert!(app.navigate(page, view));
+            app.snapshot_view = "Endpoint analytics".into();
+            app.snapshot = Some(serde_json::json!({
+                "success": true,
+                "available": true,
+                "window": "stored_since_reset",
+                "total_items": 10,
+                "active_count": 6,
+                "failing_count": 2,
+                "slow_count": 3,
+                "unused_count": 4
+            }));
 
             let context = egui::Context::default();
             context.enable_accesskit();
-            let output = crate::run_ui_frame(
-                &context,
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(530.0, 760.0),
-                    )),
-                    ..Default::default()
-                },
-                |ui| app.requests(ui, &context),
-            );
-            let nodes = output.platform_output.accesskit_update.unwrap().nodes;
-            let bounds = |predicate: &dyn Fn(&egui::accesskit::Node) -> bool| {
+            let frame = |app: &mut Desktop, events| {
+                crate::run_ui_frame(
+                    &context,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(530.0, 400.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| app.requests(ui, &context),
+                )
+                .platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes
+            };
+            let bounds = |nodes: &[(egui::accesskit::NodeId, egui::accesskit::Node)],
+                          predicate: &dyn Fn(&egui::accesskit::Node) -> bool| {
                 nodes.iter()
                     .find(|(_, node)| predicate(node))
                     .and_then(|(_, node)| node.bounds())
                     .unwrap_or_else(|| panic!("missing compact endpoint control for {locale:?}"))
             };
-            let order_label = bounds(&|node| {
+            let initial = frame(&mut app, vec![]);
+            let initial_labels = initial
+                .iter()
+                .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+                .collect::<Vec<_>>();
+            for (key, count) in [
+                ("All", 10),
+                ("Active", 6),
+                ("Failing", 2),
+                ("Slow", 3),
+                ("Unused", 4),
+            ] {
+                let label = format!("{} · {count}", translations::text(locale, key));
+                assert!(initial_labels.contains(&label.as_str()), "group count missing: {label}");
+            }
+            assert!(initial_labels.contains(&translations::text(locale, "List")));
+            assert!(initial_labels.contains(&translations::text(locale, "Rankings")));
+            let active_options = translations::text(locale, "Filter & sort · active");
+            assert!(initial_labels.contains(&active_options));
+            assert!(initial_labels.contains(&translations::text(locale, "Reset filters")));
+            for hidden in ["Kind", "Order by", "Manage statistics"] {
+                assert!(!initial_labels.contains(&translations::text(locale, hidden)));
+            }
+
+            let options_bounds = bounds(&initial, &|node| {
+                node.label().or_else(|| node.value()) == Some(active_options)
+            });
+            let options_pos = egui::pos2(
+                ((options_bounds.x0 + options_bounds.x1) / 2.0) as f32,
+                ((options_bounds.y0 + options_bounds.y1) / 2.0) as f32,
+            );
+            for pressed in [true, false] {
+                let _ = frame(
+                    &mut app,
+                    vec![
+                        egui::Event::PointerMoved(options_pos),
+                        egui::Event::PointerButton {
+                            pos: options_pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            let opened = frame(&mut app, vec![]);
+            let opened_labels = opened
+                .iter()
+                .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+                .collect::<Vec<_>>();
+            for visible in ["Kind", "Order by", "Manage statistics"] {
+                assert!(opened_labels.contains(&translations::text(locale, visible)), "missing option {visible} for {locale:?}");
+            }
+            let order_label = bounds(&opened, &|node| {
                 node.label().or_else(|| node.value()) == Some(translations::text(locale, "Order by"))
             });
-            let sort_choice = bounds(&|node| {
+            let sort_choice = bounds(&opened, &|node| {
                 node.role() == egui::Role::ComboBox && node.value() == Some("p95 (ms)")
             });
-            let descending = bounds(&|node| {
+            let descending = bounds(&opened, &|node| {
                 node.label().or_else(|| node.value())
                     == Some(translations::text(locale, "Descending"))
             });
@@ -3473,14 +3560,48 @@ mod endpoint_filter_combo_accessibility_tests {
                     <= 1.0,
                 "Order by should stay beside its choice at 530 px: {order_label:?} {sort_choice:?}"
             );
-            assert_eq!(
-                super::endpoint_sort_label(locale, "p95_ms"),
-                full_p95_label
+            assert!(descending.x0 >= 0.0 && descending.x1 <= 530.0);
+            for pressed in [true, false] {
+                let _ = frame(
+                    &mut app,
+                    vec![
+                        egui::Event::PointerMoved(options_pos),
+                        egui::Event::PointerButton {
+                            pos: options_pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            let collapsed = frame(&mut app, vec![]);
+            let reset_bounds = bounds(&collapsed, &|node| {
+                node.label().or_else(|| node.value()) == Some(translations::text(locale, "Reset filters"))
+            });
+            let reset_pos = egui::pos2(
+                ((reset_bounds.x0 + reset_bounds.x1) / 2.0) as f32,
+                ((reset_bounds.y0 + reset_bounds.y1) / 2.0) as f32,
             );
-            assert!(
-                descending.x0 >= 0.0 && descending.x1 <= 530.0,
-                "Descending must stay within the 530 px content: {descending:?}"
-            );
+            for pressed in [true, false] {
+                let _ = frame(
+                    &mut app,
+                    vec![
+                        egui::Event::PointerMoved(reset_pos),
+                        egui::Event::PointerButton {
+                            pos: reset_pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            assert_eq!(app.endpoint_scope, "all");
+            assert_eq!(app.endpoint_type, "all");
+            assert_eq!(app.endpoint_sort, "calls");
+            assert!(app.endpoint_desc);
+            assert!(app.filter.is_empty());
         }
     }
 }
