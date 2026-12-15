@@ -826,6 +826,14 @@ class RAGMaintenanceMixin:
                                 "UPDATE rag_meta SET value=? WHERE key=? AND value=?",
                                 (embedding_space, target_key, reindex_target),
                             )
+                    elif stale_vectors is not None and batch_embedding_space:
+                        # The observed batch identity is authoritative. Pin it as
+                        # the migration target while older vectors remain, so
+                        # readers keep the committed space until reindex ends.
+                        con.execute(
+                            "INSERT OR REPLACE INTO rag_meta(key,value) VALUES(?,?)",
+                            (self._workspace_reindex_target_key(workspace), batch_embedding_space),
+                        )
                     if initialize_chunker_version:
                         self._store_workspace_chunker_version(con, workspace)
                     uncertainty_changed = self._update_workspace_read_uncertainty(
