@@ -263,9 +263,11 @@ class RAGIndexMixin:
             type(workspace) is not str
             or not workspace
             or workspace != workspace.strip()
-            or any(character.isspace() for character in workspace)
             or "\x00" in workspace
             or len(workspace) > 256
+            or "/" in workspace
+            or "\\" in workspace
+            or any(ord(character) < 32 or ord(character) == 127 for character in workspace)
         ):
             raise ValueError("RAG workspace must be a canonical bounded identifier")
 
@@ -424,7 +426,8 @@ class RAGIndexMixin:
             if previous_digest == digest and bound_root is not None:
                 return 0
             rows = con.execute(
-                "SELECT path FROM files WHERE workspace=?",
+                "SELECT f.path FROM files f WHERE f.workspace=? AND NOT EXISTS ("
+                "SELECT 1 FROM rag_documents d WHERE d.workspace=f.workspace AND d.path=f.path)",
                 (workspace,),
             ).fetchall()
             has_chunks = con.execute(
@@ -527,7 +530,9 @@ class RAGIndexMixin:
                         retryable=True,
                     )
                 if rejected:
-                    tables = ("chunks", "files", "rag_documents")
+                    # Project path policy applies to repository files, never to
+                    # separately ingested documents sharing the same workspace.
+                    tables = ("chunks", "files")
                     paths = sorted(set(rejected))
                     for offset in range(0, len(paths), 400):
                         batch = paths[offset : offset + 400]
@@ -843,13 +848,16 @@ class RAGIndexMixin:
                 (workspace,),
             ).fetchall()
             old_chunk_rows = con.execute(
-                "SELECT path,chunk_no,content_hash,embedding_space FROM chunks WHERE workspace=?",
+                "SELECT c.path,c.chunk_no,c.content_hash,c.embedding_space FROM chunks c "
+                "WHERE c.workspace=? AND NOT EXISTS ("
+                "SELECT 1 FROM rag_documents d WHERE d.workspace=c.workspace AND d.path=c.path)",
                 (workspace,),
             ).fetchall()
             unidentified_vector_paths = {
                 str(row[0]).replace("\\", "/")
                 for row in con.execute(
-                    "SELECT DISTINCT path FROM chunks WHERE workspace=? "
+                    "SELECT DISTINCT c.path FROM chunks c WHERE c.workspace=? AND NOT EXISTS ("
+                    "SELECT 1 FROM rag_documents d WHERE d.workspace=c.workspace AND d.path=c.path) "
                     "AND COALESCE(TRIM(embedding_space),'')='' "
                     "AND embedding IS NOT NULL AND length(embedding)>0 "
                     "AND NOT (typeof(embedding)='text' AND trim(embedding)='[]') "
@@ -860,7 +868,8 @@ class RAGIndexMixin:
             missing_embedding_paths = {
                 str(row[0]).replace("\\", "/")
                 for row in con.execute(
-                    "SELECT DISTINCT path FROM chunks WHERE workspace=? AND ("
+                    "SELECT DISTINCT c.path FROM chunks c WHERE c.workspace=? AND NOT EXISTS ("
+                    "SELECT 1 FROM rag_documents d WHERE d.workspace=c.workspace AND d.path=c.path) AND ("
                     "embedding IS NULL OR length(embedding)=0 OR "
                     "(typeof(embedding)='text' AND trim(embedding)='[]') OR "
                     "(typeof(embedding)='blob' AND embedding=X'5B5D'))",
@@ -1465,7 +1474,6 @@ class RAGIndexMixin:
                 if del_paths:
                     con.executemany("DELETE FROM chunks WHERE workspace=? AND path=?", del_paths)
                     con.executemany("DELETE FROM files WHERE workspace=? AND path=?", del_paths)
-                    con.executemany("DELETE FROM rag_documents WHERE workspace=? AND path=?", del_paths)
                     self._delete_chunk_fts_paths(con, workspace, publish_paths)
                 _check_rag_publish_budget(
                     started_at=publish_started, stage="delete_old_rows", budget_seconds=publish_budget_seconds,

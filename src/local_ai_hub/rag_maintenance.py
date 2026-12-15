@@ -77,7 +77,6 @@ class RAGMaintenanceMixin:
     def _delete_rag_path_rows(self, con: sqlite3.Connection, workspace: str, path: str) -> None:
         con.execute("DELETE FROM chunks WHERE workspace=? AND path=?", (workspace, path))
         con.execute("DELETE FROM files WHERE workspace=? AND path=?", (workspace, path))
-        con.execute("DELETE FROM rag_documents WHERE workspace=? AND path=?", (workspace, path))
         self._delete_chunk_fts_paths(con, workspace, [path])
 
     def remove_project(
@@ -129,7 +128,6 @@ class RAGMaintenanceMixin:
                 ).fetchone()
                 con.execute("DELETE FROM chunks WHERE workspace=? AND path=?", (workspace, rel))
                 con.execute("DELETE FROM files WHERE workspace=? AND path=?", (workspace, rel))
-                con.execute("DELETE FROM rag_documents WHERE workspace=? AND path=?", (workspace, rel))
                 self._delete_chunk_fts_paths(con, workspace, [rel])
                 con.execute(
                     "DELETE FROM project_file_owners WHERE workspace=? AND path=?",
@@ -749,7 +747,6 @@ class RAGMaintenanceMixin:
                         placeholders = ",".join("?" for _ in batch_rels)
                         con.execute(f"DELETE FROM chunks WHERE workspace=? AND path IN ({placeholders})", (workspace, *batch_rels))
                         con.execute(f"DELETE FROM files WHERE workspace=? AND path IN ({placeholders})", (workspace, *batch_rels))
-                        con.execute(f"DELETE FROM rag_documents WHERE workspace=? AND path IN ({placeholders})", (workspace, *batch_rels))
                     if all_rels:
                         self._delete_chunk_fts_paths(con, workspace, all_rels)
                     _check_rag_publish_budget(
