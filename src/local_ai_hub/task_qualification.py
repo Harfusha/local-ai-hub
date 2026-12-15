@@ -296,11 +296,24 @@ class _PreparedRuntime:
         self.budget = budget
         self.raw_text: list[str] = []
         self.payload: dict[str, Any] = {}
+        self._transport_dispatch_count = 0
+        self._transport_dispatch_observable = (
+            native_identity is not None
+            or getattr(runtime, "_supports_http_attempt_telemetry", False) is True
+        )
         self.native_identity = dict(native_identity) if native_identity else None
         self.cpu_threads = cpu_threads
         self.output_format = output_format
         self.native_load_state = ""
         self.native_load_wall_ms: float | None = None
+
+    def _record_transport_dispatch(self, *_args: Any) -> None:
+        self._transport_dispatch_count += 1
+
+    def transport_dispatch_summary(self) -> dict[str, Any]:
+        if not self._transport_dispatch_observable:
+            return {"status": "unknown", "count": None}
+        return {"status": "observed", "count": self._transport_dispatch_count}
 
     def _native_request(self, endpoint, payload, callback, timeout):
         router = self.runtime.llama_cpp
@@ -351,6 +364,7 @@ class _PreparedRuntime:
                     endpoint, payload, callback,
                     timeout=min(timeout or self.deadline.remaining_seconds, self.deadline.remaining_seconds),
                     deadline=self.deadline.deadline,
+                    on_dispatch=self._record_transport_dispatch,
                 )
             self.native_identity = observe()
             return result
@@ -399,9 +413,14 @@ class _PreparedRuntime:
             else:
                 with qualification_boundary(getattr(self.runtime, "config", {}), endpoint=endpoint,
                                             payload=applied, provider="ollama"):
+                    attempt_telemetry = (
+                        {"on_request_attempt": self._record_transport_dispatch}
+                        if self._transport_dispatch_observable else {}
+                    )
                     result = self.runtime.request_stream(endpoint, applied, record_delta,
                                                          timeout=min(timeout or self.deadline.remaining_seconds,
-                                                                     self.deadline.remaining_seconds))
+                                                                      self.deadline.remaining_seconds),
+                                                         **attempt_telemetry)
             if isinstance(result, Mapping):
                 def measured(name: str) -> int | None:
                     value = result.get(name)
@@ -591,6 +610,7 @@ def run_task_cases(
             "expected": case["expected"], "output": output, "evidence_paths": case.get("evidence_paths", []),
             "execution": execution_identity(execution) if execution else None,
             "measurement_kind": "live", "success": observed.get("success") is True,
+            "transport_dispatches": prepared.transport_dispatch_summary(),
             "source_shape_valid": validated is not None, "executed_tools": [],
             "input_tokens": estimate_tokens(system) + estimate_tokens(prompt) + 32,
             "output_limit": scope["max_output_tokens"],
@@ -629,7 +649,7 @@ def run_task_cases(
 
 
 def evaluate_task_qualification(run: Mapping[str, Any], *, reviewed: bool) -> dict[str, Any]:
-    """Evaluate recorded labelled outputs; repeated timing runs add no coverage."""
+    """Evaluate task quality evidence, not runtime availability or action permission."""
     if not isinstance(run, Mapping) or run.get("schema") != "task_qualification_run.v1":
         raise ValueError("a complete versioned evaluation run is required")
     inventory, scope, rows = run.get("inventory"), run.get("scope"), run.get("cases")
@@ -659,9 +679,24 @@ def evaluate_task_qualification(run: Mapping[str, Any], *, reviewed: bool) -> di
         live = live and row.get("measurement_kind") == "live"
         scores.append(score)
     metrics = aggregate_metrics(scores)
-    eligible = (reviewed is True and live and run.get("complete") is True
-                and run.get("requested_case_count") == len(rows) and len(rows) >= 20
-                and len(groups) >= 2 and not quality_floor_failures(metrics) and critical_failures == 0)
+    ineligibility_reasons = []
+    if reviewed is not True:
+        ineligibility_reasons.append("quality_review_required")
+    if not live:
+        ineligibility_reasons.append("live_measurements_required")
+    if run.get("complete") is not True:
+        ineligibility_reasons.append("run_incomplete")
+    if run.get("requested_case_count") != len(rows):
+        ineligibility_reasons.append("requested_case_count_mismatch")
+    if len(rows) < 20:
+        ineligibility_reasons.append("minimum_case_count_not_met")
+    if len(groups) < 2:
+        ineligibility_reasons.append("minimum_group_count_not_met")
+    if quality_floor_failures(metrics):
+        ineligibility_reasons.append("quality_floor_not_met")
+    if critical_failures:
+        ineligibility_reasons.append("critical_failures_present")
+    eligible = not ineligibility_reasons
     input_limit = max((row.get("input_tokens", 0) for row in rows
                        if type(row.get("input_tokens")) is int), default=0)
     context_limit = max((row.get("num_ctx", 0) for row in rows if type(row.get("num_ctx")) is int), default=0)
@@ -673,6 +708,7 @@ def evaluate_task_qualification(run: Mapping[str, Any], *, reviewed: bool) -> di
         "run_id": run.get("run_id"), "evaluator_id": "model_quality.evaluate_case:task-v2",
         "evidence_artifact_id": "", "evaluation_kind": "held_out" if live else "simulation",
         "operator_reviewed": reviewed is True, "passed": eligible,
+        "ineligibility_reasons": ineligibility_reasons,
         "critical_failures": critical_failures, "case_count": len(rows),
         "case_ids": sorted(ids), "group_count": len(groups), "metrics": metrics,
         **{key: scope.get(key, "text" if key == "modality" else "general" if key == "domain" else "")
@@ -692,6 +728,7 @@ def evaluate_task_qualification(run: Mapping[str, Any], *, reviewed: bool) -> di
         if largest:
             receipt[key] = largest
     return {"qualification": receipt, "quality_eligible": eligible,
+            "ineligibility_reasons": ineligibility_reasons,
             "host_qualified": False,
             "scope": "reviewed_structured_held_out_cases" if eligible else "unverified"}
 

@@ -81,6 +81,10 @@ class FakeRuntime:
 
     def request_stream(self, endpoint, payload, callback, **_kwargs):
         self.calls.append((endpoint, payload))
+        on_request_attempt = _kwargs.get("on_request_attempt")
+        if callable(on_request_attempt):
+            on_request_attempt(1.0, False, "http_redirect")
+            on_request_attempt(2.0, True, "")
         callback(json.dumps(self.response))
         return {"success": True, "eval_count": 12, "load_duration": 200_000_000,
                 "eval_duration": 30_000_000, "prompt_eval_count": 140, "prompt_eval_duration": 2_000_000}
@@ -149,7 +153,18 @@ def test_live_adapter_runs_same_prompt_contract_through_existing_scheduler(tmp_p
     assert report["complete"] is True
     assert report["qualified"] is False
     assert report["operator_reviewed"] is False
+    assert all(row["transport_dispatches"] == {"status": "unknown", "count": None}
+               for row in report["cases"])
     assert evaluate_task_qualification(report, reviewed=True)["quality_eligible"] is False
+
+
+def test_qualification_records_actual_transport_dispatches_separately(tmp_path):
+    engine = runner(tmp_path)
+    engine.runtime._supports_http_attempt_telemetry = True
+
+    report = run_task_cases(engine, suite(1), model="small:1.5b", timeout_seconds=30, max_calls=1)
+
+    assert report["cases"][0]["transport_dispatches"] == {"status": "observed", "count": 2}
 
 
 def test_preprocess_suite_accepts_exact_model_metadata_contract():
@@ -167,6 +182,17 @@ def test_preprocess_suite_rejects_v7_prompt_contract():
 
     with pytest.raises(ValueError, match="exact task prompt contract"):
         _validated_suite(suite, 2)
+
+
+def test_code_generation_suite_is_rejected_before_provider_dispatch(tmp_path):
+    engine = runner(tmp_path)
+    unsupported = suite(1)
+    unsupported["scope"]["task_kind"] = "code_generation"
+
+    with pytest.raises(ValueError, match="live adapter supports"):
+        run_task_cases(engine, unsupported, model="small:1.5b", timeout_seconds=30, max_calls=1)
+
+    assert engine.runtime.calls == []
 
 
 def test_preprocess_evaluation_uses_q4_metadata_and_production_schema_without_tag_suffix(tmp_path):
@@ -271,7 +297,7 @@ def test_explicit_evaluation_authorizes_only_reserved_transport_and_clears_conte
     report = run_task_cases(engine, suite(1), model="small:1.5b", timeout_seconds=30, max_calls=1)
     assert report["complete"] is True
     endpoint, payload = observed[0]
-    assert admit_transport(engine.runtime, endpoint, payload, provider="ollama")["success"] is False
+    assert admit_transport(engine.runtime, endpoint, payload, provider="ollama") is None
 
 
 @pytest.mark.parametrize("native", [False, True])
@@ -579,6 +605,10 @@ def native_runner(tmp_path, monkeypatch):
         changed = {**payload, "prompt": payload["prompt"] + " changed"}
         assert admit_transport(engine.runtime, endpoint, changed, provider="llama.cpp-cpu")["success"] is False
         state.ledgers.append(current_execution_budget())
+        on_dispatch = kwargs.get("on_dispatch")
+        if callable(on_dispatch):
+            on_dispatch(1.0)
+            on_dispatch(2.0)
         result = FakeRuntime.request_stream(engine.runtime, endpoint, payload, callback)
         if state.after_request:
             state.after_request()
@@ -608,6 +638,8 @@ def test_native_adapter_uses_one_observed_execution_and_records_actual_allocatio
     run = run_task_cases(state.engine, suite(20), model="small:1.5b", timeout_seconds=30,
                          max_calls=20, provider="llama_cpp", calibrate_cold=cold)
     assert all(row["success"] for row in run["cases"])
+    assert all(row["transport_dispatches"] == {"status": "observed", "count": 2}
+               for row in run["cases"])
     assert state.calls == (["plan", "unload", "load", "generate"] if cold else ["generate"]) * 20
     assert all(ledger is state.ledgers[0] for ledger in state.ledgers)
     assert run["execution_budget"]["usage"]["physical_calls"] == 20

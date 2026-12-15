@@ -23,6 +23,7 @@ DEFAULT_QUALITY_FLOOR = {
 }
 
 _CONTROL_KEYS = {"abstain", "should_abstain", "valid", "is_valid"}
+_NO_EXPECTED_VALUE = object()
 _ABSTENTION_LABELS = {"abstain", "abstained", "unknown", "insufficient_evidence"}
 _PATH_KEYS = {
     "file",
@@ -135,6 +136,68 @@ def _schema_pass(output: Any, expected: Mapping[str, Any]) -> bool:
     return True
 
 
+def _has_response_content(value: Any, expected: Any = _NO_EXPECTED_VALUE) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, (str, bytes)):
+        return bool(value.strip())
+    if isinstance(value, Mapping):
+        items = [
+            (key, item)
+            for key, item in value.items()
+            if str(key).casefold() not in _CONTROL_KEYS
+        ]
+        if not items:
+            return isinstance(expected, Mapping) and not expected
+        expected_map = expected if isinstance(expected, Mapping) else {}
+        return any(
+            _has_response_content(item, expected_map.get(key, _NO_EXPECTED_VALUE))
+            for key, item in items
+        )
+    if isinstance(value, (list, tuple, set, frozenset)):
+        if not value:
+            return isinstance(expected, list) and not expected
+        return any(_has_response_content(item) for item in value)
+    return True
+
+
+def _response_issue(output: Any, expected: Mapping[str, Any]) -> str | None:
+    """Reject empty, malformed, unrelated, or unevaluable model output."""
+    if output is None or isinstance(output, (str, bytes)) and not output.strip():
+        return "empty_output"
+    if isinstance(output, (Mapping, list, tuple, set, frozenset)) and not output:
+        return "empty_output"
+    if not isinstance(output, Mapping):
+        return "malformed_format"
+    content_values = [
+        item for key, item in output.items() if str(key).casefold() not in _CONTROL_KEYS
+    ]
+    if not content_values:
+        return "unusable_output"
+    expected_keys = {
+        str(key).casefold()
+        for key in expected
+        if str(key).casefold() not in _CONTROL_KEYS
+    }
+    if not expected_keys:
+        return "unusable_output"
+    output_keys = {str(key).casefold() for key in output}
+    if not expected_keys.intersection(output_keys):
+        if not any(_has_response_content(item) for item in content_values):
+            return "unusable_output"
+        return "unrelated_output"
+    if not _schema_pass(output, expected):
+        return "malformed_format"
+    expected_map = expected if isinstance(expected, Mapping) else {}
+    if not any(
+        _has_response_content(item, expected_map.get(key, _NO_EXPECTED_VALUE))
+        for key, item in output.items()
+        if str(key).casefold() not in _CONTROL_KEYS
+    ):
+        return "empty_output"
+    return None
+
+
 def _actual_positive(output: Mapping[str, Any]) -> bool:
     for key in ("valid", "is_valid", "positive", "is_positive"):
         if key in output:
@@ -148,11 +211,16 @@ def evaluate_case(
     evidence_paths: Iterable[str] | None,
     output: Any,
     expected: Mapping[str, Any],
+    transport_success: bool | None = None,
 ) -> dict[str, Any]:
     """Score one synthetic case without using model self-ratings or text heuristics."""
     del task  # Task identity is caller metadata; scoring uses structured values only.
+    if transport_success is not None and type(transport_success) is not bool:
+        raise TypeError("transport_success must be bool or None")
     expected_map = expected if isinstance(expected, Mapping) else {}
     output_map = output if isinstance(output, Mapping) else {}
+    response_issue = _response_issue(output, expected_map)
+    response_valid = response_issue is None
     if evidence_paths is None or isinstance(evidence_paths, bool):
         clean_paths: list[str] = []
     elif isinstance(evidence_paths, (str, bytes)):
@@ -170,8 +238,13 @@ def evaluate_case(
     )
     actual_abstention = _is_abstention(output_map)
     abstention_correct = actual_abstention == expected_abstention
-    schema_pass = _schema_pass(output, expected_map)
-    grounded = schema_pass and _expected_matches(output_map, expected_map) and not hallucinated
+    schema_pass = response_valid and _schema_pass(output, expected_map)
+    grounded = (
+        response_valid
+        and schema_pass
+        and _expected_matches(output_map, expected_map)
+        and not hallucinated
+    )
     expected_valid = expected_map.get("valid", expected_map.get("is_valid"))
     false_positive = (
         isinstance(expected_valid, bool) and not expected_valid and _actual_positive(output_map)
@@ -180,6 +253,9 @@ def evaluate_case(
         "grounded": grounded,
         "grounded_relevance": 1.0 if grounded else 0.0,
         "schema_pass": schema_pass,
+        "response_valid": response_valid,
+        "response_issue": response_issue,
+        "transport_success": transport_success,
         "abstention": actual_abstention,
         "abstention_correct": abstention_correct,
         "hallucinated_paths": hallucinated,
@@ -215,6 +291,12 @@ def aggregate_metrics(results: Iterable[Mapping[str, Any]] | None) -> dict[str, 
         else 0.0,
         "false_positive_rate": _rate(rows, "false_positive"),
     }
+    valid_rows = [row for row in rows if type(row.get("response_valid")) is bool]
+    if valid_rows:
+        metrics["response_valid_rate"] = _rate(valid_rows, "response_valid")
+    transport_rows = [row for row in rows if type(row.get("transport_success")) is bool]
+    if transport_rows:
+        metrics["transport_success_rate"] = _rate(transport_rows, "transport_success")
     latencies = [
         val for row in rows if "latency_ms" in row and (val := _safe_float(row.get("latency_ms"))) is not None
     ]
