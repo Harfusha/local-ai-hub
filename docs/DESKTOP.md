@@ -6,6 +6,10 @@ This guide describes the native application's checked-in UI and operation contra
 
 The Rust/egui desktop is a separate local operator application. The Hub continues to provide the existing Python service, HTTP and MCP APIs. Closing the desktop does not stop the Hub; use explicit Start, Stop or Restart controls. Reads never start the Hub implicitly.
 
+On a normal launch, **Home → Overview** opens across all projects. Check the Hub status at the top before opening a project. If the service is offline, you can still open **Projects** from the sidebar. Starting the service requires a separate action.
+
+On workspace pages, open **Data → Results** for the last ordinary read. **View result** opens a new operation result directly. Choose **Workspace** to return to the controls and your edits. In **Installed models**, select a model name to copy the exact name or inspect reported parameters. **Benchmark…** prepares the selected model for review without starting inference.
+
 When the window is focused and the Hub is online, the desktop prepares the first page of Projects, then Run history, Index inventory and Tasks one at a time. Opening a prepared page reuses its data. Desktop writes invalidate cached inventories immediately. The desktop checks local Hub data files for changes every two seconds and refreshes the affected open inventory. After 30 seconds, reopening a cached view checks for updates even when no file change was observed. Refresh requests a new read or joins a matching read already in flight. Changing projects or installations clears prepared data.
 
 ## Build and launch
@@ -19,7 +23,7 @@ python tools/hubctl.py desktop
 
 The `desktop` CLI command launches the application, as do an installed platform launcher or the native binary itself. There is no web fallback. The wider Hub control surface also includes CLI and MCP. A stopped Hub can be started from the desktop. Configure the existing Hub installation and Python executable in the app if automatic discovery is unsuitable. The CLI searches `bin/desktop/<package-version>/local-ai-hub-desktop` (with `.exe` on Windows), then `desktop/target/release/` under its own Hub root. It does not find a binary built in an unrelated checkout. `pip install` alone does not supply the desktop.
 
-Choose **Exit desktop** in the status menu in the app toolbar or in the tray menu to quit the desktop and leave the Hub service running. The app checks for unsaved work before quitting.
+Choose **Exit desktop** in **Settings → Preferences → Desktop**, the toolbar status menu or the tray menu to quit the desktop and leave the Hub service running. The app checks for unsaved work before quitting.
 
 For an isolated desktop check, the [native smoke tool](../tools/desktop_smoke.py) uses a temporary settings file. The app associates that file with its own window instance, so the check can open beside the installed desktop. The tool also supports an isolated Hub configured with a separate state directory and loopback port.
 
@@ -27,7 +31,9 @@ For a local verified binary, `tools/install_desktop.py` requires the binary path
 
 ## Find your work
 
-The desktop has seven primary sections in one sidebar. Selecting a section opens its default view. The expanded sidebar shows the current section’s views by workflow. In compact mode, section icons stay in the sidebar and the quick tabs and **More views** menu appear above the content. Use **Find in this section** in the expanded sidebar or in the compact menu to search by name or purpose. The toolbar toggle switches layouts.
+Select a section in the sidebar to open its default view. The seven main sections stay at the top. Short lists such as **Home** show their views directly below. Longer lists have a **Find in this section** filter.
+
+In narrow windows the sidebar shows icons. Use **Views** beside the page title to switch within a section. **Find a view** or **Ctrl/Cmd+K** searches across the application. Use **Data → Technical data** to inspect the response and **Close technical data** to return.
 
 | Section | Main workflows |
 | --- | --- |
@@ -39,43 +45,103 @@ The desktop has seven primary sections in one sidebar. Selecting a section opens
 | Diagnostics | Health, logs, recovery, storage, maintenance and exports |
 | Settings | Language and appearance, runtime preferences, activity mode, updates and client integrations |
 
-The interface starts in English regardless of the operating-system language. Choose **Čeština** under **Settings → Appearance** to switch to Czech; the choice is saved on this device. Translation changes presentation only: project paths, model/provider names, operation IDs, backend values and user-authored content remain unchanged.
+The desktop starts in English. Choose **Settings → Desktop → Čeština** to save Czech on this device. Changing the language preserves paths, model names, IDs, backend values and your text.
 
-Use **Find a view** (**Ctrl/Cmd+K**) to search by name or by what you want to do, such as “restore archive”. Use **Ctrl/Cmd+L** or the toolbar project button to open the registered-project selector. Search project names and choose from **Registered project**; duplicate names show the shortest distinguishing folder name. **All projects** returns to aggregate scope. The selector does not ask you to enter a folder path. To open a new folder, go to **Projects** and choose **Open folder…**; register it there if it should appear in the selector and receive indexing. Use **Ctrl/Cmd+F** to filter the current inventory and **F5** to refresh the current view. In Tasks, **Ctrl/Cmd+F** focuses the project task search. Press **Enter** to submit it. **Back / Forward** and **Alt+Left / Alt+Right** revisit this project's views and restore their filters, selected records and drafts. The Projects inventory shows indexing progress and search counts. Project cards, Home and archive readiness show status details for the current state only: historical indexing errors disappear when healthy, and stale or degraded preprocessing snapshots hide old error details until refresh; waiting reasons appear only while waiting, and paused projects do not repeat stale waiting text. A missing project folder stays in the inventory, marked **Folder missing**. In **Index inventory**, registered indexes show their project and its folder availability.
+| To do this | Use |
+| --- | --- |
+| Find a view by name or purpose | **Ctrl/Cmd+K** and a phrase such as “restore archive” |
+| Switch projects | **Ctrl/Cmd+L** or the project button in the toolbar |
+| Search the current list | **Ctrl/Cmd+F**. In Tasks, press **Enter** to submit the search. |
+| Refresh the current view | **F5** |
+| Return to a previous view or go forward | **Back / Forward** or **Alt+Left / Alt+Right**. History keeps filters, selection and drafts within the current project. |
 
-**Example:** To switch projects, press **Ctrl/Cmd+L**, filter by project name, then choose from **Registered project**. Press **Enter** to open a single filtered match. Projects with the same name show the shortest distinguishing folder name. Hover over a choice to see the full root. To add another project, open **Projects → Open folder…** and choose **Indexing controls → Register** if it should join the list. Choose **All projects** to return to aggregate scope.
+**Projects** shows indexing progress and search counts. A missing folder remains listed as **Folder missing**. In **Index inventory**, check which project owns a registered index and whether its folder is available.
+
+Project cards, Home and archive readiness show current problems. Waiting reasons disappear when waiting ends. Healthy, stale or degraded snapshots hide previous indexing errors. Refresh to see the latest status.
+
+To switch projects, press **Ctrl/Cmd+L** and type part of a project name.
+Matching folders appear below the search field. Press **Enter** for a
+single match. If several folders share a name, check the path beside
+the name and choose the correct row. Hover over it for the full path.
+Choose **All projects** to return to the global view.
+
+To add another project, open **Projects → Open folder…** and choose
+**Indexing controls → Register** if it should join the list.
 
 The selector focuses the registered-project filter when the list is ready, including when the Hub reconnects while the selector is open. After a successful registration or removal, the desktop refreshes the open **Projects** inventory and reloads the selector from that inventory. The write result is available under **Operations**. If the list is unavailable, choose **Browse registered projects** to open the inventory. A cached list is marked as the last loaded list.
 
-The Requests view shows up to eight recent background results. Open **Operations** in the status bar to review more results and running operations; its filters control which entries are visible. In **Export & restore**, **Choose project…** and **Change project…** open the project chooser, with registered choices first and folder entry available for archive destinations.
+The Requests view shows up to eight recent background results. Open **Operations** in the status bar to review more results and running operations. Its filters control which entries are visible.
 
-Choose **Project knowledge** on a project card to open Knowledge for that exact registered folder. When the actions are still loading, wait for **Browse** to appear. If the catalog load fails, **Reload current view** retries in the same project. Open **Index inventory** from the Projects navigation to filter index metadata on the current page. This inventory does not search indexed source contents. If it is empty, the page shows that state without filters or page controls. Choose **Search project knowledge** to open Knowledge for the selected project and search its records; on aggregate scope, select a registered project in the toolbar first.
+Choose **Project knowledge** on a project card to open Knowledge for that exact registered folder. Choose **Declarations** for records or **Indexed files** for file contents. If the catalog load fails, **Reload current view** retries in the same project. Open **Index inventory** from the Projects navigation to filter project names and index metadata on the current page. The matching count is limited to rows returned on that page; root availability, last verification and index status are shown separately. If the Hub does not report a verification time, the inventory says so instead of displaying a fabricated date. This inventory does not search indexed source contents. If it is empty, the page shows that state without filters or page controls. Choose **Search project knowledge** to open Knowledge for the selected project and search its records; on aggregate scope, select a registered project in the toolbar first.
 
-Projects, knowledge, settings, asynchronous jobs and other full workflows open in a dedicated **Workspace**. **Results** opens the last response, and **View result** highlights an operation that has returned new data. Projects, project settings and Knowledge place this secondary action beside Refresh; **Workspace** returns to the preserved form. Other full workflows retain the Workspace/Results tabs. Inventory filters stay visible above their records. **Expand workspace** gives longer controls the main content area; **Back to results** or **Escape** returns without discarding their text. Record details show the title, status, purpose, criteria and available evidence; identifiers and technical fields are secondary. On the plan board, select a card and choose **Edit details in workspace**. The editor keeps **Review changes** in view while you scroll. Confirm the review to save the edited fields.
+Inventory filters stay above the records. **Expand workspace** gives longer forms the main content area. **Back to results** or **Escape** returns without discarding the text. On the plan board, select a card and choose **Edit details in workspace**. The editor keeps **Review changes** in view while you scroll. Confirm the review to save the edited fields.
 
 ### Read the visual workspace
 
 The unified sidebar uses native vector icons and shows section names when expanded. Open Sans body text, semibold neutral headings and blue action accents establish a shared hierarchy across light, dark and system appearance. Cards, semantic status badges, aligned records and consistent spacing help distinguish actions from information. Status text remains visible alongside color.
 
-Home offers one primary action suited to the current state: continue a draft, start the Hub, check the connection, view all requests or open the selected project's tasks. With **All projects** selected, **Project overview** shows project counts and opens the full registry through **Browse projects**. The next card shows active requests for the current process and the scheduler's running and queued jobs. Use **Previous projects** and **Next projects** to browse up to eight loaded project groups per page. **View all requests** opens unfiltered request history. Exact project paths distinguish duplicate names, and trace links retain the complete request identity. Project cards mark missing folders when the Hub reports their availability. Missing, partial, warming and stale observations retain explicit labels. Home also indicates when indexing is disabled. Browsing the loaded project cards requires no additional requests.
+With **All projects** selected, use the five tabs on **Overview**. They share the same loaded snapshot.
+
+- **Right now** shows active requests for this Hub process and running and queued scheduler jobs. A request can also have a scheduler job. Read each count separately. Select a count to inspect its list. A loaded model can be idle. Check the reported model use before attributing a request to it.
+- **Usage & estimates** shows cache activity and estimates for the selected period and pricing profile. When prices are incomplete, you can still compare input and output tokens. Open the telemetry report for details.
+- **Recent requests** shows the latest retained HTTP records. Choose **Details** for the recorded action and project path, or **Trace** to look up a request with an ID. **View all requests** opens unfiltered history.
+- **Project summary** shows registered folders, grouped counts and their indexing state. For projects with the same name, expand the group and compare folder paths. Hover over a shortened path to see the full location. **Previous projects** and **Next projects** page through the loaded groups. **Browse projects** opens the full inventory.
+- **Diagnostic tools** groups shortcuts for investigating the Hub.
+
+On **Right now**, select a request with an ID to find its trace. Below endpoint usage, open **Sample history** to compare earlier observations by age. **Performance & health** opens detailed summaries.
+
+In **Project summary**, the first read can take a moment. Press **F5** to refresh. During a refresh of the same view, previously reported counts can remain visible. Check freshness warnings before acting. A missing count means the source did not report it. If the Hub is offline, use the connection action at the top.
 
 With a project selected, project tools sit on the left and **At a glance** on the right in a wide workspace; narrow windows stack them. Entire tool cards and workload metrics are clickable, with keyboard focus outlines. At a glance shows the connection state, loaded workload counts and available latency observations. An empty latency history uses a compact explanation until actual samples arrive. **Performance & health** opens detailed workload, request latency, hardware, token-efficiency and live-sample summaries; **Back to overview** returns to the entry screen.
 
 Home also shows the reported hardware profile and any observed health warnings. **Monitor & troubleshoot** opens live requests, request traces, service logs and Changes & commits directly. Missing measurements stay separate from a reported zero.
 
 Comparison bars show recorded counts; capacity gauges require a valid reported percentage. Live curves retain missing samples as gaps, and a missing latest observation is labeled separately from the last reported value. Latency summaries describe only the loaded valid samples. No chart substitutes zero for unavailable data. Narrow windows stack panels, while larger windows show related metrics side by side.
+The plan board groups loaded tasks by status. Select a record to read the next step and acceptance criteria. Identifiers and technical details have their own sections.
 
-The plan board uses flat status columns with a distribution of the loaded tasks. Record details show the selected record's title and status above its actions. Next steps and acceptance criteria appear before contextual facts and full-width repository paths. Identifiers and technical data are available in their own sections. Project cards show repository state and measured preprocessing progress. Settings use distinct editing groups. The command palette, navigation history, drafts and technical record access remain available.
+### Choose the right project
 
-Projects place **Open workspace**, **Settings**, and the project's other destinations directly on each card. The active root has a **Current** badge. If a confirmation or draft prompt blocks a scope change, project-opening actions are disabled until that prompt is resolved. Use search, status filters and **Sort & group** when the list contains repositories. The indexing badge reports whether indexing is enabled, paused, disabled or unknown. **Indexing controls** contains global and selected-project maintenance. **Indexing details** shows the recorded metadata. **Project settings** leads with its save state and groups indexing scope, model settings and file handling. Revision checks and confirmation apply to changed settings.
+In **Projects**, compare the path under each name before choosing **Open project** or **Knowledge**. The **Current** badge identifies the selected folder. If two copies have the same name, use the differing folders in their paths. A missing folder cannot be opened. Choose an available copy or restore the original folder and refresh. Resolve any pending confirmation or draft prompt before switching projects.
+
+Use search, status filters and **Sort & group** to narrow the list. The indexing badge reports whether indexing is enabled, paused, disabled or unknown. A percentage appears only for measured progress. **Indexing controls** contains global and selected-project maintenance. **Indexing details** shows recorded metadata.
+
+Open the project's menu for **Settings**. Check the save state before changing indexing scope, model settings or file handling. Review the changes and confirm the save. The Hub checks the revision before applying changes.
+
+### Preferences and project archives
+
+In **Settings → Preferences**, select **Desktop** for language, theme and startup. Language and theme change immediately. Startup registration is a separate system change. Closing the window hides it when the tray is available. **Telemetry** controls the detail retained for requests. Read the notice about sensitive content before confirming detailed recording. **Hub settings** keeps edits in a draft until you review and confirm the save.
+
+Use **Diagnostics → Export & restore** to create a new archive or restore an existing one. Each tab keeps its own file choice within a project. If you change the target in **Restore**, the tab stays open and the old ZIP selection clears. Choose the archive again for the new target. Cancelling the file picker leaves that choice untouched. Project archives carry indexes and cards. Bring the source files separately. Before importing, compare the full project path with the folder containing your source files. You can export encrypted diagnostics without selecting a project. A full progress bar means the bytes have transferred. Wait for the Hub's result before relying on the restored index. **Maintenance** opens the separate cleanup tools.
+
+On **Export**, use **Choose project…** or **Change project…** to compare registered folders. Check the parent folder when names match. If the list is unavailable, choose **Refresh project list**. **Use for export** selects that project and keeps your ZIP destination. **Back to export** leaves both choices unchanged. Use **Choose another folder…** for a project outside the list.
+
+### From a service issue to a log
+
+Open **Diagnostics → Observability**. **Status** lists critical problems first. Expand the remaining issues to inspect a different one. **Trends** shows recorded work over time. **Tools** contains recording settings and the diagnostics directory.
+
+In the **Diagnostic report**, check the time and the failed components first. **Open service logs** lets you choose the log source alongside the failure and warning counts. Check the source and timestamp before attributing an entry to a failed check. For an encrypted diagnostic archive, choose **Open diagnostics export**, select a new destination and review the confirmation. Opening the export screen leaves files unchanged.
+
+On **Error groups**, choose a group by component, operation, count and last occurrence. **Error records** opens individual entries. **Choose log source** opens the catalogue. Select a current log or archive to read its latest page. The error group does not identify a file, so check the source and time before drawing conclusions. **Back to errors** returns to the groups.
+
+Use **Search** to narrow the current page and choose a severity. Open **Display options** to change the page size or wrap long lines. **Reset filters** restores the whole loaded page.
+
+**Export visible…** saves the filtered entries on the displayed page to a new JSON file, including continuation lines, page-local line numbers and the source page range. Existing files are left untouched. Recognized credentials are masked. Review the file for private content before sharing. Clipboard actions still copy the original text.
 
 ### Models and benchmarks
 
-**Models overview** groups inventories, routing, retrieval, benchmarks, machine capacity, agent runtime and efficiency into navigable cards. Its **Results** tab retains the recorded analytics. **Settings → Activity mode** shows the observed mode separately from a proposed choice. Applying a choice uses the Hub's existing operation review.
+**Inference attempts** counts observed runs, including failures. **Events** can also include cache hits and shared responses. A recent event alone cannot establish the last model run. The overview lists observed attempts first. Inventory rows use the full model name and the same reporting period when showing activity from the last loaded summary.
 
-**Installed models** and **Loaded models** have searchable cards and bounded pages. Loaded model cards and details show the reported runtime, memory, GPU share and context size. If some runtimes cannot be checked, **Loaded models** shows the confirmed rows and marks the list incomplete. **Routing & configuration** shows configured routes. **Task qualification** opens the Hub capability view, where task evidence and host measurements determine which routes qualify. **Ollama** lets you select an installed model or enter a model identifier before reviewing a download or removal. Removal explains its blocker until the exact installed model has a fresh, successful, nonresident observation. [Model capabilities](MODEL_CAPABILITIES.md)
+In **Search runtimes**, choose embeddings, reranking, GPU memory or managed profiles. Compare the configured device with the active device and check any fallback reason. **Optimization** separates runtime tuning from individual model observations.
 
-For example, open **Installed models**, find a model by name, and choose **Benchmark…** on its card or from **Details**. The form carries the exact selected model and puts the run button beside the token and context limits. Review the prompt and limits before confirming. Benchmark runs and history use the Hub's detailed telemetry setting. In **Loaded models**, the model actions appear before the memory and context figures. In Settings, **Hardware profile** controls resource defaults and routing, while **Activity mode** controls how the running Hub shares the machine.
+Speed measurements, prompt templates and route comparisons keep separate drafts. Before comparing speeds, check that inputs, actual contexts, token units and runtime settings match. A regression report compares summaries saved under the same label. It cannot verify the previous inputs or settings.
+
+In **Models overview**, start with the status summary and loaded-model preview. **Installed models** is the primary action for browsing exact tags. The sidebar groups related views under **Models**, **Hardware**, **Telemetry** and **Laya / search**. In a narrow window, open **Views** to see those groups. The last ordinary response is under **Data → Results**.
+
+Search the inventory by name. Select the exact tag to inspect its details or copy the name. Loaded models show the runtime, memory, GPU share and context size when reported. If only some runtimes respond, the list marks the confirmed rows as incomplete. A model in the library may be idle or unavailable.
+
+Choose **Benchmark…** on the row or in the detail to prepare that tag. Check the prompt and limits before confirming. Benchmark runs and history use detailed telemetry.
+
+**Model management** in the library opens the Ollama download and removal controls. Removal requires a fresh, successful observation confirming the exact installed model is no longer resident. [Model capabilities](MODEL_CAPABILITIES.md) is under **Diagnostics → Capabilities**. In Settings, **Hardware profile** controls resource defaults and routing. **Activity mode** shows the observed mode separately from your proposed choice. Review the change before applying it.
 
 **Loaded models** uses the read-only `GET /api/models/resident` inventory and works with detailed diagnostics off. A fresh empty inventory says **No models in memory**; an unavailable or stale inventory says **Model inventory unavailable** and never implies an empty result. Individual models display only the memory and context measurements the backend supplied.
 
@@ -97,15 +163,17 @@ Verified updates can replace original bundled skills and plugins using the recor
 
 The project export card reads the selected project's indexing status, available file/card/RAG counts and measured progress. An incomplete index remains exportable after review, with a clear partial-index label. The workspace keeps a recent index observation for the selected project when an export receipt arrives. **Refresh index status** reads only the selected project. **View project indexing** opens its indexing controls. Diagnostic export remains available without choosing a project.
 
-Export, import and diagnostic actions stay together above the indexing details, with their required inputs visible. **Results** shows the exact source or destination ZIP, reviewed project, reported restored counts and transfer outcome. An incomplete import retains its recovery and cleanup state; unknown outcomes do not offer automatic replay. **Back to archive actions** preserves the current inputs. Diagnostic passwords stay behind explicit reveal/copy controls even when technical view is selected.
+Choose **Export** for project or encrypted diagnostic archives. Use **Restore** to import a project archive. **Results** shows the exact source or destination ZIP, reviewed project, reported restored counts and transfer outcome. An incomplete import retains its recovery and cleanup state; unknown outcomes do not offer automatic replay. **Back to archive actions** preserves the current inputs. Diagnostic passwords stay behind explicit reveal/copy controls even when technical view is selected.
 
-**Example:** Choose the registered source project and open **Diagnostics → Export & restore**. Use **Choose export destination…** or enter a new ZIP path, then choose **Export project** and confirm the project and file. Check **View result** for the saved archive. To restore its indexed data into a different project, select that project, choose the saved ZIP and confirm **Import project**. Check the reported destination and restored counts in **Results**.
+Choose the registered source project and open **Diagnostics → Export & restore**. Use **Choose export destination…** or enter a new ZIP path, then choose **Export project** and confirm the project and file. Check **Archive saved**, the ZIP path and the number of bytes written. If the download was incomplete, check the destination. Choose a new name if a file exists, then confirm the export again.
+
+To restore the indexed data into a different project, choose **Back to archive actions**, select the destination project, open **Restore**, choose the saved ZIP and confirm **Import project**. Check the reported destination and restored counts in **Results**. If the import outcome is unknown, check the recovery record before taking further action.
 
 ### Interface previews
 
 These examples render the native egui interface with simulated observations. They illustrate light/dark appearance and compact layouts; they are not live-model measurements or installed-platform acceptance evidence.
 
-The Home and section-navigation images are older snapshots from before `c5b82298` removed duplicate section destinations from the sidebar. The current navigation keeps primary sections in the sidebar and exposes section views through the quick links and searchable **More views** menu; do not use the older sidebar list in these images as current UI evidence.
+The Home and section-navigation screenshots show an earlier layout. Follow the navigation instructions above for the current sidebar.
 
 | Workspace | Preview |
 | --- | --- |
@@ -126,7 +194,13 @@ The Home and section-navigation images are older snapshots from before `c5b82298
 
 **Diagnostics → Observability** combines Hub health, degraded dependencies, recording availability and workload with direct links to **Logs**, **Request traces** and **Recent errors**. Stale recording status is labeled as last reported. Unavailable sources appear as unknown. The active-request count covers the current Hub process. Open **Active requests** to inspect individual requests in pages of up to 24. While focused, the 30-second status cycle refreshes this health overview. A searchable directory groups diagnostic destinations into **Requests & logs**, **Work & agents**, **Models & resources**, and **Health & recovery**. Each card preserves Back/Forward navigation and draft protection.
 
-In **Requests**, search and status, action and time filters apply immediately to the loaded page. Choose **Older** or **Newer** to browse retained pages; **Newest** returns to the latest page. **Reset filters** clears filters and returns to newest. The page shows its loaded and matching row counts, so a filter with no matches does not mean history is empty.
+In **Request history**, press **Ctrl+F** to search the loaded page. History covers all projects even when a project is selected in the toolbar. Choose **Failures** to isolate failed operations, including failures delivered over HTTP 200. **All HTTP statuses** leaves the transport status unrestricted. Select an action name to inspect the request. **Reset filters** clears the active filters. **Trace** looks up traces for its exact ID.
+
+Search, status, action and time filters apply immediately to the loaded page. Open **More filters** to narrow results by part of a model name, project name or path, agent, route or action. Matching ignores case. Each filled field must match the same row.
+
+Open **Sort & page** to change the order or page size, specify an exact action, or find traces by request ID. Switching between these two groups keeps the filters. Select the open group again to close it and give the results more space.
+
+Choose **Older** or **Newer** to browse retained pages. **Newest** returns to the latest page. **Reset filters** clears all filters and returns to the newest page. Compare the matching count with the loaded count before concluding that history is empty. A trace link is available only when the record provides a usable request ID.
 
 **Diagnostics** presents the completed dependency check report as readable cards. Failed and warning checks appear first; disabled components and missing verdicts retain their own states. The filter searches component names, reported statuses and details without changing the report totals. Each known component links to the relevant inspection workspace, **Open service logs** goes to logs, and **Open diagnostics export** opens the encrypted support export workflow. **Run checks again** obtains a new report. Successful delivery of a report does not mean every check passed, and an empty report does not establish health.
 
@@ -143,6 +217,16 @@ In **Requests**, search and status, action and time filters apply immediately to
 | Recorded failures, recovery, repair suggestions and support evidence | Recent errors, Recovery journal, Repair priorities, Diagnostics, Audit and Export & restore |
 | Configured capabilities and seven-day workflow adoption | Hub capabilities and Workflow usage |
 
+**Async jobs** lets you filter by state, action and period. Open **List options** to change the sort order or page size. A cancellation request can remain pending while a job runs. Check its reported state before starting another job.
+
+**Worktrees** shows the last folders of each path to distinguish copies. Hover over the folder name to check the full path before opening it.
+
+**Commands** opens on **All runs** with up to 24 running commands followed by up to 24 recent results. Choose **Running** or **Recent executions** to focus on one list. The command name excludes arguments. The execution class appears when the name is unavailable. **Details** shows the full working directory, execution ID, exact times in milliseconds, time limit and exit code when reported. The retained history flags truncated output when known and omits the output itself. An unavailable exit code does not imply zero. **Blocked** groups denials by reported reason. The server may return only the most frequent reasons.
+
+The lightweight status response omits command history when detailed diagnostics are off. Unavailable history does not mean that no commands ran.
+
+Open **Approved actions** and type in the operation picker. You can search by the original catalog name or its translated label. Selecting a result shows its fields. Check the selected project and complete the required fields before choosing **Run approved action**. Only named operations from the catalog can run. Command text and arguments remain hidden. Use **Command history** to return to the broker activity list.
+
 **Service logs** has a fixed source picker, including retained archives when present. Choose 100, 250 or 500 physical lines per page. **Latest** opens at the newest entry, and **Older** and **Newer** navigate retained history. Severity and text filters apply to the loaded page and preserve multiline exception context. Copy actions retain the visible original log text. **Follow** refreshes the latest bounded page every five seconds while focused. If a read fails, the last successful page stays visible with an error and **Follow** pauses. A stale cursor requires **Latest** before paging again. Returning to logs performs a fresh read.
 
 When detailed telemetry is off, **Open telemetry settings** takes you to the controls that enable new log reads. Detailed telemetry can retain request content.
@@ -155,15 +239,51 @@ Log source states distinguish files not yet created from unavailable files and e
 
 From a task detail, use **Inspect → Shared blackboard** or **Inspect → Managed processes & output** to carry the exact selected task into its diagnostic view. Blackboard sections retain author/version context. Process inspection shows task-owned process state and the latest retained output, bounded by the source to 30 lines / 8 KiB. Process lists and swarm lists have 100-record pages; **All swarms** or **All processes** returns from a selected detail to the preserved inventory page. Swarm filters stay bound to the selected repository. These live inventories can change between page requests, and the explicit 100000 offset safety limit is reported if reached.
 
+From **Run history**, choose **Task processes** to see processes tracked for the selected task. Check the PID when names repeat. **Inspect process & output** opens the selected process by its Hub ID. **Process details** contains the command label, identifiers and process tree information. A missing output sample is shown separately from an empty buffer.
+
 Detailed logs, captured trace content and process output require detailed diagnostics. The service-log catalog covers files managed by the Hub, and recorded data is available within its retention window. The active-request count covers the current process. Scheduler pending and running counters are reported totals.
 
 ### Follow a request
 
-Open a trace from a request, run or trace inventory. **Overview**, **Output**, **Thinking**, **Tools**, **Input**, **Events** and **Raw** separate the recorded content. Local input, output and thinking are displayed as captured; an empty or uncaptured field is labeled explicitly. Thinking is shown only when the backend actually records it.
+Open **Work → Request history**. History covers all projects, even when
+you have selected a workspace in the top bar. To filter the loaded
+records by project name or path, use
+**More filters**. Check the parent folder when projects share a name.
+**Reset filters** keeps the selected workspace.
 
-For example, open a row in **Active requests**, choose **Search trace events for this request** and open the matching trace. In **Output**, **Follow output** tracks the latest captured text. When the loaded trace has an exact recorded request ID, choose **Service logs** in the trace toolbar. This opens the latest Hub log page with that ID in the text filter. Turn on **Follow** to refresh the latest page, or clear the filter to see nearby entries. Use **Back** to return to the same trace. The shortcut is unavailable when the ID is missing, redacted, clipped or not marked exact.
+Choose **Failures** to include operations
+that failed even when the server returned HTTP 200. A status-code filter
+answers a different question. For example, **4xx** shows only requests
+whose HTTP status is between 400 and 499. **Reset filters** clears the
+search and filters. Check the number of loaded entries before drawing
+conclusions about older pages.
 
-**Active requests** shows elapsed time at the last refresh and verified request identifiers, including when detailed diagnostics are off. Long IDs show their beginning and end. Hover to read the full ID. **Search trace events for this request** uses the stored ID and clears saved trace filters. Redaction, missing provenance or possible truncation can prevent an exact link. Historical matches by stored ID carry unverified correlation. The active list shows the number loaded and the current-process total when fresh data is available. **Previous** and **Next** appear when there are more pages to browse or a previous page to return to. Each page holds up to 24 requests. Requests can move between pages as activity changes. The filter searches the loaded page. In the trace inventory, **All**, **Running** and **Failed** filter by state. Select a row to open its trace directly.
+Select the action name to see the operation result, reported HTTP status and
+elapsed time together. If the operation failed, check **Cause** for the
+recorded explanation. **Escape** returns to the list. In an active request,
+the elapsed time reflects the last refresh. The detail stays fixed while
+you read it.
+
+Use **Trace** on the row to search by request ID. In the detail, **Trace**
+opens the linked trace when available. In that case **Find traces** also
+offers a search by request ID. With only a request ID, **Trace** runs that
+search directly. **Logs** filters service logs by request ID. Compare the time and
+action before attributing an error to a particular request. A trace can
+contain an HTTP status without any captured output. The **Raw** tab retains
+the recorded response metadata.
+
+In **Request traces**, **Filters** shows the full request ID and other
+search criteria. **Clear ID filter** removes that ID from the search and
+keeps your other filters. It leaves the stored request intact. **Trace tools**
+opens the controls for an exact trace ID, event ranges and export.
+
+Open a trace from a request, run or trace inventory. Read the result, model and duration at the top. Check whether the trace confirms actual use or only identifies an attempted or reported model. A failed operation may have a short explanation even when the HTTP request succeeded. Expand the technical details for the full recorded error, HTTP status, identifiers and measurements.
+
+**Overview** shows output before input. Use **Output**, **Thinking**, **Tools**, **Input**, **Events** and **Raw** to inspect the recorded content. Empty or uncaptured fields are labeled. Thinking is available only when the backend recorded it.
+
+For example, open a row in **Active requests**, choose **Trace** and open the matching trace. In **Output**, **Follow output** tracks the latest captured text. When the loaded trace has an exact recorded request ID, choose **Service logs** in the trace toolbar. This opens the latest Hub log page with that ID in the text filter. Turn on **Follow** to refresh the latest page, or clear the filter to see nearby entries. Use **Back** to return to the same trace. The shortcut is unavailable when the ID is missing, redacted, clipped or not marked exact.
+
+**Active requests** shows elapsed time at the last refresh and verified request identifiers, including when detailed diagnostics are off. Long IDs show their beginning and end. Hover to read the full ID. Searching for traces uses the stored request ID and clears saved trace filters. Redaction, missing provenance or possible truncation can prevent an exact link. Historical matches by stored ID carry unverified correlation. The active list shows the number loaded and the current-process total when fresh data is available. **Previous** and **Next** appear when there are more pages to browse or a previous page to return to. Each page holds up to 24 requests. Requests can move between pages as activity changes. The filter searches the loaded page. In the trace inventory, **All**, **Running** and **Failed** filter by state. Select a row to open its trace directly.
 
 For a client inspecting the same live list, this requests its second page:
 
@@ -173,15 +293,75 @@ curl --fail "http://127.0.0.1:11435/api/live/status?light=1&scope=process&active
 
 `active_limit` accepts 1–24 and `active_offset` accepts 0–1,000,000. The response's `observability` object includes `active_request_count`, `active_requests_offset`, `active_requests_limit` and `active_requests_has_more` when fresh page data is available. Disabled, minimal or stale telemetry may not provide page metadata. Results describe the current process and can shift between calls as requests start and finish.
 
+For a ZIP export, check **Server write** beside **HTTP status** when available. HTTP 200 can accompany an interrupted transfer. Even a completed server write leaves **Client delivery** unconfirmed. Check the export result and destination before relying on the file.
+
 **Input** keeps the original captured request separate from the effective model payload. New tool events do not replace the request with their arguments. If both payloads are identical, the content is shown once with an explicit explanation.
 
-Active traces update about once a second while the window is focused and no competing operation is running. **Pause live updates** freezes polling without losing the result. Choose **Refresh trace** or press **F5** to reload the selected trace. A failed update preserves the last captured content and pauses automatic reads. Late responses from a different trace, project or view do not replace the selected result. **Back to traces** returns to the list, where **Vision review** opens an image review in the same project.
+Active traces update about once a second while the window is focused and no competing operation is running. **Pause** stops live updates. **Resume** restarts them. **Waiting for focus** means updates are enabled and will continue when the window is active. Choose **Refresh trace** or press **F5** to reload the selected trace. A failed update preserves the last captured content and pauses automatic reads. Late responses from a different trace, project or view do not replace the selected result. **Back to traces** returns to the list, where **Vision review** opens an image review in the same project.
 
-**Follow output** keeps the reader at the latest received text. Scrolling away pauses following and live updates so a new tail does not remove the text being read. **Jump to latest** returns to the latest output and resumes updates. The live reader shows bounded output and thinking with explicit offsets when earlier captured content exists. **Earlier output**, **Read output from beginning** and the input/thinking/event content links open a retained-content reader inside the same trace workspace. **Earlier**, **Newer** and **Beginning** navigate character ranges; **Latest output** or **Back to trace** returns to the live workspace. The reader retains at most one 262,144-character server page and displays 8,192-character windows, with copy for the displayed window. Missing content, storage truncation and read failures stay explicit. A late or failed content read cannot replace the selected trace or a newer page. **Trace tools** also retains reviewed numeric field/offset access. The update indicator reports whether data is live, waiting, updating or paused, and when the last successful observation arrived.
+**Follow output** keeps the reader at the latest received text. Scrolling away pauses following and live updates so a new tail does not remove the text being read. **Latest** returns to the newest output and resumes updates. The live reader shows bounded output and thinking with explicit offsets when earlier captured content exists. **Earlier output**, **Read output from beginning** and the input/thinking/event content links open a retained-content reader inside the same trace workspace. **Earlier**, **Newer** and **Beginning** navigate character ranges; **Latest output** or **Back to trace** returns to the live workspace. The reader retains at most one 262,144-character server page and displays 8,192-character windows, with copy for the displayed window. Missing content, storage truncation and read failures stay explicit. A late or failed content read cannot replace the selected trace or a newer page. **Trace tools** also retains reviewed numeric field/offset access. The update indicator reports whether data is live, waiting, updating or paused, and when the last successful observation arrived.
 
 The event list deduplicates sequence numbers and keeps at most 500 events within a 2 MiB display buffer. Gaps, server truncation and omitted desktop events are visible. **Next event page** follows the returned forward cursor; a backward page opened through **Trace tools** instead offers **Older event page** and pauses live updates. **First event page** reloads the start of retained history. **Trace tools** retains explicit cursor controls, content paging, metrics and redacted export. Raw/local inspection and sanitized export remain distinct operations.
 
-In a compact window, an open retained-content reader keeps the action, state and full trace ID visible while secondary metadata and tabs move into **Trace details**. Event paging stays out of the reader, and bounded error details open separately so the captured text and read controls remain usable.
+In a short window, select the abbreviated trace ID to see the full ID, the original action and technical details. The tabs remain visible until you open a retained-content reader. While reading stored content, use the same ID menu to switch tabs. Event paging stays out of the reader, and bounded error details open separately so the captured text and read controls remain usable.
+
+### Read telemetry history
+
+Open **Telemetry history** for events across all projects. The filter
+searches the loaded page. Choose **Older** or **Newer** to change pages
+and **Latest** to return to the most recent events.
+
+Select an event to inspect it. For a model attempt, the connection and the
+model can have different outcomes. A timeout means the Hub did not receive
+a response in time. The model's result can still be unknown.
+
+### Compare endpoint activity
+
+On **Overview**, select **Used**, **Unused**, **Slow** or **Failing** under
+**API and MCP usage**. The list opens for the same repository, or for all
+projects when no repository is selected. Each shortcut clears earlier text
+and type filters. These counters cover the period since statistics were
+reset, independent of the runtime chart period. They include some reads by
+the Hub monitor. For example, refreshing the list of loaded models can
+increase the resident inventory count. Use request details to identify
+the caller before attributing activity to an agent.
+
+An item can be both slow and failing. The Hub assigns those groups from
+current issues. A past failed call alone does not place an item in Failing.
+The shortcut opens **List**. Choose **Rankings** to compare up to five
+matches for each metric using the same group, type and text filters.
+Switch back to **List** to see all matching entries in the selected order.
+**Unused** has no traffic to rank, so only the list is available.
+
+On narrow screens, open **Filters** to choose HTTP endpoints or MCP tools
+and change the list order. Select a name to compare failed calls with total
+calls and inspect response times. **Esc** returns to the filtered list.
+To reset counters, open **Manage statistics** (under **Filters** on narrow
+screens). Check the project scope before confirming.
+
+### Read live activity
+
+Open **Home → Activity**. Select **Follow latest** to receive updates while
+the window has focus. Open an event to read a snapshot. **Back to Activity**
+or **Escape** closes the detail and resumes following only if it was on
+when you opened the event.
+
+Choose **Pause updates** to keep the list still. Scrolling down or choosing
+**Older events** also pauses following. Resume with **Follow latest**.
+Your severity, time, source and event type filters stay in place.
+
+Open **Service status** beside the follow controls to inspect the live
+connection. Use **Source and event type** beside the time filter to narrow
+the list. Closing these controls keeps the selected filters.
+
+The count compares matches with loaded events. **Older events** requests
+the preceding page even when the current filter matches nothing. A gap
+warning remains until the missing sequences have actually been retained.
+The desktop keeps up to 500 events. Large entries can fill the local buffer
+sooner. A local limit message means older events may still exist on the
+server. The current view can no longer load them into this list.
+Open **Service status** for scheduler and indexing information. Select an
+event title to inspect its details and press Escape to return to the list.
 
 ### Understand a task
 
@@ -191,19 +371,59 @@ Open the full trace to see the effective model input alongside output in **Overv
 
 When detailed telemetry is off, **Request traces** explains why access to retained content is unavailable. **Open telemetry settings** takes you directly to the recording controls. Detailed telemetry enables reading previously retained traces and recording future requests.
 
-**New task** is the first action above the inventory filters. It opens the full editor; **Close editor** returns to the inventory and **Resume task draft** restores unfinished work. The editor follows three steps: **Define the outcome**, **Set the acceptance criteria**, and **Add boundaries & context**. In a wide editor, outcome and acceptance occupy the main column while optional context sits on the right; narrow windows stack the steps. Identifiers and other administrative metadata stay secondary to the requested outcome and its checks.
+**New task** opens the editor above the inventory filters. Enter the goal and acceptance criteria first. Expand **Task settings** to edit the description, scope, risk, constraints, non-goals, session or SLO profile. The heading shows the current scope and risk even when closed. The settings appear on the right in a wide window and below the criteria in a narrow window. **Close editor** returns to the previous view. **Resume task draft** restores unfinished work.
 
-The task inventory uses whole-card selection, with the goal first, followed by reported status, owner, update time and an available next step or blocker. It displays two columns when space permits and one in compact windows. The search field submits on **Enter**; the state selector reloads immediately. **More filters → Filter loaded tasks** narrows only the current page and shows its active filter above the cards. Server search, local filtering and page size keep their separate meanings. **Contract** shows the next step, blockers, goal, criteria and scope. **Run history** shows recorded events from current and earlier revisions in the selected repository, with explicit paging and retention limits. Task contracts and mutations still require the current source snapshot. **Verification** reports the completion gate and individual evidence; reported task status is separate from verified completion. Missing observations remain unknown.
+Each **Tasks** row starts with the goal and its reported state. Check the blocker or next step, then the owner and update time. If two goals match, compare the short ID fragments when available. Select a row to open the full task.
+
+Search with **Enter**. Changing the state selector reloads immediately. **More filters → Filter loaded tasks** narrows only the current page. The active filter appears above the rows.
+
+**Contract** shows the next step, blockers, goal, criteria and scope. **Run history** shows recorded events from current and earlier revisions in the selected repository, with explicit paging and retention limits. Editing requires a current source snapshot. Check **Verification** for the completion gate and its evidence. A reported task state alone does not establish verified completion.
 
 The task title and section controls stay together above the result, including in compact windows. **Edit contract** opens the full editor; **More actions** exposes task search, status transitions and the remaining controls. **Back to task list** reloads the normal inventory and retains edited fields. **Technical data** remains an explicit secondary view. Recorded trace/request links use the exact identities supplied by the Hub; no link is inferred from arbitrary event text.
 
 Read-only task inspection does not need a mutation confirmation. Contract revisions, state changes, failure and completion still require explicit confirmation and the applicable scope, revision and evidence checks.
 
+### Review incidents
+
+Incident lists and searches use the selected project. The Hub requires its exact registered root and does not provide a global incident listing. If no project is selected, choose one with **Ctrl/Cmd+L** or the toolbar project button before listing incidents or searching negative knowledge. Incident edits remain bound to that same project.
+
+Choose a status and a limit, then select **List incidents**. The desktop
+checks the status within that batch. The text filter searches the loaded
+rows. **Search prior failures and lessons** sends a separate query to the
+Hub and ignores the list status. A blank result can therefore mean that
+the current batch contains no matching incident. Select an incident to read
+the full message and check its ID. Two incidents can share an error class.
+
+To report a failure, open **Record repository incident** and check the
+target folder. Enter an error class and a description without secrets
+or raw logs. Mark it resolved only if you have a verified fix. Use
+**Preview incident record**, check the ID and choose **Save reviewed
+incident**. After confirmation, **Reload this incident** checks the saved
+record by ID. If the check cannot find it, inspect the list before trying
+another save.
+
+If the preview reports that project knowledge is unavailable, open the
+project's knowledge page from the error and check the selected folder.
+Try **Browse all** to check the catalog. If the project needs a new catalog,
+open the initialization form, select the mode and verify the folder before
+confirming. Leave optional IDs blank for a new operation. Return with
+**Back** and preview the retained draft again before saving it.
+
 **Open task** from an asynchronous job or work order opens the recorded task directly, regardless of saved inventory filters. To connect a plan task to execution, select the clean plan task, choose **Choose execution task from Tasks**, select its execution task, then use **Link to plan task**. The confirmation retains the exact plan, task and observed revision. Existing unsaved work is preserved; a stale plan revision requires returning to the plan and reloading it.
 
-The plan board offers **All**, **Open**, **Blocked** and **Completed** filters. Depending on workspace width, it shows one, two or three status columns at a time. **Previous columns** and **Next columns** reveal the remaining columns, with the visible range shown above the board. The whole task card opens its record; **Compact cards** shortens cards while retaining a next step or blocker. Search matches words across task/plan titles, identifiers, descriptions, next steps, blockers and acceptance criteria. Counts describe the loaded inventory; any display limit is explicit. Completed and verified are separate observations. Cancelled tasks remain visible in All and do not appear as open work. **Clear filters** restores the loaded board without another server request.
+Use **Open details** on a job or work order to check its status, retrieve a result or request cancellation. **Open by ID** accepts an exact identifier. A work order answer stays attached to the selected ID. Use **Continue** to review sending it, or **Discard answer** to change the selection. Only failed reviews that the Hub explicitly marks safe after queue rejection offer **Retry safe review**.
+
+Use **All**, **Open**, **Blocked** or **Completed** to filter the plan board. Search across task and plan titles, identifiers, descriptions, next steps, blockers and acceptance criteria. **Clear filters** restores the loaded board without another server request.
+
+In a narrow window, choose a status by name to jump straight to its column. Wider windows show two or three columns together. Use **Previous columns** and **Next columns** to change groups. Only populated columns appear. Select a task card to open it. **Compact cards** retains a next step or blocker.
+
+Counts describe the loaded inventory. A task marked completed may still need verification. Cancelled tasks appear in **All** and are excluded from **Open**.
+
+In **Work → Plans**, open the selected plan's details to see its reported progress. Blocked tasks appear first. The summary starts with three tasks at most. Expand the remaining tasks to inspect the rest. **Technical identities** pairs each visible task with its ID. Validation and archiving are under **Plan maintenance**.
 
 To edit a planned task, select its project, open **Work → Plan board** and open the task card. **Edit details in workspace** opens the draft for that exact card. Use **Review changes** and confirm the edit. Once the Hub confirms the card and its revision, continue with **Choose execution task from Tasks**. If the save response cannot be verified, reload the card and review your draft. In a compact window, scroll down in the task chooser to reach the execution cards.
+
+If another editor saved changes first, choose **Read latest plan details**. Your draft stays in the editor even if the read fails. Compare the saved details with your draft. Choose **Discard draft and use loaded revision** only if you want to replace your local edits. This action does not write to the Hub.
 
 ### Continue safely
 
@@ -219,11 +439,44 @@ Failed requests and unknown outcomes also appear on the affected page, including
 
 ### Knowledge
 
-For example, find a declaration about authentication by selecting its registered project and opening **Project knowledge → Browse**. Enter `authentication` and press **Enter**. While the search runs, the results area shows progress. A failed search shows its reason when available. Choose **Browse all** to read the project catalog, or **Read full statement** to expand a long result.
+When two projects share a name, type part of the folder path in the
+project selector, such as `beta/Shared`. Both slash directions work.
+Check the folder in the toolbar before searching. When declaration titles
+repeat, compare the record IDs under the results. **Review changes** shows
+the full project folder and record ID alongside the proposed change.
 
-On an editable result, choose **Edit this declaration** to open its exact revision without loading the catalog first. Change the statement, choose **Review changes**, then confirm the save. Supported records use title, statement, kind and evidence-layer fields. Switching a dirty declaration or choosing **New declaration** preserves the current text and preview until you choose **Keep editing** or **Discard and continue**. Confirmation rechecks the exact selected record and revision. Catalog reordering preserves that target, and an unknown save outcome keeps its recovery context.
+If the Hub rejects a save because someone changed the revision, choose **Refresh catalog**. Compare the current values with your reviewed draft. After a complete read of the same editable record, select the reviewed fields you still want. **Start a new draft from current revision** keeps the catalog values for the other fields. Review the new draft and confirm a separate save.
 
-**Advanced → Repository changes** provides revision/path comparison and impact operations. **Task handoffs** are selected by task goals and reviewed before publication or resumption. Verify the resumed task with current evidence.
+If the save result is unknown, a different value in the catalog cannot tell you whether the first write succeeded. Keep the original operation and use **Recover the reviewed save** to resolve it before preparing another change.
+
+For example, find a declaration about authentication by selecting its registered project and opening **Project knowledge → Search**. Under **Search in**, choose **Declarations**, enter `authentication`, then press **Enter** or choose **Run search**. Switching the source keeps the query and does not submit it. Results show progress while the selected search runs. A failed search shows its reason when available. **Browse all**, the result limit and index tools are available only for declarations. Choose **Read full statement** to expand a long result.
+
+Under the same **Search** page, switch **Search in** to **Indexed files**, then press **Enter** or choose **Run search** to query the selected project's index. Results show the retrieval mode and provider when reported, score, indexed chunk and an expandable excerpt. The list shows at most eight rows and reports the total returned when more exist. Keyword fallback and an index that needs updating are called out separately. When the Hub reports why semantic retrieval was unavailable, the desktop gives a short explanation for an unavailable embedding runtime, an unqualified query or stored vector, or a mismatch between vector spaces. Update only the selected project's index through **Projects → Indexing controls** when the index itself needs updating.
+
+On an editable result, choose **Edit this declaration** to open its exact revision without loading the catalog first. In **Editor**, change the statement and choose **Review changes**. Check the project and compare the old and new text. **Back to editing** keeps the draft. To publish it, choose **Save reviewed record**, confirm, then **Refresh catalog** before editing again. Supported records use title, statement, kind and evidence-layer fields. Switching a dirty declaration or choosing **New declaration** preserves the current text and preview until you choose **Keep editing** or **Discard and continue**. Confirmation rechecks the exact selected record and revision. Catalog reordering preserves that target, and an unknown save outcome keeps its recovery context.
+
+In **Advanced → Repository changes**, compare revisions or enter changed paths to inspect their impact.
+
+### Hand off a task
+
+In **Task handoffs**, choose the direction first.
+
+- **Hand off** — find the source task, check its goal and next action, then review the preview before publishing. Include historical verification summaries only when useful.
+- **Take over** — load shared handoffs, choose the exact entry, then preview the local task before creating it. Verify the resumed task in this checkout. Previous results are historical context.
+
+Choosing a direction does not publish or create a task.
+
+### Find or manage agent memory
+
+Open **Knowledge → Agent memory** and check the scope. A global record is shared across projects. For a task, session, clone, worktree or branch, enter the exact identifier for that scope.
+
+| View | What you can do |
+| --- | --- |
+| **Search** | Enter a query and press **Enter**. Use the search options to match an exact key, select a status or change the result limit. Results may cover only part of the scope. |
+| **Add** | Choose a kind and enter the key and value. For repository facts, follow the link to the Knowledge editor to preview and save a versioned change. |
+| **Manage** | Check the selected record ID or enter the exact ID and load the record. Quarantine requires a reason. Review the target before confirming quarantine or deletion. |
+
+Changing views leaves a draft in its original scope. Finish or discard that draft before changing its scope. Worktree memory is read-only here.
 
 ## Portable build
 
@@ -235,19 +488,34 @@ Select a repository for scoped operations. The typed CLI operation catalog suppl
 
 Models → Routing & configuration shows allowlisted values from the redacted Hub configuration: configured role defaults, provider/fallback preferences, and execution-profile settings. Hardware overlays may change the active route; installed and loaded inventories and live runtime profiles are separate views.
 
-Home's **At a glance** shows the connection state, active and queued work, and available request observations; **Performance & health** provides the detailed summaries. **Models → Hardware** opens a dedicated summary that leads with detected processor capacity, memory and graphics inventory. Live usage is secondary and appears only when the platform provider reports it. Detected accelerator identities are visible; **Reported hardware details** contains the bounded inventory and measurement descriptions, and **Technical data** retains the underlying response. **Models → Accelerators** also exposes the reported reservation state. RAM use is estimated from the sampled available-memory value. Unsupported sensors, stale readings, and inventory-only devices are identified instead of treated as zero or live measurements.
+For the five **All projects** tabs, see [Read the visual workspace](#read-the-visual-workspace).
+
+**Models → Hardware** opens a dedicated summary that leads with detected processor capacity, memory and graphics inventory. Live usage is secondary and appears only when the platform provider reports it. Detected accelerator identities are visible; **Reported hardware details** contains the bounded inventory and measurement descriptions, and **Technical data** retains the underlying response. **Models → Accelerators** also exposes the reported reservation state. RAM use is estimated from the sampled available-memory value. Unsupported sensors, stale readings, and inventory-only devices are identified instead of treated as zero or live measurements.
 
 Instruction Compression uses the configured staging directory by default. An optional override is applied consistently to staging, review, apply, and restore; staging may create it beneath an existing non-link parent, while manifest operations require an existing non-link directory. The selected path is included in confirmations.
 
-**Settings** opens on **Hub configuration**. The hardware profile and feature switches show the values you can edit, with saved overrides filled in. **Defaults and active sources** lists the reported active values and their sources. For example, after saving `cpu`, the selector shows `cpu` while the running Hub can still report `auto`. The workspace shows when the Hub requests a restart. **Appearance** controls the desktop theme and language. **Activity mode** controls how the running Hub shares the machine.
+**Settings** opens on **Desktop**. Theme and language change immediately and persist when you exit. Choose **Hub settings** to edit the Hub configuration. The hardware profile and feature switches show the values you can edit, with saved overrides filled in. **Defaults and active sources** lists the reported active values and their sources. For example, after saving `cpu`, the selector shows `cpu` while the running Hub can still report `auto`. The workspace shows when the Hub requests a restart. **Activity mode** controls how the running Hub shares the machine.
 
 **Review and save overrides** writes only changed fields against the loaded revision. Successful saves update the draft's baseline, keeping any edits made during the save. After a load failure or conflicting revision, reload Settings to recover a current revision. If the underlying values changed, review and discard the old draft, then reload before making a new edit. **Reset configuration overrides** and the separate live telemetry controls also require a reviewed revision. After a reset, choose **Refresh** to load the values from the remaining configuration sources.
 
 **Example:** Choose `cpu` in **Hardware profile**, select **Review and save overrides**, and confirm the displayed change to `hardware.profile`. When the Hub reports that a restart is required, **Refresh** and open **Defaults and active sources** to verify the saved override and the active profile before deciding when to restart.
 
+## Vision review
+
+Choose **Browser captures** for a saved Browser Bridge capture. Select a ready capture, check its identity and privacy setting, then enter your question. **Back to saved captures** returns to the list.
+
+Choose **Local image** for a PNG, JPEG or WebP up to 8 MiB. **Browse…** loads a local preview. If you type a path, choose **Inspect local image**. Check the preview and original dimensions. **Remove image** clears the file without sending it. Switching sources keeps your question.
+
+**Review local image** asks for confirmation before sending the original image and question to the configured vision route. If the file has changed, inspect it again. The local thumbnail is excluded from the general result history.
+
 ## Changes & commits
 
-Select a repository root and open **Changes & commits** for summary, details, local-model advisory commit messages, PR and release comparisons. Page through groups with the observed revision; after edits refresh the plan. These summary and comparison views are read-only; separately confirmed local Git transaction actions are described below. See [Git Change Intelligence](GIT_CHANGE_INTELLIGENCE.md).
+Select your repository and open **Changes & commits**.
+
+1. **Files** shows the working changes. Choose a filename to inspect its diff. On a narrow window use **Back to changed files** to return. **Review options** contains change groups, suggested commit messages and comparisons.
+2. Select files with the checkboxes, then open **Staging**. For partial staging, choose hunks from one file. **Preview selected changes** prepares a review. Changing the selection invalidates the preview. Only **Stage reviewed selection** asks you to confirm updating the Git index.
+3. Refresh the files after staging. **Commits** groups assignment, ordered commit preparation and verification. See [Git Change Intelligence](GIT_CHANGE_INTELLIGENCE.md).
+4. If the outcome is uncertain, use **Recovery** to inspect the recorded operation before deciding what to do next.
 
 ## Release status
 
@@ -263,6 +531,10 @@ The native desktop workflow defines bridge tests against a real loopback HTTP se
 
 ## Verified execution
 
-Tasks → Create task requires each acceptance criterion on its own line with an explicit `source_review:`, `test:`, or `benchmark:` evidence type. Session-scoped tasks also require a session ID and bind it to task context. Tasks → Work Center shows the canonical verification projection for a scoped Agent OS task, pages the full obligation hierarchy and newest-first receipt history separately, opens that task's event history in Activity, and runs its independent critic review. Receipt history classifies current verified, stale or failed receipts and marks older evidence superseded. Required critic review blocks completion until current reviewer identity and task binding are verified. Tasks → Plan execution retrieves the bounded plan-level execution validation. Completion remains gated by Agent OS. See [Verified execution](VERIFIED_EXECUTION.md).
+In **Tasks → Create task**, choose **Add criterion** to start a new line with the selected evidence type. Type the result you expect after the prefix. You can also enter one criterion per line using `source_review:`, `test:` or `benchmark:`. Drafts with an explicit execution graph keep the evidence types in that graph. Session-scoped tasks require a session ID.
+
+Open **Work Center** from the selected task’s contract, run history or verification result. **View task history** loads recorded events for that task. **Live events** opens its event stream. **Status** pages requirements and verification receipts separately, newest receipts first. It also offers independent critic review. A required review blocks completion until the reviewer identity and task binding are verified.
+
+Use **Problems** to report or resolve a blocker, **Contract** to change requirements, **Publication** to review knowledge for publication and **Finish task** to record an outcome. Switching tabs keeps edits. **Discard draft** asks before clearing edits across all tabs for the selected task. Completion remains gated by Agent OS. **Plan execution** shows plan-level validation. See [Verified execution](VERIFIED_EXECUTION.md).
 
 When creating a plan task, use the same typed acceptance criteria. **Create execution task from this plan** prepares a task draft from the saved criteria and execution graph, including its dependencies and other verification metadata. Review and create that task, then bind its exact task/session identity to the observed plan revision. Save or discard plan edits before binding; an edited draft cannot replace the saved contract used for the binding check.
