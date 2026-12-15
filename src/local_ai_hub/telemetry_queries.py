@@ -7,6 +7,7 @@ from typing import Any
 from .telemetry import (
     _percentile,
 )
+from .telemetry_attempts import inference_attempt_error_type, inference_attempt_status
 
 
 class TelemetryQueryMixin:
@@ -161,7 +162,8 @@ class TelemetryQueryMixin:
             with closing(self._connect()) as con:
                 sql = """SELECT id, created_at, event_type, request_id, agent, root, action,
                               duration_ms, success, avoided_cloud_tokens, error_type, route,
-                              stage, status_code
+                              stage, status_code, trace_id, model, cache_hit, coalesced,
+                              cache_layer, bypass_reason, task_type
                        FROM events"""
                 conditions: list[str] = []
                 values: list[Any] = []
@@ -183,8 +185,10 @@ class TelemetryQueryMixin:
             raise
         has_more = len(rows) > bounded_limit
         page_rows = list(reversed(rows[:bounded_limit]))
-        timeline = [
-            {
+        def project_timeline_row(row: tuple[Any, ...]) -> dict[str, Any]:
+            is_inference_attempt = row[2] == "stage" and row[12] == "inference_attempt"
+            attempt_status = inference_attempt_status(row[8], row[10]) if is_inference_attempt else None
+            return {
                 "id": int(row[0]),
                 "timestamp": float(row[1]),
                 "created_at": float(row[1]),
@@ -194,15 +198,32 @@ class TelemetryQueryMixin:
                 "project": str(row[5] or ""),
                 "action": str(row[6] or ""),
                 "duration_ms": float(row[7] or 0),
-                "success": bool(row[8]),
+                "success": (
+                    True if attempt_status == "success"
+                    else False if attempt_status == "failure"
+                    else None if is_inference_attempt
+                    else bool(row[8])
+                ),
                 "net_tokens_saved": int(row[9] or 0),
                 "error_type": str(row[10] or ""),
                 "route": str(row[11] or ""),
                 "stage": str(row[12] or ""),
                 "status_code": int(row[13] or 0),
+                "trace_id": str(row[14] or "") or None,
+                "model": str(row[15] or "") or None,
+                "cache_hit": bool(row[16]) if row[2] == "inference" else None,
+                "coalesced": bool(row[17]) if row[2] == "inference" else None,
+                "cache_layer": str(row[18] or "") or None if row[2] == "inference" else None,
+                "bypass_reason": str(row[19] or "") or None,
+                "task_type": str(row[20] or ""),
+                **({
+                    "attempt_transport_success": bool(row[8]) if row[8] is not None else None,
+                    "attempt_status": attempt_status,
+                    "attempt_error_type": inference_attempt_error_type(row[8], row[10]),
+                } if is_inference_attempt else {}),
             }
-            for row in page_rows
-        ]
+
+        timeline = [project_timeline_row(row) for row in page_rows]
         return {
             "enabled": True,
             "timeline": timeline,

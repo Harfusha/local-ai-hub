@@ -273,6 +273,11 @@ def _bound_telemetry_report(report: dict[str, Any]) -> dict[str, Any]:
             if field not in truncated:
                 truncated.append(field)
             report["response_truncated_fields"] = truncated
+            if field == "by_model":
+                page = report.get("by_model_page")
+                if isinstance(page, dict):
+                    page["returned_count"] = len(values)
+                    page["truncated"] = int(page.get("total", len(values))) > len(values)
             if field == "error_fingerprints":
                 page = report.get("error_fingerprints_page")
                 if isinstance(page, dict):
@@ -1161,7 +1166,7 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
             "events": {"id", *self._EVENT_COLUMNS},
             "errors": {
                 "id", "created_at", "request_id", "agent", "component",
-                "operation", "error_type", "fingerprint", "safe_message", "retryable", "recovered",
+                "request_id_exact", "operation", "error_type", "fingerprint", "safe_message", "retryable", "recovered",
             },
             "snapshots": {"id", "created_at", "name", "metrics_json"},
             "daily_rollups": {
@@ -1188,7 +1193,9 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
                 for table, expected in expected_columns.items():
                     actual = {str(row[1]) for row in con.execute(f"PRAGMA table_info({table})")}
                     if not expected.issubset(actual):
-                        return False
+                        prior_error_columns = expected - {"request_id_exact"} if table == "errors" else set()
+                        if not prior_error_columns or not prior_error_columns.issubset(actual):
+                            return False
                 return True
         except sqlite3.DatabaseError:
             return False
@@ -1287,6 +1294,7 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     created_at REAL NOT NULL,
                     request_id TEXT NOT NULL DEFAULT '',
+                    request_id_exact INTEGER NOT NULL DEFAULT 0,
                     agent TEXT NOT NULL DEFAULT '',
                     component TEXT NOT NULL,
                     operation TEXT NOT NULL,
@@ -1337,6 +1345,15 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
                     PRIMARY KEY(day,event_type,action,agent,model,cache_layer,success)
                 );
                 """
+            )
+            error_columns = {str(row[1]) for row in con.execute("PRAGMA table_info(errors)")}
+            if "request_id_exact" not in error_columns:
+                # This is the single known additive migration from the prior
+                # complete telemetry schema. Historical IDs stay unverified.
+                con.execute("ALTER TABLE errors ADD COLUMN request_id_exact INTEGER NOT NULL DEFAULT 0")
+            con.execute(
+                "CREATE INDEX IF NOT EXISTS idx_errors_request_exact_created "
+                "ON errors(request_id_exact,created_at)"
             )
             con.execute("CREATE INDEX IF NOT EXISTS idx_events_savings_created ON events(event_type, savings_source, created_at)")
             con.commit()

@@ -22,6 +22,7 @@ from .telemetry import (
     _LIVE_OMIT_EMPTY,
     _SAFE_ERROR_CODE_MESSAGES,
     _SAFE_HTTP_ROUTE_LABELS,
+    _SAFE_REQUEST_ID_RE,
     _bounded_number,
     _clean_savings_breakdown,
     _clean_savings_source,
@@ -70,7 +71,11 @@ class TelemetryEventMixin:
             "event_type": event_type,
             "agent": _safe_metadata(event.get("agent", ""), 80),
             "request_id": safe_request_id,
-            "request_id_exact": isinstance(raw_request_id, str) and bool(raw_request_id) and raw_request_id == safe_request_id,
+            "request_id_exact": (
+                isinstance(raw_request_id, str)
+                and bool(_SAFE_REQUEST_ID_RE.fullmatch(raw_request_id))
+                and raw_request_id == safe_request_id
+            ),
             "trace_id": _safe_metadata(event.get("trace_id", ""), 96),
             "action": _safe_metadata(event.get("action", "unknown"), preserve_route=preserve_action_route),
             "stage": _safe_metadata(event.get("stage", ""), 80),
@@ -294,6 +299,21 @@ class TelemetryEventMixin:
         clean_breakdown_json = _clean_savings_breakdown(breakdown)
         clean_breakdown = json.loads(clean_breakdown_json) if clean_breakdown_json else {}
         primary = max(clean_breakdown.items(), key=lambda kv: kv[1], default=("", 0))[0]
+        operation = event.get("operation")
+        operation_outcome = event.get("operation_outcome")
+        tool = str(event.get("tool", "unknown"))[:160]
+        tracked_operation = (
+            (tool == "local_ai_repo" and operation == "solve")
+            or (tool == "local_ai_task" and operation == "reason")
+        )
+        outcome_stage = ({
+            "used": "mcp_result_used",
+            "fallback_used": "mcp_result_fallback_used",
+            "failed": "mcp_result_failed",
+            "blocked": "mcp_result_blocked",
+            "outcome_unknown": "mcp_result_outcome_unknown",
+        }.get(operation_outcome, "mcp_result_unknown") if tracked_operation else None)
+        request_id = event.get("request_id", "") if tracked_operation else ""
         gross = max(0, int(event.get("gross_cloud_tokens_avoided_est", 0) or 0))
         input_source = _clean_savings_source(event.get("input_savings_source", ""))
         output_source = _clean_savings_source(event.get("output_savings_source", ""))
@@ -302,7 +322,11 @@ class TelemetryEventMixin:
         accepted = self.record(
             event_type="tool_accounting",
             agent=str(event.get("agent", ""))[:80],
-            action=str(event.get("tool", "unknown"))[:160],
+            action=tool,
+            task_type=str(operation)[:80] if outcome_stage else "",
+            stage=outcome_stage or "",
+            request_id=request_id,
+            trace_id=request_id if request_id else "",
             success=True,
             tool_calls=1,
             input_tokens=max(0, int(event.get("agent_tool_request_tokens_est", 0) or 0)),
@@ -358,6 +382,11 @@ class TelemetryEventMixin:
         agent = agent or str(ctx.get("agent") or "")
         error_type = error_type_override or (type(error).__name__ if isinstance(error, BaseException) else "Error")
         safe_request_id = _safe_error_metadata(request_id, 96)
+        request_id_exact = (
+            isinstance(request_id, str)
+            and bool(_SAFE_REQUEST_ID_RE.fullmatch(request_id))
+            and request_id == safe_request_id
+        )
         safe_agent = _safe_error_metadata(agent, 80)
         safe_component = _safe_error_metadata(component, 120)
         safe_operation = _safe_operation_metadata(operation)
@@ -370,14 +399,15 @@ class TelemetryEventMixin:
         )[:96]
         fp = _error_fingerprint(safe_error_type, safe_component, safe_operation, safe_error_code)
         payload = {
-            "created_at": time.time(), "request_id": safe_request_id, "agent": safe_agent,
+            "created_at": time.time(), "request_id": safe_request_id,
+            "request_id_exact": int(request_id_exact), "agent": safe_agent,
             "component": safe_component, "operation": safe_operation, "error_type": safe_error_type,
             "fingerprint": fp, "safe_message": message, "retryable": 1 if retryable else 0,
             "recovered": 1 if recovered else 0,
         }
         self._enqueue("error", payload)
         self.record(
-            event_type="error", agent=safe_agent, request_id=safe_request_id,
+            event_type="error", agent=safe_agent, request_id=request_id,
             action=(
                 safe_operation
                 if safe_component == "http" and safe_operation in _SAFE_HTTP_ROUTE_LABELS
