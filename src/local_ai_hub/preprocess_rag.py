@@ -143,6 +143,17 @@ class PreprocessRAGMixin:
                 reindex_pending = [rows_by_path[path] for path in reindex_paths if path in rows_by_path]
                 pending = (reindex_pending + list(pending))[:limit]
         if not pending:
+            with self._db_lock, services_module.closing(self._connect()) as con:
+                pending_hash = con.execute(
+                    "SELECT 1 FROM file_refs WHERE root=? AND needs_hash=1 LIMIT 1",
+                    (root,),
+                ).fetchone()
+            if pending_hash is not None:
+                with self._db_lock:
+                    batch_limits.pop(root, None)
+                    batch_successes.pop(root, None)
+                self._set_project(root, phase="hash")
+                return True
             force = bool(row.get("force_refresh"))
             rag_store = getattr(self, "rag", None)
             from .rag import RAGStore
