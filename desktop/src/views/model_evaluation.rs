@@ -400,7 +400,7 @@ impl Desktop {
             translations::text(self.locale, "Laya training capture"),
             translations::text(
                 self.locale,
-                "Collector totals for this Hub process, independent of the telemetry period below",
+                "This Hub process · separate from telemetry period",
             ),
         );
         let Some(stats) = snapshot
@@ -460,17 +460,17 @@ impl Desktop {
                 (
                     "Laya samples",
                     "laya_samples_collected",
-                    "Typed decision examples",
+                    "Typed decisions",
                 ),
                 (
                     "Preference pairs",
                     "dpo_pairs_collected",
-                    "DPO training examples",
+                    "DPO examples",
                 ),
                 (
                     "Retrieval triplets",
                     "retrieval_triplets_collected",
-                    "Retrieval training examples",
+                    "Training examples",
                 ),
             ]
             .into_iter()
@@ -480,7 +480,7 @@ impl Desktop {
                 theme::metric(
                     ui,
                     translations::text(self.locale, label),
-                    &self::count(&stats[key]),
+                    &count_for(self.locale, &stats[key]),
                     translations::text(self.locale, detail),
                     theme::accent(ui),
                 );

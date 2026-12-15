@@ -1157,61 +1157,121 @@ impl Desktop {
         let mut destination = None;
         ui.horizontal_wrapped(|ui| {
             for (label, target) in [
-                (
-                    translations::text(self.locale, "All models"),
-                    "Model inventory",
-                ),
-                (
-                    translations::text(self.locale, "Loaded models"),
-                    "Resident inventory",
-                ),
-                (
-                    translations::text(self.locale, "Routing & configuration"),
-                    "Model configuration",
-                ),
+                ("All models", "Model inventory"),
+                ("Loaded models", "Resident inventory"),
+                ("Routing & configuration", "Model configuration"),
             ] {
-                if theme::quiet_button(ui, label).clicked() {
+                if theme::quiet_button(ui, translations::text(self.locale, label)).clicked() {
                     destination = Some(target);
                 }
             }
         });
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(ollama_inventory_status_for(self.locale, inventory.as_ref()))
-                    .color(theme::muted(ui)),
-            )
-            .wrap(),
-        );
-        let name_input = theme::card(ui).show(ui, |ui| {
+        let current_inventory = inventory.as_ref().is_some_and(|data| {
+            data["success"] == true
+                && data["snapshot_stale"] != true
+                && data["snapshot_cached"] != true
+                && data["snapshot_warming"] != true
+                && data["models"].is_array()
+        });
+        if !current_inventory {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(ollama_inventory_status_for(
+                        self.locale,
+                        inventory.as_ref(),
+                    ))
+                        .color(theme::muted(ui)),
+                )
+                .wrap(),
+            );
+        }
+        let name_input = theme::card(ui).inner_margin(8).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            theme::section_heading(ui, translations::text(self.locale, "Download or update a model"), translations::text(self.locale, "Enter a model name, or select one from the installed models below."));
-            let label = ui.label(translations::text(self.locale, "Model name"));
-            let input = ui.add(egui::TextEdit::singleline(&mut self.entity).hint_text(translations::text(self.locale, "namespace/model:tag")).desired_width(f32::INFINITY)).labelled_by(label.id);
-            let name = self.entity.trim().to_owned();
-            let valid = model_identifier_valid(&name, 256);
-            let blocker = model_delete_blocker(self.locale, inventory.as_ref(), &name);
             ui.horizontal_wrapped(|ui| {
-                if ui.add_enabled(valid, egui::Button::new(translations::text(self.locale, "Review download")))
-                    .on_hover_text(translations::text(self.locale, "Download this exact model through the configured Ollama service. Downloads can take several minutes."))
-                    .clicked() {
-                    self.confirm(translations::text(self.locale, "Download Ollama model"), request("model_manage", json!({"action":"pull", "model":name, "confirmed":true})));
+                ui.strong(translations::text(self.locale, "Download or update"));
+                let label = ui.label(translations::text(self.locale, "Model name"));
+                let input = ui.add(
+                    egui::TextEdit::singleline(&mut self.entity)
+                        .hint_text(translations::text(self.locale, "namespace/model:tag"))
+                        .desired_width(ui.available_width().clamp(160.0, 340.0)),
+                )
+                .labelled_by(label.id);
+                let name = self.entity.trim().to_owned();
+                let valid = model_identifier_valid(&name, 256);
+                let blocker = model_delete_blocker(self.locale, inventory.as_ref(), &name);
+                if ui
+                    .add_enabled(
+                        valid,
+                        egui::Button::new(translations::text(self.locale, "Review download")),
+                    )
+                    .on_hover_text(translations::text(
+                        self.locale,
+                        "Review download of this exact model through Ollama.",
+                    ))
+                    .clicked()
+                {
+                    self.confirm(
+                        translations::text(self.locale, "Download Ollama model"),
+                        request(
+                            "model_manage",
+                            json!({"action":"pull", "model":name, "confirmed":true}),
+                        ),
+                    );
                 }
-                if ui.add_enabled(blocker.is_none(), egui::Button::new(translations::text(self.locale, "Remove model…")))
-                    .on_disabled_hover_text(blocker.unwrap_or_default()).clicked() {
-                    self.confirm(translations::text(self.locale, "Delete Ollama model"), request("model_manage", json!({"action":"delete", "model":name, "confirmed":true})));
+                if ui
+                    .add_enabled(
+                        blocker.is_none(),
+                        egui::Button::new(translations::text(self.locale, "Remove model…")),
+                    )
+                    .on_disabled_hover_text(blocker.unwrap_or_default())
+                    .clicked()
+                {
+                    self.confirm(
+                        translations::text(self.locale, "Delete Ollama model"),
+                        request(
+                            "model_manage",
+                            json!({"action":"delete", "model":name, "confirmed":true}),
+                        ),
+                    );
                 }
-            });
-            if !name.is_empty() && !valid {
-                ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale, "Use a model identifier such as namespace/model:tag."));
-            } else if let Some(reason) = blocker {
-                ui.add(egui::Label::new(egui::RichText::new(reason).small().color(theme::muted(ui))).wrap());
+                input
+            })
+        })
+        .inner
+        .inner;
+        let name = self.entity.trim().to_owned();
+        let valid = model_identifier_valid(&name, 256);
+        let blocker = model_delete_blocker(self.locale, inventory.as_ref(), &name);
+        if !name.is_empty() && !valid {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                translations::text(
+                    self.locale,
+                    "Use a model identifier such as namespace/model:tag.",
+                ),
+            );
+        } else if !name.is_empty() {
+            if let Some(reason) = blocker {
+                ui.add(
+                    egui::Label::new(egui::RichText::new(reason).small().color(theme::muted(ui)))
+                        .wrap(),
+                );
             }
-            input
-        }).inner;
+        }
         if let Some(data) = inventory.as_ref().filter(|data| data["success"] == true) {
             if let Some(rows) = data["models"].as_array() {
-                ui.add_space(8.0);
-                theme::section_heading(ui, translations::text(self.locale, "Installed in Ollama"), translations::text(self.locale, "Select a model to manage its download. Removal is available only after memory status is verified."));
+                ui.add_space(4.0);
+                ui.label(theme::title(
+                    translations::text(self.locale, "Installed in Ollama"),
+                    16.0,
+                ));
+                if rows.is_empty() {
+                    theme::empty_state(
+                        ui,
+                        translations::text(self.locale, "No models are installed in Ollama."),
+                        translations::text(self.locale, "Enter a model name above to review a download."),
+                    );
+                }
                 let page = model_list_page(
                     ui,
                     self.locale,
@@ -1230,69 +1290,60 @@ impl Desktop {
                     };
                     let name = item["name"].as_str().unwrap_or_default();
                     let running = (data["running_status_available"] == true
-                        && data["snapshot_stale"] != true)
+                        && data["snapshot_stale"] != true
+                        && data["snapshot_cached"] != true
+                        && data["snapshot_warming"] != true)
                         .then_some(item["running"].as_bool())
                         .flatten();
                     ui.push_id(("ollama_model", name), |ui| {
                         let selected = self.entity.trim() == name;
-                        theme::card(ui)
-                            .inner_margin(12)
-                            .stroke(if selected {
-                                egui::Stroke::new(1.0, theme::accent(ui))
-                            } else {
-                                ui.visuals().window_stroke
-                            })
-                            .show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
-                                ui.add(egui::Label::new(theme::title(name, 15.0)).wrap());
-                                ui.horizontal_wrapped(|ui| {
-                    let state = match running {
-                        Some(true) => translations::text(self.locale, "In memory"),
-                        Some(false) => translations::text(self.locale, "Not loaded"),
-                        None => translations::text(self.locale, "Memory status unknown"),
-                    };
-                                    theme::badge(
-                                        ui,
-                        state,
-                                        if running == Some(true) {
-                                            theme::accent(ui)
-                                        } else {
-                                            theme::muted(ui)
-                                        },
-                                    );
-                                    ui.small(format!(
-                                        "{}: {}",
-                                        translations::text(self.locale, "Download size"),
-                                            model_number_label(self.locale, &item["size_gb"], "GiB")
-                                    ));
-                                    if running == Some(true) {
-                                        ui.small(format!(
-                                            "{}: {}",
-                                            translations::text(self.locale, "GPU memory"),
-                                            model_number_label(self.locale, &item["vram_mb"], "MiB")
-                                        ));
-                                    }
-                                });
-                                ui.horizontal_wrapped(|ui| {
-                                    if ui
-                                        .selectable_label(
-                                            selected,
-                                            if selected { translations::text(self.locale, "Selected") } else { translations::text(self.locale, "Select model") },
-                                        )
-                                        .on_hover_text(translations::text(self.locale, "Fill the model name and return to its download and removal controls."))
-                                        .clicked()
-                                    {
-                                        self.entity = name.into();
-                                        name_input.request_focus();
-                                        name_input.scroll_to_me(Some(egui::Align::Min));
-                                    }
-                                    if ui.button(translations::text(self.locale, "Copy name")).clicked() {
-                                        ctx.copy_text(name.into());
-                                    }
-                                });
-                            });
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .selectable_label(selected, theme::title(name, 14.0))
+                                .on_hover_text(translations::text(
+                                    self.locale,
+                                    "Select a model to manage its download.",
+                                ))
+                                .clicked()
+                            {
+                                self.entity = name.into();
+                                name_input.request_focus();
+                                name_input.scroll_to_me(Some(egui::Align::Min));
+                            }
+                            let state = match running {
+                                Some(true) => translations::text(self.locale, "In memory"),
+                                Some(false) => translations::text(self.locale, "Not loaded"),
+                                None => translations::text(self.locale, "Memory status unknown"),
+                            };
+                            theme::badge(
+                                ui,
+                                state,
+                                if running == Some(true) {
+                                    theme::accent(ui)
+                                } else {
+                                    theme::muted(ui)
+                                },
+                            );
+                            if item["size_gb"].is_number() {
+                                ui.small(model_number_label(self.locale, &item["size_gb"], "GiB"))
+                                    .on_hover_text(translations::text(self.locale, "Download size"));
+                            }
+                            if running == Some(true) && item["vram_mb"].is_number() {
+                                ui.small(format!(
+                                    "{} {}",
+                                    translations::text(self.locale, "GPU memory"),
+                                    model_number_label(self.locale, &item["vram_mb"], "MiB")
+                                ));
+                            }
+                            if ui
+                                .small_button(translations::text(self.locale, "Copy name"))
+                                .clicked()
+                            {
+                                ctx.copy_text(name.into());
+                            }
+                        });
+                        ui.separator();
                     });
-                    ui.add_space(4.0);
                 }
             }
         }

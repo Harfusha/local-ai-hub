@@ -347,6 +347,12 @@ const CATALOG: &[(&str, &str)] = &[
     ("Loading", "Načítání"),
     ("Runtime", "Běhové prostředí"),
     ("verification", "ověření"),
+    ("Verification", "Ověření"),
+    ("Verified", "Ověřeno"),
+    ("Not verified", "Neověřeno"),
+    ("Configured, not verified", "Nastaveno, neověřeno"),
+    ("Not configured", "Nenastaveno"),
+    ("Partially configured", "Nastaveno částečně"),
     ("Model configuration", "Konfigurace modelu"),
     (
         "Decision aggregates are stale",
@@ -362,9 +368,9 @@ const CATALOG: &[(&str, &str)] = &[
     ("eligible decisions", "způsobilých rozhodnutí"),
     ("Coverage rate unavailable", "Míra pokrytí není dostupná"),
     ("Coverage unavailable", "Pokrytí není dostupné"),
-    ("Mean latency (ms)", "Průměrná latence (ms)"),
-    ("Inference mean (ms)", "Průměr inference (ms)"),
-    ("Queue mean (ms)", "Průměr čekání ve frontě (ms)"),
+    ("Mean latency", "Průměrná latence"),
+    ("Inference mean", "Průměr inference"),
+    ("Queue wait", "Čekání ve frontě"),
     ("Samples", "Vzorky"),
     ("Latency unavailable", "Latence není dostupná"),
     (
@@ -470,6 +476,10 @@ const CATALOG: &[(&str, &str)] = &[
         "Largest reported counts · exact records remain below",
         "Nejvyšší nahlášené počty · přesné záznamy jsou níže",
     ),
+    (
+        "Top route calls · full records below",
+        "Nejvyšší počty volání · úplné záznamy níže",
+    ),
     ("Preprocessing progress", "Průběh předzpracování"),
     (
         "Server estimates for the returned projects",
@@ -477,16 +487,16 @@ const CATALOG: &[(&str, &str)] = &[
     ),
     ("Laya advisory runtime", "Poradní běhové prostředí Laya"),
     (
-        "Decision coverage, latency and observed categories",
-        "Pokrytí rozhodnutí, latence a pozorované kategorie",
+        "Coverage · latency · decisions",
+        "Pokrytí · latence · rozhodnutí",
     ),
     (
         "Typed decision categories",
         "Kategorie typovaných rozhodnutí",
     ),
     (
-        "Reported counts and baseline outcomes",
-        "Nahlášené počty a výsledky základního srovnání",
+        "Counts · baseline outcomes",
+        "Počty · výsledky základního srovnání",
     ),
     ("Repository session briefing", "Přehled relace repozitáře"),
     (

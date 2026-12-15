@@ -2393,6 +2393,25 @@ fn top_comparison_series(mut measured: Vec<(String, f64)>) -> (Vec<(String, f64)
     (measured, total)
 }
 
+fn laya_runtime_value(locale: crate::settings::Locale, field: &str, value: &Value) -> String {
+    let label = match (field, value.as_str()) {
+        ("runtime_verification", Some("NOT_VERIFIED" | "not_verified")) => {
+            Some("Not verified")
+        }
+        ("runtime_verification", Some("verified")) => Some("Verified"),
+        ("model_configuration", Some("configured_unverified")) => {
+            Some("Configured, not verified")
+        }
+        ("model_configuration", Some("unconfigured")) => Some("Not configured"),
+        ("model_configuration", Some("partial")) => Some("Partially configured"),
+        _ => None,
+    };
+    label.map_or_else(
+        || crate::records::display(value),
+        |label| translations::text(locale, label).to_owned(),
+    )
+}
+
 fn render_metric_comparison(
     ui: &mut egui::Ui,
     view: &str,
@@ -2430,10 +2449,10 @@ fn render_metric_comparison(
         ui,
         locale,
         heading,
-        if view == "Model statistics" {
-            "Recorded events may include cached or shared results. Counts do not establish model launches."
-        } else {
-            "Largest reported counts · exact records remain below"
+        match view {
+            "Model statistics" => "Recorded events may include cached or shared results. Counts do not establish model launches.",
+            "Execution routes" => "Top route calls · full records below",
+            _ => "Largest reported counts · exact records remain below",
         },
         |ui| {
             if aggregate_stale(snapshot) {
@@ -2636,7 +2655,7 @@ fn render_laya(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings::Loc
         ui,
         locale,
         "Laya advisory runtime",
-        "Decision coverage, latency and observed categories",
+        "Coverage · latency · decisions",
         |ui| {
             let state =
                 if snapshot["features"]["laya"] == false || snapshot["laya"]["enabled"] == false {
@@ -2657,16 +2676,14 @@ fn render_laya(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings::Loc
             };
             crate::theme::badge(ui, translations::text(locale, state), color);
             ui.small(format!(
-                "{}: {} · {}: {}",
-                translations::text(locale, "Runtime"),
-                translations::text(locale, state),
-                translations::text(locale, "verification"),
-                crate::records::display(&runtime["runtime_verification"])
+                "{}: {}",
+                translations::text(locale, "Verification"),
+                laya_runtime_value(locale, "runtime_verification", &runtime["runtime_verification"])
             ));
             ui.label(format!(
                 "{}: {}",
                 translations::text(locale, "Model configuration"),
-                crate::records::display(&runtime["model_configuration"])
+                laya_runtime_value(locale, "model_configuration", &runtime["model_configuration"])
             ));
             if aggregate_stale(snapshot) {
                 crate::theme::empty_state(
@@ -2727,8 +2744,7 @@ fn render_laya(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings::Loc
                     ui.label(&label);
                     ui.add(
                         egui::ProgressBar::new(rate as f32)
-                            .desired_height(10.0)
-                            .text(label),
+                            .desired_height(10.0),
                     );
                 } else {
                     ui.weak(translations::text(locale, "Coverage rate unavailable"));
@@ -2744,15 +2760,9 @@ fn render_laya(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings::Loc
             if latency["available"] == true {
                 let mut rows = Vec::new();
                 for (label, key) in [
-                    (translations::text(locale, "Mean latency (ms)"), "mean"),
-                    (
-                        translations::text(locale, "Inference mean (ms)"),
-                        "inference_mean",
-                    ),
-                    (
-                        translations::text(locale, "Queue mean (ms)"),
-                        "queue_wait_mean",
-                    ),
+                    (translations::text(locale, "Mean latency"), "mean"),
+                    (translations::text(locale, "Inference mean"), "inference_mean"),
+                    (translations::text(locale, "Queue wait"), "queue_wait_mean"),
                 ] {
                     if let Some(value) = numeric(&latency[key]).filter(|n| *n >= 0.0) {
                         rows.push((label.to_owned(), value));
@@ -2778,7 +2788,7 @@ fn render_laya(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings::Loc
         ui,
         locale,
         "Typed decision categories",
-        "Reported counts and baseline outcomes",
+        "Counts · baseline outcomes",
         |ui| {
             if aggregate_stale(snapshot) {
                 ui.weak(translations::text(
@@ -4553,10 +4563,8 @@ mod tests {
             let output = crate::run_ui_frame(&ctx, Default::default(), |ui| {
                 render_recent_patterns(ui, &snapshot, crate::settings::Locale::English);
             });
-            let labels: Vec<_> = output
-                .platform_output
-                .accesskit_update
-                .unwrap()
+            let tree = output.platform_output.accesskit_update.unwrap();
+            let labels: Vec<_> = tree
                 .nodes
                 .into_iter()
                 .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
@@ -4767,7 +4775,7 @@ mod tests {
         for expected in [
             "Laya advisory runtime",
             "Resident",
-            "Runtime: Resident · verification: verified",
+            "Verification: Verified",
             "Model configuration: laya-local",
             "Recorded decisions",
             "Invalid records",
@@ -4781,8 +4789,110 @@ mod tests {
             );
         }
         assert!(
+            !labels.iter().any(|label| label.starts_with("Runtime:")),
+            "runtime state should not be repeated beside its badge: {labels:?}"
+        );
+        assert!(
             labels.contains(&"0"),
             "Reported zero invalid records must remain visible"
+        );
+    }
+
+    #[test]
+    fn laya_unverified_configuration_is_localized_without_repeating_disabled_state() {
+        for (locale, disabled, verification, configuration, scope) in [
+            (
+                crate::settings::Locale::English,
+                "Disabled",
+                "Verification: Not verified",
+                "Model configuration: Configured, not verified",
+                "Server metric scope: process",
+            ),
+            (
+                crate::settings::Locale::Czech,
+                "Vypnuto",
+                "Ověření: Neověřeno",
+                "Konfigurace modelu: Nastaveno, neověřeno",
+                "Rozsah metrik serveru: process",
+            ),
+        ] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            crate::theme::install(&ctx);
+            let snapshot = json!({
+                "features":{"laya":false},
+                "laya":{"enabled":false},
+                "laya_runtime":{
+                    "available":false,
+                    "runtime_verification":"NOT_VERIFIED",
+                    "model_configuration":"configured_unverified"
+                },
+                "observability":{
+                    "data_available":true,
+                    "scope":"process",
+                    "laya_decisions":{"by_mode":{"advisory":{
+                        "coverage":{"available":false,"reason":"not_recorded"},
+                        "latency_ms":{"available":false}
+                    }}}
+                }
+            });
+            let output = crate::run_ui_frame(&ctx, Default::default(), |root_ui| {
+                egui::CentralPanel::default().show(root_ui, |ui| {
+                    render(
+                        ui,
+                        "Laya",
+                        &snapshot,
+                        &mut String::new(),
+                        &mut String::new(),
+                        locale,
+                    );
+                });
+            });
+            let tree = output.platform_output.accesskit_update.unwrap();
+            let labels: Vec<_> = tree
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+                .collect();
+            for expected in [disabled, verification, configuration, scope] {
+                assert!(
+                    labels.contains(&expected),
+                    "Missing {expected} for {locale:?}: {labels:?}"
+                );
+            }
+            assert_eq!(
+                tree.nodes
+                    .iter()
+                    .filter(|(_, node)| node.role() != egui::accesskit::Role::TextRun)
+                    .filter(|(_, node)| {
+                        node.label() == Some(disabled) || node.value() == Some(disabled)
+                    })
+                    .count(),
+                1,
+                "disabled state should appear once: {labels:?}"
+            );
+            for raw in ["NOT_VERIFIED", "configured_unverified", "Runtime: Disabled"] {
+                assert!(
+                    !labels.iter().any(|label| label.contains(raw)),
+                    "raw or duplicate state {raw:?}: {labels:?}"
+                );
+            }
+        }
+        assert_eq!(
+            laya_runtime_value(
+                crate::settings::Locale::English,
+                "runtime_verification",
+                &Value::Null,
+            ),
+            "Unavailable"
+        );
+        assert_eq!(
+            laya_runtime_value(
+                crate::settings::Locale::English,
+                "model_configuration",
+                &json!("future_configuration"),
+            ),
+            "future_configuration"
         );
     }
 

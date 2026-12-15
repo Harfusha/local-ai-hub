@@ -534,6 +534,72 @@ fn model_management_is_visible_and_opens_ollama_management() {
 }
 
 #[test]
+fn ollama_inventory_shows_multiple_compact_keyboard_actions_in_english_and_czech() {
+    for locale in [
+        crate::settings::Locale::English,
+        crate::settings::Locale::Czech,
+    ] {
+        let names = [
+            "qwen2.5-coder:14b",
+            "llama-3.1:8b",
+            "smoke/alpha:latest",
+        ];
+        let mut app = app(
+            "Ollama management",
+            json!({"success":true,"running_status_available":true,"models":[
+                {"name":names[0],"running":false,"size_gb":8.2},
+                {"name":names[1],"running":true,"size_gb":4.6,"vram_mb":4096},
+                {"name":names[2],"running":false,"size_gb":1.8}
+            ]}),
+        );
+        app.locale = locale;
+        let ctx = context();
+        let output = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 760.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        );
+        let update = output.platform_output.accesskit_update.as_ref().unwrap();
+        for name in names {
+            let row = update
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.label() == Some(name)
+                        && node.role() != egui::accesskit::Role::Label
+                })
+                .unwrap_or_else(|| panic!("Missing Ollama model row {name} in {locale:?}"));
+            let bounds = row.1.bounds().unwrap();
+            assert!(
+                bounds.x0 >= 0.0 && bounds.x1 <= 1000.0 && bounds.y1 <= 716.0,
+                "Ollama row {name} is not fully visible at {locale:?}: {bounds:?}"
+            );
+        }
+        let selectable = update
+            .nodes
+            .iter()
+            .filter(|(_, node)| {
+                names.contains(&node.label().unwrap_or_default())
+                    && node.role() != egui::accesskit::Role::Label
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            selectable.len() >= names.len(),
+            "Expected keyboard-reachable model-name selectors in {locale:?}, got {}",
+            selectable.len()
+        );
+        assert!(app.pending.is_none());
+        assert!(app.operations.is_empty());
+    }
+}
+
+#[test]
 fn model_library_columns_and_primary_action_reflow_for_compact_windows() {
     let name = "namespace/model-with-a-long-name-and-explicit-quantization:Q4_K_M";
     for width in [390.0, 1200.0] {
@@ -746,7 +812,7 @@ fn selecting_installed_model_only_prepares_exact_review() {
         json!({"success":true, "running_status_available":true,
         "models":[{"name":"namespace/model:7b", "running":false, "size_gb":4.2}]}),
     );
-    click(&mut app, &ctx, "Select model");
+    click(&mut app, &ctx, "namespace/model:7b");
     assert_eq!(app.entity, "namespace/model:7b");
     assert!(app.pending.is_none());
     assert!(app.operations.is_empty());

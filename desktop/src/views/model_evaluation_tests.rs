@@ -154,27 +154,100 @@ fn disabled_and_minimal_reports_do_not_fabricate_zero_evidence() {
 
 #[test]
 fn collector_keeps_session_scope_and_retained_or_missing_counts_explicit() {
-    for width in [420.0, 1000.0] {
+    for (
+        width,
+        locale,
+        enabled,
+        expected_status,
+        expected_scope,
+        expected_retained,
+        expected_total_detail,
+        expected_queued,
+        expected_queue_detail,
+        expected_missing,
+    ) in [
+        (
+            420.0,
+            crate::settings::Locale::English,
+            json!(true),
+            "Collector enabled",
+            "This Hub process · separate from telemetry period",
+            "Retained observation",
+            "Collected this session",
+            "Queued",
+            "Pending at this observation",
+            "Not reported",
+        ),
+        (
+            1000.0,
+            crate::settings::Locale::Czech,
+            json!(false),
+            "Sběrač vypnutý",
+            "Tento proces Hubu · odděleně od období telemetrie",
+            "Zachované pozorování",
+            "Nasbíráno v této relaci",
+            "Ve frontě",
+            "Čekající při tomto pozorování",
+            "Neuvedeno",
+        ),
+        (
+            600.0,
+            crate::settings::Locale::English,
+            Value::Null,
+            "Collector status unknown",
+            "This Hub process · separate from telemetry period",
+            "Retained observation",
+            "Collected this session",
+            "Queued",
+            "Pending at this observation",
+            "Not reported",
+        ),
+    ] {
         let mut app = Desktop::new();
         app.auto_probe = false;
+        app.locale = locale;
         (app.page, app.view) = view_destination("Laya capture").unwrap();
         app.snapshot_view = "Laya capture".into();
         app.metrics_period = "window".into();
         app.service = Some(false);
         app.snapshot = Some(
-            json!({"training_capture":{"enabled":true,"total_samples":18,"queue_pending":0,"laya_samples_collected":11,"dpo_pairs_collected":7}}),
+            json!({"training_capture":{"enabled":enabled,"total_samples":18,"queue_pending":0,"laya_samples_collected":11,"dpo_pairs_collected":7}}),
         );
-        let (text, _) = render_text(&app, width, true);
+        let (text, output) = render_text(&app, width, true);
         for label in [
-            "Collector totals for this Hub process",
-            "Retained observation",
+            expected_scope,
+            expected_status,
+            expected_retained,
             "18",
-            "Queued",
+            expected_queued,
             "0",
-            "Not reported",
+            expected_total_detail,
+            expected_queue_detail,
+            expected_missing,
         ] {
             assert!(text.contains(label), "Missing {label} at {width}");
         }
+        let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+        for label in [expected_scope, expected_status, expected_total_detail] {
+            assert!(
+                nodes.iter().any(|(_, node)| {
+                    node.label() == Some(label) || node.value() == Some(label)
+                }),
+                "Missing AccessKit label {label:?} at {width}"
+            );
+        }
+        assert_eq!(
+            nodes
+                .iter()
+                .filter(|(_, node)| {
+                    node.role() != egui::accesskit::Role::TextRun
+                        && (node.label() == Some(expected_status)
+                            || node.value() == Some(expected_status))
+                })
+                .count(),
+            1,
+            "collector state should appear once at {width}"
+        );
         assert!(app.operations.is_empty());
         assert!(app.pending.is_none());
     }

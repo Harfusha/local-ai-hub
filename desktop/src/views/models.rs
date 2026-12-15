@@ -689,6 +689,62 @@ fn loaded_models_preview(
     });
 }
 
+fn model_configuration_category(locale: crate::settings::Locale, category: &str) -> &'static str {
+    let label = match category {
+        "models" => "Model routes",
+        "ollama" => "Ollama",
+        "smart_ollama" => "Smart Ollama",
+        "llama_cpp" => "llama.cpp",
+        "vision" => "Vision",
+        "openvino" => "OpenVINO",
+        "model_execution" => "Execution profiles",
+        _ => "Other settings",
+    };
+    translations::text(locale, label)
+}
+
+fn model_configuration_field(locale: crate::settings::Locale, key: &str) -> String {
+    let parts = key.split('.').collect::<Vec<_>>();
+    let field = parts.last().copied().unwrap_or(key);
+    let label = match field {
+        "allow_hf_downloads" => translations::text(locale, "Hugging Face downloads").to_owned(),
+        "background_code" => translations::text(locale, "Background code").to_owned(),
+        "draft_code" => translations::text(locale, "Draft code").to_owned(),
+        "fast_code" => translations::text(locale, "Fast code").to_owned(),
+        "heavy_code" => translations::text(locale, "High-complexity code").to_owned(),
+        "general" => translations::text(locale, "General model").to_owned(),
+        "context_relevance_model" => translations::text(locale, "Context relevance").to_owned(),
+        "compression_fallback" => translations::text(locale, "Compression fallback").to_owned(),
+        "embedding_backend" => translations::text(locale, "Embedding backend").to_owned(),
+        "embedding_device" => translations::text(locale, "Embedding device").to_owned(),
+        "reranker_backend" => translations::text(locale, "Reranker backend").to_owned(),
+        "reranker_device" => translations::text(locale, "Reranker device").to_owned(),
+        "fallback_to_ollama" => translations::text(locale, "Ollama fallback").to_owned(),
+        "cloud_fallback_enabled" => translations::text(locale, "Cloud fallback").to_owned(),
+        "device_priority" => translations::text(locale, "Device priority").to_owned(),
+        "served_model" => translations::text(locale, "Served model").to_owned(),
+        _ => crate::records::localized_column_label(locale, field),
+    };
+    if parts.first() == Some(&"model_execution") && parts.len() >= 3 {
+        let profile = match parts[1] {
+            "background" => translations::text(locale, "Background"),
+            "fast" => translations::text(locale, "Fast"),
+            "smart" => translations::text(locale, "Smart"),
+            _ => parts[1],
+        };
+        format!("{profile} · {label}")
+    } else if let Some(model_fields) = key.strip_prefix("llama_cpp.models.") {
+        let suffix = format!(".{field}");
+        let model = model_fields.strip_suffix(&suffix).unwrap_or(model_fields);
+        format!("{model} · {label}")
+    } else if parts.len() > 1 {
+        let path = parts[..parts.len() - 1].join(" · ");
+        format!("{path} · {label}")
+    } else {
+        label
+    }
+}
+
 impl Desktop {
     pub(crate) fn model_statistics_links(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> bool {
         let mut destination = None;
@@ -1094,15 +1150,10 @@ impl Desktop {
             return;
         }
         if self.current() == "Model configuration" {
-            theme::section_heading(
-                ui,
-                translations::text(self.locale, "Configured model routes and providers"),
-                translations::text(
-                    self.locale,
-                    "Review which models and providers serve each kind of work.",
-                ),
-            );
-            ui.small(translations::text(self.locale, "Read-only configuration snapshot. Change supported operator settings in Settings; model and provider internals are not editable here. Values are redacted, and installed and resident models are shown separately."));
+            ui.small(translations::text(
+                self.locale,
+                "Read-only snapshot. Values are redacted; change supported settings in Settings.",
+            ));
             if let Some(snapshot) = self
                 .snapshot
                 .as_ref()
@@ -1140,34 +1191,41 @@ impl Desktop {
                             let ui = &mut columns[index % column_count];
                             theme::card(ui).show(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                theme::section_heading(
-                                    ui,
-                                    &crate::records::localized_column_label(self.locale, category),
-                                    translations::text(self.locale, "Configured values"),
-                                );
-                                for (index, (key, value)) in entries.iter().enumerate() {
-                                    if index > 0 {
-                                        ui.separator();
-                                    }
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(
-                                                crate::records::localized_column_label(
-                                                    self.locale,
-                                                    key.split_once('.')
-                                                        .map_or(key.as_str(), |(_, field)| field),
-                                                ),
+                                ui.horizontal(|ui| {
+                                    ui.label(theme::title(
+                                        model_configuration_category(self.locale, category),
+                                        15.0,
+                                    ));
+                                    ui.small(entries.len().to_string());
+                                });
+                                ui.separator();
+                                egui::Grid::new(("model_configuration_values", category))
+                                    .num_columns(2)
+                                    .striped(true)
+                                    .show(ui, |ui| {
+                                        for (key, value) in entries {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(
+                                                        model_configuration_field(self.locale, key),
+                                                    )
+                                                    .small(),
+                                                )
+                                                .wrap(),
                                             )
-                                            .small(),
-                                        )
-                                        .wrap(),
-                                    )
-                                    .on_hover_text(key);
-                                    ui.add(
-                                        egui::Label::new(egui::RichText::new(value).monospace())
-                                            .wrap(),
-                                    );
-                                }
+                                            .on_hover_text(key);
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(value)
+                                                        .monospace()
+                                                        .small(),
+                                                )
+                                                .wrap()
+                                                .selectable(true),
+                                            );
+                                            ui.end_row();
+                                        }
+                                    });
                             });
                         }
                     });
@@ -1987,6 +2045,35 @@ mod tests {
     }
 
     #[test]
+    fn model_configuration_labels_keep_dotted_model_ids_distinct() {
+        assert_eq!(
+            super::model_configuration_field(
+                crate::settings::Locale::English,
+                "llama_cpp.models.qwen2.5-coder:14b.served_model",
+            ),
+            "qwen2.5-coder:14b · Served model"
+        );
+        assert_eq!(
+            super::model_configuration_field(
+                crate::settings::Locale::English,
+                "llama_cpp.models.qwen2.5-coder:14b.context_length",
+            ),
+            "qwen2.5-coder:14b · Context length"
+        );
+        assert_ne!(
+            super::model_configuration_field(
+                crate::settings::Locale::English,
+                "llama_cpp.models.qwen2.5-coder:14b.runtime.context_length",
+            ),
+            super::model_configuration_field(
+                crate::settings::Locale::English,
+                "llama_cpp.models.qwen2.5-coder:14b.metadata.context_length",
+            ),
+            "Nested keys need distinct visible labels; the raw key remains available on hover."
+        );
+    }
+
+    #[test]
     fn model_overview_metrics_preserve_unknown_and_real_zero() {
         let path = "/scheduler/pending_jobs_total";
         assert_eq!(super::model_overview_metric(None, path), "Not reported");
@@ -2190,6 +2277,66 @@ mod tests {
             "An unavailable configuration needs visible recovery guidance: {text}"
         );
         assert!(app.operations.is_empty());
+    }
+
+    #[test]
+    fn model_configuration_uses_compact_redacted_rows_in_both_locales() {
+        use crate::settings::Locale;
+
+        for (width, locale) in [
+            (420.0, Locale::English),
+            (1200.0, Locale::English),
+            (420.0, Locale::Czech),
+            (1200.0, Locale::Czech),
+        ] {
+            let mut app = crate::Desktop::new();
+            app.auto_probe = false;
+            app.locale = locale;
+            (app.page, app.view) = crate::view_destination("Model configuration").unwrap();
+            app.snapshot_view = "Model configuration".into();
+            app.snapshot = Some(json!({"success":true,"config":{
+                "models":{"general":"local-qwen","embedding":"local-embed"},
+                "ollama":{"enabled":true,"api_key":"never-display"},
+                "model_execution":{"smart":{"context_tokens":32768}},
+                "llama_cpp":{"models":{"qwen2.5-coder:14b":{
+                    "served_model":"served-qwen","context_length":16384
+                }}}
+            }}));
+            let context = egui::Context::default();
+            crate::theme::install(&context);
+            context.enable_accesskit();
+            let output = crate::run_ui_frame(
+                &context,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 760.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.model_workspace(ui, &context),
+            );
+            let painted = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            for expected in ["local-qwen", "served-qwen", "qwen2.5-coder:14b"] {
+                assert!(
+                    painted.iter().any(|text| text.contains(expected)),
+                    "Missing {expected} at {width}px"
+                );
+            }
+            let category = super::translations::text(locale, "Model routes");
+            assert!(painted.contains(&category), "Missing {category} at {width}px");
+            assert!(!painted.iter().any(|text| text.contains("never-display")));
+            assert!(!painted.contains(&"Configured values"));
+            assert!(!painted.contains(&"Routing & configuration"));
+            assert!(app.operations.is_empty());
+        }
     }
 
     #[test]
