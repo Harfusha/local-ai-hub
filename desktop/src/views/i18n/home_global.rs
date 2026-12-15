@@ -43,6 +43,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("All projects", "Všechny projekty"),
     ("Current repository", "Aktuální repozitář"),
     ("Count window unavailable", "Období není dostupné"),
+    ("Includes Hub monitoring reads.", "Zahrnuje monitorovací čtení Hubu."),
     ("Unused", "Nepoužité"),
     ("Slow", "Pomalé"),
     ("Failing", "Chybující"),

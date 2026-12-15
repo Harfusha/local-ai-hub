@@ -344,17 +344,20 @@ fn render_endpoint_summary(
             "Count window unavailable"
         },
     );
+    let monitoring_note = translations::text(locale, "Includes Hub monitoring reads.");
     let scope_period = ui.horizontal_wrapped(|ui| {
         ui.strong(scope_label);
         ui.weak("·");
         ui.label(period_label);
+        ui.weak("·");
+        ui.label(monitoring_note);
     });
     scope_period.response.widget_info(|| {
         egui::WidgetInfo::labeled(
             egui::Role::Label,
             true,
             format!(
-                "{} · {scope_label} · {period_label}",
+                "{} · {scope_label} · {period_label} · {monitoring_note}",
                 translations::text(locale, "Endpoint totals")
             ),
         )
@@ -2761,6 +2764,7 @@ mod endpoint_filter_label_tests {
                     "Endpoint totals",
                     "All projects",
                     "Stored since reset",
+                    "Includes Hub monitoring reads.",
                     "All · 12",
                     "Active · 8",
                     "Failing · 2",
@@ -2774,6 +2778,7 @@ mod endpoint_filter_label_tests {
                     "Souhrn endpointů",
                     "Všechny projekty",
                     "Od vynulování statistik",
+                    "Zahrnuje monitorovací čtení Hubu.",
                     "Vše · 12",
                     "Aktivní · 8",
                     "Chybující · 2",

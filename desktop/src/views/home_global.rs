@@ -867,7 +867,11 @@ pub(super) fn endpoint_metrics(
         } else {
             "Count window unavailable"
         });
-        ui.small(format!("{scope} · {period}"));
+        ui.horizontal_wrapped(|ui| {
+            ui.small(format!("{scope} · {period}"));
+            ui.small("·");
+            ui.small(t("Includes Hub monitoring reads."));
+        });
     });
     action
 }
