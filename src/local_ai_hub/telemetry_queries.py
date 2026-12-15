@@ -95,7 +95,7 @@ class TelemetryQueryMixin:
         try:
             with closing(self._connect()) as con:
                 rows = con.execute(
-                    """SELECT id,created_at,request_id,agent,root,action,status_code,duration_ms,success,error_type
+                    """SELECT id,created_at,request_id,agent,root,action,status_code,duration_ms,success,error_type,route
                        FROM events WHERE event_type='http' ORDER BY id DESC LIMIT ?""", (limit,)
                 ).fetchall()
         except (sqlite3.OperationalError, sqlite3.DatabaseError):
@@ -105,6 +105,7 @@ class TelemetryQueryMixin:
                 "id": int(row[0]), "created_at": float(row[1]), "request_id": row[2], "agent": row[3],
                 "root": row[4], "action": row[5], "status_code": int(row[6] or 0),
                 "duration_ms": float(row[7] or 0), "success": bool(row[8]), "error_type": row[9],
+                "route": str(row[10] or "") or None,
             }
             for row in rows
         ]

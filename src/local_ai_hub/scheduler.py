@@ -3682,6 +3682,43 @@ class AffinityScheduler:
                           status_code=409, terminal=True, retryable=False)
         return result
 
+    def gpu_reservation_snapshot(self) -> dict[str, Any]:
+        """Return a compact reservation view without reaping or changing lease state."""
+        store = self._external_gpu_store
+        if store is None:
+            return {"success": False, "error": "GPU reservation store unavailable"}
+        with self._cond:
+            digest = self._internal_gpu_digest
+            record, present, reason_code, _capacity_leases, internal_digest = store.status_snapshot()
+            if (record is None and present and digest and not self._internal_gpu_uncertain
+                    and internal_digest == digest):
+                return {
+                    "success": True,
+                    "reservation_present": True,
+                    "state": "internal",
+                    "expired": False,
+                    "manual_intervention_required": False,
+                }
+            if record is None:
+                result = {
+                    "success": True,
+                    "reservation_present": present,
+                    "state": "unknown" if present else "free",
+                    "expired": False,
+                    "manual_intervention_required": present,
+                }
+                if reason_code:
+                    result["reason_code"] = reason_code
+                return result
+            expired = record["expires_at"] <= time.time()
+            return {
+                "success": True,
+                "reservation_present": True,
+                "state": record["state"],
+                "expired": expired,
+                "manual_intervention_required": False,
+            }
+
     def is_running(self) -> bool:
         with self._cond:
             return bool(self._running)

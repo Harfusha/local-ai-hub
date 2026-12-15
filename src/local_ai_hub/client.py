@@ -30,6 +30,11 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from .config import load_config
+from .http_route_registry import (
+    DESKTOP_MONITOR_GET_PATHS,
+    DESKTOP_MONITOR_REQUEST_HEADER,
+    DESKTOP_MONITOR_REQUEST_VALUE,
+)
 from .operation_contracts import normalize_transport_error, operation_actions, validate_operation_arguments
 
 
@@ -1145,6 +1150,7 @@ class HubClient:
         path: str,
         timeout: float = 15.0,
         *,
+        desktop_monitor: bool = False,
         operational_action: str | None = None,
         requires_heavy_work: bool = True,
         cancel_event: threading.Event | None = None,
@@ -1163,6 +1169,8 @@ class HubClient:
             "X-LocalAI-Agent": self.agent,
             "X-LocalAI-Request-ID": request_id,
         }
+        if desktop_monitor is True and urlsplit(path).path in DESKTOP_MONITOR_GET_PATHS:
+            headers[DESKTOP_MONITOR_REQUEST_HEADER] = DESKTOP_MONITOR_REQUEST_VALUE
         all_attempts_unsent = True
 
         def once(attempt_timeout: float) -> dict[str, Any]:

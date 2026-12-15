@@ -127,6 +127,27 @@ def test_status_reports_when_it_reaps_an_expired_reservation(tmp_path):
     assert not store.path.exists()
 
 
+def test_desktop_snapshot_reports_expired_reservation_without_reaping(tmp_path):
+    now = [1000.0]
+    store = ExternalGpuReservationStore(
+        tmp_path / 'gpu', ttl_seconds=1, clock=lambda: now[0]
+    )
+    store.reserve('e' * 64, owner_vram_budget_bytes=16 * 1024**3, owner='expired-owner')
+    now[0] += 2
+
+    result = _scheduler(store).gpu_reservation_snapshot()
+
+    assert result == {
+        'success': True,
+        'reservation_present': True,
+        'state': 'idle',
+        'expired': True,
+        'manual_intervention_required': False,
+    }
+    assert store.path.exists()
+    assert store.read()['owner'] == 'expired-owner'
+
+
 def test_status_exposes_bounded_identities_of_blocking_capacity_leases(tmp_path):
     store = ExternalGpuReservationStore(tmp_path / 'gpu')
     reservation = store.reserve(

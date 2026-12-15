@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from .http_server_proxy import services_module
+from .http_route_registry import is_desktop_monitor_get
 
 
 class HttpRequestMixin:
@@ -200,7 +201,11 @@ class HttpRequestMixin:
         try:
             if services_module.APP is not None:
                 excluded = set(services_module.APP.config.get("observability", {}).get("exclude_http_paths", []))
-                if path not in services_module.MONITOR_PATHS and not path.startswith("/api/debug-traces/") and path not in excluded:
+                is_desktop_monitor_read = is_desktop_monitor_get(
+                    getattr(self, "command", "GET"), path, getattr(self, "headers", None),
+                )
+                if (not is_desktop_monitor_read and path not in services_module.MONITOR_PATHS
+                        and not path.startswith("/api/debug-traces/") and path not in excluded):
                     services_module.APP.telemetry.record_live(kind="request", event_type="request_start", agent=self._agent(), request_id=request_id, trace_id=trace_id, action=path, success=True)
                     trace_store = getattr(services_module.APP, "debug_traces", None)
                     if trace_store is not None and bool(getattr(trace_store, "enabled", True)):
@@ -232,7 +237,12 @@ class HttpRequestMixin:
         if not trace_id or store is None or getattr(self, "_debug_trace_finished", False):
             return
         try:
-            failed = status >= 400 or (isinstance(data, dict) and data.get("success") is False)
+            server_write_status = data.get("server_write_status") if isinstance(data, dict) else None
+            failed = (
+                status >= 400
+                or (isinstance(data, dict) and data.get("success") is False)
+                or server_write_status in {"partial", "interrupted", "failed", "not_attempted"}
+            )
             if isinstance(data, dict):
                 data = self._safe_debug_trace_request(data)
             else:
@@ -242,11 +252,13 @@ class HttpRequestMixin:
                 trace_response["http_status_code"] = status
             response_error = (data.get("error") or data.get("message")) if isinstance(data, dict) else None
             detail = (
-                str(response_error)[:512]
+                str(error)[:512]
+                if failed and isinstance(error, str) and error.strip()
+                else str(response_error)[:512]
                 if failed and isinstance(response_error, str) and response_error.strip()
                 else "request failed" if failed else ""
             )
-            state = "failed" if failed else "done"
+            state = "failed" if failed else "outcome_unknown" if server_write_status == "unknown" else "done"
             update = getattr(store, "update", None)
             if callable(update):
                 update(trace_id, response=trace_response)

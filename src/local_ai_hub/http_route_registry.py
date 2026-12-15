@@ -279,6 +279,24 @@ GET_ROUTE_HANDLER_BOUNDARIES: Mapping[str, str] = MappingProxyType({
 
 # Exact, non-parameterized GET labels safe to retain in telemetry. Dynamic
 # prefixes stay redacted; tests compare this set with source-discovered routes.
+DESKTOP_MONITOR_REQUEST_HEADER = "X-LocalAI-Request-Class"
+DESKTOP_MONITOR_REQUEST_VALUE = "desktop-monitor"
+DESKTOP_MONITOR_GET_PATHS = frozenset({
+    "/api/desktop/resources",
+    "/api/models/resident",
+})
+
+
+def is_desktop_monitor_get(method: str, path: str, headers: object) -> bool:
+    """Recognize explicitly marked passive desktop polling reads only."""
+    get_header = getattr(headers, "get", None)
+    return (
+        str(method).upper() == "GET"
+        and path in DESKTOP_MONITOR_GET_PATHS
+        and callable(get_header)
+        and get_header(DESKTOP_MONITOR_REQUEST_HEADER, "") == DESKTOP_MONITOR_REQUEST_VALUE
+    )
+
 TELEMETRY_SAFE_GET_ROUTE_LABELS = frozenset({
     "/",
     "/api/adoption",

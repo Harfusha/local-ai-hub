@@ -10,8 +10,10 @@ import subprocess
 import sys
 import threading
 import time
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from http.client import IncompleteRead
 from types import SimpleNamespace
 from urllib.error import HTTPError
 from urllib.parse import quote, urlsplit
@@ -37,6 +39,33 @@ def _urlopen_with_error_body(request):
         return urllib_request.urlopen(request)
     except HTTPError as exc:
         pytest.fail(f"HTTP {exc.code}: {exc.read().decode('utf-8', errors='replace')}")
+
+
+def _read_terminal_trace(base_url, trace_id):
+    detail = None
+    for attempt in range(20):
+        with urllib_request.urlopen(
+            f"{base_url}/api/debug-traces/{trace_id}?full=1", timeout=15
+        ) as response:
+            detail = json.load(response)
+        if detail.get("terminal"):
+            return detail
+        if attempt < 19:
+            time.sleep(0.05)
+    return detail
+
+
+def _read_terminal_trace_summary(base_url, request_id):
+    summary = None
+    for attempt in range(20):
+        with urllib_request.urlopen(f"{base_url}/api/debug-traces?limit=50", timeout=15) as response:
+            summaries = {item["request_id"]: item for item in json.load(response)["items"]}
+        summary = summaries.get(request_id)
+        if summary is not None and summary.get("state") not in {"queued", "running"}:
+            return summary
+        if attempt < 19:
+            time.sleep(0.05)
+    return summary
 
 
 @pytest.fixture
@@ -1448,6 +1477,289 @@ def test_http_diagnostics_export_download_restores_sqlite_snapshot(running_http_
     with closing(sqlite3.connect(restored_path)) as restored:
         assert restored.execute("PRAGMA integrity_check").fetchone() == ("ok",)
         assert restored.execute("SELECT payload FROM diagnostic_events").fetchone() == (payload,)
+
+
+def test_http_bundle_export_finishes_trace_with_binary_response_metadata(running_http_hub, tmp_path):
+    base_url, app = running_http_hub
+    toggle = urllib_request.Request(
+        f"{base_url}/api/config/update",
+        data=b'{"settings":{"telemetry.mode":"full"}}',
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib_request.urlopen(toggle, timeout=15) as response:
+        assert json.load(response)["success"] is True
+
+    request_id = "bundle-export-binary-complete"
+    request = urllib_request.Request(
+        f"{base_url}/api/bundle/export",
+        data=json.dumps({"root": str(tmp_path)}).encode("utf-8"),
+        headers={"Content-Type": "application/json", "X-LocalAI-Request-ID": request_id},
+        method="POST",
+    )
+    with _urlopen_with_error_body(request) as response:
+        assert response.status == 200
+        assert response.headers.get_content_type() == "application/zip"
+        assert response.headers["Content-Disposition"] == (
+            'attachment; filename="local-ai-hub-project.bundle.zip"'
+        )
+        bundle = response.read()
+        assert len(bundle) == int(response.headers["Content-Length"]) > 0
+    with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
+        assert archive.testzip() is None
+
+    replay_request = urllib_request.Request(
+        f"{base_url}/api/bundle/export",
+        data=json.dumps({"root": str(tmp_path)}).encode("utf-8"),
+        headers={"Content-Type": "application/json", "X-LocalAI-Request-ID": request_id},
+        method="POST",
+    )
+    with _urlopen_with_error_body(replay_request) as response:
+        assert response.status == 200
+        assert response.headers.get_content_type() == "application/zip"
+        replay_bundle = response.read()
+        assert len(replay_bundle) == int(response.headers["Content-Length"]) > 0
+    with zipfile.ZipFile(io.BytesIO(replay_bundle)) as archive:
+        assert archive.testzip() is None
+
+    summary = _read_terminal_trace_summary(base_url, request_id)
+    detail = _read_terminal_trace(base_url, summary["trace_id"])
+
+    assert summary["state"] == "done"
+    assert detail["terminal"] is True
+    assert detail["session"]["state"] == "done"
+    assert detail["session"]["response"]["server_write_status"] == "completed"
+    assert detail["session"]["response"] == {
+        "success": True,
+        "response_bytes": len(bundle),
+        "content_type": "application/zip",
+        "response_kind": "binary_export",
+        "client_delivery": "unconfirmed",
+        "server_write_status": "completed",
+        "request_id": request_id,
+        "http_status_code": 200,
+    }
+    assert "PK" not in json.dumps(detail["session"]["response"])
+
+
+@pytest.mark.parametrize(
+    ("write_result", "wire_prefix_bytes", "expected_write_status", "expected_trace_state"),
+    [
+        pytest.param(48, 48, "partial", "failed", id="partial-count"),
+        pytest.param(None, None, "unknown", "outcome_unknown", id="missing-count"),
+        pytest.param(True, None, "unknown", "outcome_unknown", id="boolean-is-not-byte-count"),
+    ],
+)
+def test_http_bundle_export_trace_requires_verified_write_count(
+    running_http_hub,
+    tmp_path,
+    monkeypatch,
+    write_result,
+    wire_prefix_bytes,
+    expected_write_status,
+    expected_trace_state,
+):
+    base_url, _app = running_http_hub
+    toggle = urllib_request.Request(
+        f"{base_url}/api/config/update",
+        data=b'{"settings":{"telemetry.mode":"full"}}',
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib_request.urlopen(toggle, timeout=15) as response:
+        assert json.load(response)["success"] is True
+
+    class WriteWithUntrustedCount:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def write(self, data):
+            body = data[:wire_prefix_bytes] if wire_prefix_bytes is not None else data
+            self.stream.write(body)
+            self.stream.flush()
+            return write_result
+
+        def flush(self):
+            return self.stream.flush()
+
+        def close(self):
+            return self.stream.close()
+
+        @property
+        def closed(self):
+            return self.stream.closed
+
+    original_end_headers = http_server.Handler.end_headers
+
+    def end_headers_with_untrusted_count(handler):
+        original_end_headers(handler)
+        if urlsplit(handler.path).path == "/api/bundle/export":
+            handler.wfile = WriteWithUntrustedCount(handler.wfile)
+
+    monkeypatch.setattr(http_server.Handler, "end_headers", end_headers_with_untrusted_count)
+
+    request_id = f"bundle-export-write-count-{expected_write_status}-{write_result}"
+    request = urllib_request.Request(
+        f"{base_url}/api/bundle/export",
+        data=json.dumps({"root": str(tmp_path)}).encode("utf-8"),
+        headers={"Content-Type": "application/json", "X-LocalAI-Request-ID": request_id},
+        method="POST",
+    )
+    with urllib_request.urlopen(request, timeout=15) as response:
+        assert response.status == 200
+        assert response.headers.get_content_type() == "application/zip"
+        if wire_prefix_bytes is not None:
+            with pytest.raises(IncompleteRead) as interrupted:
+                response.read()
+            assert len(interrupted.value.partial) == wire_prefix_bytes
+        else:
+            bundle = response.read()
+            assert len(bundle) == int(response.headers["Content-Length"]) > 0
+            with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
+                assert archive.testzip() is None
+
+    summary = _read_terminal_trace_summary(base_url, request_id)
+    detail = _read_terminal_trace(base_url, summary["trace_id"])
+    response = detail["session"]["response"]
+
+    assert summary["state"] == expected_trace_state
+    assert detail["terminal"] is True
+    assert detail["session"]["state"] == expected_trace_state
+    assert response["server_write_status"] == expected_write_status
+    assert response["client_delivery"] == "unconfirmed"
+    assert response["success"] is True
+    assert response["http_status_code"] == 200
+    assert "PK" not in json.dumps(response)
+
+
+def test_http_bundle_export_marks_interrupted_server_write_in_trace(
+    running_http_hub, tmp_path, monkeypatch
+):
+    base_url, app = running_http_hub
+    toggle = urllib_request.Request(
+        f"{base_url}/api/config/update",
+        data=b'{"settings":{"telemetry.mode":"full"}}',
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib_request.urlopen(toggle, timeout=15) as response:
+        assert json.load(response)["success"] is True
+
+    original_export = app.export_bundle
+    exported = []
+
+    def export_and_capture(root):
+        bundle = original_export(root)
+        exported.append(bundle)
+        return bundle
+
+    class DisconnectAfterPrefix:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def write(self, data):
+            self.stream.write(data[:48])
+            self.stream.flush()
+            raise ConnectionResetError("synthetic interrupted bundle download")
+
+        def flush(self):
+            return self.stream.flush()
+
+        def close(self):
+            return self.stream.close()
+
+        @property
+        def closed(self):
+            return self.stream.closed
+
+    original_end_headers = http_server.Handler.end_headers
+    original_finish_trace = http_server.Handler._finish_debug_trace
+    finish_events = []
+
+    def finish_trace_and_capture(handler, status, data, *, error=""):
+        result = original_finish_trace(handler, status, data, error=error)
+        finish_events.append(
+            {
+                "trace_id": getattr(handler, "_debug_trace_id", ""),
+                "server_write_status": data.get("server_write_status") if isinstance(data, dict) else None,
+                "finished": getattr(handler, "_debug_trace_finished", False),
+                "result": result,
+            }
+        )
+        return result
+
+    def end_headers_then_interrupt_body(handler):
+        original_end_headers(handler)
+        if urlsplit(handler.path).path == "/api/bundle/export":
+            handler.wfile = DisconnectAfterPrefix(handler.wfile)
+
+    monkeypatch.setattr(app, "export_bundle", export_and_capture)
+    monkeypatch.setattr(http_server.Handler, "end_headers", end_headers_then_interrupt_body)
+    monkeypatch.setattr(http_server.Handler, "_finish_debug_trace", finish_trace_and_capture)
+
+    request_id = "bundle-export-binary-interrupted"
+    request = urllib_request.Request(
+        f"{base_url}/api/bundle/export",
+        data=json.dumps({"root": str(tmp_path)}).encode("utf-8"),
+        headers={"Content-Type": "application/json", "X-LocalAI-Request-ID": request_id},
+        method="POST",
+    )
+    with urllib_request.urlopen(request, timeout=15) as response:
+        with pytest.raises(IncompleteRead) as interrupted:
+            response.read()
+    assert len(interrupted.value.partial) == 48
+    assert len(exported) == 1
+
+    # A client disconnect must not leave the next request's trace running.
+    monkeypatch.setattr(http_server.Handler, "end_headers", original_end_headers)
+    complete_request_id = "bundle-export-after-interrupted"
+    complete_request = urllib_request.Request(
+        f"{base_url}/api/bundle/export",
+        data=json.dumps({"root": str(tmp_path)}).encode("utf-8"),
+        headers={"Content-Type": "application/json", "X-LocalAI-Request-ID": complete_request_id},
+        method="POST",
+    )
+    with _urlopen_with_error_body(complete_request) as response:
+        assert response.status == 200
+        assert response.headers.get_content_type() == "application/zip"
+        complete_bundle = response.read()
+        assert len(complete_bundle) == int(response.headers["Content-Length"]) > 0
+    with zipfile.ZipFile(io.BytesIO(complete_bundle)) as archive:
+        assert archive.testzip() is None
+    assert len(exported) == 2
+
+    summary = _read_terminal_trace_summary(base_url, request_id)
+    detail = _read_terminal_trace(base_url, summary["trace_id"])
+
+    assert summary["state"] == "failed"
+    assert detail["terminal"] is True
+    assert detail["session"]["state"] == "failed"
+    assert detail["session"]["response"]["response_bytes"] == len(exported[0])
+    assert detail["session"]["response"]["response_kind"] == "binary_export"
+    assert detail["session"]["response"]["client_delivery"] == "unconfirmed"
+    assert detail["session"]["response"]["server_write_status"] == "interrupted"
+    assert detail["session"]["response"]["http_status_code"] == 200
+    assert detail["session"]["response"]["success"] is True
+    assert detail["session"]["error"] == "server response write interrupted"
+
+    complete_summary = _read_terminal_trace_summary(base_url, complete_request_id)
+    complete_detail = _read_terminal_trace(base_url, complete_summary["trace_id"])
+    assert complete_summary["state"] == "done"
+    assert complete_detail["terminal"] is True, {
+        "summary_state": complete_summary.get("state"),
+        "detail_state": complete_detail.get("session", {}).get("state"),
+        "trace_id": complete_summary.get("trace_id"),
+        "finish_events": [
+            event for event in finish_events if event["trace_id"] == complete_summary.get("trace_id")
+        ],
+    }
+    assert complete_detail["session"]["state"] == "done"
+    assert complete_detail["session"]["response"]["server_write_status"] == "completed"
+    assert complete_detail["session"]["response"]["client_delivery"] == "unconfirmed"
+    assert complete_detail["session"]["response"]["http_status_code"] == 200
+    assert any(
+        event["trace_id"] == complete_summary["trace_id"]
+        and event["server_write_status"] == "completed"
+        and event["finished"] is True
+        for event in finish_events
+    )
 
 
 def test_http_diagnostics_export_rejects_retired_laya_consent_and_forwards_snapshot_scope(

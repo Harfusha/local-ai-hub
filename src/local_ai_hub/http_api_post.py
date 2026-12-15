@@ -3,7 +3,10 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 from .http_server_proxy import services_module
-from .http_route_registry import POST_ROUTE_SERVICE_METHODS
+from .http_route_registry import (
+    is_desktop_monitor_get,
+    POST_ROUTE_SERVICE_METHODS,
+)
 
 
 class HttpPostHelpersMixin:
@@ -617,12 +620,20 @@ class HttpPostHelpersMixin:
             status = 413
             body = services_module._json_bytes(data)
         serialization_ms = max(0.0, (services_module.time.perf_counter() - serialization_started) * 1000.0)
-        self._finish_debug_trace(status, data)
+        defer_binary_export_trace = (
+            response_path == "/api/bundle/export" and isinstance(raw_body, bytes)
+        )
+        if not defer_binary_export_trace:
+            self._finish_debug_trace(status, data)
         if services_module.APP is not None and not getattr(self, "_telemetry_finished", False):
             try:
                 path = str(getattr(self, "_request_path", services_module.urlparse(self.path).path))
+                is_desktop_monitor_read = is_desktop_monitor_get(
+                    getattr(self, "command", "GET"), path, request_headers,
+                )
                 excluded = set(services_module.APP.config.get("observability", {}).get("exclude_http_paths", []))
-                if path not in services_module.MONITOR_PATHS and not path.startswith("/api/debug-traces/") and path not in excluded:
+                if (not is_desktop_monitor_read and path not in services_module.MONITOR_PATHS
+                        and not path.startswith("/api/debug-traces/") and path not in excluded):
                     elapsed_ms = max(0.0, (services_module.time.perf_counter() - float(getattr(self, "_request_started", services_module.time.perf_counter()))) * 1000)
                     telemetry_data = dict(data) if isinstance(data, dict) else data
                     reliability_success, outcome_error_type, record_operational_error = services_module._telemetry_http_outcome(status, telemetry_data, path)
@@ -700,6 +711,8 @@ class HttpPostHelpersMixin:
                 self._telemetry_finished = True
             except Exception:
                 pass
+        server_write_status = "not_attempted"
+        server_write_error = ""
         try:
             if status == 200 and str(getattr(self, "command", "GET")).upper() == "GET":
                 etag = f'"{services_module.hashlib.md5(body).hexdigest()}"'
@@ -724,12 +737,36 @@ class HttpPostHelpersMixin:
                 self.send_header(str(name), str(value))
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(body)
+            written = self.wfile.write(body)
+            if defer_binary_export_trace:
+                server_write_status = (
+                    "completed"
+                    if isinstance(written, int) and not isinstance(written, bool) and written == len(body)
+                    else "partial"
+                    if isinstance(written, int) and not isinstance(written, bool)
+                    else "unknown"
+                )
         except OSError as exc:
+            if defer_binary_export_trace:
+                server_write_status = (
+                    "interrupted"
+                    if services_module._is_client_disconnect(exc)
+                    else "failed"
+                )
+                server_write_error = "server response write interrupted" if server_write_status == "interrupted" else "server response write failed"
             if not services_module._is_client_disconnect(exc):
                 raise
+        except Exception:
+            if defer_binary_export_trace:
+                server_write_status = "failed"
+                server_write_error = "server response write failed"
+            raise
         finally:
             self.close_connection = True
+            if defer_binary_export_trace:
+                trace_data = dict(data) if isinstance(data, dict) else {}
+                trace_data["server_write_status"] = server_write_status
+                self._finish_debug_trace(status, trace_data, error=server_write_error)
             if not getattr(self, "_debug_trace_finished", False):
                 self._finish_debug_trace(status, data)
             self._close_trace_context()

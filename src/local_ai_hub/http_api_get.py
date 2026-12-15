@@ -708,7 +708,17 @@ class HttpGetMixin:
                     if isinstance(ollama, dict)
                     else None
                 )
-                self._send(200, resource_snapshot(backend_url)); return
+                snapshot = resource_snapshot(backend_url)
+                scheduler = getattr(services_module.APP, "scheduler", None)
+                reservation_snapshot = getattr(scheduler, "gpu_reservation_snapshot", None)
+                gpu_reservation = (
+                    reservation_snapshot()
+                    if callable(reservation_snapshot)
+                    else {"success": False, "error": "GPU reservation status unavailable"}
+                )
+                if isinstance(snapshot, dict):
+                    snapshot = {**snapshot, "gpu_reservation": gpu_reservation}
+                self._send(200, snapshot); return
             if path == "/api/metrics":
                 try:
                     days = int((query.get("days") or [30])[0])
