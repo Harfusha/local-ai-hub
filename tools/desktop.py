@@ -631,7 +631,7 @@ def transfer(control: HubControl, op: str, args: dict[str, Any], progress=None) 
     file = Path(text_field(args, "file", 4096)).expanduser()
     client = control._client()
     connection = None
-    created = False
+    temp_path = None
     try:
         if not client._online(timeout=2.0):
             raise RuntimeError("Hub is not reachable.")
@@ -727,9 +727,23 @@ def transfer(control: HubControl, op: str, args: dict[str, Any], progress=None) 
             raise RuntimeError("Invalid or oversized archive length.")
         if progress is not None:
             progress("download", 0, length)
-        # Exclusive creation preserves no-overwrite semantics and requests owner-only permissions on POSIX.
-        with os.fdopen(os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600), "wb") as stream:
-            created = True
+        # Stage beside destination so final publication stays on one filesystem.
+        # O_EXCL keeps the private staging file unique and never follows a link.
+        for _ in range(8):
+            candidate = file.parent / f".local-ai-export-{uuid.uuid4().hex}.partial"
+            try:
+                descriptor = os.open(
+                    candidate,
+                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0),
+                    0o600,
+                )
+            except FileExistsError:
+                continue
+            temp_path = candidate
+            break
+        else:
+            raise RuntimeError("Could not create an exclusive archive staging file.")
+        with os.fdopen(descriptor, "wb") as stream:
             received = 0
             while chunk := response.read(65536):
                 received += len(chunk)
@@ -740,10 +754,25 @@ def transfer(control: HubControl, op: str, args: dict[str, Any], progress=None) 
                     progress("download", received, length)
             if received != length:
                 raise RuntimeError("Incomplete archive.")
+        if temp_path.stat().st_size != length:
+            raise RuntimeError("Incomplete archive.")
         # HTTP success and matching length alone cannot prove the payload is
         # an archive; reject malformed transfers without decompressing data.
-        if not zipfile.is_zipfile(file):
+        if not zipfile.is_zipfile(temp_path):
             raise RuntimeError("Server returned an invalid ZIP archive.")
+        if os.name == "nt":
+            # Windows os.rename is atomic and fails if destination already exists.
+            os.rename(temp_path, file)
+            temp_path = None
+        else:
+            # link(2) publishes atomically without replacing an existing path.
+            os.link(temp_path, file)
+            published_stage = temp_path
+            temp_path = None
+            try:
+                published_stage.unlink(missing_ok=True)
+            except OSError:
+                pass
         result = {"success": True, "file": str(file.resolve()), "bytes": received}
         result["desktop_transfer"] = {
             "operation": op, "file": result["file"], "bytes": received,
@@ -754,11 +783,14 @@ def transfer(control: HubControl, op: str, args: dict[str, Any], progress=None) 
         if password:
             result["archive_password"] = password
         return result
-    except Exception:
-        if created:
-            file.unlink(missing_ok=True)
-        raise
     finally:
+        # Never remove the requested destination; it may belong to another writer.
+        # The random, exclusive sibling is the only path this call owns.
+        if temp_path is not None:
+            try:
+                temp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
         if connection is not None:
             connection.close()
         client.close()

@@ -1974,6 +1974,132 @@ def test_export_requires_complete_valid_archive(tmp_path, valid):
     control._client.return_value.close.assert_called_once()
 
 
+def test_export_streams_to_private_sibling_before_publishing(tmp_path):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as output:
+        output.writestr("fixture.txt", "complete")
+    payload = buffer.getvalue()
+    target = tmp_path / "export.zip"
+    control = MagicMock()
+    control._client.return_value._online.return_value = True
+    control._client.return_value.config = {}
+    connection = MagicMock()
+    response = connection.getresponse.return_value
+    response.status = 200
+    response.getheader.side_effect = lambda key, default=None: {
+        "Content-Type": "application/zip", "Content-Length": str(len(payload)),
+    }.get(key, default)
+    chunks = [payload, b""]
+    staging_paths = []
+
+    def read(_size):
+        assert not target.exists()
+        staging = list(tmp_path.glob(".local-ai-export-*.partial"))
+        assert len(staging) == 1
+        staging_paths.append(staging[0])
+        return chunks.pop(0)
+
+    response.read.side_effect = read
+    with patch.object(desktop.http.client, "HTTPConnection", return_value=connection):
+        result = desktop.transfer(control, "bundle_export", {
+            "file": str(target), "root": str(tmp_path), "confirmed": True,
+        })
+
+    assert result["success"] is True
+    assert target.read_bytes() == payload
+    assert staging_paths
+    assert list(tmp_path.glob(".local-ai-export-*.partial")) == []
+
+
+def test_export_cancel_cleans_staging_without_creating_destination(tmp_path):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as output:
+        output.writestr("fixture.txt", "complete")
+    payload = buffer.getvalue()
+    target = tmp_path / "export.zip"
+    control = MagicMock()
+    control._client.return_value._online.return_value = True
+    control._client.return_value.config = {}
+    connection = MagicMock()
+    response = connection.getresponse.return_value
+    response.status = 200
+    response.getheader.side_effect = lambda key, default=None: {
+        "Content-Type": "application/zip", "Content-Length": str(len(payload)),
+    }.get(key, default)
+    response.read.side_effect = [payload, b""]
+
+    def cancel_after_chunk(stage, received, _length):
+        if stage == "download" and received:
+            raise RuntimeError("cancelled")
+
+    with patch.object(desktop.http.client, "HTTPConnection", return_value=connection):
+        with pytest.raises(RuntimeError, match="cancelled"):
+            desktop.transfer(control, "bundle_export", {
+                "file": str(target), "root": str(tmp_path), "confirmed": True,
+            }, progress=cancel_after_chunk)
+
+    assert not target.exists()
+    assert list(tmp_path.glob(".local-ai-export-*.partial")) == []
+
+
+def test_export_incomplete_download_never_creates_destination(tmp_path):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as output:
+        output.writestr("fixture.txt", "complete")
+    payload = buffer.getvalue()
+    target = tmp_path / "export.zip"
+    control = MagicMock()
+    control._client.return_value._online.return_value = True
+    control._client.return_value.config = {}
+    connection = MagicMock()
+    response = connection.getresponse.return_value
+    response.status = 200
+    response.getheader.side_effect = lambda key, default=None: {
+        "Content-Type": "application/zip", "Content-Length": str(len(payload)),
+    }.get(key, default)
+    response.read.side_effect = [payload[:-10], b""]
+
+    with patch.object(desktop.http.client, "HTTPConnection", return_value=connection):
+        with pytest.raises(RuntimeError, match="Incomplete archive"):
+            desktop.transfer(control, "bundle_export", {
+                "file": str(target), "root": str(tmp_path), "confirmed": True,
+            })
+
+    assert not target.exists()
+    assert list(tmp_path.glob(".local-ai-export-*.partial")) == []
+
+
+def test_export_publish_never_replaces_racing_destination(tmp_path):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as output:
+        output.writestr("fixture.txt", "complete")
+    payload = buffer.getvalue()
+    target = tmp_path / "export.zip"
+    control = MagicMock()
+    control._client.return_value._online.return_value = True
+    control._client.return_value.config = {}
+    connection = MagicMock()
+    response = connection.getresponse.return_value
+    response.status = 200
+    response.getheader.side_effect = lambda key, default=None: {
+        "Content-Type": "application/zip", "Content-Length": str(len(payload)),
+    }.get(key, default)
+    response.read.side_effect = [payload, b""]
+
+    def race_with_exporter(stage, received, _length):
+        if stage == "download" and received:
+            target.write_bytes(b"replacement")
+
+    with patch.object(desktop.http.client, "HTTPConnection", return_value=connection):
+        with pytest.raises(FileExistsError):
+            desktop.transfer(control, "bundle_export", {
+                "file": str(target), "root": str(tmp_path), "confirmed": True,
+            }, progress=race_with_exporter)
+
+    assert target.read_bytes() == b"replacement"
+    assert list(tmp_path.glob(".local-ai-export-*.partial")) == []
+
+
 def test_desktop_transfer_progress_stays_separate_from_bridge_json(monkeypatch):
     from types import SimpleNamespace
 
