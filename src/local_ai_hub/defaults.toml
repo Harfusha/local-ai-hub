@@ -645,12 +645,11 @@ preprocessing = true # background idle project warmup
 subagents = true # advisory local profiles (qwen-explorer, etc.)
 agent_os = true # durable execution: tasks, verification receipts, memory
 work_orchestrator = true # whole-task DAG execution and verified handoff (local_ai_work)
-bounded_local_work = true # allow bounded work submission on high/max profile
+bounded_local_work = true # operator opt-out for bounded local work; file scope and any executed commands stay bounded
 enriched_search = true # source-enriched repository search
 batch_replacement = true # atomic repository batch replacement
 diagnostic_artifacts = true # persist command diagnostic artifacts
 local_diagnostic_dispatch = false # opt in to bounded local failure diagnosis
-local_reranking = true # enable optional RAG search reranking in every hardware profile
 reranker = true
 install_local_nlp_dependencies = true
 install_openvino_dependencies = true
@@ -1158,3 +1157,20 @@ flat_symbols = true
 # Large, installation-wide support ZIP limits. Increase only when free disk space permits.
 max_archive_bytes = 8589934592
 max_source_bytes = 68719476736
+
+# Declared provenance for Qwen2 estimates documented in [scheduler] above.
+# Bind context coverage to exact scalar so an estimate override becomes unverified.
+[scheduler.model_vram_estimate_calibrations]
+"qwen2.5-coder:0.5b" = { bytes = 1266606406, context_tokens = 8192 }
+"qwen2.5-coder-prep-v3:0.5b" = { bytes = 1266606406, context_tokens = 8192 }
+"qwen2.5-coder:1.5b" = { bytes = 1266606406, context_tokens = 8192 }
+"qwen2.5-coder-prep-v3:1.5b" = { bytes = 1266606406, context_tokens = 8192 }
+"qwen2.5-coder-prep-v4:3b" = { bytes = 3075452435, context_tokens = 32768 }
+"qwen2.5-coder:3b" = { bytes = 3075452435, context_tokens = 32768 }
+"qwen2.5-coder:3b-instruct-q4_K_M" = { bytes = 3075452435, context_tokens = 32768 }
+"qwen2.5-coder:7b" = { bytes = 6853448695, context_tokens = 8192 }
+"qwen2.5-coder:7b-instruct-q4_K_M" = { bytes = 6853448695, context_tokens = 8192 }
+"qwen2.5-coder:14b" = { bytes = 10737418240, context_tokens = 8192 }
+"qwen2.5-coder:14b-instruct-q4_K_M" = { bytes = 10737418240, context_tokens = 8192 }
+"qwen2.5-coder:32b" = { bytes = 21474836480, context_tokens = 8192 }
+"qwen2.5-coder:32b-instruct-q4_K_M" = { bytes = 21474836480, context_tokens = 8192 }
