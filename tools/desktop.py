@@ -99,6 +99,16 @@ def _unknown_outcome_receipt(error: str) -> dict[str, Any]:
     }
 
 
+def _endpoint_stats_path(root: str) -> str:
+    path = VIEWS["Endpoint analytics"]
+    if not root.strip():
+        return path
+    directory = Path(root).expanduser().resolve(strict=True)
+    if not directory.is_dir():
+        raise ValueError("Repository root must be a directory.")
+    return path + "?" + urlencode({"root": str(directory)})
+
+
 class HubControl:
     """Explicit, bounded operations only. Reads must never start the service."""
 
@@ -177,6 +187,7 @@ class HubControl:
         period: str = "process",
         *,
         after: int = 0,
+        before: int | None = None,
         limit: int | None = None,
         offset: int | None = None,
     ) -> dict[str, Any]:
@@ -203,9 +214,13 @@ class HubControl:
         if period not in {"process", "window"}:
             raise ValueError("Invalid metrics period")
         if view == "Activity":
-            if type(after) is not int or after < 0:
+            if type(after) is not int or not 0 <= after < (1 << 63):
                 raise ValueError("Activity cursor must be a non-negative integer")
-            path = "/api/live?" + urlencode({"after": after, "limit": 50})
+            if before is not None and (type(before) is not int or not 1 <= before < (1 << 63) or after != 0):
+                raise ValueError("Activity cursor is invalid")
+            cursor_key = "before" if before is not None else "after"
+            cursor_value = before if before is not None else after
+            path = "/api/live?" + urlencode({cursor_key: cursor_value, "limit": 50})
         elif view == "Commands":
             path = "/api/live/status?" + urlencode({"scope": period})
         elif path.startswith("/api/live/status?"):
@@ -214,7 +229,9 @@ class HubControl:
                 path += "&" + urlencode({"active_limit": limit, "active_offset": offset})
         elif view == "Process sessions":
             path = "/api/metrics?" + urlencode({"scope": period})
-        if view in SCOPED or (view == "Endpoint analytics" and root.strip()):
+        if view == "Endpoint analytics":
+            path = _endpoint_stats_path(root)
+        elif view in SCOPED:
             if not root.strip():
                 raise ValueError("Select an explicit repository root first.")
             root_path = Path(root).expanduser().resolve(strict=True)
@@ -259,8 +276,9 @@ class HubControl:
                     pass  # The Overview remains available when inventory cannot be read.
             if view == "Overview":
                 try:
-                    endpoints = client.get("/api/telemetry/endpoint-stats", timeout=1.5, requires_heavy_work=False)
-                    if isinstance(endpoints, dict) and endpoints.get("success") is True:
+                    endpoints = client.get(_endpoint_stats_path(root), timeout=1.5, requires_heavy_work=False)
+                    if (isinstance(endpoints, dict) and endpoints.get("success") is True
+                            and endpoints.get("available") is not False and not endpoints.get("outcome_unknown")):
                         data["overview_endpoint_stats"] = {
                             key: endpoints[key] for key in ("window", "total_items", "unused_count", "slow_count", "failing_count")
                             if key in endpoints
@@ -925,7 +943,7 @@ def dispatch(control: HubControl, request: dict[str, Any], progress=None) -> Any
                 or not isinstance(completion.get("execution"), dict) or not completion["execution"]):
             raise RuntimeError("Task has no available verified execution status.")
         history = checked_post(control, "/api/agent-state/verification", {
-            "action": "history", "task_id": task_id,
+            "action": "history", "root": root, "task_id": task_id,
             "offset": receipt_history_offset, "limit": receipt_history_limit,
         }, timeout=30.0)
         if history.get("success") is not True or not isinstance(history.get("receipts"), list):
@@ -947,7 +965,7 @@ def dispatch(control: HubControl, request: dict[str, Any], progress=None) -> Any
         if status.get("success") is not True or not isinstance(completion, dict):
             raise RuntimeError(str(status.get("error") or "Updated execution status is unavailable"))
         history = checked_post(control, "/api/agent-state/verification", {
-            "action": "history", "task_id": task_id, "offset": 0, "limit": 12,
+            "action": "history", "root": root, "task_id": task_id, "offset": 0, "limit": 12,
         }, timeout=30.0)
         if history.get("success") is not True or not isinstance(history.get("receipts"), list):
             raise RuntimeError(str(history.get("error") or "Task receipt history is unavailable"))

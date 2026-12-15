@@ -261,6 +261,29 @@ def dispatch_activity(bridge: Any, control: Any, op: str, args: dict[str, Any], 
             result = client.get(route + "?" + urlencode(query), timeout=30.0, requires_heavy_work=False)
             if result.get("success") is not True:
                 raise RuntimeError(str(result.get("error") or "Trace unavailable"))
+            if (
+                op == "trace_detail"
+                and isinstance(result.get("session"), dict)
+                and result["session"].get("trace_id") == trace_id
+            ):
+                metrics_result = {}
+                try:
+                    metrics_route = "/api/debug-traces/" + quote(trace_id, safe="") + "/metrics"
+                    metrics_result = client.get(
+                        metrics_route,
+                        timeout=3.0,
+                        requires_heavy_work=False,
+                    )
+                except Exception:
+                    pass
+                metrics = metrics_result.get("metrics")
+                result["metrics"] = (
+                    metrics
+                    if metrics_result.get("success") is True
+                    and metrics_result.get("trace_id") == trace_id
+                    and isinstance(metrics, dict)
+                    else {"available": False}
+                )
             if op == "trace_export":
                 if result.get("redacted_export") is not True:
                     raise RuntimeError("Server did not certify redacted export")

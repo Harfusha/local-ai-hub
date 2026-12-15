@@ -945,6 +945,49 @@ def test_trace_rejects_conflicting_cursors():
         factory.assert_not_called()
 
 
+def test_trace_detail_attaches_exact_request_metrics_without_failing_when_unavailable():
+    detail = {"success": True, "trace_id": "trace-1", "session": {"trace_id": "trace-1"}}
+    metrics = {
+        "available": True,
+        "inference_events": 1,
+        "input_tokens": 619,
+        "cache_read_tokens": 12,
+        "output_tokens": 638,
+        "cache_hits": 1,
+        "cache_hit_rate": 1.0,
+        "avoided_cloud_tokens": 42,
+    }
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        client.get.side_effect = [
+            detail,
+            {"success": True, "trace_id": "trace-1", "metrics": metrics},
+        ]
+        result = desktop.dispatch(
+            desktop.HubControl(), {"op": "trace_detail", "args": {"id": "trace-1"}}
+        )
+        assert result["metrics"] == metrics
+        assert client.get.call_args_list[1].args[0] == "/api/debug-traces/trace-1/metrics"
+
+        client.get.side_effect = [
+            detail,
+            {"success": True, "trace_id": "trace-2", "metrics": metrics},
+        ]
+        result = desktop.dispatch(
+            desktop.HubControl(), {"op": "trace_detail", "args": {"id": "trace-1"}}
+        )
+        assert result["success"] is True
+        assert result["metrics"] == {"available": False}
+
+        client.get.side_effect = [detail, RuntimeError("telemetry unavailable")]
+        result = desktop.dispatch(
+            desktop.HubControl(), {"op": "trace_detail", "args": {"id": "trace-1"}}
+        )
+        assert result["success"] is True
+        assert result["metrics"] == {"available": False}
+
+
 @pytest.mark.parametrize("op,args", [("lifecycle", {"action": "stop"}), ("lifecycle", {"action": "restart"}), ("mode", {"mode": "active"}), ("trace_content", {"id": "trace-1", "field": "request"})])
 def test_sensitive_operator_actions_require_confirmation(op, args):
     with patch.object(desktop, "HubClient") as factory:
@@ -1594,6 +1637,25 @@ def test_activity_read_uses_the_requested_sequence_cursor():
         client.close.assert_called_once()
 
 
+def test_activity_read_uses_before_cursor_and_keeps_watch_status():
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        events = {"success": True, "cursor": 42, "events": [{"seq": 1}]}
+        status = {"success": True, "scheduler": {"queued": 3}}
+        client.get.side_effect = [events, status]
+
+        result = desktop.HubControl().read("Activity", period="window", before=2)
+
+        assert result["events"] == events["events"]
+        assert result["watch_status"] == status
+        assert [call.args[0] for call in client.get.call_args_list] == [
+            "/api/live?before=2&limit=50",
+            "/api/live/status?light=1&scope=window",
+        ]
+        client.close.assert_called_once()
+
+
 def test_activity_watch_reads_live_status_alongside_cursor_events():
     with patch.object(desktop, "HubClient") as factory:
         client = factory.return_value
@@ -1644,6 +1706,16 @@ def test_desktop_bridge_forwards_activity_cursor():
     control = MagicMock()
     dispatch_bridge(bridge, control, {"op": "read", "args": {"view": "Activity", "after": 17}})
     control.read.assert_called_once_with("Activity", "", "process", after=17)
+
+
+def test_desktop_bridge_forwards_activity_before_cursor():
+    from tools.desktop_dispatch import dispatch as dispatch_bridge
+
+    bridge = MagicMock()
+    bridge.text_field.return_value = "Activity"
+    control = MagicMock()
+    dispatch_bridge(bridge, control, {"op": "read", "args": {"view": "Activity", "before": 2}})
+    control.read.assert_called_once_with("Activity", "", "process", after=0, before=2)
 
 
 def test_search_workspace_read_forwards_a_bounded_page_to_http():
@@ -2633,6 +2705,23 @@ def _png_with_declared_dimensions(width, height):
     return bytes(raw)
 
 
+def test_local_vision_preview_is_bounded_and_never_uses_transport(tmp_path):
+    import hashlib
+
+    image = tmp_path / "example.png"
+    raw = _encoded_image(size=(640, 320), color=(0, 0, 255))
+    image.write_bytes(raw)
+    control = MagicMock()
+    receipt = desktop.dispatch(control, {"op": "vision_inspect", "args": {
+        "file": str(image), "local_preview": True,
+    }})
+    preview = receipt["local_preview"]
+    assert receipt["image_sha256"] == hashlib.sha256(raw).hexdigest()
+    assert (preview["width"], preview["height"]) == (256, 128)
+    assert bytes.fromhex(preview["rgba"]) == bytes((0, 0, 255, 255)) * (256 * 128)
+    control._client.assert_not_called()
+
+
 def test_vision_inspection_is_local_and_binds_exact_uploaded_bytes(tmp_path):
     import hashlib
     import base64
@@ -3105,7 +3194,7 @@ def test_work_center_uses_existing_verification_route(tmp_path):
             "obligation_offset": 0, "obligation_limit": 12,
         }, timeout=30.0),
         call("/api/agent-state/verification", {
-            "action": "history", "task_id": "task-1", "offset": 0, "limit": 12,
+            "action": "history", "root": str(tmp_path.resolve()), "task_id": "task-1", "offset": 0, "limit": 12,
         }, timeout=30.0),
     ]
     assert client.close.call_count == 2
@@ -3131,7 +3220,7 @@ def test_work_center_forwards_obligation_page_bounds(tmp_path):
             "obligation_offset": 24, "obligation_limit": 12,
         }, timeout=30.0),
         call("/api/agent-state/verification", {
-            "action": "history", "task_id": "task-1", "offset": 12, "limit": 12,
+            "action": "history", "root": str(tmp_path.resolve()), "task_id": "task-1", "offset": 12, "limit": 12,
         }, timeout=30.0),
     ]
 
@@ -3156,6 +3245,10 @@ def test_work_center_critic_runs_review_then_returns_updated_completion(tmp_path
         "/api/agent-state/verification", {"action": "critic_review",
         "root": str(tmp_path.resolve()), "task_id": "task-critic"},
     )
+    assert client.post.call_args_list[2] == call("/api/agent-state/verification", {
+        "action": "history", "root": str(tmp_path.resolve()), "task_id": "task-critic",
+        "offset": 0, "limit": 12,
+    }, timeout=30.0)
 
 @pytest.mark.parametrize(("offset", "limit"), [
     (True, 12), (-1, 12), (0, 0), (0, 13),

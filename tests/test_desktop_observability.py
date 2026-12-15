@@ -532,6 +532,30 @@ def degraded_health():
             "runtime_stats": {"requests": {"total": 17}}, "error": "Partial status"}
 
 
+@pytest.mark.parametrize("period", ["process", "window"])
+def test_overview_and_endpoint_list_use_same_repository_since_reset(hub, tmp_path, period):
+    from urllib.parse import urlencode
+
+    root = tmp_path / "Český projekt & test"
+    root.mkdir()
+    status = {"success": True, "loaded_model_details": []}
+    stats = {"success": True, "window": "stored_since_reset", "slow_count": 2, "failing_count": 1}
+    hub.client.get.side_effect = [status, stats, stats]
+    summary = hub.control.read("Overview", root=str(root), period=period)
+    detail = hub.control.read("Endpoint analytics", root=str(root), period=period)
+    path = "/api/telemetry/endpoint-stats?" + urlencode({"root": str(root.resolve())})
+    assert [entry.args[0] for entry in hub.client.get.call_args_list][-2:] == [path, path]
+    for key in ("window", "slow_count", "failing_count"):
+        assert summary["overview_endpoint_stats"][key] == detail[key]
+
+
+def test_overview_never_falls_back_to_global_endpoint_counts_for_missing_root(hub, tmp_path):
+    hub.client.get.return_value = {"success": True, "loaded_model_details": []}
+    summary = hub.control.read("Overview", root=str(tmp_path / "missing"))
+    assert "overview_endpoint_stats" not in summary
+    assert hub.client.get.call_count == 1
+
+
 def test_overview_reads_resident_model_without_replacing_light_snapshot(hub):
     status = {"success": True, "observability": {"net_cloud_token_delta_est": -12}}
     models = {"success": True, "loaded_models_available": True, "loaded_model_details": [{"name": "local:9b"}]}

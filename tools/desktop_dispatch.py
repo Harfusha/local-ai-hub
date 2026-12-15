@@ -165,9 +165,22 @@ def dispatch(bridge: Any, control: Any, request: dict[str, Any], progress=None) 
         mime, width, height = bridge.validate_vision_image(raw)
         digest = hashlib.sha256(raw).hexdigest()
         if op == "vision_inspect":
-            # Local-only receipt: no image bytes or inference.
-            return {"success": True, "file": selected, "image_sha256": digest,
-                    "mime": mime, "size_bytes": len(raw), "width": width, "height": height}
+            receipt = {"success": True, "file": selected, "image_sha256": digest,
+                       "mime": mime, "size_bytes": len(raw), "width": width, "height": height}
+            if args.get("local_preview") is True:
+                # The desktop removes this small, local-only raster before
+                # recording the receipt. Never reopen the path for the preview.
+                from io import BytesIO
+                from PIL import Image, ImageOps
+
+                with Image.open(BytesIO(raw)) as original:
+                    preview = ImageOps.exif_transpose(original)
+                    preview.thumbnail((256, 160))
+                    receipt["local_preview"] = {
+                        "width": preview.width, "height": preview.height,
+                        "rgba": preview.convert("RGBA").tobytes().hex(),
+                    }
+            return receipt
         prompt = bridge.text_field(args, "prompt", 12000)
         if args.get("image_sha256") != digest:
             raise ValueError("Image changed or was not inspected; inspect the file again")
@@ -300,10 +313,29 @@ def dispatch(bridge: Any, control: Any, request: dict[str, Any], progress=None) 
         return result
     if op == "read":
         view = bridge.text_field(args, "view", 100)
+        if view == "RAG search":
+            root = bridge.explicit_root(args.get("root"))
+            query = bridge.text_field(args, "query", 2000)
+            from local_ai_hub.process_utils import canonical_workspace_id
+
+            return bridge.checked_post(
+                control,
+                "/api/rag/search",
+                {
+                    "root": root,
+                    "workspace": canonical_workspace_id(root),
+                    "query": query,
+                    "top_k": 8,
+                    "use_reranker": False,
+                },
+                timeout=120.0,
+                cancel_on_disconnect=True,
+            )
         page_args = (
             {key: args[key] for key in ("limit", "offset") if key in args}
             if view in {"Search workspaces", "Active requests"}
             else {"offset": args["offset"]} if view == "Trace index" and "offset" in args
+            else {"before": args["before"]} if view == "Activity" and "before" in args
             else {}
         )
         return control.read(view, args.get("root", ""), args.get("period", "process"),
