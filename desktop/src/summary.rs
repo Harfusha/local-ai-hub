@@ -129,27 +129,24 @@ fn comparison_bars(ui: &mut egui::Ui, rows: &[(String, f64)], unit: &str) {
     let signed = rows.iter().any(|(_, value)| *value < 0.0);
     for (label, value) in rows.iter().filter(|(_, value)| value.is_finite()) {
         ui.horizontal_top(|ui| {
-            let value_width = (ui.available_width() * 0.25).clamp(72.0, 124.0);
+            let row_width = ui.available_width();
+            let value_width = (row_width * 0.25).clamp(72.0, 124.0);
             let label_width =
-                (ui.available_width() - value_width - ui.spacing().item_spacing.x).max(1.0);
-            ui.allocate_ui_with_layout(
+                (row_width - value_width - ui.spacing().item_spacing.x).max(1.0);
+            ui.add_sized(
                 egui::vec2(label_width, 0.0),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui.set_width(label_width);
-                    ui.add(egui::Label::new(crate::theme::title(label, 13.0)).wrap());
-                },
+                egui::Label::new(crate::theme::title(label, 13.0)).wrap(),
             );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add(
-                    egui::Label::new(crate::theme::title(
-                        format!("{} {unit}", number_label(*value)),
-                        13.0,
-                    ))
-                    .truncate(),
-                )
-                .on_hover_text(format!("{value} {unit}"));
-            });
+            ui.add_sized(
+                egui::vec2(value_width, 0.0),
+                egui::Label::new(crate::theme::title(
+                    format!("{} {unit}", number_label(*value)),
+                    13.0,
+                ))
+                .truncate()
+                .halign(egui::Align::Max),
+            )
+            .on_hover_text(format!("{value} {unit}"));
         });
         let (rect, response) = ui.allocate_exact_size(
             egui::vec2(ui.available_width().max(1.0), 9.0),
@@ -3054,11 +3051,15 @@ pub fn render(
             )],
             locale,
         );
-        ui.small(format!(
-            "{}: {}",
-            translations::text(locale, "Pending rows truncated"),
-            crate::records::display(&snapshot["scheduler"]["pending_jobs_truncated"])
-        ));
+        match snapshot["scheduler"]["pending_jobs_truncated"].as_bool() {
+            Some(true) => {
+                ui.small(translations::text(locale, "Pending rows truncated"));
+            }
+            Some(false) => {}
+            None => {
+                ui.small(translations::text(locale, "Pending row truncation unknown"));
+            }
+        }
     }
     if view == "Commands" {
         section_card(
@@ -3216,6 +3217,49 @@ pub fn render(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn comparison_count_rows_keep_values_and_bars_at_natural_height() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::install(&ctx);
+        let mut chart_rect = egui::Rect::NOTHING;
+        let output = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 300.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                comparison_bars(ui, &[("generic".into(), 45.0)], "requests");
+                chart_rect = ui.min_rect();
+            },
+        );
+        let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+        let bounds = |text| {
+            nodes
+                .iter()
+                .find_map(|(_, node)| {
+                    (node.label() == Some(text) || node.value() == Some(text))
+                        .then(|| node.bounds())
+                        .flatten()
+                })
+                .unwrap_or_else(|| panic!("Missing count chart label {text:?}"))
+        };
+        let label_bounds = bounds("generic");
+        let value_bounds = bounds("45 requests");
+        assert!(
+            (label_bounds.y0 - value_bounds.y0).abs() <= 2.0,
+            "count should share the row top with its label: {label_bounds:?} {value_bounds:?}"
+        );
+        assert!(
+            chart_rect.height() <= 70.0,
+            "count bar should follow its label row at natural height, got {chart_rect:?}"
+        );
+    }
 
     #[test]
     fn project_display_name_uses_last_path_component() {
@@ -3636,13 +3680,25 @@ mod tests {
 
     #[test]
     fn scheduler_queue_shows_server_total_or_explicit_row_fallback() {
-        for (scheduler, expected_count, expected_detail) in [
+        for (scheduler, expected_count, expected_detail, expected_truncation) in [
             (
                 json!({"queued":9,"pending_jobs":[{}],"pending_jobs_truncated":true}),
                 "9",
                 "Server total",
+                Some("Pending rows truncated"),
             ),
-            (json!({"pending_jobs":[{}]}), "1", "Rows returned"),
+            (
+                json!({"queued":9,"pending_jobs":[{}],"pending_jobs_truncated":false}),
+                "9",
+                "Server total",
+                None,
+            ),
+            (
+                json!({"pending_jobs":[{}]}),
+                "1",
+                "Rows returned",
+                Some("Pending row truncation unknown"),
+            ),
         ] {
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
@@ -3676,6 +3732,19 @@ mod tests {
                     }),
                     "Missing scheduler queue metric {expected}"
                 );
+            }
+            for note in [
+                Some("Pending rows truncated"),
+                Some("Pending row truncation unknown"),
+            ] {
+                let present = nodes.iter().any(|(_, node)| {
+                    node.label() == note || node.value() == note
+                });
+                if note == expected_truncation {
+                    assert!(present, "Missing truncation state {note:?}");
+                } else {
+                    assert!(!present, "Unexpected truncation state {note:?}");
+                }
             }
         }
     }

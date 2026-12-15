@@ -535,6 +535,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Slowest loaded request", "Nejpomalejší načtený požadavek"),
     ("Highest measured duration", "Nejvyšší naměřené trvání"),
     ("Pending rows truncated", "Čekající řádky byly zkráceny"),
+    ("Pending row truncation unknown", "Zkrácení řádků čekajících úloh není známo"),
     ("Blocked by reason", "Blokováno podle důvodu"),
     ("None loaded", "Nic není načteno"),
     ("Loaded", "Načteno"),

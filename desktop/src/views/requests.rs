@@ -270,7 +270,7 @@ fn endpoint_sort_label(locale: crate::settings::Locale, key: &str) -> String {
         key,
         "name" | "type" | "calls" | "success_rate" | "p50_ms" | "p95_ms" | "p99_ms"
     ) {
-        records::localized_column_label(locale, key)
+        records::full_localized_column_label(locale, key)
     } else {
         translations::text(locale, "Unknown").into()
     }
@@ -2053,37 +2053,40 @@ impl Desktop {
                         .labelled_by(label.id);
                 };
                 let draw_sort = |ui: &mut egui::Ui, sort: &mut String, descending: &mut bool| {
-                    let label = ui.label(translations::text(self.locale, "Order by"));
-                    let selected = match sort.as_str() {
-                        _ if !short_sort_label => endpoint_sort_label(self.locale, sort),
-                        "p50_ms" => "p50 (ms)".to_owned(),
-                        "p95_ms" => "p95 (ms)".to_owned(),
-                        "p99_ms" => "p99 (ms)".to_owned(),
-                        "success_rate" => translations::text(self.locale, "Success").to_owned(),
-                        _ => endpoint_sort_label(self.locale, sort),
-                    };
-                    egui::ComboBox::from_id_salt(("endpoint_sort", self.scope_id))
-                        .selected_text(selected)
-                        .show_ui(ui, |ui| {
-                            for key in [
-                                "name",
-                                "type",
-                                "calls",
-                                "success_rate",
-                                "p50_ms",
-                                "p95_ms",
-                                "p99_ms",
-                            ] {
-                                ui.selectable_value(
-                                    sort,
-                                    key.into(),
-                                    endpoint_sort_label(self.locale, key),
-                                );
-                            }
-                        })
-                        .response
-                        .labelled_by(label.id);
-                    ui.checkbox(descending, translations::text(self.locale, "Descending"));
+                    ui.horizontal(|ui| {
+                        let label = ui.label(translations::text(self.locale, "Order by"));
+                        let selected = match sort.as_str() {
+                            _ if !short_sort_label => endpoint_sort_label(self.locale, sort),
+                            "p50_ms" => "p50 (ms)".to_owned(),
+                            "p95_ms" => "p95 (ms)".to_owned(),
+                            "p99_ms" => "p99 (ms)".to_owned(),
+                            "success_rate" => translations::text(self.locale, "Success").to_owned(),
+                            _ => endpoint_sort_label(self.locale, sort),
+                        };
+                        egui::ComboBox::from_id_salt(("endpoint_sort", self.scope_id))
+                            .selected_text(selected)
+                            .show_ui(ui, |ui| {
+                                for key in [
+                                    "name",
+                                    "type",
+                                    "calls",
+                                    "success_rate",
+                                    "p50_ms",
+                                    "p95_ms",
+                                    "p99_ms",
+                                ] {
+                                    ui.selectable_value(
+                                        sort,
+                                        key.into(),
+                                        endpoint_sort_label(self.locale, key),
+                                    );
+                                }
+                            })
+                            .response
+                            .labelled_by(label.id)
+                            .on_hover_text(endpoint_sort_label(self.locale, sort));
+                        ui.checkbox(descending, translations::text(self.locale, "Descending"));
+                    });
                 };
                 if compact_endpoint_filters {
                     let type_label = match self.endpoint_type.as_str() {
@@ -3226,7 +3229,7 @@ mod endpoint_filter_label_tests {
 
 #[cfg(test)]
 mod endpoint_filter_combo_accessibility_tests {
-    use crate::{settings::Locale, Desktop};
+    use crate::{records, settings::Locale, Desktop};
     use eframe::egui;
     use super::translations;
 
@@ -3407,6 +3410,62 @@ mod endpoint_filter_combo_accessibility_tests {
                 sort_selected,
                 &sort_options,
                 false,
+            );
+        }
+    }
+
+    #[test]
+    fn constrained_endpoint_sort_keeps_order_by_with_choice_and_names_p95_units() {
+        for (locale, full_p95_label) in [
+            (Locale::English, "95th percentile (ms)"),
+            (Locale::Czech, "95. percentil (ms)"),
+        ] {
+            let mut app = Desktop::new();
+            app.auto_probe = false;
+            app.locale = locale;
+            app.endpoint_sort = "p95_ms".into();
+            let (page, view) = crate::view_destination("Endpoint analytics").unwrap();
+            assert!(app.navigate(page, view));
+
+            let context = egui::Context::default();
+            context.enable_accesskit();
+            let output = crate::run_ui_frame(
+                &context,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 760.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.requests(ui, &context),
+            );
+            let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+            let bounds = |predicate: &dyn Fn(&egui::accesskit::Node) -> bool| {
+                nodes.iter()
+                    .find(|(_, node)| predicate(node))
+                    .and_then(|(_, node)| node.bounds())
+                    .unwrap_or_else(|| panic!("missing compact endpoint control for {locale:?}"))
+            };
+            let order_label = bounds(&|node| {
+                node.label().or_else(|| node.value()) == Some(translations::text(locale, "Order by"))
+            });
+            let sort_choice = bounds(&|node| {
+                node.role() == egui::Role::ComboBox && node.value() == Some("p95 (ms)")
+            });
+            assert!(
+                (((order_label.y0 + order_label.y1) / 2.0)
+                    - ((sort_choice.y0 + sort_choice.y1) / 2.0))
+                    .abs()
+                    <= 1.0,
+                "Order by should stay beside its choice at 800 px: {order_label:?} {sort_choice:?}"
+            );
+            let compact_p95_label = records::localized_column_label(locale, "p95_ms");
+            assert!(compact_p95_label.starts_with("p95 (ms) · "));
+            assert!(compact_p95_label.ends_with(full_p95_label));
+            assert_eq!(
+                records::full_localized_column_label(locale, "p95_ms"),
+                full_p95_label
             );
         }
     }

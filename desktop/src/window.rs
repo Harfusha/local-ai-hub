@@ -1741,6 +1741,18 @@ impl Desktop {
                 ui.add_space(16.0);
                 if self.current_read_is_pending() {
                     ui.horizontal(|ui| { ui.spinner(); ui.label(translations::text(self.locale, "Loading current state…")); });
+                } else if self.current() == "Agent event stream" && self.repo.trim().is_empty() {
+                    theme::empty_state(
+                        ui,
+                        translations::text(self.locale, "Select a repository and enter a stream ID"),
+                        translations::text(self.locale, "Choose a repository and enter its scoped event stream ID to load events."),
+                    );
+                } else if self.current() == "Agent event stream" && self.stream_id.trim().is_empty() {
+                    theme::empty_state(
+                        ui,
+                        translations::text(self.locale, "Enter a stream ID to load events"),
+                        translations::text(self.locale, "Enter the scoped event stream ID above to read or collect events."),
+                    );
                 } else {
                     theme::empty_state(ui, translations::text(self.locale, "No data loaded"), translations::text(self.locale, "Use Refresh to load data for this view."));
                 }
@@ -2159,25 +2171,40 @@ impl Desktop {
                             return;
                         }
                         if filtered.is_empty() && records_available && !plan_list {
+                            let trace_query_active = self.current() == "Trace index"
+                                && !self.trace_query.trim().is_empty();
+                            let suppress_redundant_empty = loaded_count == 0
+                                && self.filter.trim().is_empty()
+                                && !self.raw_view
+                                && matches!(self.current(), "Model statistics" | "Cache layers");
+                            let run_history_waiting_for_task = self.current() == "Run history"
+                                && self.entity.trim().is_empty();
+                            if suppress_redundant_empty || run_history_waiting_for_task {
+                                return;
+                            }
                             let mut clear_search = false;
                             let mut clear_task_search = false;
                             let task_inventory = self.current() == "Tasks";
-                            let compact_empty_inventory = matches!(self.current(), "Incidents" | "File leases");
-                            let local_filter_active = !self.filter.trim().is_empty();
+                            let compact_empty_inventory = matches!(self.current(), "Incidents" | "File leases" | "Semaphores" | "Worktrees");
+                            let local_filter_active = !self.filter.trim().is_empty() || trace_query_active;
                             let incident_server_filter_active = loaded_count == 0
                                 && self.current() == "Incidents"
                                 && !self.incident_status.trim().is_empty();
                             let mut list_incidents_all_states = false;
                             let task_search_active = !self.task_query.trim().is_empty() || !self.task_status.is_empty();
                             if compact_empty_inventory {
-                                let title = if loaded_count > 0 {
+                                let title = if local_filter_active {
                                     translations::text(self.locale, "No loaded rows match the local text filter.")
                                 } else if incident_server_filter_active {
                                     translations::text(self.locale, "No incidents in these results.")
                                 } else if self.current() == "Incidents" {
                                     translations::text(self.locale, "No incidents in this list.")
-                                } else {
+                                } else if self.current() == "File leases" {
                                     translations::text(self.locale, "No file leases in this list.")
+                                } else if self.current() == "Semaphores" {
+                                    translations::text(self.locale, "No semaphores in this list.")
+                                } else {
+                                    translations::text(self.locale, "No worktrees in this list.")
                                 };
                                 ui.label(theme::title(title, 16.0));
                                 if incident_server_filter_active {
@@ -2190,15 +2217,75 @@ impl Desktop {
                                     clear_search = true;
                                 }
                             } else {
+                            let active_request_count_zero = self.current() == "Active requests"
+                                && snapshot["success"] == true
+                                && snapshot["snapshot_stale"] != true
+                                && snapshot["snapshot_warming"] != true
+                                && snapshot["outcome_unknown"] != true
+                                && snapshot["hub_online"] != false
+                                && snapshot["observability"]["enabled"] != false
+                                && snapshot["dependency_status"]["telemetry.summary"]["stale"] != true
+                                && snapshot["dependency_status"]["telemetry.summary"]["degraded"] != true
+                                && snapshot["observability"]["active_request_count"].as_u64() == Some(0)
+                                && snapshot["observability"]["active_requests_offset"].as_u64() == Some(0)
+                                && snapshot["observability"]["active_requests_has_more"] != true;
+                            let scheduler = &snapshot["scheduler"];
+                            let scheduler_enabled = scheduler["enabled"] != false
+                                && snapshot["success"] == true
+                                && snapshot["snapshot_stale"] != true
+                                && snapshot["snapshot_warming"] != true
+                                && snapshot["outcome_unknown"] != true
+                                && snapshot["hub_online"] != false;
+                            let queue_count = scheduler["pending_jobs_total"].as_u64()
+                                .or_else(|| scheduler["queued"].as_u64())
+                                .or_else(|| scheduler["pending_jobs"].as_array().and_then(|rows| {
+                                    (scheduler["pending_jobs_truncated"] != true && scheduler["has_more"] != true)
+                                        .then_some(rows.len() as u64)
+                                }));
+                            let running_count = scheduler["inflight"].as_u64()
+                                .or_else(|| scheduler["inflight_jobs"].as_array().and_then(|rows| {
+                                    (scheduler["inflight_jobs_truncated"] != true && scheduler["has_more"] != true)
+                                        .then_some(rows.len() as u64)
+                                }));
+                            let trace_empty_copy = if trace_query_active {
+                                Some(("No traces match this query", "No trace rows match the current search. Reset trace filters to broaden the search."))
+                            } else if self.current() == "Trace index" && loaded_count == 0 {
+                                Some(("No trace records returned", "No trace records are available in this response."))
+                            } else {
+                                None
+                            };
+                            let route_empty_copy = if loaded_count == 0 && !local_filter_active {
+                                match self.current() {
+                                    "Active requests" if active_request_count_zero => Some(("No active requests", "The server reports no active requests right now.")),
+                                    "Active requests" => Some(("No active request rows returned", "This response does not confirm whether requests are running.")),
+                                    "Scheduler queue" if scheduler_enabled && queue_count == Some(0) => Some(("No queued scheduler jobs", "The scheduler reports no pending jobs.")),
+                                    "Scheduler queue" => Some(("No scheduler queue rows returned", "No queue rows are listed in this response.")),
+                                    "Scheduler running" if scheduler_enabled && running_count == Some(0) => Some(("No running scheduler jobs", "The scheduler reports no running jobs.")),
+                                    "Scheduler running" => Some(("No running scheduler rows returned", "No running job rows are listed in this response.")),
+                                    "Run history" => Some(("No run events recorded for this task", "The selected task has no run events in this response.")),
+                                    _ => None,
+                                }
+                            } else {
+                                None
+                            };
+                            let route_empty_copy = trace_empty_copy.or(route_empty_copy);
                             theme::card(ui).show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
                                 ui.label(theme::title(if task_inventory {
                                     if task_search_active || loaded_count > 0 { translations::text(self.locale, "No tasks match this search") } else { translations::text(self.locale, "Start with a clear outcome") }
+                                } else if let Some((title, _)) = route_empty_copy {
+                                    translations::text(self.locale, title)
+                                } else if local_filter_active {
+                                    translations::text(self.locale, "No matching records")
                                 } else if loaded_count == 0 { translations::text(self.locale, "No records returned") } else { translations::text(self.locale, "No matching records") }, 18.0));
                                 ui.label(if task_inventory && !task_search_active && loaded_count == 0 {
                                     translations::text(self.locale, "Choose New task to describe what you want to achieve and how you will check the result.")
                                 } else if task_inventory {
                                     translations::text(self.locale, "Try a different goal, choose another state, or clear the search.")
+                                } else if let Some((_, detail)) = route_empty_copy {
+                                    translations::text(self.locale, detail)
+                                } else if local_filter_active {
+                                    translations::text(self.locale, "No returned rows match the current text filter.")
                                 } else if loaded_count == 0 {
                                     translations::text(self.locale, "This request returned an empty list. Review the search and filters, or refresh for current data.")
                                 } else {
@@ -2208,7 +2295,9 @@ impl Desktop {
                                     if !self.filter.is_empty() && ui.button(translations::text(self.locale, "Clear text filter")).clicked() { clear_search = true; }
                                     if task_inventory {
                                         if task_search_active && ui.add_enabled(!self.task_inventory_loading(), egui::Button::new(translations::text(self.locale, "Clear task search"))).clicked() { clear_task_search = true; }
-                                    } else if ui.button(translations::text(self.locale, "Review actions & filters")).clicked() { self.shell.expanded_actions = true; }
+                                    } else if trace_query_active && ui.button(translations::text(self.locale, "Review actions & filters")).clicked() { self.shell.expanded_actions = true; }
+                                    else if route_empty_copy.is_none() && loaded_count == 0 && !local_filter_active
+                                        && ui.button(translations::text(self.locale, "Review actions & filters")).clicked() { self.shell.expanded_actions = true; }
                                 });
                             });
                             }
