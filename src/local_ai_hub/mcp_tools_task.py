@@ -279,7 +279,7 @@ def local_ai_task(
                 0.0,
                 float(services_module.CFG.get("async_jobs", {}).get("wait_max_seconds", 90)),
             )
-            requested_wait = max(0.0, float(timeout_seconds or 90))
+            requested_wait = max(0.0, float(90 if timeout_seconds is None else timeout_seconds))
             effective_wait = min(
                 requested_wait,
                 configured_wait,

@@ -248,6 +248,8 @@ class FeatureSet:
         return self.tasks
 
     def operation_qualified(self, tool: str, action: str) -> bool:
+        if tool == "local_ai_task" and action == "submit":
+            return self.tasks and self.async_jobs
         if tool == "local_ai_task" and action == "automation":
             # The broker enforces operator enablement and the concrete target,
             # session and action policy; model evaluation is not authorization.
