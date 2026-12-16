@@ -1716,8 +1716,8 @@ class AffinityScheduler:
             job.capacity_retry_at = 0.0
             return True
         if any(record.get("outcome_unknown") for record in getattr(self, "_cpu_model_leases", {}).values()):
-            job.admission = {"state": "rejected", "reason": "cpu_outcome_unknown", "retryable": False}
-            return False
+            return self._defer_or_reject_capacity_locked(
+                job, {"state": "rejected", "reason": "cpu_outcome_unknown", "retryable": False})
         if job.required_inference_device == "none":
             job.capacity_retry_at = 0.0
             return True
@@ -1739,10 +1739,7 @@ class AffinityScheduler:
         )
         if (admission.get("state") not in {"accepted", "degraded"}
                 or admission.get("vram_admission") != "admitted"):
-            job.admission = admission
-            if admission.get("retryable") is True:
-                job.capacity_retry_at = now + 1.0
-            return False
+            return self._defer_or_reject_capacity_locked(job, admission)
         required = admission.get("vram_incremental_required_bytes")
         if not isinstance(required, int) or isinstance(required, bool):
             job.capacity_retry_at = now + 1.0
