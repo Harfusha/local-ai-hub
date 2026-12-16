@@ -668,13 +668,13 @@
       "decision": "retain",
       "role": "dashboard_aggregate",
       "reason": "Provides the native desktop tray with bounded resource totals for the Hub process and its descendants; it does not enumerate arbitrary system processes.",
-      "response_policy": "Expose aggregate process count, CPU and RSS only for the Hub process tree. Keep GPU and VRAM unavailable, omit process identities, and do not imply shared backends are included.",
+      "response_policy": "Expose aggregate Hub process-tree CPU and memory, separately identified shared-backend state and GPU reservation status. Per-process GPU and VRAM remain unavailable; omit process identities.",
       "source_contract": {
         "source": "src/local_ai_hub/http_server.py",
         "handler": "do_GET",
         "literal_response_fields": [],
         "response_producers": [
-          "resource_snapshot"
+          "local:snapshot"
         ],
         "action_literals": []
       }
@@ -6820,13 +6820,17 @@
       "decision": "retain",
       "role": "operator_control",
       "reason": "Authenticated operator maintenance/export/import; explicit operation outcome remains available when tracing is disabled.",
-      "response_policy": "Preserve work result, errors/retry/cancellation, identities, evidence and pagination; project_agent_response removes internal observations outside enabled operator diagnostics; caller documents remain opaque.",
+      "response_policy": "Preserve export outcome and binary response metadata. Client delivery remains unconfirmed; never infer a successful client save from server output.",
       "source_contract": {
         "source": "src/local_ai_hub/http_route_registry.py",
         "handler": "post_bundle_export_1",
         "literal_response_fields": [
+          "client_delivery",
+          "content_type",
           "error",
           "error_code",
+          "response_bytes",
+          "response_kind",
           "retryable",
           "success",
           "terminal"
@@ -9555,6 +9559,7 @@
         "source": "src/local_ai_hub/http_route_registry.py",
         "handler": "post_rerank_1",
         "literal_response_fields": [
+          "candidate_limit",
           "error",
           "error_code",
           "results",
