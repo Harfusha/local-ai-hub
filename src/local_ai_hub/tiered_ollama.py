@@ -39,6 +39,10 @@ class TieredOllamaRuntime:
         self.policy = ModelExecutionPolicy(config)
         self.fast = fast_runtime or OllamaRuntime(config)
         self.smart = smart_runtime or OllamaRuntime(self._smart_config(), managed_name="ollama-smart")
+        self._supports_http_attempt_telemetry = all(
+            getattr(runtime, "_supports_http_attempt_telemetry", False) is True
+            for runtime in (self.fast, self.smart)
+        )
         self._lock = threading.RLock()
         self._handoff_count = 0
         self._unload_failures = 0
@@ -94,6 +98,11 @@ class TieredOllamaRuntime:
         if not callable(reader):
             return None
         return reader(model, force_refresh=True) if force_refresh else reader(model)
+
+    def model_listing_digest(self, model: str) -> str | None:
+        """Expose optional digest only when fast-tier inventory can read it cheaply."""
+        reader = getattr(self.fast, "model_listing_digest", None)
+        return reader(model) if callable(reader) else None
 
     def execution_identity(self, model: str, *, provider: str, payload: Any = None) -> dict[str, Any] | None:
         _, runtime, _ = self._runtime_for_model(model)
@@ -196,14 +205,15 @@ class TieredOllamaRuntime:
         self._active_endpoint = name
 
     def _cpu_dispatch_current(self, name: str, target: Any, model: str, payload: Mapping[str, Any]) -> bool:
-        from .model_capability_matrix import execution_settings_identity, load_execution_manifest
+        from .model_capability_matrix import execution_settings_identity
 
         entry = self._cpu_dispatch.get((name, model))
         if entry is None or entry[0] is not target:
             return False
         resource = entry[1]
         options = payload.get("options", {})
-        prepared_options = resource.get("payload", {}).get("options", {})
+        prepared_payload = resource.get("payload")
+        prepared_options = prepared_payload.get("options", {}) if isinstance(prepared_payload, Mapping) else {}
         if (not isinstance(options, Mapping) or payload.get("model") != model
                 or type(options.get("num_gpu")) is not int or options["num_gpu"] != 0
                 or type(options.get("num_thread")) is not int or options["num_thread"] != resource.get("cpu_threads")
@@ -211,17 +221,51 @@ class TieredOllamaRuntime:
                 or type(options.get("num_predict")) is not int or options["num_predict"] < 1
                 or execution_settings_identity(payload) != resource.get("execution_settings_hash")):
             return False
-        required = ("model", "qualification_id", "model_digest", "provider", "device", "device_kind",
-                    "runtime_version", "execution_settings_hash")
-        route = next((route for cell in load_execution_manifest(self.config).get("tasks", {}).values()
-                      for route in cell.get("routes", ())
-                      if all(route.get(key) == resource.get(key) for key in required)), None)
-        if route is None:
+        if resource.get("route_kind") == "runtime_cpu":
+            digest = resource.get("model_digest")
+            model_size = resource.get("model_size_bytes")
+            required_memory = resource.get("required_memory_bytes")
+            admitted_output = prepared_options.get("num_predict")
+            return (
+                resource.get("provider") == "ollama"
+                and resource.get("device_kind") == "cpu"
+                and (digest is None or (
+                    isinstance(digest, str) and len(digest) == 64
+                    and all(character in "0123456789abcdef" for character in digest.lower())
+                ))
+                and type(model_size) is int and model_size > 0
+                and type(required_memory) is int and required_memory >= model_size
+                and type(resource.get("cpu_threads")) is int
+                and 1 <= resource["cpu_threads"] <= 256
+                and isinstance(prepared_payload, Mapping)
+                and isinstance(prepared_options, Mapping)
+                and prepared_payload.get("model") == model
+                and type(prepared_options.get("num_gpu")) is int and prepared_options["num_gpu"] == 0
+                and type(prepared_options.get("num_thread")) is int
+                and prepared_options["num_thread"] == resource["cpu_threads"]
+                and type(prepared_options.get("num_ctx")) is int and prepared_options["num_ctx"] > 0
+                and type(admitted_output) is int and admitted_output > 0
+                and options["num_predict"] <= admitted_output
+                and execution_settings_identity(prepared_payload) == resource.get("execution_settings_hash")
+            )
+        if resource.get("route_kind") != "managed_native_cpu":
             return False
-        performance, limits = route["performance"], route["limits"]
-        return (performance["peak_memory_bytes"] <= resource["required_memory_bytes"] <= performance["memory_budget_bytes"]
-                and options["num_ctx"] <= limits["max_context_tokens"]
-                and options["num_predict"] <= limits["max_output_tokens"])
+        identity_reader = getattr(target, "execution_identity", None)
+        identity = identity_reader(model, provider="llama.cpp-cpu", payload=payload) if callable(identity_reader) else None
+        return (
+            resource.get("provider") == "llama.cpp-cpu"
+            and resource.get("device_kind") == "cpu"
+            and isinstance(identity, Mapping)
+            and all(identity.get(key) == resource.get(key) for key in (
+                "model", "model_digest", "provider", "device", "device_kind", "runtime_version",
+                "provider_settings_hash", "cpu_threads",
+            ))
+            and options.get("native_backend_settings_hash") == resource.get("provider_settings_hash")
+            and type(identity.get("max_context_tokens")) is int
+            and options["num_ctx"] <= identity["max_context_tokens"]
+            and type(identity.get("allocated_context_tokens")) is int
+            and options["num_ctx"] <= identity["allocated_context_tokens"]
+        )
 
     def _target(self, model: str, *, payload: Mapping[str, Any] | None = None,
                 should_stop: Any = None, deadline: float | None = None) -> tuple[Any, str]:
@@ -230,7 +274,7 @@ class TieredOllamaRuntime:
         if isinstance(options, Mapping) and options.get("num_gpu") == 0:
             self._check_handoff(should_stop, deadline if deadline is not None else float("inf"))
             if not self._cpu_dispatch_current(name, target, model, payload):
-                raise _CPUDispatchRejected("CPU dispatch requires the exact current qualified preparation.")
+                raise _CPUDispatchRejected("CPU dispatch requires a current scheduler resource admission.")
             return target, name
         self._cpu_dispatch.clear()
         self._handoff(name, target, peer, should_stop=should_stop, deadline=deadline)
@@ -250,7 +294,8 @@ class TieredOllamaRuntime:
                 return None
 
     def request(self, endpoint: str, payload: dict[str, Any] | None = None, timeout: float | None = None, *,
-                should_stop: Any = None, deadline: float | None = None) -> dict[str, Any]:
+                should_stop: Any = None, deadline: float | None = None,
+                on_request_attempt: Any | None = None) -> dict[str, Any]:
         limits = {"should_stop": should_stop, "deadline": deadline} if should_stop is not None or deadline is not None else {}
         if endpoint in {"/api/show", "/api/tags", "/api/version", "/api/ps"}:
             name = (payload or {}).get("model", (payload or {}).get("name"))
@@ -258,7 +303,13 @@ class TieredOllamaRuntime:
             return runtime.request(endpoint, payload, timeout, **limits)
         model = str((payload or {}).get("model", ""))
         if not model:
-            return self.fast.request(endpoint, payload, timeout, **limits)
+            attempt_telemetry = (
+                {"on_request_attempt": on_request_attempt}
+                if callable(on_request_attempt)
+                and getattr(self.fast, "_supports_http_attempt_telemetry", False) is True
+                else {}
+            )
+            return self.fast.request(endpoint, payload, timeout, **limits, **attempt_telemetry)
         effective_deadline = min(deadline, time.monotonic() + timeout) if deadline is not None and timeout is not None else deadline if deadline is not None else time.monotonic() + timeout if timeout is not None else None
         failure = self._acquire_request_lock(should_stop, effective_deadline)
         if failure is not None:
@@ -280,17 +331,43 @@ class TieredOllamaRuntime:
             target_timeout = min(timeout, remaining) if timeout is not None and remaining is not None else remaining if remaining is not None else timeout
             if effective_deadline is not None:
                 limits["deadline"] = effective_deadline
-            return target.request(endpoint, payload, target_timeout, **limits)
+            attempt_telemetry = (
+                {"on_request_attempt": on_request_attempt}
+                if callable(on_request_attempt)
+                and getattr(target, "_supports_http_attempt_telemetry", False) is True
+                else {}
+            )
+            return target.request(endpoint, payload, target_timeout, **limits, **attempt_telemetry)
         finally:
             self._lock.release()
 
-    def request_stream(self, endpoint: str, payload: dict[str, Any] | None, on_chunk: Any, timeout: float | None = None, *, on_thinking: Any | None = None, should_stop: Any | None = None, deadline: float | None = None) -> dict[str, Any]:
+    def request_stream(
+        self,
+        endpoint: str,
+        payload: dict[str, Any] | None,
+        on_chunk: Any,
+        timeout: float | None = None,
+        *,
+        on_thinking: Any | None = None,
+        should_stop: Any | None = None,
+        deadline: float | None = None,
+        on_request_attempt: Any | None = None,
+    ) -> dict[str, Any]:
         if endpoint in {"/api/show", "/api/tags", "/api/version", "/api/ps"}:
             return self.request(endpoint, payload, timeout, should_stop=should_stop, deadline=deadline)
         cancellation = {"should_stop": should_stop, "deadline": deadline} if should_stop is not None or deadline is not None else {}
         model = str((payload or {}).get("model", ""))
         if not model:
-            return self.fast.request_stream(endpoint, payload, on_chunk, timeout, on_thinking=on_thinking, **cancellation)
+            attempt_telemetry = (
+                {"on_request_attempt": on_request_attempt}
+                if callable(on_request_attempt)
+                and getattr(self.fast, "_supports_http_attempt_telemetry", False) is True
+                else {}
+            )
+            return self.fast.request_stream(
+                endpoint, payload, on_chunk, timeout, on_thinking=on_thinking,
+                **cancellation, **attempt_telemetry,
+            )
         lock_deadline = min(deadline, time.monotonic() + timeout) if deadline is not None and timeout is not None else deadline if deadline is not None else time.monotonic() + timeout if timeout is not None else None
         failure = self._acquire_request_lock(should_stop, lock_deadline)
         if failure is not None:
@@ -314,7 +391,16 @@ class TieredOllamaRuntime:
             if remaining is not None and remaining <= 0:
                 return {"success": False, "timed_out": True, "error": "model handoff deadline expired"}
             target_timeout = min(timeout, remaining) if timeout is not None and remaining is not None else timeout
-            return target.request_stream(endpoint, payload, on_chunk, target_timeout, on_thinking=on_thinking, **cancellation)
+            attempt_telemetry = (
+                {"on_request_attempt": on_request_attempt}
+                if callable(on_request_attempt)
+                and getattr(target, "_supports_http_attempt_telemetry", False) is True
+                else {}
+            )
+            return target.request_stream(
+                endpoint, payload, on_chunk, target_timeout, on_thinking=on_thinking,
+                **cancellation, **attempt_telemetry,
+            )
         finally:
             self._lock.release()
 
@@ -326,6 +412,7 @@ class TieredOllamaRuntime:
         *,
         timeout: float | None = None,
         deadline: float | None = None,
+        on_request_attempt: Any | None = None,
     ) -> dict[str, Any]:
         if endpoint in {"/api/show", "/api/tags", "/api/version", "/api/ps"}:
             return self.request(endpoint, payload, timeout, should_stop=should_stop, deadline=deadline)
@@ -353,7 +440,16 @@ class TieredOllamaRuntime:
             if remaining is not None and remaining <= 0:
                 return {"success": False, "timed_out": True, "error": "model handoff deadline expired"}
             target_timeout = min(timeout, remaining) if timeout is not None and remaining is not None else timeout
-            return target.request_interruptible(endpoint, payload, should_stop, timeout=target_timeout, deadline=deadline)
+            attempt_telemetry = (
+                {"on_request_attempt": on_request_attempt}
+                if callable(on_request_attempt)
+                and getattr(target, "_supports_http_attempt_telemetry", False) is True
+                else {}
+            )
+            return target.request_interruptible(
+                endpoint, payload, should_stop, timeout=target_timeout,
+                deadline=deadline, **attempt_telemetry,
+            )
         finally:
             self._lock.release()
 
@@ -391,7 +487,7 @@ class TieredOllamaRuntime:
         try:
             if execution_admission is not None:
                 if not isinstance(execution_admission, Mapping) or execution_admission.get("device_kind") != "cpu":
-                    error = ModelPreparationAdmissionRejected({"state": "rejected", "reason": "qualified_cpu_intent_invalid",
+                    error = ModelPreparationAdmissionRejected({"state": "rejected", "reason": "cpu_execution_intent_invalid",
                                                                "operation_not_started": True})
                     error.operation_not_started = True
                     raise error
@@ -400,7 +496,7 @@ class TieredOllamaRuntime:
                 prepared = target.prepare_model(model, unload_others=False, execution_admission=execution_admission,
                                                 should_stop=should_stop, deadline=deadline)
                 if not isinstance(prepared, list) or prepared:
-                    raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "qualified_cpu_prepare_unconfirmed"})
+                    raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "cpu_execution_prepare_unconfirmed"})
                 self._cpu_dispatch[(name, model)] = (target, copy.deepcopy(dict(execution_admission)))
                 return prepared
             try:

@@ -7,8 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from capability_evidence_support import config as evidence_config, evidence
-from local_ai_hub.model_capability_matrix import execution_settings_identity, load_execution_manifest
+from capability_evidence_support import config as evidence_config
+from local_ai_hub.model_capability_matrix import execution_settings_identity
 from local_ai_hub.model_policy import ModelExecutionPolicy
 from local_ai_hub.ollama import OllamaRuntime
 from local_ai_hub.ollama_models import ModelPreparationAdmissionRejected, ModelPreparationCancelled
@@ -18,23 +18,18 @@ from local_ai_hub.tiered_ollama import TieredOllamaRuntime
 
 
 def prepared_runtime(tmp_path, *, existing=None, loaded_vram=0, loaded_context=4096):
-    cfg = {**evidence_config(), "_execution_manifest": {},
+    cfg = {**evidence_config(),
         "server": {"state_dir": str(tmp_path), "request_timeout_seconds": 5},
         "ollama": {"enabled": True}, "llama_cpp": {"mode": "off"}, "scheduler": {"switch_cooldown_seconds": 0},
         "models": {"fast_code": "small:1.5b"}, "model_execution": {"fast": {"context_tokens": 4096, "max_context_tokens": 4096}}}
     payload = {"model": "small:1.5b", "prompt": "ERROR", "system": "", "stream": False,
                "options": {"num_ctx": 4096, "num_predict": 64, "num_gpu": 0, "num_thread": 1}}
-    source = evidence()
-    for group in ("installed", "qualifications", "host_results"):
-        source[group][0]["execution_settings_hash"] = execution_settings_identity(payload)
-    source["host_results"][0]["p95_total_ms"] = 1
-    source["host_results"][0]["peak_memory_bytes"] = 100_000_000
     path = tmp_path / "model-capability-evidence.json"
-    path.write_text(json.dumps(source))
-    route = load_execution_manifest(cfg)["tasks"]["classify"]["routes"][0]
-    resource = {key: route[key] for key in ("model", "qualification_id", "model_digest", "provider", "device",
-        "device_kind", "runtime_version", "execution_settings_hash")}
-    resource.update(required_memory_bytes=route["performance"]["peak_memory_bytes"], cpu_threads=1, payload=payload)
+    path.write_text("{}")
+    resource = {"route_kind": "runtime_cpu", "model": payload["model"], "provider": "ollama",
+        "device_kind": "cpu", "model_digest": "a" * 64, "model_size_bytes": 90_000_000,
+        "required_memory_bytes": 256_000_000, "cpu_threads": 1,
+        "execution_settings_hash": execution_settings_identity(payload), "payload": payload}
     backend = object.__new__(OllamaRuntime)
     backend.config, backend.timeout, backend.base_url = cfg, 5, "http://127.0.0.1:11434"
     backend.model_policy = ModelExecutionPolicy(cfg)
@@ -50,7 +45,7 @@ def prepared_runtime(tmp_path, *, existing=None, loaded_vram=0, loaded_context=4
         if endpoint == "/api/ps":
             return {"models": copy.deepcopy(rows)}
         if endpoint == "/api/tags":
-            return {"models": [{"name": "small:1.5b", "digest": "a" * 64}]}
+            return {"models": [{"name": "small:1.5b", "size": 90_000_000, "digest": "a" * 64}]}
         if endpoint == "/api/version":
             return {"version": "test-runtime.1"}
         pytest.fail("unexpected metadata operation: " + endpoint)
@@ -75,7 +70,16 @@ def admitted(resource):
     return {**resource, "state": "accepted", "owner": "cpu-session", "lease_id": "owned-lease"}
 
 
-def test_explicit_qualified_cpu_prepare_forces_cpu_and_preserves_deadline(tmp_path):
+def test_configured_cpu_prepare_uses_runtime_identity_and_resource_lease_not_qualification(tmp_path):
+    runtime, resource, calls, path = prepared_runtime(tmp_path)
+    path.write_text("{}")
+    assert runtime.prepare_model(resource["model"], execution_admission=admitted(resource)) == []
+
+    loads = [row for row in calls if row[0] == "/api/generate"]
+    assert len(loads) == 1 and loads[0][1]["options"]["num_gpu"] == 0
+
+
+def test_configured_cpu_prepare_forces_cpu_and_preserves_deadline(tmp_path):
     runtime, resource, calls, _path = prepared_runtime(tmp_path)
     limit = time.monotonic() + 2
     assert runtime.prepare_model(resource["model"], execution_admission=admitted(resource), deadline=limit) == []
@@ -85,12 +89,21 @@ def test_explicit_qualified_cpu_prepare_forces_cpu_and_preserves_deadline(tmp_pa
     assert loads[0][2]["deadline"] == limit
 
 
-def test_revoked_cpu_intent_cannot_load_from_saved_qualification(tmp_path):
+def test_cpu_model_load_does_not_need_a_quality_manifest(tmp_path):
     runtime, resource, calls, path = prepared_runtime(tmp_path)
-    path.write_text("{}")
+    path.write_text("not a qualification manifest")
+
+    assert runtime.prepare_model(resource["model"], execution_admission=admitted(resource)) == []
+    assert len([row for row in calls if row[0] == "/api/generate"]) == 1
+
+
+def test_changed_cpu_model_identity_cannot_load(tmp_path):
+    runtime, resource, calls, path = prepared_runtime(tmp_path)
+    resource["model_digest"] = "b" * 64
     with pytest.raises(ModelPreparationAdmissionRejected) as error:
         runtime.prepare_model(resource["model"], execution_admission=admitted(resource))
-    assert error.value.operation_not_started is True and calls == []
+    assert error.value.admission["reason"] == "cpu_runtime_model_changed"
+    assert error.value.operation_not_started is True and calls
 
 
 @pytest.mark.parametrize("vram", [1, 90_000_000])
@@ -99,7 +112,7 @@ def test_cpu_prepare_never_relocates_existing_mixed_or_gpu_model(tmp_path, vram)
     runtime, resource, calls, _path = prepared_runtime(tmp_path, existing=row)
     with pytest.raises(ModelPreparationAdmissionRejected) as error:
         runtime.prepare_model(resource["model"], execution_admission=admitted(resource))
-    assert error.value.admission["reason"] == "qualified_cpu_residency_conflict"
+    assert error.value.admission["reason"] == "cpu_runtime_residency_conflict"
     assert error.value.operation_not_started is True
     assert all(endpoint != "/api/generate" for endpoint, _, _ in calls)
 
@@ -108,7 +121,7 @@ def test_cpu_prepare_does_not_claim_success_when_backend_ignores_cpu_placement(t
     runtime, resource, _calls, _path = prepared_runtime(tmp_path, loaded_vram=90_000_000)
     with pytest.raises(ModelPreparationAdmissionRejected) as error:
         runtime.prepare_model(resource["model"], execution_admission=admitted(resource))
-    assert error.value.admission["reason"] == "qualified_cpu_residency_unverified"
+    assert error.value.admission["reason"] == "cpu_runtime_residency_unverified"
     assert error.value.operation_not_started is False and error.value.evicted_models == []
 
 
@@ -142,34 +155,36 @@ def test_cpu_prepare_rejects_ignored_context_before_generation_can_reload(tmp_pa
     runtime, resource, _calls, _path = prepared_runtime(tmp_path, loaded_context=8192)
     with pytest.raises(ModelPreparationAdmissionRejected) as error:
         runtime.prepare_model(resource["model"], execution_admission=admitted(resource))
-    assert error.value.admission["reason"] == "qualified_cpu_residency_unverified"
+    assert error.value.admission["reason"] == "cpu_runtime_residency_unverified"
     assert error.value.operation_not_started is False
 
 
 def native_runtime(tmp_path, monkeypatch, *, warm=False):
     from local_ai_hub import backend_execution_identity as identity_module
 
-    runtime, old_resource, _calls, path = prepared_runtime(tmp_path)
+    runtime, base_resource, _calls, _path = prepared_runtime(tmp_path)
     runtime.config["llama_cpp"]["mode"] = "on"
-    payload = copy.deepcopy(old_resource["payload"])
+    payload = copy.deepcopy(base_resource["payload"])
     payload["options"]["native_backend_settings_hash"] = "e" * 64
-    source = json.loads(path.read_text())
-    for group in ("installed", "qualifications", "host_results"):
-        source[group][0].update(provider="llama.cpp-cpu", execution_settings_hash=execution_settings_identity(payload))
-    for group in ("installed", "host_results"):
-        source[group][0]["device"] = "cpu:x86_64"
-    path.write_text(json.dumps(source))
-    route = load_execution_manifest(runtime.config)["tasks"]["classify"]["routes"][0]
-    resource = {key: route[key] for key in ("model", "qualification_id", "model_digest", "provider", "device",
-        "device_kind", "runtime_version", "execution_settings_hash")}
-    resource.update(required_memory_bytes=route["performance"]["peak_memory_bytes"], cpu_threads=1, payload=payload)
-    plan = {key: route[key] for key in ("model", "model_digest", "provider", "device", "device_kind")}
-    plan.update(cpu_threads=1, max_context_tokens=8192, allocated_context_tokens=8192,
-        endpoint_url="http://127.0.0.1:8080", served_model="native-small", model_path="/managed/model.gguf",
-        identity_source="owned_managed_cpu_load_plan", semantic_qualified=False)
-    observed = {**plan, **{key: route[key] for key in ("runtime_version", "quantization", "tokenizer_digest", "template_digest")},
-        "provider_settings_hash": "e" * 64}
-    state = {"loaded": warm, "plan": plan, "observed": observed, "during_load": lambda: None, "load_result": True}
+    plan = {
+        "model": payload["model"], "model_digest": "c" * 64, "provider": "llama.cpp-cpu",
+        "device_kind": "cpu", "device": "cpu:x86_64", "runtime_version": "native-test:sha256:" + "f" * 64,
+        "provider_settings_hash": "e" * 64, "cpu_threads": 1, "max_context_tokens": 8192,
+        "allocated_context_tokens": 8192, "endpoint_url": "http://127.0.0.1:8080",
+        "served_model": "native-small", "model_path": "/managed/model.gguf",
+        "identity_source": "owned_managed_cpu_load_plan", "semantic_qualified": False,
+    }
+    observed = {**plan, "quantization": "Q4_K_M", "tokenizer_digest": "1" * 64,
+                "template_digest": "2" * 64}
+    resource = {
+        "route_kind": "managed_native_cpu", "model": payload["model"], "provider": "llama.cpp-cpu",
+        "device_kind": "cpu", "model_digest": plan["model_digest"], "device": plan["device"],
+        "runtime_version": plan["runtime_version"], "provider_settings_hash": plan["provider_settings_hash"],
+        "execution_settings_hash": execution_settings_identity(payload), "required_memory_bytes": 256_000_000,
+        "cpu_threads": 1, "payload": payload,
+    }
+    state = {"loaded": warm, "plan": plan, "observed": observed,
+             "during_load": lambda: None, "load_result": True}
     events = []
 
     def observe(_runtime, model, **kwargs):
@@ -189,10 +204,14 @@ def native_runtime(tmp_path, monkeypatch, *, warm=False):
     monkeypatch.setattr(identity_module, "observe_llama_cpp_identity", observe)
     monkeypatch.setattr(identity_module, "verify_llama_cpp_cpu_load_plan", verify)
     runtime.llama_cpp = SimpleNamespace(ensure_model=load)
+    runtime.cpu_route_device_for_model = lambda _model: "none"
+    runtime.cpu_memory_estimate_for_model = lambda _model, _context, **_kwargs: {
+        "required_memory_bytes": resource["required_memory_bytes"],
+    }
     runtime.request = lambda endpoint, *_args, **_kwargs: ({"models": []} if endpoint == "/api/ps"
         else pytest.fail("native CPU preparation attempted Ollama metadata/fallback"))
     runtime._request_stream_tracked = lambda *_args, **_kwargs: pytest.fail("native CPU preparation attempted Ollama inference")
-    return runtime, resource, state, events, path
+    return runtime, resource, state, events, _path
 
 
 def test_real_scheduler_prepares_native_cpu_from_verified_plan_and_retains_ram(tmp_path, monkeypatch):
@@ -225,17 +244,17 @@ def test_native_cpu_missing_owned_load_plan_cannot_start(tmp_path, monkeypatch):
     state["plan"] = None
     with pytest.raises(ModelPreparationAdmissionRejected) as error:
         runtime.prepare_model(resource["model"], execution_admission=admitted(resource))
-    assert error.value.admission["reason"] == "qualified_native_cpu_load_plan_unavailable"
+    assert error.value.admission["reason"] == "cpu_runtime_plan_unavailable"
     assert error.value.operation_not_started is True
     assert all(event[0] != "load" for event in events)
 
 
 def test_native_cpu_allocation_above_measured_context_cannot_load(tmp_path, monkeypatch):
     runtime, resource, state, events, _path = native_runtime(tmp_path, monkeypatch)
-    state["plan"]["allocated_context_tokens"] = 32768
+    state["plan"]["max_context_tokens"] = 2048
     with pytest.raises(ModelPreparationAdmissionRejected) as error:
         runtime.prepare_model(resource["model"], execution_admission=admitted(resource))
-    assert error.value.admission["reason"] == "qualified_native_cpu_load_plan_unavailable"
+    assert error.value.admission["reason"] == "cpu_runtime_plan_unavailable"
     assert error.value.operation_not_started is True and all(event[0] != "load" for event in events)
 
 
@@ -256,11 +275,11 @@ def test_native_cpu_observed_identity_change_retains_uncertain_scheduler_lease(t
 
 
 def test_native_cpu_revocation_during_load_is_rechecked_before_inference(tmp_path, monkeypatch):
-    runtime, resource, state, _events, path = native_runtime(tmp_path, monkeypatch)
-    state["during_load"] = lambda: path.write_text("{}")
+    runtime, resource, state, _events, _path = native_runtime(tmp_path, monkeypatch)
+    state["during_load"] = lambda: state["observed"].update(model_digest="d" * 64)
     with pytest.raises(ModelPreparationAdmissionRejected) as error:
         runtime.prepare_model(resource["model"], execution_admission=admitted(resource))
-    assert error.value.admission["reason"] == "qualified_cpu_execution_unavailable"
+    assert error.value.admission["reason"] == "cpu_runtime_identity_unverified"
     assert error.value.operation_not_started is False
 
 
@@ -306,20 +325,21 @@ def test_tiered_exact_cpu_prepare_and_all_dispatch_methods_preserve_external_gpu
     assert runtime._handoff_count == 0
 
 
-def test_tiered_cpu_unprepared_changed_context_and_revoked_receipt_never_handoff(tmp_path):
+def test_tiered_cpu_unprepared_and_changed_context_never_dispatch_manifest_is_not_runtime_authority(tmp_path):
     runtime, backend, peer, resource, calls, path = tiered_cpu_runtime(tmp_path)
     payload = copy.deepcopy(resource["payload"])
     result = runtime.request("/api/generate", payload)
-    assert result["error_code"] == "model_task_not_qualified" and calls == []
+    assert result["error_code"] == "execution_contract_mismatch" and calls == []
     runtime.prepare_model(resource["model"], execution_admission=admitted(resource))
-    backend.request = lambda *_args, **_kwargs: pytest.fail("stale CPU dispatch reached the backend")
+    backend.request = lambda *_args, **_kwargs: {"done": True}
     changed = copy.deepcopy(payload)
     changed["options"]["num_ctx"] = 8192
     result = runtime.request("/api/generate", changed)
-    assert result["error_code"] == "model_task_not_qualified" and result["operation_not_started"]
+    assert result["error_code"] == "execution_contract_mismatch" and result["operation_not_started"]
     path.write_text("{}")
+    backend.request_interruptible = lambda *_args, **_kwargs: {"done": True}
     result = runtime.request_interruptible("/api/generate", payload, lambda: False, timeout=1)
-    assert result["error_code"] == "model_task_not_qualified" and result["operation_not_started"]
+    assert result["done"] is True
     assert peer.events == [] and runtime._handoff_count == 0
 
 

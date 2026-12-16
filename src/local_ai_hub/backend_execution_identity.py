@@ -1,4 +1,4 @@
-"""Read-only native CPU provenance, never an installer or qualification grant.
+"""Read-only native CPU runtime identity, never an installer or admission grant.
 
 llama.cpp /props describes its serving template, file, context and build. A
 kernel-owned listener/child must also name that exact local GGUF. File hashes
@@ -30,6 +30,7 @@ from .monotonic_deadline import MonotonicDeadline, current_deadline
 _MAX_FILE_BYTES = 64 * 1024**3
 _MAX_METADATA_BYTES = 64 * 1024**2
 _HASH_CACHE: OrderedDict[tuple, dict[str, Any]] = OrderedDict()
+_MEMORY_CACHE: OrderedDict[tuple, dict[str, Any]] = OrderedDict()
 _CACHE_LOCK = threading.Lock()
 _SCALARS = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 6: "f", 7: "?", 10: "Q", 11: "q", 12: "d"}
 _ALIASES = {"m": "model", "t": "threads", "tb": "threads-batch", "ngl": "n-gpu-layers",
@@ -209,6 +210,93 @@ def _file_identity(path: Path, deadline: MonotonicDeadline, *, gguf: bool) -> di
         while len(_HASH_CACHE) > 64:
             _HASH_CACHE.popitem(last=False)
     return result
+
+
+def inspect_gguf_cpu_memory(
+    path: Path, context_tokens: int, *, slots: int = 1, deadline: float | None = None,
+) -> dict[str, int] | None:
+    """Estimate managed CPU model RAM from the selected local GGUF metadata.
+
+    This reads only the bounded GGUF header; it does not hash, load, or execute
+    the model. Weight bytes come from the actual file size. KV uses an fp16
+    upper bound and exact architecture dimensions, so cache quantization cannot
+    make admission underestimate memory.
+    """
+    if (type(context_tokens) is not int or not 1 <= context_tokens <= 131072
+            or type(slots) is not int or not 1 <= slots <= 64):
+        return None
+    try:
+        if not path.is_absolute() or path.is_symlink():
+            return None
+        path = path.resolve(strict=True)
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode) or not 1 <= info.st_size <= _MAX_FILE_BYTES:
+            return None
+        cache_key = (str(path), *_stat_key(info), context_tokens, slots)
+        with _CACHE_LOCK:
+            cached = _MEMORY_CACHE.get(cache_key)
+            if cached is not None:
+                _MEMORY_CACHE.move_to_end(cache_key)
+                return dict(cached)
+        limit = MonotonicDeadline(1.0) if deadline is None else MonotonicDeadline(deadline=deadline)
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(descriptor, "rb") as handle:
+            opened = os.fstat(handle.fileno())
+            if _path_descriptor_key(opened) != _path_descriptor_key(info):
+                return None
+            reader = _GGUFReader(handle, limit)
+            if reader.read(4) != b"GGUF" or reader.integer() not in (2, 3):
+                return None
+            tensors, count = reader.integer(8), reader.integer(8)
+            if not 1 <= tensors <= 1_000_000 or not 1 <= count <= 8192:
+                return None
+            metadata: dict[str, Any] = {}
+            keys: set[str] = set()
+            needed_suffixes = (
+                ".context_length", ".block_count", ".embedding_length",
+                ".attention.head_count", ".attention.head_count_kv",
+            )
+            for _ in range(count):
+                key = reader.string(maximum=65535)
+                if not key or key in keys:
+                    return None
+                keys.add(key)
+                kind = reader.integer()
+                keep = key in {"general.architecture", "general.file_type", "split.count"} or key.endswith(needed_suffixes)
+                value = reader.value(kind, keep=keep)
+                if keep:
+                    metadata[key] = value
+            architecture = metadata.get("general.architecture")
+            prefix = f"{architecture}." if isinstance(architecture, str) else ""
+            model_context = metadata.get(prefix + "context_length")
+            layers = metadata.get(prefix + "block_count")
+            width = metadata.get(prefix + "embedding_length")
+            heads = metadata.get(prefix + "attention.head_count")
+            kv_heads = metadata.get(prefix + "attention.head_count_kv", heads)
+            if (not prefix or type(metadata.get("general.file_type")) is not int
+                    or type(model_context) is not int or context_tokens > model_context
+                    or any(type(value) is not int or value <= 0 for value in (layers, width, heads, kv_heads))
+                    or kv_heads > heads or metadata.get("split.count", 1) != 1):
+                return None
+            if (_path_descriptor_key(os.fstat(handle.fileno())) != _path_descriptor_key(info)
+                    or _path_descriptor_key(path.stat()) != _path_descriptor_key(info)):
+                return None
+        allocated_context = context_tokens * slots
+        kv_bytes = math.ceil(allocated_context * layers * width * 4 * (kv_heads / heads))
+        estimate = {
+            "size_bytes": info.st_size,
+            "context_tokens": context_tokens,
+            "context_slots": slots,
+            "kv_cache_bytes": kv_bytes,
+            "required_memory_bytes": math.ceil(info.st_size * 1.25) + kv_bytes,
+        }
+        with _CACHE_LOCK:
+            _MEMORY_CACHE[cache_key] = dict(estimate)
+            while len(_MEMORY_CACHE) > 64:
+                _MEMORY_CACHE.popitem(last=False)
+        return estimate
+    except Exception:
+        return None
 
 
 def _json_get(url: str, deadline: _IdentityDeadline) -> dict:
@@ -426,6 +514,17 @@ def verify_llama_cpp_cpu_load_plan(runtime: Any, model: str, *, payload: Any, de
         if alias not in parsed or "*" not in parsed:
             return None
         fields = {**dict(parsed["*"]), **dict(parsed[alias])}
+        path = _absolute(fields.get("model"), owner["cwd"])
+        model_path = path.resolve(strict=True)
+        serving_processes = []
+        for candidate in [owner, *[_process_info(child, limit) for child in owner["process"].children(recursive=True)]]:
+            flags = candidate["flags"]
+            if "model" not in flags or "alias" in flags and alias not in str(flags["alias"]).split(","):
+                continue
+            if _absolute(flags["model"], candidate["cwd"]).resolve(strict=True) == model_path:
+                serving_processes.append(candidate)
+        if len(serving_processes) != 1:
+            return None
         if (_EXTRA_MODELS.intersection(fields) or fields.get("device") != "none"
                 or fields.get("n-gpu-layers") != "0" or owner["flags"].get("device") != "none"):
             return None
@@ -439,10 +538,28 @@ def verify_llama_cpp_cpu_load_plan(runtime: Any, model: str, *, payload: Any, de
             state = row.get("status", {}).get("value") if isinstance(row, dict) and isinstance(row.get("status"), dict) else None
             if state not in {"loaded", "unloaded", "loading"} or row.get("id") != alias and state != "unloaded":
                 return None
-        path = _absolute(fields.get("model"), owner["cwd"])
         if not path.resolve(strict=True).is_relative_to(Path(managed.model_dir).resolve(strict=True)):
             return None
         artifact = _file_identity(path, limit, gguf=True)
+        executable = _file_identity(owner["executable"], limit, gguf=False)
+        if executable["modified_ns"] > int(owner["started"] * 1_000_000_000):
+            return None
+        props = _json_get(url + "/props?model=" + quote(alias, safe=""), limit)
+        settings = props.get("default_generation_settings")
+        build = props.get("build_info")
+        if (not isinstance(settings, dict) or type(settings.get("params")) is not dict
+                or not isinstance(build, str) or not build or settings.get("speculative") is not False):
+            return None
+        native_parameters = {key: value for key, value in settings["params"].items()
+                             if key not in {"n_predict", "max_tokens", "n_ctx"}}
+        process_parameters = {key: value for key, value in serving_processes[0]["flags"].items()
+                              if key not in {"model", "alias", "host", "port", "ctx-size", "n-predict"}}
+        provider_settings_hash = _hash({
+            "adapter_contract": "llama-cpp-openai-v1",
+            "default_generation_parameters": native_parameters,
+            "process_parameters": process_parameters,
+        })
+        runtime_version = build + ":sha256:" + executable["digest"]
         context = fields.get("ctx-size")
         if type(context) is not str or not context.isdigit() or int(context) < 1:
             return None
@@ -451,6 +568,7 @@ def verify_llama_cpp_cpu_load_plan(runtime: Any, model: str, *, payload: Any, de
             return None
         return {"model": model, "model_digest": artifact["digest"], "provider": "llama.cpp-cpu",
                 "device_kind": "cpu", "device": "cpu:" + platform.machine(),
+                "runtime_version": runtime_version, "provider_settings_hash": provider_settings_hash,
                 "cpu_threads": max(threads, batch_threads),
                 "max_context_tokens": min(int(context) // int(slots), artifact["model_context_tokens"]),
                 "allocated_context_tokens": int(context), "context_slots": int(slots),

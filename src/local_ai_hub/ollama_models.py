@@ -16,6 +16,12 @@ logger = logging.getLogger(__name__)
 _GAMING_UNLOAD_MAX_TIMEOUT_SECONDS = 5.0
 
 
+def ollama_model_identity(name: str) -> str:
+    """Normalize Ollama's implicit latest tag without changing registry ports."""
+    name = name.strip().casefold()
+    return name if ':' in name.rsplit('/', 1)[-1] else f'{name}:latest'
+
+
 class ModelPreparationCancelled(InterruptedError):
     """Preparation stopped because no active scheduler caller still needs it."""
 
@@ -44,19 +50,19 @@ class ModelPreparationAdmissionRejected(RuntimeError):
     def __init__(self, admission: dict[str, Any], evicted_models: list[str] | None = None):
         self.admission = dict(admission)
         self.evicted_models = list(evicted_models or [])
+        self.operation_not_started = self.admission.get("operation_not_started") is True
         super().__init__(str(self.admission.get("reason", "post-unload admission rejected")))
 
 
 class OllamaModelsMixin:
-    def _prepare_qualified_cpu_model(
+    def _prepare_runtime_cpu_model(
         self, model: str, admission: Mapping[str, Any], *,
         should_stop: Any | None, deadline: float | None,
     ) -> list[str]:
-        """Load only the exact CPU execution covered by a scheduler RAM lease."""
-        from .model_capability_matrix import execution_settings_identity, load_execution_manifest
+        """Prepare the selected Ollama model under a live RAM/CPU lease."""
+        from .model_capability_matrix import execution_settings_identity
         from .monotonic_deadline import current_deadline
 
-        started = False
         limit = time.monotonic() + max(0.05, float(self.config.get("llama_cpp", {}).get("model_load_timeout_seconds", 90)))
         inherited = current_deadline()
         if inherited is not None:
@@ -65,12 +71,7 @@ class OllamaModelsMixin:
             if type(deadline) not in (int, float) or not math.isfinite(deadline):
                 raise ValueError("CPU model preparation deadline must be finite")
             limit = min(limit, float(deadline))
-
-        def reject(reason: str) -> None:
-            error = ModelPreparationAdmissionRejected({"state": "rejected", "reason": reason,
-                "device_kind": "cpu", "operation_not_started": not started})
-            error.operation_not_started = not started
-            raise error
+        started = False
 
         def check() -> None:
             if _stop_requested(should_stop):
@@ -80,91 +81,24 @@ class OllamaModelsMixin:
                     raise ModelPreparationNotStarted("CPU model preparation deadline expired")
                 raise TimeoutError("CPU model preparation deadline expired")
 
-        def qualified() -> tuple[dict[str, Any], Mapping[str, Any]]:
-            check()
-            payload = admission.get("payload")
-            options = payload.get("options", {}) if isinstance(payload, Mapping) else {}
-            if (admission.get("state") != "accepted" or admission.get("model") != model
-                    or admission.get("provider") not in {"ollama", "llama.cpp-cpu"}
-                    or admission.get("device_kind") != "cpu"
-                    or not isinstance(admission.get("owner"), str) or not admission["owner"]
-                    or not isinstance(admission.get("lease_id"), str) or not admission["lease_id"]
-                    or type(admission.get("required_memory_bytes")) is not int or admission["required_memory_bytes"] <= 0
-                    or type(admission.get("cpu_threads")) is not int or not 1 <= admission["cpu_threads"] <= 256
-                    or not isinstance(payload, Mapping) or payload.get("model") != model
-                    or not isinstance(options, Mapping) or type(options.get("num_gpu")) is not int or options["num_gpu"] != 0
-                    or type(options.get("num_thread")) is not int or options["num_thread"] != admission["cpu_threads"]
-                    or type(options.get("num_ctx")) is not int or options["num_ctx"] <= 0
-                    or execution_settings_identity(payload) != admission.get("execution_settings_hash")):
-                reject("qualified_cpu_intent_invalid")
-            matches = [route for cell in load_execution_manifest(self.config).get("tasks", {}).values()
-                       for route in cell.get("routes", ()) if route.get("qualification_id") == admission.get("qualification_id")
-                       and all(route.get(key) == admission.get(key) for key in (
-                           "model", "model_digest", "provider", "device", "device_kind", "runtime_version", "execution_settings_hash"))]
-            if not matches:
-                reject("qualified_cpu_execution_unavailable")
-            selected = matches[0]
-            if (admission["required_memory_bytes"] < selected["performance"]["peak_memory_bytes"]
-                    or options["num_ctx"] > selected["limits"]["max_context_tokens"]
-                    or selected["p95_total_ms"] > (limit - time.monotonic()) * 1000):
-                reject("qualified_cpu_resource_envelope_changed")
-            return selected, payload
-
-        selected, payload = qualified()
-        if admission["provider"] != "ollama":
-            from .backend_execution_identity import observe_llama_cpp_identity, verify_llama_cpp_cpu_load_plan
-
-            def matches_native(identity: Any, *, loaded: bool) -> bool:
-                keys = ("model", "model_digest", "provider", "device", "device_kind")
-                if loaded:
-                    keys += ("runtime_version", "quantization", "tokenizer_digest", "template_digest")
-                return (isinstance(identity, dict)
-                    and all(identity.get(key) == selected.get(key) for key in keys)
-                    and type(identity.get("cpu_threads")) is int
-                    and identity["cpu_threads"] == admission["cpu_threads"]
-                    and type(identity.get("max_context_tokens")) is int
-                    and identity["max_context_tokens"] >= payload["options"]["num_ctx"]
-                    and type(identity.get("allocated_context_tokens")) is int
-                    and payload["options"]["num_ctx"] <= identity["allocated_context_tokens"]
-                        <= selected["performance"].get("max_context_tokens", 0)
-                    and (not loaded or identity.get("provider_settings_hash")
-                         == payload["options"].get("native_backend_settings_hash")))
-
-            # Observation does not wake a sleeping child. A warm verified CPU
-            # process can be reused, including a configured existing endpoint.
-            observed = observe_llama_cpp_identity(self, model, payload=payload, deadline=limit, should_stop=should_stop)
-            check()
-            if observed is not None:
-                if not matches_native(observed, loaded=True):
-                    reject("qualified_native_cpu_identity_changed")
-                qualified()
-                return []
-
-            # A cold load is allowed only for an owned managed router whose
-            # actual preset names this GGUF and explicitly disables GPU layers.
-            # Starting the managed runtime through its normal fallback sweep
-            # would change the selected provider and is deliberately avoided.
-            plan = verify_llama_cpp_cpu_load_plan(self, model, payload=payload, deadline=limit, should_stop=should_stop)
-            check()
-            if not matches_native(plan, loaded=False):
-                reject("qualified_native_cpu_load_plan_unavailable")
-            selected, payload = qualified()
-            started = True
-            loaded = self.llama_cpp.ensure_model(model, timeout=max(0.001, limit - time.monotonic()),
-                should_stop=should_stop, deadline=limit)
-            check()
-            if loaded is not True:
-                reject("qualified_native_cpu_load_unconfirmed")
-            self._invalidate_loaded_cache()
-            observed = observe_llama_cpp_identity(self, model, payload=payload, deadline=limit, should_stop=should_stop)
-            check()
-            if (not matches_native(observed, loaded=True)
-                    or any(observed.get(key) != plan.get(key) for key in ("endpoint_url", "served_model", "model_path"))):
-                reject("qualified_native_cpu_identity_unverified")
-            qualified()
-            return []
-        if self.config.get("ollama", {}).get("enabled") is not True or self._is_embedding_model(model):
-            reject("qualified_cpu_provider_unavailable")
+        payload = admission.get("payload")
+        options = payload.get("options") if isinstance(payload, Mapping) else None
+        if (self.config.get("ollama", {}).get("enabled") is not True or self._is_embedding_model(model)
+                or admission.get("state") != "accepted" or admission.get("model") != model
+                or admission.get("provider") != "ollama" or admission.get("device_kind") != "cpu"
+                or not isinstance(admission.get("owner"), str) or not admission["owner"]
+                or not isinstance(admission.get("lease_id"), str) or not admission["lease_id"]
+                or type(admission.get("required_memory_bytes")) is not int
+                or type(admission.get("model_size_bytes")) is not int or admission["model_size_bytes"] <= 0
+                or admission["required_memory_bytes"] < admission["model_size_bytes"]
+                or type(admission.get("cpu_threads")) is not int or not 1 <= admission["cpu_threads"] <= 256
+                or not isinstance(payload, Mapping) or payload.get("model") != model
+                or not isinstance(options, Mapping) or type(options.get("num_gpu")) is not int or options["num_gpu"] != 0
+                or type(options.get("num_thread")) is not int or options["num_thread"] != admission["cpu_threads"]
+                or type(options.get("num_ctx")) is not int or options["num_ctx"] <= 0
+                or execution_settings_identity(payload) != admission.get("execution_settings_hash")):
+            raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "cpu_runtime_intent_invalid",
+                                                       "operation_not_started": True})
 
         def inventory() -> list[dict[str, Any]]:
             check()
@@ -172,37 +106,32 @@ class OllamaModelsMixin:
                 force_refresh=True, include_llama=False)
             if (not isinstance(snapshot, dict) or snapshot.get("complete") is not True
                     or snapshot.get("backend_available") is not True or not isinstance(snapshot.get("models"), list)):
-                reject("qualified_cpu_inventory_unavailable")
+                raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "cpu_runtime_inventory_unavailable",
+                                                          "operation_not_started": not started})
             return snapshot["models"]
 
-        def target_rows() -> list[dict[str, Any]]:
-            return [row for row in inventory() if row.get("name", row.get("model")) == model]
-
-        def cpu_resident(row: Mapping[str, Any], *, prepared: bool = False) -> bool:
-            return (row.get("backend") == "ollama" and type(row.get("size")) is int
-                and 0 < row["size"] <= admission["required_memory_bytes"]
-                and type(row.get("size_vram")) is int and row["size_vram"] == 0
-                and type(row.get("context_length")) is int and row["context_length"] > 0
-                and (not prepared or row["context_length"] == payload["options"]["num_ctx"]))
-
-        existing = target_rows()
-        if existing and (len(existing) != 1 or not cpu_resident(existing[0])):
-            # A CPU plan never relocates an existing GPU/mixed runner or changes
-            # another workload's ownership merely to obtain a fallback device.
-            reject("qualified_cpu_residency_conflict")
         tags = self.request("/api/tags", timeout=max(0.001, min(2.0, limit - time.monotonic())),
-            should_stop=should_stop, deadline=limit)
-        versions = self.request("/api/version", timeout=max(0.001, min(2.0, limit - time.monotonic())),
-            should_stop=should_stop, deadline=limit)
+                            should_stop=should_stop, deadline=limit)
+        check()
         tag = next((row for row in tags.get("models", ()) if isinstance(row, dict)
                     and row.get("name", row.get("model")) == model), {}) if isinstance(tags, dict) else {}
-        digest = tag.get("digest")
-        digest = digest.removeprefix("sha256:") if isinstance(digest, str) else None
-        if (digest != selected["model_digest"] or not isinstance(versions, dict)
-                or versions.get("version") != selected["runtime_version"]):
-            reject("qualified_cpu_provider_identity_changed")
-        qualified()
-        options = payload["options"]
+        actual_size = tag.get("size")
+        actual_digest = tag.get("digest")
+        actual_digest = actual_digest.removeprefix("sha256:") if isinstance(actual_digest, str) else None
+        expected_digest = admission.get("model_digest")
+        if (type(actual_size) is not int or actual_size != admission["model_size_bytes"]
+                or (expected_digest is not None and actual_digest != expected_digest.removeprefix("sha256:"))):
+            raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "cpu_runtime_model_changed",
+                                                      "operation_not_started": True})
+
+        rows = [row for row in inventory() if row.get("name", row.get("model")) == model]
+        if rows and (len(rows) != 1 or rows[0].get("backend") != "ollama"
+                     or type(rows[0].get("size_vram")) is not int or rows[0]["size_vram"] != 0):
+            raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "cpu_runtime_residency_conflict",
+                                                      "operation_not_started": True})
+        if rows and type(rows[0].get("context_length")) is int and rows[0]["context_length"] == options["num_ctx"]:
+            return []
+
         load_payload = {"model": model, "prompt": "", "stream": False,
             "keep_alive": self.config.get("ollama", {}).get("keep_alive", "24h"),
             "options": {"num_ctx": options["num_ctx"], "num_predict": 0,
@@ -214,12 +143,105 @@ class OllamaModelsMixin:
         check()
         if (not isinstance(result, dict) or "error" in result or any(result.get(flag) for flag in (
                 "outcome_unknown", "cleanup_unconfirmed", "in_progress", "timed_out", "preempted", "cancelled"))):
-            reject("qualified_cpu_load_unconfirmed")
+            raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "cpu_runtime_load_unconfirmed",
+                                                      "operation_not_started": False})
         self._invalidate_loaded_cache()
-        placed = target_rows()
-        if len(placed) != 1 or not cpu_resident(placed[0], prepared=True):
-            reject("qualified_cpu_residency_unverified")
-        qualified()
+        placed = [row for row in inventory() if row.get("name", row.get("model")) == model]
+        if (len(placed) != 1 or placed[0].get("backend") != "ollama"
+                or type(placed[0].get("size")) is not int or placed[0]["size"] > admission["required_memory_bytes"]
+                or type(placed[0].get("size_vram")) is not int or placed[0]["size_vram"] != 0
+                or type(placed[0].get("context_length")) is not int
+                or placed[0]["context_length"] != options["num_ctx"]):
+            raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "cpu_runtime_residency_unverified",
+                                                      "operation_not_started": False})
+        return []
+
+    def _prepare_cpu_model(
+        self, model: str, admission: Mapping[str, Any], *,
+        should_stop: Any | None, deadline: float | None,
+    ) -> list[str]:
+        """Prepare a CPU route from current runtime identity and scheduler lease."""
+        if admission.get("route_kind") == "runtime_cpu":
+            return self._prepare_runtime_cpu_model(model, admission,
+                should_stop=should_stop, deadline=deadline)
+        started = False
+        limit = time.monotonic() + max(0.05, float(self.config.get("llama_cpp", {}).get("model_load_timeout_seconds", 90)))
+        from .monotonic_deadline import current_deadline
+        inherited = current_deadline()
+        if inherited is not None:
+            limit = min(limit, inherited.deadline)
+        if deadline is not None:
+            if type(deadline) not in (int, float) or not math.isfinite(deadline):
+                raise ValueError("CPU model preparation deadline must be finite")
+            limit = min(limit, float(deadline))
+
+        def check() -> None:
+            if _stop_requested(should_stop):
+                raise ModelPreparationCancelled("CPU model preparation cancelled", operation_not_started=not started)
+            if time.monotonic() >= limit:
+                if not started:
+                    raise ModelPreparationNotStarted("CPU model preparation deadline expired")
+                raise TimeoutError("CPU model preparation deadline expired")
+
+        def reject(reason: str) -> None:
+            error = ModelPreparationAdmissionRejected({"state": "rejected", "reason": reason,
+                "device_kind": "cpu", "operation_not_started": not started})
+            error.operation_not_started = not started
+            raise error
+
+        payload = admission.get("payload")
+        options = payload.get("options") if isinstance(payload, Mapping) else None
+        from .model_capability_matrix import execution_settings_identity
+        if (admission.get("route_kind") != "managed_native_cpu"
+                or admission.get("state") != "accepted" or admission.get("model") != model
+                or admission.get("provider") != "llama.cpp-cpu" or admission.get("device_kind") != "cpu"
+                or not isinstance(admission.get("owner"), str) or not admission["owner"]
+                or not isinstance(admission.get("lease_id"), str) or not admission["lease_id"]
+                or type(admission.get("required_memory_bytes")) is not int or admission["required_memory_bytes"] <= 0
+                or type(admission.get("cpu_threads")) is not int or not 1 <= admission["cpu_threads"] <= 256
+                or not isinstance(payload, Mapping) or payload.get("model") != model
+                or not isinstance(options, Mapping) or type(options.get("num_gpu")) is not int or options["num_gpu"] != 0
+                or type(options.get("num_thread")) is not int or options["num_thread"] != admission["cpu_threads"]
+                or type(options.get("num_ctx")) is not int or options["num_ctx"] <= 0
+                or options.get("native_backend_settings_hash") != admission.get("provider_settings_hash")
+                or execution_settings_identity(payload) != admission.get("execution_settings_hash")):
+            reject("cpu_runtime_identity_invalid")
+
+        identity_keys = ("model", "model_digest", "provider", "device", "device_kind", "runtime_version",
+                         "provider_settings_hash", "cpu_threads")
+
+        def matches(identity: Any) -> bool:
+            return (isinstance(identity, Mapping)
+                and all(identity.get(key) == admission.get(key) for key in identity_keys)
+                and type(identity.get("max_context_tokens")) is int
+                and options["num_ctx"] <= identity["max_context_tokens"]
+                and type(identity.get("allocated_context_tokens")) is int
+                and options["num_ctx"] <= identity["allocated_context_tokens"])
+
+        check()
+        from .backend_execution_identity import observe_llama_cpp_identity, verify_llama_cpp_cpu_load_plan
+        observed = observe_llama_cpp_identity(self, model, payload=payload, deadline=limit, should_stop=should_stop)
+        check()
+        if observed is not None:
+            if not matches(observed):
+                reject("cpu_runtime_identity_changed")
+            return []
+
+        plan = verify_llama_cpp_cpu_load_plan(self, model, payload=payload, deadline=limit, should_stop=should_stop)
+        check()
+        if not matches(plan):
+            reject("cpu_runtime_plan_unavailable")
+        started = True
+        loaded = self.llama_cpp.ensure_model(model, timeout=max(0.001, limit - time.monotonic()),
+            should_stop=should_stop, deadline=limit)
+        check()
+        if loaded is not True:
+            reject("cpu_runtime_load_unconfirmed")
+        self._invalidate_loaded_cache()
+        observed = observe_llama_cpp_identity(self, model, payload=payload, deadline=limit, should_stop=should_stop)
+        check()
+        if not matches(observed):
+            reject("cpu_runtime_identity_unverified")
         return []
 
     def _prepare_ollama_fallback(
@@ -248,10 +270,10 @@ class OllamaModelsMixin:
             name = str(row.get("name") or row.get("model") or "")
             if not name:
                 raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "ollama_fallback_inventory_invalid"}, evicted)
-            if name == model and int(row.get("context_length", 0) or 0) >= profile.num_ctx:
+            if ollama_model_identity(name) == ollama_model_identity(model) and int(row.get("context_length", 0) or 0) >= profile.num_ctx:
                 keep_current = True
                 continue
-            if name != model and not unload_others:
+            if ollama_model_identity(name) != ollama_model_identity(model) and not unload_others:
                 raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "ollama_fallback_other_model_loaded"}, evicted)
             if not self.unload_inventory_model(row, should_stop=should_stop, deadline=deadline):
                 raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "ollama_fallback_unload_unconfirmed"}, evicted)
@@ -284,9 +306,19 @@ class OllamaModelsMixin:
             timeout=max(0.05, min(self.timeout, deadline - time.monotonic())),
             should_stop=should_stop, deadline=deadline, force_ollama=True)
         check()
-        if not isinstance(result, dict) or "error" in result or result.get("preempted"):
+        if (not isinstance(result, dict) or "error" in result or result.get("done") is not True
+                or any(result.get(flag) for flag in (
+                    "outcome_unknown", "cleanup_unconfirmed", "in_progress", "timed_out", "preempted", "cancelled"))):
             raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "ollama_fallback_load_failed"}, evicted)
         self._invalidate_loaded_cache()
+        verified = self.loaded_model_inventory(should_stop=should_stop, deadline=deadline, force_refresh=True, include_llama=False)
+        rows = verified.get("models") if isinstance(verified, dict) and verified.get("complete") is True else None
+        if (not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict)
+                or rows[0].get("backend") != "ollama"
+                or not isinstance(rows[0].get("name", rows[0].get("model")), str)
+                or ollama_model_identity(rows[0].get("name", rows[0].get("model"))) != ollama_model_identity(model)
+                or type(rows[0].get("context_length")) is not int or rows[0]["context_length"] < profile.num_ctx):
+            raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "ollama_fallback_residency_unverified"}, evicted)
         return evicted
 
     def prepare_model(
@@ -318,7 +350,7 @@ class OllamaModelsMixin:
                     "retryable": False,
                 })
         if execution_admission is not None:
-            return self._prepare_qualified_cpu_model(model, execution_admission, should_stop=should_stop, deadline=deadline)
+            return self._prepare_cpu_model(model, execution_admission, should_stop=should_stop, deadline=deadline)
         mixed = isinstance(self.config.get("llama_cpp"), dict) and self.config["llama_cpp"].get("managed_with_ollama") is True
         if mixed:
             limit = time.monotonic() + max(0.05, float(self.config["llama_cpp"].get("model_load_timeout_seconds", 90)))

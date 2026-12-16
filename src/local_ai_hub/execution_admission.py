@@ -314,9 +314,9 @@ def request_budgeted(function: Callable[..., Any]) -> Callable[..., Any]:
 
 def capability_rejection(reason: str, *, decision: Mapping[str, Any] | None = None) -> dict[str, Any]:
     return {"success": False, "complete": False, "incomplete": True,
-            "error_code": "model_task_not_qualified", "error": reason,
+            "error_code": "execution_contract_mismatch", "error": reason,
             "terminal": True, "retryable": False, "operation_not_started": True,
-            "next_action": "Use exact repository evidence or qualify this exact model/task envelope.",
+            "next_action": "Adjust the request to match the available context, provider, and execution identity.",
             **({"strategy": dict(decision)} if decision is not None else {})}
 
 

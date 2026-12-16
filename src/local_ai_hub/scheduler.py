@@ -2232,8 +2232,8 @@ class AffinityScheduler:
         if resource is None:
             return ""
         identity = {key: resource.get(key) for key in (
-            "model", "provider", "qualification_id", "model_digest", "device", "runtime_version",
-            "route_kind", "execution_settings_hash", "required_memory_bytes", "cpu_threads",
+            "model", "provider", "model_digest", "device", "runtime_version", "route_kind",
+            "provider_settings_hash", "execution_settings_hash", "required_memory_bytes", "cpu_threads",
         )}
         identity["context_tokens"] = resource["payload"]["options"]["num_ctx"]
         return hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -2242,7 +2242,7 @@ class AffinityScheduler:
         """Accept only an explicit current CPU route, never a model/profile guess."""
         if value is None:
             return None
-        from .model_capability_matrix import execution_settings_identity, load_execution_manifest
+        from .model_capability_matrix import execution_settings_identity
 
         if isinstance(value, Mapping) and value.get("route_kind") == "runtime_cpu":
             payload = value.get("payload")
@@ -2269,41 +2269,29 @@ class AffinityScheduler:
                     "execution_settings_hash": value["execution_settings_hash"],
                     "payload": copy.deepcopy(dict(payload))}
 
-        required = ("model", "provider", "qualification_id", "model_digest", "device", "runtime_version",
-                    "execution_settings_hash")
-        if (not isinstance(value, Mapping) or value.get("device_kind") != "cpu"
-                or value.get("provider") not in {"ollama", "llama.cpp-cpu"}
+        if not isinstance(value, Mapping) or value.get("route_kind") != "managed_native_cpu":
+            raise ValueError("unsupported CPU execution resource")
+        required = ("model_digest", "device", "runtime_version", "provider_settings_hash", "execution_settings_hash")
+        if (value.get("device_kind") != "cpu" or value.get("provider") != "llama.cpp-cpu"
                 or value.get("model") != model
                 or any(not isinstance(value.get(key), str) or not 0 < len(value[key]) <= 256 or "\0" in value[key]
                        for key in required)
+                or re.fullmatch(r"(?:sha256:)?[0-9a-f]{64}", value["model_digest"], re.IGNORECASE) is None
+                or re.fullmatch(r"[0-9a-f]{64}", value["provider_settings_hash"], re.IGNORECASE) is None
                 or not self._cpu_request_valid(value.get("required_memory_bytes"), value.get("cpu_threads"), True)):
-            raise ValueError("invalid exact CPU execution resource")
+            raise ValueError("invalid managed native CPU resource")
         payload = value.get("payload")
         options = payload.get("options") if isinstance(payload, Mapping) else None
         if (not isinstance(options, Mapping) or type(options.get("num_gpu")) is not int or options["num_gpu"] != 0
                 or type(options.get("num_thread")) is not int or options["num_thread"] != value["cpu_threads"]
+                or type(options.get("num_ctx")) is not int or options["num_ctx"] <= 0
+                or options.get("native_backend_settings_hash") != value["provider_settings_hash"]
                 or execution_settings_identity(payload) != value["execution_settings_hash"]):
-            raise ValueError("CPU payload differs from its exact qualified resource")
-        manifest = load_execution_manifest(self.config)
-        route = next((route for cell in manifest.get("tasks", {}).values() if cell.get("state") == "green"
-                      for route in cell.get("routes", ()) if route.get("device_kind") == "cpu"
-                      and all(route.get(key) == value[key] for key in required)), None)
-        performance = route.get("performance", {}) if route else {}
-        if (route is None or type(performance.get("peak_memory_bytes")) is not int
-                or value["required_memory_bytes"] < performance["peak_memory_bytes"]
-                or value["required_memory_bytes"] > performance.get("memory_budget_bytes", 0)):
-            raise QueueFullError("CPU execution has no current measured qualification",
-                                 reason="cpu_execution_unqualified", retryable=False,
-                                 admission={"state": "rejected", "reason": "cpu_execution_unqualified",
-                                            "retryable": False, "operation_not_started": True})
-        limits = route.get("limits", {})
-        if (type(options.get("num_ctx")) is not int or not 0 < options["num_ctx"] <= limits.get("max_context_tokens", 0)
-                or type(options.get("num_predict")) is not int
-                or not 0 < options["num_predict"] <= limits.get("max_output_tokens", 0)):
-            raise ValueError("CPU payload exceeds its measured context or output envelope")
-        return {**{key: value[key] for key in required}, "device_kind": "cpu",
-                "required_memory_bytes": value["required_memory_bytes"], "cpu_threads": value["cpu_threads"],
-                "payload": copy.deepcopy(dict(payload))}
+            raise ValueError("native CPU payload differs from its current runtime identity")
+        return {key: value[key] for key in (
+            "route_kind", "model", "provider", "device_kind", "model_digest", "device", "runtime_version",
+            "provider_settings_hash", "execution_settings_hash", "required_memory_bytes", "cpu_threads",
+        )} | {"payload": copy.deepcopy(dict(payload))}
 
     def _cpu_execution_admission(self, resource: dict[str, Any]) -> dict[str, Any]:
         from .operational_mode import load_operational_mode, operational_mode_gate_error
