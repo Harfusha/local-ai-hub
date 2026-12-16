@@ -719,7 +719,8 @@ class ServiceGenerationMixin:
                     interrupted = unresolved_result(response, candidate_model)
                     if interrupted is not None:
                         return interrupted
-                    if (cancel_event is not None and cancel_event.is_set()) or response.get("preempted") is True:
+                    if ((cancel_event is not None and cancel_event.is_set())
+                            or response.get("cancelled") is True or response.get("preempted") is True):
                         return cancelled_result()
                     if response.get("preempted"):
                         return {
