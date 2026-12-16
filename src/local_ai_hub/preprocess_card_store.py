@@ -10,9 +10,9 @@ if TYPE_CHECKING:
 ENRICHABLE_DETERMINISTIC_MODELS = ("deterministic", "deterministic-stub", "deterministic-barrel")
 ENRICHABLE_MODEL_PLACEHOLDERS = ",".join("?" for _ in ENRICHABLE_DETERMINISTIC_MODELS)
 FILE_CARD_ENRICHMENT_BLOCKED = """(
-    (e.status='running' AND e.lease_until>?)
-    OR (COALESCE(e.last_error,'')!='no_qualified_route_within_envelope'
-        AND (e.attempts>=3 OR e.retry_after>?))
+    e.status='outcome_unknown'
+    OR (e.status='running' AND e.lease_until>?)
+    OR (e.retry_after>? AND COALESCE(e.last_error,'')!='no_qualified_route_within_envelope')
 )"""
 DETERMINISTIC_FILE_CARD_MODELS = frozenset({
     *ENRICHABLE_DETERMINISTIC_MODELS,
@@ -138,27 +138,6 @@ class PreprocessCardStoreMixin:
     def _file_card_pipeline_version(self) -> str:
         from . import preprocess as services_module
         graph = self._role_graph()
-        from .execution_admission import installed_policy
-        qualification: dict[str, Any] = {"mode": "portable"}
-        if installed_policy(self.config):
-            from .model_capability_matrix import load_execution_manifest
-            manifest = load_execution_manifest(self.config)
-            cell = manifest.get("tasks", {}).get("preprocess", {})
-            models = {graph.primary_model, *graph.fallback_models}
-            # Scope cache invalidation to the actual semantic product, its
-            # qualification and exact execution variants. A qualification for
-            # an unrelated task does not invalidate deterministic/file leaves.
-            identity_fields = (
-                "model", "model_digest", "provider", "quantization", "runtime_version", "device",
-                "prompt_contract", "recipe_version", "execution_settings_hash", "receipt_id", "qualification_id",
-                "purpose", "language", "domain", "modality", "limits",
-            )
-            qualification = {
-                "schema_version": manifest.get("schema_version"), "state": cell.get("state"),
-                "routes": [{key: route.get(key) for key in identity_fields} for route in cell.get("routes", ())
-                           if route.get("model") in models and route.get("purpose") == "file_card"
-                           and route.get("domain") == "code" and route.get("language") == "en"],
-            }
         return services_module.stable_hash({
             "analyzer": services_module.PREPROCESS_ANALYZER_VERSION,
             "prompt_version": services_module.FILE_CARD_PROMPT_VERSION,
@@ -175,7 +154,12 @@ class PreprocessCardStoreMixin:
             "max_lines": int(self.cfg.get("file_card_max_lines", 900)),
             "max_chars": int(self.cfg.get("file_card_max_chars", 18000)),
             "evidence_policy": "source_quote_required",
-            "qualified_preprocessing": qualification,
+            "configured_preprocessing": {
+                "primary_model": graph.primary_model,
+                "fallback_models": graph.fallback_models,
+                "draft_model": graph.draft_model,
+                "refiner_model": graph.refiner_model,
+            },
         })
 
     def _reusable_file_card(
@@ -256,30 +240,34 @@ class PreprocessCardStoreMixin:
     @staticmethod
     def _finish_file_card_claim(
         con: sqlite3.Connection, claim: _FileCardClaim, *, success: bool,
-        error: str | None = None, preempted: bool = False, retry_after_seconds: float | None = None,
+        error: str | None = None, preempted: bool = False, outcome_unknown: bool = False, retry_after_seconds: float | None = None,
     ) -> bool:
         from . import preprocess as services_module
         now = services_module.time.time()
-        status = "complete" if success else ("pending" if preempted else "failed")
+        status = "complete" if success else ("outcome_unknown" if outcome_unknown else "pending" if preempted else "failed")
+        safe_error = str(error)[:240] if error else None
+        if safe_error in {"no_qualified_route_within_envelope", "model_task_not_qualified"}:
+            safe_error = "runtime_route_unavailable"
         retry_after = (
-            now + services_module._safe_float(retry_after_seconds, 0.0, min_val=0.0, max_val=300.0)
+            0.0 if outcome_unknown else now + services_module._safe_float(retry_after_seconds, 0.0, min_val=0.0, max_val=300.0)
             if preempted else (now + 60.0 if not success else 0.0)
         )
 
         return con.execute(
             """UPDATE file_card_enrichment SET status=?,
                attempts=CASE WHEN ? THEN MAX(0,attempts-1) ELSE attempts END,
-               retry_after=?,lease_until=0,claim_id=NULL,last_error=?,updated_at=?
+               retry_after=CASE WHEN ?='failed' AND attempts>=3 THEN ? + 900 ELSE ? END,
+               lease_until=0,claim_id=NULL,last_error=?,updated_at=?
                WHERE content_hash=? AND model=? AND pipeline_version=? AND claim_id=? AND status='running'""",
-            (status, int(preempted), retry_after, (str(error)[:240] if error else None), now, *claim),
+            (status, int(preempted), status, now, retry_after, safe_error, now, *claim),
         ).rowcount == 1
 
     def _finish_file_card_enrichment(
         self, claim: _FileCardClaim, *, success: bool, error: str | None = None,
-        preempted: bool = False, retry_after_seconds: float | None = None,
+        preempted: bool = False, outcome_unknown: bool = False, retry_after_seconds: float | None = None,
     ) -> bool:
         return bool(self._write_retry(lambda con: self._finish_file_card_claim(
-            con, claim, success=success, error=error, preempted=preempted, retry_after_seconds=retry_after_seconds,
+            con, claim, success=success, error=error, preempted=preempted, outcome_unknown=outcome_unknown, retry_after_seconds=retry_after_seconds,
         )))
 
     @staticmethod

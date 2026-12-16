@@ -191,6 +191,7 @@ def test_file_card_cache_updates_use_single_writer(tmp_path, monkeypatch):
         prep.enabled = True
         assert prep.register(str(root))["success"] is True
         assert prep._step_inventory(dict(prep._project_row(str(root)))) is True
+        assert prep._step_hash(dict(prep._project_row(str(root)))) is True
         item = prep._find_next_files(str(root), 1)[0]
         assert item is not None
         card_key = prep._content_card_key(str(item["content_hash"]))
@@ -207,6 +208,7 @@ def test_file_card_cache_updates_use_single_writer(tmp_path, monkeypatch):
         monkeypatch.setattr(prep, "_find_next_files", lambda _root, _limit: [cached_item])
         row = dict(prep._project_row(str(root)))
         row["phase"] = "files"
+        row["force_refresh"] = 0
         prep._step_file_card(row)
         assert any(callback.__name__ == "update_cache" for callback in write_calls)
     finally:
@@ -229,6 +231,7 @@ def test_oversized_file_card_uses_single_writer(tmp_path, monkeypatch):
         prep.enabled = True
         assert prep.register(str(root))["success"] is True
         assert prep._step_inventory(dict(prep._project_row(str(root)))) is True
+        assert prep._step_hash(dict(prep._project_row(str(root)))) is True
         with closing(prep._connect()) as con:
             con.execute("UPDATE file_refs SET size=51 WHERE root=?", (str(root),))
             con.commit()
@@ -265,6 +268,7 @@ def test_file_selection_skips_blocked_enrichment_claims(tmp_path):
         prep.enabled = True
         assert prep.register(str(root))["success"] is True
         assert prep._step_inventory(dict(prep._project_row(str(root)))) is True
+        assert prep._step_hash(dict(prep._project_row(str(root)))) is True
         model = prep._configured_preprocessing_model()
         pipeline = prep._file_card_pipeline_version()
         now = time.time()
@@ -275,7 +279,7 @@ def test_file_selection_skips_blocked_enrichment_claims(tmp_path):
             con.executemany(
                 "INSERT INTO file_card_enrichment(content_hash,model,pipeline_version,status,attempts,retry_after,lease_until,last_error,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
                 [
-                    ("failed.py", model, pipeline, "failed", 3, 0, 0, "retry limit", now),
+                    ("failed.py", model, pipeline, "failed", 3, now + 900, 0, "retry cooldown", now),
                     ("running.py", model, pipeline, "running", 1, 0, now + 900, None, now),
                     ("complete.py", model, pipeline, "complete", 1, 0, 0, None, now),
                 ],
@@ -1797,8 +1801,13 @@ def test_timeout_keeps_provisional_and_records_bounded_retry_state(tmp_path, ext
                 (digest,),
             ).fetchone()
         assert card_key == provisional_key
-        assert state["status"] == "failed"
+        assert state["status"] == ("outcome_unknown" if extra.get("outcome_unknown") else "failed")
         assert state["attempts"] == 1
+        if extra.get("outcome_unknown"):
+            assert state["retry_after"] == 0
+            assert not prep._find_next_files(str(root), 1)
+            assert len(calls) == 1
+            return
         assert state["retry_after"] > time.time()
         assert state["last_error"] == "generation timed out"
         assert len(calls) == 1
@@ -2118,7 +2127,7 @@ def test_completed_project_card_enrichment_respects_project_slot_limit(tmp_path)
     ("status", "attempts", "retry_delay", "lease_delay", "error", "eligible"),
     [
         ("failed", 3, 300, 0, "no_qualified_route_within_envelope", True),
-        ("failed", 3, 0, 0, "invalid model output", False),
+        ("failed", 3, 0, 0, "invalid model output", True),
         ("pending", 1, 300, 0, None, False),
         ("running", 1, 0, 300, "no_qualified_route_within_envelope", False),
     ],

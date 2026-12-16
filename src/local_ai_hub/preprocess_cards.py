@@ -849,6 +849,7 @@ class PreprocessCardsMixin:
             if not generated.get("success"):
                 recorded = self._finish_file_card_enrichment(
                     claim, success=False,
+                    outcome_unknown=any(generated.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress", "_lah_partial_response")),
                     error=str(generated.get("error") or generated.get("error_code") or "model generation failed"),
                 )
                 if recorded:
