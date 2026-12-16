@@ -1080,50 +1080,41 @@ class ServiceDelegationMixin:
     @request_budgeted
     def benchmark(self) -> dict[str, Any]:
         """Manual tiny benchmark used to seed the adaptive runtime cost model."""
-        from .execution_admission import installed_policy
+        def tuner_status() -> dict[str, Any]:
+            if self.tuner is None:
+                return {"enabled": False}
+            try:
+                return self.tuner.stats()
+            except Exception:
+                # Optional tuning metadata must not discard completed model calls.
+                return {"available": False}
 
         models=[]
         for key in ("fast_code","heavy_code","reasoning","general"):
             model=str(self.config.get("models",{}).get(key,"") or "")
             if model and model not in models: models.append(model)
+        if not models:
+            return {"success": False, "error_code": "benchmark_no_configured_models",
+                    "error": "No benchmark models are configured.", "operation_not_started": True,
+                    "terminal": True, "retryable": False, "results": []}
         results=[]
         for model in models:
             started=time.perf_counter()
-            if installed_policy(self.config):
-                # Ordinary benchmark requests use the same qualified boundary
-                # as every other runtime call. Explicit qualification runs have
-                # their separate finite adapter and operator-controlled suite.
-                raw = self._generate(model, "Reply exactly: OK", "", 8, 0.0,
-                    source="benchmark", priority=2, allow_model_fallback=False, use_cache=False)
-                accepted = raw.get("success") is True and not any(raw.get(flag) for flag in (
-                    "outcome_unknown", "cleanup_unconfirmed", "in_progress", "timed_out", "cancelled", "partial"))
-                results.append({"model": raw.get("model", model), "success": accepted,
-                    "elapsed_ms": round((time.perf_counter() - started) * 1000, 1),
-                    **{key: raw[key] for key in ("error", "error_code", "terminal", "retryable", "outcome_unknown",
-                        "cleanup_unconfirmed", "in_progress", "eval_count", "execution_budget") if key in raw}})
-                if not accepted:
-                    return {**raw, "success": False, "results": results,
-                            "autotune": self.tuner.stats() if self.tuner is not None else {"enabled": False}}
-                continue
-            def run(m=model):
-                payload, _profile = self.model_policy.apply_payload(
-                    m, {"model":m,"prompt":"Reply exactly: OK","stream":False,"keep_alive":self.config.get("ollama",{}).get("keep_alive","-1"),"options":{"num_predict":8,"temperature":0}},
-                    role="benchmark", input_tokens=4, output_tokens=8, preserve_explicit_think=False,
-                    context_budget_factor=self._battery_context_budget_factor(),
-                    vram_free_mb=self._available_vram_mb(),
-                )
-                return self.runtime.request("/api/generate", payload)
-            try:
-                raw=self.scheduler.submit(model, source="benchmark", execute=run, priority=2, wait_timeout=float(self.config.get("resilience",{}).get("scheduler_wait_timeout_seconds",330)))
-            except Exception as exc:
-                raw={"error":str(exc)}
-            elapsed=(time.perf_counter()-started)*1000
-            success="error" not in raw
+            raw = self._generate(model, "Reply exactly: OK", "", 8, 0.0,
+                source="benchmark", priority=2, allow_model_fallback=False, use_cache=False)
+            elapsed = (time.perf_counter() - started) * 1000
+            success = raw.get("success") is True and not any(raw.get(flag) for flag in (
+                "outcome_unknown", "cleanup_unconfirmed", "in_progress", "timed_out", "cancelled", "partial"))
             if success and self.tuner is not None:
                 try: self.tuner.observe(model, raw, elapsed)
                 except Exception: pass
-            results.append({"model":model,"success":success,"elapsed_ms":round(elapsed,1),"load_ms":round(float(raw.get("load_duration",0) or 0)/1e6,1),"eval_count":int(raw.get("eval_count",0) or 0)})
-        return {"success":all(x["success"] for x in results),"results":results,"autotune":self.tuner.stats() if self.tuner is not None else {"enabled":False}}
+            results.append({"model": raw.get("model", model), "success": success,
+                "elapsed_ms": round(elapsed, 1),
+                **{key: raw[key] for key in ("error", "error_code", "terminal", "retryable", "outcome_unknown",
+                    "cleanup_unconfirmed", "in_progress", "eval_count", "execution_budget") if key in raw}})
+            if not success:
+                return {**raw, "success": False, "results": results, "autotune": tuner_status()}
+        return {"success":all(x["success"] for x in results),"results":results,"autotune":tuner_status()}
 
     def evaluation(self, payload: dict[str, Any]) -> dict[str, Any]:
         action = str(payload.get("action", "report")).strip().lower()
