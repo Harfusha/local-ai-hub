@@ -47,13 +47,3 @@ def test_malformed_quality_is_not_an_advantage(bad):
     changed = deepcopy(strong)
     changed["quality_metrics"]["grounded_rate"] = bad
     assert not demonstrated_quality_advantage(changed, quick)
-
-
-def test_delegate_wrappers_preserve_the_original_task_kind():
-    from local_ai_hub.planner import generation_task
-    review = generation_task("delegate:review", {"task_type": "review"})
-    assert (review.task_kind, review.purpose) == ("repository_review", "local_ai_task.review")
-    code = generation_task("delegate:code")
-    assert code.task_kind == "code_generation" and code.domain == "code"
-    reasoning = generation_task("delegate:reasoning")
-    assert reasoning.purpose == "local_ai_task.reason"

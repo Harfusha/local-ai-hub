@@ -5,10 +5,10 @@ from unittest.mock import MagicMock
 from local_ai_hub.services import LocalAIServices
 from local_ai_hub.rag import RAGStore
 from local_ai_hub.telemetry import TelemetryStore
-from capability_evidence_support import install_synthetic_vision_admission
+from capability_evidence_support import run_vision_scheduler_inline
 
 
-def test_vision_service(tmp_path: Path, monkeypatch) -> None:
+def test_vision_service(tmp_path: Path) -> None:
     img_file = tmp_path / "test.png"
     img_file.write_bytes(b"\x89PNG\r\n\x1a\nfakeimagebytes")
 
@@ -34,8 +34,7 @@ def test_vision_service(tmp_path: Path, monkeypatch) -> None:
         repo_tools=MagicMock(),
         deterministic=None,
     )
-    # This contract test uses explicit synthetic admission; gates have dedicated tests.
-    install_synthetic_vision_admission(monkeypatch, scheduler)
+    run_vision_scheduler_inline(scheduler)
 
     res = services.vision(
         {
