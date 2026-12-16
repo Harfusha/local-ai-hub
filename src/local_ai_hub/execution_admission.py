@@ -284,6 +284,7 @@ def request_budgeted(function: Callable[..., Any]) -> Callable[..., Any]:
             payload = {}
         if "execution_budget" not in payload and kwargs.get("execution_budget") is not None:
             payload = {"execution_budget": kwargs["execution_budget"]}
+        report_budget = payload.get("execution_budget") is not None
         if (not installed_policy(config) and budget is None
                 and payload.get("execution_budget") is None):
             return function(self, *args, **kwargs)
@@ -292,7 +293,7 @@ def request_budgeted(function: Callable[..., Any]) -> Callable[..., Any]:
             with execution_budget_scope(budget):
                 budget.check(function.__name__)
                 result = function(self, *args, **kwargs)
-                if isinstance(result, dict):
+                if isinstance(result, dict) and report_budget:
                     result.setdefault("execution_budget", budget.snapshot())
                 return result
         except BudgetExceededError as error:
@@ -301,7 +302,7 @@ def request_budgeted(function: Callable[..., Any]) -> Callable[..., Any]:
             return {"success": False, "complete": False, "incomplete": True,
                     "error": str(error), "error_code": "request_deadline_exceeded",
                     "terminal": True, "retryable": False,
-                    **({"execution_budget": budget.snapshot()} if budget is not None else {})}
+                    **({"execution_budget": budget.snapshot()} if budget is not None and report_budget else {})}
         except ValueError as error:
             if str(error).startswith(("execution_budget", "server.request_timeout_seconds")):
                 return {"success": False, "complete": False, "error": str(error),

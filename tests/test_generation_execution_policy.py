@@ -216,7 +216,7 @@ def test_exact_reuse_does_not_consume_request_allowance_or_add_physical_observat
         assert caller_budget.snapshot()["usage"] == spent
     fresh_request = _generate(service)
     assert fresh_request["success"] and fresh_request["cache_hit"]
-    assert all(value == 0 for value in fresh_request["execution_budget"]["usage"].values())
+    assert "execution_budget" not in fresh_request
     assert fresh_request["shared_work"]["role"] == "cache" and not fresh_request["shared_work"]["physical_execution"]
     assert len(runtime.calls) == 1
     attempt_events = [

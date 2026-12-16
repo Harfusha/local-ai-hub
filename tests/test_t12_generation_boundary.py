@@ -114,23 +114,7 @@ def _qualify_generation_fixture(service, tmp_path: Path) -> None:
 
 
 def _assert_gate_result(result: dict, expected: dict) -> None:
-    assert set(result) == {*expected, "execution_budget"}
-    assert {key: value for key, value in result.items() if key != "execution_budget"} == expected
-    budget = result["execution_budget"]
-    assert set(budget) == {
-        "schema_version", "budget_id", "limits", "usage", "expires_at", "recorded_at",
-        "remaining_seconds", "last_model", "cancelled",
-    }
-    assert budget["schema_version"] == 1
-    assert isinstance(budget["budget_id"], str) and budget["budget_id"]
-    assert budget["limits"]["timeout_seconds"] == 5
-    assert set(budget["usage"]) == {
-        "model_calls", "input_tokens", "output_tokens", "retries", "model_switches",
-        "auxiliary_calls", "auxiliary_input_tokens", "physical_calls",
-        "physical_input_tokens", "physical_output_tokens", "shared_logical_calls",
-    }
-    assert all(type(value) is int and value == 0 for value in budget["usage"].values())
-    assert budget["cancelled"] is False and budget["remaining_seconds"] > 0
+    assert result == expected
 
 
 def test_generate_rechecks_admission_after_stale_active_mode_snapshot(
