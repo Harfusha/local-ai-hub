@@ -305,7 +305,19 @@ def _client_root(r: str = "") -> str:
 
 
 
-mcp = FastMCP("Local AI Hub (compact)") if FastMCP is not None else _MissingMCP("Local AI Hub (compact)")
+if FastMCP is not None:
+    class _LocalMCP(FastMCP):
+        async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+            # Preserve the caller's fields before MCP materializes signature defaults.
+            token = _CURRENT_MCP_CALL_ARGUMENTS.set((name, dict(arguments)))
+            try:
+                return await super().call_tool(name, arguments)
+            finally:
+                _CURRENT_MCP_CALL_ARGUMENTS.reset(token)
+
+    mcp = _LocalMCP("Local AI Hub (compact)")
+else:
+    mcp = _MissingMCP("Local AI Hub (compact)")
 
 
 # ---------------------------------------------------------------------------

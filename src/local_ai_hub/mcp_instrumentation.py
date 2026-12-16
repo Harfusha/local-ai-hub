@@ -608,6 +608,8 @@ def _instrumented_tool(services_module: Any = None):
                 validation_error = services_module.validate_operation_arguments(
                     "local_ai_task", "benchmark", benchmark_arguments, features=services_module.FEATURES,
                 )
+                if "execution_budget" in benchmark_arguments:
+                    validation_error = "execution_budget is not valid for action='benchmark'"
                 if validation_error is not None:
                     return services_module._agent_output(services_module.contract_error(
                         f"{validation_error}; benchmark runs the configured model suite with a fixed "
