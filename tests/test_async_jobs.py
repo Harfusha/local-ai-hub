@@ -683,6 +683,9 @@ def test_async_job_inventory_is_root_scoped_paginated_and_metadata_only(tmp_path
         assert "private error body" not in json.dumps(failed["async_jobs"])
         assert action_period["total"] == 2
         assert all("payload" not in item and "result" not in item for item in page["async_jobs"])
+        manager.enabled = False
+        assert manager.inventory(root)["total"] == 2
+        assert manager.submit("reason", {"root": root, "task": "new"})["success"] is False
     finally:
         manager.close()
 

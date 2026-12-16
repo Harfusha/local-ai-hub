@@ -2385,8 +2385,7 @@ class AsyncJobManager:
         self, root: str, *, state: str = "", action: str = "", since_seconds: int = 0,
         limit: int = 50, offset: int = 0, sort: str = "created_at", descending: bool = True,
     ) -> dict[str, Any]:
-        if not self.enabled:
-            return {"success": False, "unsupported": True, "error": "async jobs disabled", "terminal": True, "retryable": False}
+        # Existing jobs remain inspectable when new submissions are disabled.
         if not isinstance(root, str) or not root.strip() or not Path(root).is_absolute():
             raise ValueError("async-job inventory requires an absolute repository root")
         root_path = Path(root).expanduser().resolve(strict=True)
