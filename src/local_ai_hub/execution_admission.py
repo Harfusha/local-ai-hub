@@ -11,7 +11,6 @@ from typing import Any, Callable
 
 from .budget import estimate_tokens
 from .model_capability_matrix import execution_settings_identity, load_execution_manifest
-from .planner import AdaptivePlanner, generation_task
 from .request_budget import BudgetExceededError, ExecutionBudget, current_execution_budget, execution_budget_scope
 from .monotonic_deadline import DeadlineExceededError
 
@@ -320,118 +319,6 @@ def capability_rejection(reason: str, *, decision: Mapping[str, Any] | None = No
             **({"strategy": dict(decision)} if decision is not None else {})}
 
 
-def qualified_generation_routes(config: Mapping[str, Any], *, system: str,
-                                source: str, route: Mapping[str, Any] | None = None) -> list[dict[str, Any]]:
-    """A small candidate set from exact task evidence, before payload admission.
-
-    This is planning only. Each candidate's final payload is checked again by
-    admit_generation and the selected physical backend rechecks that decision.
-    """
-    route = route or {}
-    task = generation_task(source, route)
-    manifest = load_execution_manifest(config)
-    prompt_contract = str(route.get("prompt_contract") or hashlib.sha256(system.encode()).hexdigest())
-    cell = manifest["tasks"].get(task.task_kind, {})
-    matching = [item for item in cell.get("routes", ()) if
-                item.get("purpose") == task.purpose and item.get("language") == task.language
-                and item.get("domain") == task.domain and item.get("modality") == task.modality
-                and item.get("prompt_contract") == prompt_contract
-                and item.get("recipe_version") == str(route.get("recipe_version") or "direct-v1")
-                and (not route.get("provider") or item.get("provider") == route["provider"])
-                and (not route.get("device_kind") or item.get("device_kind") == route["device_kind"])]
-    matching.sort(key=lambda item: (item["p95_total_ms"], item["model"]))
-    return matching
-
-
-def qualified_generation_candidates(config: Mapping[str, Any], *, model: str, system: str,
-                                    source: str, route: Mapping[str, Any] | None = None) -> list[str]:
-    matching = qualified_generation_routes(config, system=system, source=source, route=route)
-    return list(dict.fromkeys([model, *(item["model"] for item in matching)]))[:8]
-
-
-def admit_generation(
-    config: Mapping[str, Any], runtime: Any, *, model: str, prompt: str,
-    system: str, max_tokens: int, source: str,
-    route: Mapping[str, Any] | None = None, payload: Mapping[str, Any] | None = None,
-    check_backend: bool = False,
-) -> dict[str, Any]:
-    """Re-read qualification; a cached/client decision never authorizes a run.
-
-    The returned decision is provisional until the scheduler and the final
-    backend handoff both admit it. No model is downloaded or evaluated here.
-    """
-    route = route or {}
-    task = generation_task(source, route)
-    manifest = load_execution_manifest(config)
-    budget = current_execution_budget()
-    expected_prompt = str(route.get("prompt_contract") or hashlib.sha256(system.encode("utf-8")).hexdigest())
-    expected_settings = execution_settings_identity(payload) if payload is not None else None
-    tasks = dict(manifest.get("tasks", {}))
-    cell = dict(tasks.get(task.task_kind, {}))
-    cell["routes"] = [candidate for candidate in cell.get("routes", ())
-                      if candidate.get("prompt_contract") == expected_prompt
-                      and candidate.get("recipe_version") == str(route.get("recipe_version") or "direct-v1")
-                      and (expected_settings is None or candidate.get("execution_settings_hash") == expected_settings)
-                      and (not route.get("provider") or candidate.get("provider") == route["provider"])
-                      and (not route.get("device_kind") or candidate.get("device_kind") == route["device_kind"])]
-    tasks[task.task_kind] = cell
-    manifest = {**manifest, "tasks": tasks}
-    actual_input = model_input_tokens(payload or {"system": system, "prompt": prompt})
-    decision = AdaptivePlanner(dict(config)).decide(
-        task, manifest=manifest, input_tokens=actual_input,
-        output_tokens=max_tokens, model=model, budget=budget, envelope=route,
-        preference=str(route.get("preference") or route.get("mode") or "adaptive"),
-    )
-    value = decision.as_dict()
-    if not decision.eligible or decision.route is None:
-        return capability_rejection(decision.reason, decision=value)
-    qualified = decision.route
-    if qualified.get("prompt_contract") != expected_prompt:
-        return capability_rejection("The actual prompt contract has no matching qualification.", decision=value)
-    if qualified.get("recipe_version") != str(route.get("recipe_version") or "direct-v1"):
-        return capability_rejection("The selected recipe has no matching qualification.", decision=value)
-    if payload is not None and qualified.get("execution_settings_hash") != execution_settings_identity(payload):
-        return capability_rejection("The actual model settings differ from the qualified execution.", decision=value)
-    if payload is not None:
-        context = payload.get("options", {}).get("num_ctx")
-        limits = qualified["limits"]
-        if (type(context) is not int or context > limits["max_context_tokens"]
-                or context < actual_input + max_tokens + limits.get("context_reserve_tokens", 0)):
-            return capability_rejection("The actual allocated context is outside the measured execution envelope.", decision=value)
-    if check_backend:
-        identity_reader = getattr(runtime, "execution_identity", None)
-        if not callable(identity_reader):
-            return capability_rejection("The serving backend cannot verify its complete execution identity.", decision=value)
-        try:
-            actual_identity = identity_reader(model, provider=str(qualified["provider"]), payload=payload)
-        except Exception:
-            actual_identity = None
-        if not isinstance(actual_identity, Mapping) or any(
-            actual_identity.get(field) != qualified.get(field)
-            for field in ("model_digest", "provider", "quantization", "tokenizer_digest", "template_digest", "runtime_version", "device", "device_kind")
-        ):
-            return capability_rejection("The serving backend identity differs from the measured execution.", decision=value)
-        allocated = actual_identity.get("allocated_context_tokens")
-        if str(qualified.get("provider", "")).startswith("llama.cpp"):
-            measured_allocation = qualified.get("performance", {}).get("max_context_tokens")
-            if (type(allocated) is not int or type(measured_allocation) is not int
-                    or not 0 < allocated <= measured_allocation
-                    or actual_input + max_tokens + qualified["limits"].get("context_reserve_tokens", 0)
-                    > actual_identity.get("max_context_tokens", 0)):
-                return capability_rejection("The native server allocation is outside its measured envelope.", decision=value)
-        if qualified.get("provider") == "ollama":
-            reader = getattr(runtime, "model_digest", None)
-            try:
-                actual_digest = reader(model) if callable(reader) else None
-            except Exception:
-                actual_digest = None
-            if actual_digest != qualified.get("model_digest"):
-                return capability_rejection("The installed model artifact changed; refresh its qualification.", decision=value)
-        if budget is not None and float(qualified["p95_total_ms"]) > budget.deadline.remaining_seconds * 1000:
-            return capability_rejection("The measured execution no longer fits after backend admission.", decision=value)
-    return {"success": True, "strategy": value, "qualification": qualified}
-
-
 def installed_policy(config: Mapping[str, Any]) -> bool:
     """Distinguish a resolved installation from a portable source/test catalog."""
     return "_execution_manifest" in config or "_capability_evidence_path" in config
@@ -439,12 +326,33 @@ def installed_policy(config: Mapping[str, Any]) -> bool:
 
 def capability_snapshot(config: Mapping[str, Any], manifest: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """One compact operator projection used by status, desktop and clients."""
+    from .features import FeatureSet
+    from .model_capability_matrix import TASK_ACTIONS
+    from .operation_contracts import operation_actions, operation_enabled
+
     manifest = load_execution_manifest(config) if manifest is None else manifest
+    features = FeatureSet({**config, "_execution_manifest": manifest})
+    configured_actions = {
+        tool: set(operation_actions(tool, features)) if operation_enabled(features, tool) else set()
+        for tool in {tool for operations in TASK_ACTIONS.values() for tool, _action in operations}
+    }
+    configured_kinds = [
+        kind for kind, operations in TASK_ACTIONS.items()
+        if any(action in configured_actions[tool] for tool, action in operations)
+    ]
+    for kind, enabled in (
+        ("preprocess", features.preprocessing),
+        ("embedding", features.embedding_retrieval_enabled),
+        ("laya_advice", features.laya),
+    ):
+        if enabled and kind not in configured_kinds:
+            configured_kinds.append(kind)
     tasks = {}
     for kind, cell in manifest.get("tasks", {}).items():
         routes = cell.get("routes", ())
         tasks[kind] = {
             "state": cell["state"], "reason": cell["reason"], "quality": cell.get("quality", "unknown"),
+            "configured": kind in configured_kinds,
             "route_count": len(routes),
             "routes": [{key: route.get(key) for key in (
                 "model", "model_digest", "provider", "device", "device_kind", "purpose", "language",
@@ -454,5 +362,6 @@ def capability_snapshot(config: Mapping[str, Any], manifest: Mapping[str, Any] |
         }
     return {"schema_version": manifest["schema_version"], "generation_id": manifest["generation_id"],
             "profile": manifest["profile"], "tasks": tasks,
-            "available_kinds": manifest["available_kinds"],
+            "available_kinds": configured_kinds, "evaluated_kinds": manifest["available_kinds"],
+            "provider_readiness": "not_checked",
             "resource_admission": "checked_per_request", "qualification_is_deployment": False}

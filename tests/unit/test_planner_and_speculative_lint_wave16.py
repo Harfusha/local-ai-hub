@@ -24,9 +24,9 @@ def test_planner_safe_int_and_float_overflow():
 
 
 def test_planner_plan_confidence_rounding_and_overflow(tmp_path):
-    # Disabled planner and quality mode should have rounded confidence
-    planner_disabled = AdaptivePlanner(config={"execution_planner": {"enabled": False}})
-    plan = planner_disabled.plan({}, 0, {"confidence": 0.333333333}, 1)
+    # Planner and quality mode should have rounded confidence
+    planner = AdaptivePlanner()
+    plan = planner.plan({}, 0, {"confidence": 0.333333333}, 1)
     assert plan["confidence"] == round(plan["confidence"], 4)
 
     planner_quality = AdaptivePlanner()

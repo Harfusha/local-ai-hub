@@ -4,7 +4,7 @@ from __future__ import annotations
 def test_semantic_request_keeps_one_local_explorer_even_with_strong_evidence():
     from local_ai_hub.planner import AdaptivePlanner
 
-    planner = AdaptivePlanner({"execution_planner": {"direct_confidence": 0.90}})
+    planner = AdaptivePlanner()
     plan = planner.plan(
         {"task_type": "reasoning", "complexity": "fast", "complexity_score": 0, "semantic_required": True},
         risk=0,
@@ -44,13 +44,13 @@ def test_heavy_semantic_request_does_not_get_downgraded_to_explorer():
     )
     assert plan["worker"] is True
     assert plan["explorer"] is False
-    assert plan["reason"] == "direct-qualified-heavy"
+    assert plan["reason"] == "heavy-or-high-risk"
 
 
 def test_quality_mode_preserves_complete_exact_zero_inference():
     from local_ai_hub.planner import AdaptivePlanner
 
-    plan = AdaptivePlanner({"execution_planner": {"direct_confidence": 0.90}}).plan(
+    plan = AdaptivePlanner().plan(
         {"task_type": "code", "complexity": "fast", "complexity_score": 0, "semantic_required": False, "exact_complete": True},
         risk=0, graph={"confidence": 0.99}, evidence_count=20, mode="quality",
     )

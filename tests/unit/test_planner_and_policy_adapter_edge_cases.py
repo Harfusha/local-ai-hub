@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import math
 from pathlib import Path
 from types import SimpleNamespace
 import pytest
@@ -12,39 +11,36 @@ from local_ai_hub import project_policy_adapter
 def test_adaptive_planner_init_with_invalid_configs():
     # None or non-dict config
     p1 = AdaptivePlanner(None)  # type: ignore
-    assert p1.is_enabled() is True
-    assert p1.direct_confidence == 0.93
-    assert p1.worker_below == 0.78
-    assert p1.critic_below == 0.68
     assert p1.critic_risk_score == 4
+    assert p1.graph_weight == 0.65
 
     p2 = AdaptivePlanner("not_a_dict")  # type: ignore
-    assert p2.is_enabled() is True
+    assert p2.critic_risk_score == 4
 
     # Malformed execution_planner value
     p3 = AdaptivePlanner({"execution_planner": "invalid"})
-    assert p3.is_enabled() is True
+    assert p3.critic_risk_score == 4
 
-    # NaN / Inf / bool values in execution_planner
+    # Invalid live planner settings fall back to defaults. Obsolete confidence
+    # thresholds and the old enabled switch no longer control this planner.
     p4 = AdaptivePlanner({
         "execution_planner": {
             "enabled": False,
-            "direct_confidence": float("nan"),
-            "worker_below_confidence": float("inf"),
-            "critic_below_confidence": True,
             "critic_risk_score": float("nan"),
             "graph_weight": -1.0,
             "evidence_weight_per_item": float("inf"),
             "max_evidence_confidence": False,
         }
     })
-    assert p4.is_enabled() is False
-    assert math.isfinite(p4.direct_confidence)
-    assert 0.0 <= p4.direct_confidence <= 1.0
-    assert math.isfinite(p4.worker_below)
-    assert 0.0 <= p4.worker_below <= 1.0
-    assert math.isfinite(p4.critic_below)
     assert p4.critic_risk_score == 4
+    assert p4.graph_weight == 0.0
+    assert p4.evidence_weight_per_item == 0.045
+    assert p4.max_evidence_confidence == 0.35
+    plan = p4.plan(
+        {"task_type": "reasoning", "complexity": "fast", "semantic_required": True},
+        risk=0, graph={"confidence": 0.99}, evidence_count=0,
+    )
+    assert plan["explorer"] is True
 
 
 def test_adaptive_planner_confidence_edge_cases():
