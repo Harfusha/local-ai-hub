@@ -1293,7 +1293,6 @@ class EmbeddingModel:
             if installed_policy(self.config):
                 kwargs.pop("prompt_name", None)
                 kwargs["prompt"] = self._embedding_prompt(query)
-            self._admit_embedding_batch(batch_texts, query=query)
             try:
                 with self._cpu_gate.slot(priority, timeout=auxiliary_timeout(120.0)):
                     # The gate may wait while a model is replaced or its receipt

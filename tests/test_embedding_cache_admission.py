@@ -21,3 +21,30 @@ def test_cached_embedding_does_not_request_physical_admission(monkeypatch):
     assert repeated["embeddings"] == first["embeddings"]
     assert repeated["cache_hits"] == 1
     assert model.calls == 1
+
+
+def test_embedding_admission_occurs_once_after_slot_acquisition(monkeypatch):
+    import threading
+    from contextlib import contextmanager, nullcontext
+    from types import SimpleNamespace
+
+    import local_ai_hub.embeddings as embeddings
+
+    model = _embedding_model(_Cache(), provider="sentence-transformers")
+    model._encoder_lock = threading.RLock()
+    model._execution_local = threading.local()
+    model._model = SimpleNamespace(prompts={}, encode=lambda *a, **kw: [[1.0, 2.0]])
+    events = []
+
+    @contextmanager
+    def slot(*args, **kwargs):
+        events.append("slot")
+        yield
+
+    model._cpu_gate = SimpleNamespace(slot=slot)
+    monkeypatch.setattr(model, "_admit_embedding_batch", lambda *a, **kw: events.append("admit"))
+    monkeypatch.setattr(model, "_embedding_input_tokens", lambda *a, **kw: 1)
+    monkeypatch.setattr(embeddings, "auxiliary_call", lambda **kw: nullcontext())
+    vectors, _ = embeddings.EmbeddingModel._encode_st_batch(model, ["text"], query=False, priority=1)
+    assert vectors == [[1.0, 2.0]]
+    assert events == ["slot", "admit"]
