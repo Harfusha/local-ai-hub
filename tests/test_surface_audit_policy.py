@@ -16,8 +16,6 @@ from local_ai_hub.agent_surface import (
     ("local_ai_task", {"action": "candidate_advance"}),
     ("local_ai_task", {"action": "submit", "job_action": "eval_suite"}),
     ("local_ai_task", {"action": "batch", "tasks": [{"action": "hardware_benchmark"}]}),
-    ("local_ai_repo", {"action": "route"}),
-    ("local_ai_repo", {"action": "pipeline", "steps": [{"action": "route"}]}),
     ("local_ai_coord", {"action": "curate_dataset"}),
     ("local_ai_coord", {"action": "context_compile", "include_diagnostics": True}),
     ("local_ai_repo", {"action": "context", "include_diagnostics": True}),
@@ -27,6 +25,10 @@ def test_operator_diagnostics_are_identified_before_execution(tool, arguments):
 
 
 @pytest.mark.parametrize("tool,arguments", [
+    ("local_ai_repo", {"action": "route"}),
+    ("local_ai_repo", {"action": "pipeline", "steps": [{"action": "route"}]}),
+    ("local_ai_task", {"action": "route"}),
+    ("local_ai_task", {"action": "submit", "job_action": "route"}),
     ("local_ai_repo", {"action": "diagnose"}),
     ("local_ai_repo", {"action": "code_index"}),
     ("local_ai_task", {"action": "review"}),
@@ -55,6 +57,8 @@ def test_alternate_http_entry_points_cannot_bypass_diagnostic_policy(method, pat
 
 
 def test_code_diagnostics_and_aggregate_telemetry_metrics_remain_working_surfaces():
+    assert not diagnostic_http_operation("POST", "/api/route", {})
+    assert not diagnostic_http_operation("POST", "/api/async-jobs", {"action": "submit", "job_action": "route"})
     assert not diagnostic_http_operation("POST", "/api/code/diagnostics", {})
     assert not diagnostic_http_operation("GET", "/api/metrics", {})
     assert not diagnostic_http_operation("GET", "/api/telemetry/report", {})
@@ -118,7 +122,7 @@ def test_receipt_http_binding_cannot_manufacture_a_missing_repository_root(monke
 
 @pytest.mark.parametrize("payload", [
     {"action": " SUBMIT ", "job_action": " Hardware_Benchmark "},
-    {"action": "submit", "job_action": " ROUTE "},
+    {"action": "submit", "job_action": " BENCHMARK "},
 ])
 def test_http_async_diagnostic_gate_matches_existing_dispatch_normalization(payload):
     assert diagnostic_http_operation("POST", "/api/async-jobs", payload)
