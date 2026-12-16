@@ -1,35 +1,31 @@
 from __future__ import annotations
 
 import contextvars
-import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
 
-from capability_evidence_support import config as evidence_config, evidence
-from local_ai_hub.model_capability_matrix import execution_settings_identity, load_execution_manifest
+from capability_evidence_support import config as evidence_config
+from local_ai_hub.model_capability_matrix import execution_settings_identity
 from local_ai_hub.operational_mode import set_operational_mode
 from local_ai_hub.scheduler import AffinityScheduler, QueueFullError, SchedulerTimeoutError
 
 
 def _fixture(tmp_path, *, prepare=None):
-    config = {**evidence_config(), "_execution_manifest": {},
+    config = {**evidence_config(),
               "server": {"state_dir": str(tmp_path)}, "ollama": {"enabled": True},
               "models": {"fast_code": "small:1.5b"},
               "model_execution": {"fast": {"context_tokens": 4096, "max_context_tokens": 4096}},
               "scheduler": {"switch_cooldown_seconds": 0}}
     payload = {"model": "small:1.5b", "options": {"num_gpu": 0, "num_thread": 1, "num_ctx": 4096, "num_predict": 64}}
-    source = evidence()
-    for group in ("installed", "qualifications", "host_results"):
-        source[group][0]["execution_settings_hash"] = execution_settings_identity(payload)
+    source = {}
     path = tmp_path / "model-capability-evidence.json"
-    path.write_text(json.dumps(source))
-    route = load_execution_manifest(config)["tasks"]["classify"]["routes"][0]
-    resource = {key: route[key] for key in ("model", "qualification_id", "model_digest", "provider", "device",
-                                          "device_kind", "runtime_version", "execution_settings_hash")}
-    resource.update(required_memory_bytes=route["performance"]["peak_memory_bytes"], cpu_threads=1, payload=payload)
+    resource = {"route_kind": "runtime_cpu", "model": payload["model"], "provider": "ollama",
+                "device_kind": "cpu", "model_digest": "a" * 64, "model_size_bytes": 90_000_000,
+                "required_memory_bytes": 256_000_000, "cpu_threads": 1,
+                "execution_settings_hash": execution_settings_identity(payload), "payload": payload}
     prepared = []
 
     def prepare_model(model, **kwargs):
@@ -77,14 +73,43 @@ def test_explicit_cpu_dispatch_preserves_caller_context_and_does_not_claim_exter
         scheduler.close()
 
 
-@pytest.mark.parametrize("failure", ["missing_telemetry", "revoked", "changed_payload", "wrong_budget", "gaming"])
-def test_cpu_resource_admission_never_loads_unqualified_unmeasured_or_paused_work(tmp_path, failure):
+def test_cpu_resource_envelope_needs_no_quality_manifest(tmp_path):
+    scheduler, resource, _prepared, _source, path = _fixture(tmp_path)
+    path.write_text("unavailable")
+    try:
+        validated = scheduler._validated_execution_resource(resource["model"], resource)
+        assert validated["model"] == resource["model"]
+        assert validated["required_memory_bytes"] == resource["required_memory_bytes"]
+    finally:
+        scheduler.close()
+
+
+def test_definitive_capacity_rejection_finishes_before_dispatch(tmp_path):
+    scheduler, resource, prepared, _source, _path = _fixture(tmp_path)
+    scheduler._claim_cpu_execution = lambda _resource: {
+        "state": "rejected", "reason": "cpu_memory_estimate_unavailable", "retryable": False,
+    }
+    try:
+        result = scheduler.submit(
+            resource["model"], source="test", execute=lambda: pytest.fail("rejected job executed"),
+            wait_timeout=2, execution_resource=resource,
+        )
+        assert result["success"] is False
+        assert result["operation_not_started"] is True
+        assert result["terminal"] is True and result["retryable"] is False
+        assert result["admission"]["reason"] == "cpu_memory_estimate_unavailable"
+        assert not prepared and not scheduler._pending
+    finally:
+        scheduler.close()
+
+
+@pytest.mark.parametrize("failure", ["missing_telemetry", "invalid_identity", "changed_payload", "wrong_budget", "gaming"])
+def test_cpu_resource_admission_checks_live_requirements_before_loading(tmp_path, failure):
     scheduler, resource, prepared, source, path = _fixture(tmp_path)
     if failure == "missing_telemetry":
         scheduler.runtime.cpu_resource_status = lambda: {"available": False}
-    elif failure == "revoked":
-        source["qualifications"][0]["revoked"] = True
-        path.write_text(json.dumps(source))
+    elif failure == "invalid_identity":
+        resource["model_digest"] = "not-a-runtime-digest"
     elif failure == "changed_payload":
         resource["payload"]["options"]["num_thread"] = 2
     elif failure == "wrong_budget":

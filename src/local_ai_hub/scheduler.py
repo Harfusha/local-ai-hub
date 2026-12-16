@@ -1437,6 +1437,10 @@ class AffinityScheduler:
             }
             if job.gpu_outcome_unknown or job.cpu_outcome_unknown:
                 result.update(outcome_unknown=True, terminal=True, retryable=False)
+            elif (not job.started_at and admission.get("state") == "rejected"
+                  and admission.get("retryable") is False):
+                result.update(operation_not_started=True, terminal=True, retryable=False,
+                              error_code=admission.get("reason") or "capacity_admission_rejected")
             if job.model_switch_receipt is not None:
                 result["_lah_scheduler_model_switch"] = dict(job.model_switch_receipt)
             return result
@@ -1687,12 +1691,30 @@ class AffinityScheduler:
             return True
         return bool(snapshot["reservation"] is not None or snapshot["leases"])
 
+    def _defer_or_reject_capacity_locked(self, job: Job, admission: dict[str, Any]) -> bool:
+        """Finish a definitive pre-dispatch rejection; defer only transient pressure."""
+        job.admission = {key: value for key, value in admission.items() if key != "payload"}
+        if admission.get("state") == "rejected" and admission.get("retryable") is False:
+            if job in self._pending:
+                self._pending.remove(job)
+                job.error = f"capacity admission rejected: {admission.get('reason', 'unavailable')}"
+                job.finished_at = time.monotonic()
+                job.done.set()
+                self._cond.notify_all()
+            return False
+        job.capacity_retry_at = time.monotonic() + 1.0
+        return False
+
     def _claim_job_capacity(self, job: Job) -> bool:
+        if job.done.is_set():
+            return False
         if job.execution_resource is not None:
             admission = self._claim_cpu_execution(job.execution_resource)
             job.admission = {key: value for key, value in admission.items() if key != "payload"}
-            job.capacity_retry_at = 0.0 if admission.get("state") == "accepted" else time.monotonic() + 1.0
-            return admission.get("state") == "accepted"
+            if admission.get("state") != "accepted":
+                return self._defer_or_reject_capacity_locked(job, admission)
+            job.capacity_retry_at = 0.0
+            return True
         if any(record.get("outcome_unknown") for record in getattr(self, "_cpu_model_leases", {}).values()):
             job.admission = {"state": "rejected", "reason": "cpu_outcome_unknown", "retryable": False}
             return False
@@ -3267,16 +3289,13 @@ class AffinityScheduler:
                 return False
             if not isinstance(models, list) or model not in models:
                 return False
-        from .execution_admission import installed_policy
-        if installed_policy(self.config):
-            from .operational_mode import load_operational_mode, operational_mode_gate_error
-            try:
-                return operational_mode_gate_error(
-                    load_operational_mode(configured_state_dir(self.config)), "prewarm",
-                ) is None
-            except (OSError, RuntimeError, TypeError, ValueError):
-                return False
-        return True
+        from .operational_mode import load_operational_mode, operational_mode_gate_error
+        try:
+            return operational_mode_gate_error(
+                load_operational_mode(configured_state_dir(self.config)), "prewarm",
+            ) is None
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return False
 
     def prewarm(self, model: str) -> bool:
         """Warm one model only while completely idle; never delays queued user work."""
@@ -3306,21 +3325,17 @@ class AffinityScheduler:
             elif not runtime_online and not ensure_running():
                 success = False
             else:
-                from .execution_admission import installed_policy
-                if installed_policy(self.config):
-                    from .operational_mode import load_operational_mode, operational_mode_gate_error
+                from .operational_mode import load_operational_mode, operational_mode_gate_error
 
-                    def should_stop() -> bool:
-                        with self._cond:
-                            queued = bool(self._pending or self._inflight or not self._running)
-                        return queued or operational_mode_gate_error(
-                            load_operational_mode(configured_state_dir(self.config)), "prewarm",
-                        ) is not None
+                def should_stop() -> bool:
+                    with self._cond:
+                        queued = bool(self._pending or self._inflight or not self._running)
+                    return queued or operational_mode_gate_error(
+                        load_operational_mode(configured_state_dir(self.config)), "prewarm",
+                    ) is not None
 
-                    success = self._perform_switch(model, should_stop=should_stop,
-                                                   deadline=time.monotonic() + min(30.0, self.default_caller_wait_timeout))
-                else:
-                    success = self._perform_switch(model)
+                success = self._perform_switch(model, should_stop=should_stop,
+                                               deadline=time.monotonic() + min(30.0, self.default_caller_wait_timeout))
         except Exception as exc:
             with self._cond:
                 if not bool(getattr(exc, "operation_not_started", False)):
