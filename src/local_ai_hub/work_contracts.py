@@ -379,17 +379,6 @@ def _configured_tool_exploration_route(config: Any) -> dict[str, Any]:
     if (not isinstance(model, str) or not model or model != model.strip()
             or len(model) > 256 or "\x00" in model):
         return unavailable
-    llama = config.get("llama_cpp")
-    llama = llama if isinstance(llama, dict) else {}
-    mapped = llama.get("models")
-    mapped = mapped if isinstance(mapped, dict) else {}
-    if str(llama.get("mode", "off")).strip().lower() in {"auto", "on"} and any(
-        str(key).strip().casefold() == model.casefold()
-        or (isinstance(value, dict) and any(str(value.get(field, "")).strip().casefold() == model.casefold()
-                                             for field in ("served_model", "served_id", "model", "name")))
-        for key, value in mapped.items()
-    ):
-        return unavailable
     return {"available": True, "model": model}
 
 
