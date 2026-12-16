@@ -6,16 +6,33 @@ from local_ai_hub import mcp_server
 
 
 def test_benchmark_dispatch_omits_injected_budget_and_rejects_unsupported_controls(mcp_diagnostics_enabled):
-    with patch("local_ai_hub.mcp_server.CLIENT.post", return_value={"success": True}) as post:
+    validation_calls = []
+    original_validate = mcp_server.validate_operation_arguments
+
+    def record_validation(tool, action, arguments, **kwargs):
+        validation_calls.append((tool, action, dict(arguments)))
+        return original_validate(tool, action, arguments, **kwargs)
+
+    with (
+        patch("local_ai_hub.mcp_server.CLIENT.post", return_value={"success": True}) as post,
+        patch.object(mcp_server, "validate_operation_arguments", side_effect=record_validation),
+    ):
         for controls in ({}, {"response_profile": "compact"}):
             result = asyncio.run(mcp_server.mcp.call_tool("local_ai_task", {"action": "benchmark", **controls}))
             assert result[1].get("success") is True
         benchmark_calls = [call for call in post.call_args_list if call.args[0] == "/api/benchmark"]
         assert len(benchmark_calls) == 2
         assert all(call.args[1] == {} for call in benchmark_calls)
+        assert len(validation_calls) == 2
+        assert all("execution_budget" not in call[2] for call in validation_calls)
 
         post.reset_mock()
-        for extra in ({"execution_budget": {"max_model_calls": 1}}, {"model": "fixture"}):
+        validation_calls.clear()
+        for extra in (
+            {"execution_budget": {"max_model_calls": 1}},
+            {"execution_budget": None},
+            {"model": "fixture"},
+        ):
             result = asyncio.run(mcp_server.mcp.call_tool("local_ai_task", {"action": "benchmark", **extra}))
             assert result[1].get("success") is False
         assert not any(call.args[0] == "/api/benchmark" for call in post.call_args_list)
