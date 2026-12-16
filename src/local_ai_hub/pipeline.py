@@ -291,8 +291,7 @@ class LocalAgentPipeline:
             if (result.get("error_code") in {
                 "execution_budget_exceeded", "model_task_not_qualified", "request_deadline_exceeded",
                 "qualified_input_truncated", "execution_estimate_exceeds_deadline", "execution_scope_blocked",
-            } or (installed_policy(self.config) and result.get("success") is False
-                  and not _uncertain_outcome(result))):
+            }):
                 progress.setdefault("canonical", {})[stage] = result
                 return {**result, "success": False, "complete": False, "incomplete": True,
                         "result_kind": "partial_evidence", "canonical": progress.get("canonical", {}),
@@ -909,7 +908,7 @@ class LocalAgentPipeline:
         if unresolved := unresolved_stage(explorer, "explorer"):
             return unresolved
         checkpoint("explorer", explorer=explorer)
-        if bool(plan.get("explorer")) and not explorer.get("success") and self.tool_agent is not None and not _is_repetition_loop(explorer) and not installed_policy(self.config):
+        if bool(plan.get("explorer")) and not explorer.get("success") and self.tool_agent is not None and not _is_repetition_loop(explorer):
             # Tool-calling support varies by local model/template. Retry the exact same
             # bounded stage without tools before degrading the whole pipeline.
             explorer = self.services._generate(
