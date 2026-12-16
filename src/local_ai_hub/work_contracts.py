@@ -365,6 +365,34 @@ def _run_git_patch(command: list[str], patch: str) -> subprocess.CompletedProces
         )
 
 
+def _configured_tool_exploration_route(config: Any) -> dict[str, Any]:
+    """Resolve an explicitly enabled local tool-loop model; runtime checks capability."""
+    unavailable = {"available": False}
+    if not isinstance(config, dict):
+        return unavailable
+    work = config.get("work_orchestrator")
+    work = work if isinstance(work, dict) else {}
+    opt = work.get("tool_exploration")
+    if not isinstance(opt, dict) or opt.get("enabled") is not True:
+        return unavailable
+    model = opt.get("model")
+    if (not isinstance(model, str) or not model or model != model.strip()
+            or len(model) > 256 or "\x00" in model):
+        return unavailable
+    llama = config.get("llama_cpp")
+    llama = llama if isinstance(llama, dict) else {}
+    mapped = llama.get("models")
+    mapped = mapped if isinstance(mapped, dict) else {}
+    if str(llama.get("mode", "off")).strip().lower() in {"auto", "on"} and any(
+        str(key).strip().casefold() == model.casefold()
+        or (isinstance(value, dict) and any(str(value.get(field, "")).strip().casefold() == model.casefold()
+                                             for field in ("served_model", "served_id", "model", "name")))
+        for key, value in mapped.items()
+    ):
+        return unavailable
+    return {"available": True, "model": model}
+
+
 def _bounded_tool_qualification(config: Any, artifacts: Any, runtime: Any) -> dict[str, Any]:
     """Check an operator-reviewed inspection evaluation without inventing evidence."""
     denied = {"qualified": False}

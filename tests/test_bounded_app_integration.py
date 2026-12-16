@@ -24,17 +24,15 @@ def _contract(goal: str, criterion: str | None = None) -> GoalContract:
 
 def _enable_registered_bounded_work(monkeypatch, mcp_server, app):
     """Register both MCP layers from this test's isolated app config."""
-    from capability_evidence_support import execution_manifest_for_operations
-    from local_ai_hub import model_capability_matrix
     from local_ai_hub.features import FeatureSet
 
     isolated_config = dict(app.config)
     for marker in ("_execution_manifest", "_capability_evidence_path", "_assist_evidence_path", "_assist_manifest"):
         isolated_config.pop(marker, None)
-    manifest = execution_manifest_for_operations((("local_ai_work", "submit"),))
-    monkeypatch.setattr(model_capability_matrix, "load_execution_manifest", lambda _config: manifest)
-    features = FeatureSet.from_config({**isolated_config, "_execution_manifest": manifest})
-    assert features.bounded_work_qualified is True
+    isolated_config.setdefault("features", {})["bounded_local_work"] = True
+    isolated_config.setdefault("work_orchestrator", {})["enabled"] = True
+    features = FeatureSet.from_config(isolated_config)
+    assert features.bounded_work_enabled is True
     monkeypatch.setattr(mcp_server, "FEATURES", features)
     # The integration app uses isolated config/state; prevent the MCP module's
     # live-host assist refresh from replacing this test-only feature snapshot.
@@ -189,20 +187,13 @@ def test_registered_mcp_http_bounded_patch_and_real_broker(tmp_path, monkeypatch
     if scenario in {"qualified_tools", "unadvertised_tool"}:
         from types import SimpleNamespace
         from local_ai_hub.tool_agent import ToolAwareLocalAgent
-        from test_bounded_tool_qualification import _fixture
-
-        qualification_config, _, evidence, _, _ = _fixture()
-        app.work_orchestrator._tool_qualification_config = qualification_config
-        original_get = app.artifacts.get
-        def get_artifact(artifact_id, **kwargs):
-            if artifact_id in evidence:
-                return {"success": True, "artifact_id": artifact_id, "next_offset": None, **evidence[artifact_id]}
-            return original_get(artifact_id, **kwargs)
-        monkeypatch.setattr(app.artifacts, "get", get_artifact)
+        app.work_orchestrator._tool_qualification_config = {
+            "work_orchestrator": {"tool_exploration": {"enabled": True, "model": "local:model"}}
+        }
 
         class Runtime:
             def model_digest(self, model):
-                return "a" * 64
+                pytest.fail("qualification must not be queried")
             def request(self, endpoint, payload=None, **kwargs):
                 assert endpoint == "/api/show"
                 return {"capabilities": ["completion", "tools"]}
