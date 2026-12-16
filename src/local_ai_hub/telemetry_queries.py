@@ -9,6 +9,7 @@ from .telemetry import (
 )
 from .telemetry_attempts import inference_attempt_error_type, inference_attempt_status
 from .telemetry_cache import timeline_cache_observation
+from .sqlite_support import connect_sqlite
 
 
 class TelemetryQueryMixin:
@@ -114,25 +115,29 @@ class TelemetryQueryMixin:
 
     def http_latency_estimate(self, action: str, limit: int = 200) -> dict[str, Any]:
         """Return bounded endpoint history for opt-in foreground/async delivery choice."""
-        if not self.enabled:
-            return {"samples": 0, "p95_duration_ms": 0.0, "p99_duration_ms": 0.0}
-        self.flush(0.1)
+        missing = {"samples": None, "p95_duration_ms": None, "p99_duration_ms": None}
+        if not self.enabled or getattr(self, "mode", "full") == "minimal":
+            return {**missing, "state": "disabled"}
         bounded = max(1, min(int(limit), 500))
         try:
-            with closing(self._connect()) as con:
+            # Delivery is a heuristic. Never drain the writer or wait on a
+            # database lock to obtain a slightly fresher historical sample.
+            with closing(connect_sqlite(self.path, read_only=True, timeout_seconds=0.001, wal=False)) as con:
                 rows = con.execute(
                     """SELECT duration_ms FROM events WHERE event_type='http' AND action=?
                        ORDER BY id DESC LIMIT ?""",
                     (str(action)[:160], bounded),
                 ).fetchall()
             values = [float(row[0] or 0.0) for row in rows]
+            if not values:
+                return {"samples": 0, "p95_duration_ms": None, "p99_duration_ms": None, "state": "empty"}
             return {
                 "samples": len(values),
                 "p95_duration_ms": _percentile(values, 0.95),
                 "p99_duration_ms": _percentile(values, 0.99),
             }
         except (sqlite3.OperationalError, sqlite3.DatabaseError):
-            return {"samples": 0, "p95_duration_ms": 0.0, "p99_duration_ms": 0.0}
+            return {**missing, "state": "unavailable"}
 
     def get_timeline_page(
         self,

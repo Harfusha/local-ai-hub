@@ -366,7 +366,6 @@ class HttpPostHelpersMixin:
                 return 400, {"success": False, "error": "conversations require delivery=sync", "terminal": True, "retryable": False}
             return None
         try:
-            estimate = services_module.APP.telemetry.http_latency_estimate(path)
             default_delivery = "auto" if job_action in {"review", "review_diff", "rag_index"} else "sync"
             delivery = str(payload.get("delivery", default_delivery))
             default_budget_ms = (
@@ -374,6 +373,12 @@ class HttpPostHelpersMixin:
                 else 30_000 if job_action == "rag_index" else 0
             )
             budget_ms = float(payload.get("latency_budget_ms", default_budget_ms) or 0)
+            # History only informs an automatic choice with a latency budget.
+            # Explicit delivery must not wait for the telemetry writer.
+            estimate = (
+                services_module.APP.telemetry.http_latency_estimate(path)
+                if delivery.strip().lower() == "auto" and budget_ms > 0 else {}
+            )
             samples = int(estimate.get("samples", 0) or 0)
             queue_age_ms = float(payload.get("queue_age_ms", estimate.get("queue_age_ms", 0)) or 0)
             max_queue_age_ms = float(
