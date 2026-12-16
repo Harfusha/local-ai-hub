@@ -27,3 +27,19 @@ def test_installed_pipeline_recovers_known_tool_failure_without_replaying_unknow
         result = pipeline.solve_repo({"root": str(tmp_path), "task": "find symbol"})
         assert bool(calls) is not unknown
         assert result["success"] is not unknown
+
+
+def test_installed_pipeline_honors_explicit_same_model_refinement(tmp_path):
+    pipeline = _pipeline(tmp_path, {"success": True, "text": "answer", "model": "fast"})
+    pipeline.config["_execution_manifest"] = {"tasks": {}}
+    pipeline.planner.plan = lambda *_: {"explorer": False, "worker": True, "critic": False, "confidence": 0.0}
+    pipeline._select_worker_model = lambda *_args, **_kwargs: "fast"
+    pipeline.same_model_worker_passes = 2
+    calls = []
+    run = pipeline.tool_agent.run
+    pipeline.tool_agent.run = lambda *args, **kwargs: (calls.append(args[1]) or run(*args, **kwargs))
+
+    result = pipeline.solve_repo({"root": str(tmp_path), "task": "find symbol", "mode": "quality"})
+
+    assert result["success"] is True
+    assert calls == ["worker", "worker"]

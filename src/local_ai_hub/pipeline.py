@@ -9,7 +9,7 @@ from typing import Any
 
 from . import __version__
 from .cache import SQLiteCache, SingleFlightCache, TieredCache, stable_hash
-from .execution_admission import request_budgeted, installed_policy
+from .execution_admission import request_budgeted
 from .monotonic_deadline import DeadlineExceededError, MonotonicDeadline, current_deadline, deadline_scope
 from .planner import AdaptivePlanner
 from .budget import estimate_tokens
@@ -1013,7 +1013,7 @@ class LocalAgentPipeline:
             # If heavy and fast intentionally share one model, an optional bounded second pass
             # can improve quality without introducing another model load.
             same_fast_model = worker_model == self.config.get("models", {}).get("fast_code")
-            do_refine = not installed_policy(self.config) and same_fast_model and self.same_model_worker_passes > 1 and (
+            do_refine = same_fast_model and self.same_model_worker_passes > 1 and (
                 mode == "quality" or int(route.get("complexity_score", 0) or 0) >= self.second_pass_min_complexity_score
             )
             if do_refine:
