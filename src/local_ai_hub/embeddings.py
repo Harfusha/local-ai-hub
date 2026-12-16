@@ -1596,8 +1596,6 @@ class EmbeddingModel:
             unique = list(dict.fromkeys(clean_texts))
             batch_size = 1 if self.active_backend == "openvino" and str(self.active_device).upper().startswith("NPU") else self.batch_size
             batches = [unique[start:start + batch_size] for start in range(0, len(unique), batch_size)]
-            for batch in batches:
-                self._admit_embedding_batch(batch, query=query)
             cached = self._encode_uncached(clean_texts, query=query, priority=priority, cache_only=True)
             if cached is not None and cached.get("success") is True:
                 check_auxiliary_budget("cached embedding")
@@ -1821,11 +1819,6 @@ class EmbeddingModel:
                          *, cache_only: bool = False) -> dict[str, Any] | None:
         if not texts:
             return {"success": True, "model": self.model_name, "backend": self.backend, "embeddings": []}
-
-        if installed_policy(self.config):
-            admission_batch_size = 1 if self.active_backend == "openvino" and str(self.active_device).upper().startswith("NPU") else self.batch_size
-            for start in range(0, len(texts), admission_batch_size):
-                self._admit_embedding_batch(texts[start:start + admission_batch_size], query=query)
 
         vectors: list[list[float] | None] = [None] * len(texts)
         missing_texts: list[str] = []
