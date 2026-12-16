@@ -245,33 +245,19 @@ independent tokenizer must provide its observed digest explicitly.
 
 
 def ollama_auxiliary_execution(runtime: Any, model: str, payload: Mapping[str, Any], contract: str) -> dict[str, Any]:
-    """Observe the selected local backend; a configured tag is not provenance."""
+    """Observe the model identity without requiring a resident model."""
     check_auxiliary_budget("auxiliary backend identity")
     try:
         digest = runtime.model_digest(model)
         version = runtime.version()
-        details = runtime.request("/api/show", {"model": model}, timeout=auxiliary_timeout(2.0))
         options = payload.get("options", {})
         device = "cpu" if isinstance(options, Mapping) and options.get("num_gpu") == 0 else ""
-        if not device:
-            rows = runtime.loaded_model_details()
-            for row in rows if isinstance(rows, list) else ():
-                if row.get("name", row.get("model")) != model:
-                    continue
-                if isinstance(row.get("device"), str):
-                    device = row["device"]
-                elif type(row.get("size_vram")) is int and type(row.get("size")) is int and row["size"] > 0:
-                    device = "gpu" if row["size_vram"] > 0 else "cpu"
-                break
-        quantization = details.get("details", {}).get("quantization_level", "") if isinstance(details, Mapping) else ""
-        template = details.get("template", "") if isinstance(details, Mapping) else ""
     except (BudgetExceededError, AuxiliaryAdmissionError):
         raise
     except Exception:
-        digest, version, device, quantization, template = None, None, "", "", ""
+        digest, version, device = None, None, ""
     return auxiliary_identity(model_digest=digest, provider="ollama", device=device,
-        runtime_version=version, payload=payload, contract=contract,
-        quantization=str(quantization), prompt=str(template))
+        runtime_version=version, payload=payload, contract=contract)
 
 
 def admit_auxiliary(
@@ -297,6 +283,8 @@ def admit_auxiliary(
     if not isinstance(execution, Mapping):
         _reject_auxiliary("Actual auxiliary execution identity is unavailable.", "auxiliary_identity_unavailable")
     for key in ("provider", "device", "runtime_version"):
+        if key == "device" and kind == "embedding" and execution.get("provider") == "ollama" and execution.get(key) == "":
+            continue
         if not _bounded_text(execution.get(key)):
             _reject_auxiliary("Actual auxiliary model identity or device is unavailable.", "auxiliary_identity_unavailable")
     if execution.get("execution_settings_hash") != execution_settings_identity(payload):
