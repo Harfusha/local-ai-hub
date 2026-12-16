@@ -8,6 +8,7 @@ from .telemetry import (
     _percentile,
 )
 from .telemetry_attempts import inference_attempt_error_type, inference_attempt_status
+from .telemetry_cache import timeline_cache_observation
 
 
 class TelemetryQueryMixin:
@@ -211,9 +212,7 @@ class TelemetryQueryMixin:
                 "status_code": int(row[13] or 0),
                 "trace_id": str(row[14] or "") or None,
                 "model": str(row[15] or "") or None,
-                "cache_hit": bool(row[16]) if row[2] == "inference" else None,
-                "coalesced": bool(row[17]) if row[2] == "inference" else None,
-                "cache_layer": str(row[18] or "") or None if row[2] == "inference" else None,
+                **timeline_cache_observation(row[2], row[16], row[17], row[18]),
                 "bypass_reason": str(row[19] or "") or None,
                 "task_type": str(row[20] or ""),
                 **({

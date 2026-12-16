@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 from .http_server_proxy import services_module
+from .telemetry_cache import http_cache_observation
 from .http_route_registry import (
     is_desktop_monitor_get,
     POST_ROUTE_SERVICE_METHODS,
@@ -667,9 +668,8 @@ class HttpPostHelpersMixin:
                         status_code=status,
                         response_bytes=len(body),
                         model=str(data.get("model", "")) if isinstance(data, dict) else "",
-                        cache_hit=bool(data.get("cache_hit", False)) if isinstance(data, dict) else False,
+                        **http_cache_observation(data),
                         preprocessed_hit=bool(data.get("preprocessed_hit", False)) if isinstance(data, dict) else False,
-                        cache_layer=str(data.get("cache_layer", "")) if isinstance(data, dict) else "",
                         fallback_used=bool(data.get("fallback_used", False)) if isinstance(data, dict) else False,
                         degraded=bool(data.get("stale_fallback", False) or data.get("degraded", False)) if isinstance(data, dict) else False,
                         route=(">".join(str(x) for x in stages) if stages else str(data.get("strategy", data.get("route", ""))))[:120] if isinstance(data, dict) else "",
