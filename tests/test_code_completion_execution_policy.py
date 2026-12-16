@@ -59,38 +59,42 @@ def test_installed_completion_rejects_invalid_token_envelope_before_generation(v
     assert result["error_code"] == "invalid_request"
 
 
-def test_installed_completion_without_qualification_does_not_start_backend(tmp_path):
-    from test_generation_execution_policy import _service
+def test_installed_completion_runs_without_offline_qualification(tmp_path):
+    from test_generation_execution_policy import MODEL, _service
 
     hub, runtime, _scheduler = _service(tmp_path)
     result = hub.complete_code({"prefix": "def x():"})
-    assert result["error_code"] == "model_task_not_qualified"
-    assert runtime.calls == []
+    assert result["success"] is True, result
+    assert result["validated"] is False
+    assert len(runtime.calls) == 1
+    assert runtime.calls[0]["payload"]["model"] == MODEL
 
 
-def test_qualified_completion_keeps_raw_payload_and_reuses_only_current_receipt(tmp_path):
+def test_installed_scaffold_runs_without_offline_qualification(tmp_path):
+    from test_generation_execution_policy import _service
+
+    hub, runtime, _scheduler = _service(tmp_path)
+    runtime.behavior = lambda **_kwargs: {
+        "response": "def generated():\n    return 42\n", "done": True,
+        "done_reason": "stop", "prompt_eval_count": 30, "eval_count": 8,
+        "_lah_provider": "ollama",
+    }
+    result = hub.task_scaffold({"prompt": "Create a function that returns 42.", "max_tokens": 32})
+
+    assert result["success"] is True, result
+    assert result["validated"] is False
+    assert result["code"] == "def generated():\n    return 42"
+    assert len(runtime.calls) == 1
+
+
+def test_completion_keeps_raw_payload_and_does_not_depend_on_qualification_receipt(tmp_path):
     from test_generation_execution_policy import MODEL, _service
-    from capability_evidence_support import sync_host_result_task_identity
-    from local_ai_hub.budget import estimate_tokens
-    from local_ai_hub.model_capability_matrix import execution_settings_identity
-
     hub, runtime, _scheduler = _service(tmp_path)
     prefix = "def x():\n"
     prompt = f"<|fim_prefix|>{prefix}<|fim_suffix|><|fim_middle|>"
     stop = ["<|fim_prefix|>", "<|fim_suffix|>", "<|fim_middle|>", "<|endoftext|>", "<|file_separator|>"]
-    payload, _ = hub.model_policy.apply_payload(MODEL, {"model": MODEL, "prompt": prompt, "system": "",
-        "stream": False, "keep_alive": "-1", "raw": True, "think": False,
-        "options": {"num_predict": 8, "temperature": 0.0, "stop": stop, "num_gpu": 0, "num_thread": 1}},
-        role="complete_code", input_tokens=estimate_tokens(prompt), output_tokens=8,
-        background=False, preserve_explicit_think=True)
     path = tmp_path / "model-capability-evidence.json"
-    records = json.loads(path.read_text())
-    for group in ("installed", "qualifications", "host_results"):
-        records[group][0].update(prompt_contract="qwen-fim-v1", execution_settings_hash=execution_settings_identity(payload))
-    records["qualifications"][0].update(task_kind="code_generation", purpose="complete_code", domain="code")
-    sync_host_result_task_identity(records)
-    path.write_text(json.dumps(records))
-    runtime.identity = records["installed"][0]
+    assert not path.exists()
     runtime.behavior = lambda **_kw: {"response": "    return 42\n", "done": True, "done_reason": "stop",
         "prompt_eval_count": 30, "eval_count": 5, "_lah_provider": "ollama"}
     args = {"prefix": prefix, "max_tokens": 8}
@@ -100,9 +104,10 @@ def test_qualified_completion_keeps_raw_payload_and_reuses_only_current_receipt(
     actual = runtime.calls[0]["payload"]
     assert actual["raw"] is True and actual["options"]["stop"] == stop
     assert actual["options"]["num_predict"] == 8 and actual["prompt"] == prompt
-    assert first["execution_budget"]["usage"]["model_calls"] == 1
+    assert "execution_budget" not in first
     second = hub.complete_code(args)
     assert second["success"] is True and second["cache_hit"] is True and len(runtime.calls) == 1
-    path.write_text("{}")
-    rejected = hub.complete_code(args)
-    assert rejected["error_code"] == "model_task_not_qualified" and len(runtime.calls) == 1
+    assert not path.exists()
+    after_evidence_removal = hub.complete_code(args)
+    assert after_evidence_removal["success"] is True and after_evidence_removal["cache_hit"] is True
+    assert len(runtime.calls) == 1

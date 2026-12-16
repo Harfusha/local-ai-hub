@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from .execution_admission import generation_boundary, request_budgeted
+from .execution_admission import _pure_model_load, generation_boundary, measured_usage, model_input_tokens, request_budgeted
 
 logger = logging.getLogger(__name__)
 
@@ -404,6 +404,7 @@ class ServiceCommandMixin:
         if payload.get("stream") is True:
             return {"success": False, "error": "streaming is intentionally disabled through the affinity queue"}
         explicit_model = str(payload.get("model") or "").strip()
+        model_load = _pure_model_load(endpoint, payload)
         model = explicit_model or str(self.config.get("models", {}).get("general", "qwen2.5-coder:7b"))
         clean = dict(payload)
         clean.pop("_hub_timeout_seconds", None)
@@ -474,6 +475,10 @@ class ServiceCommandMixin:
                 vram_free_mb=vram_free,
                 context_budget_factor=self._battery_context_budget_factor(),
             )
+            clean["model"] = model
+            if model_load:
+                # The policy may add a thinking option. Loading has no generation.
+                clean.pop("think", None)
             # Pre-flight context compaction & ceiling clamp
             if proxy_profile is not None and input_tokens > proxy_profile.prompt_budget_tokens:
                 budget = proxy_profile.prompt_budget_tokens
@@ -502,7 +507,7 @@ class ServiceCommandMixin:
                             sm["content"] = sm["content"].replace("\r\n", "\n").strip()
                     clean["messages"] = system_msgs + other_msgs
 
-        cache_allowed = source != "proxy:opencode" or not clean.get("tools")
+        cache_allowed = not model_load and (source != "proxy:opencode" or not clean.get("tools"))
         if cache_allowed and self.semantic_cache.enabled and len(semantic_query) >= 8:
             sem_scope = stable_hash({"proxy": endpoint, "model": model, "system": clean.get("system", "")})
             sem_val, sem_score = self.semantic_cache.get(sem_scope, semantic_query)
@@ -524,15 +529,44 @@ class ServiceCommandMixin:
 
             def execute() -> dict[str, Any]:
                 interruptible = getattr(self.runtime, "request_interruptible", None)
-                attempt_callback = inference_attempt_callback(
+                attempt_callback = None if model_load else inference_attempt_callback(
                     self.runtime, getattr(self, "telemetry", None), action=source, model=model,
                 )
                 attempt_kwargs = {"on_request_attempt": attempt_callback} if attempt_callback is not None else {}
-                if cancel_event is not None and callable(interruptible):
-                    return interruptible(
-                        endpoint, clean, cancel_event.is_set, timeout=request_timeout, **attempt_kwargs,
-                    )
-                return self.runtime.request(endpoint, clean, timeout=request_timeout, **attempt_kwargs)
+                from .request_budget import BudgetExceededError, current_execution_budget
+                budget = current_execution_budget()
+                ticket = None
+                if budget is not None and endpoint in {"/api/generate", "/api/chat"} and not model_load:
+                    options = dict(clean.get("options") or {})
+                    input_count = model_input_tokens(clean)
+                    if "num_predict" not in options:
+                        options["num_predict"] = min(
+                            int(budget.limits["max_output_tokens"]),
+                            max(1, int(options.get("num_ctx", 0)) - input_count),
+                        )
+                        clean["options"] = options
+                    try:
+                        ticket = budget.reserve(model, input_count, options["num_predict"])
+                    except BudgetExceededError as error:
+                        return error.result()
+                response = {}
+                try:
+                    with generation_boundary(self.config, source, {"model": model, "model_override": True, "local_only": True}):
+                        if cancel_event is not None and callable(interruptible):
+                            response = interruptible(
+                                endpoint, clean, cancel_event.is_set, timeout=request_timeout, **attempt_kwargs,
+                            )
+                        else:
+                            response = self.runtime.request(endpoint, clean, timeout=request_timeout, **attempt_kwargs)
+                    return response
+                finally:
+                    if ticket is not None:
+                        ticket.complete(
+                            input_tokens=measured_usage(response, "prompt_eval_count"),
+                            output_tokens=measured_usage(response, "eval_count"),
+                            confirmed=response.get("done") is True and not response.get("_lah_retry_count")
+                            and not any(response.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress")),
+                        )
 
             result = self.scheduler.submit(
                 model, source=source, execute=execute,
