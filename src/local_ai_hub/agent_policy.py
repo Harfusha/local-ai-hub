@@ -523,7 +523,7 @@ class PolicyEngine:
             )
 
         # 1. Check budget expiration
-        if task and task.task_id:
+        if task and task.task_id and risk_class is not RiskClass.READ:
             try:
                 budget = self.get_budget(task.task_id)
             except BudgetUnavailableError:
