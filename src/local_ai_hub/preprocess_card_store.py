@@ -12,7 +12,7 @@ ENRICHABLE_MODEL_PLACEHOLDERS = ",".join("?" for _ in ENRICHABLE_DETERMINISTIC_M
 FILE_CARD_ENRICHMENT_BLOCKED = """(
     e.status='outcome_unknown'
     OR (e.status='running' AND e.lease_until>?)
-    OR (e.retry_after>? AND COALESCE(e.last_error,'')!='no_qualified_route_within_envelope')
+    OR (e.retry_after>? AND COALESCE(e.last_error,'') NOT IN ('no_qualified_route_within_envelope','model_task_not_qualified'))
 )"""
 DETERMINISTIC_FILE_CARD_MODELS = frozenset({
     *ENRICHABLE_DETERMINISTIC_MODELS,
@@ -206,7 +206,7 @@ class PreprocessCardStoreMixin:
                    ) VALUES(?,?,?,'running',1,0,?,?,NULL,?)
                    ON CONFLICT(content_hash,model,pipeline_version) DO UPDATE SET
                        status='running',attempts=CASE
-                           WHEN e.last_error='no_qualified_route_within_envelope' THEN 1
+                           WHEN e.last_error IN ('no_qualified_route_within_envelope','model_task_not_qualified') THEN 1
                            ELSE e.attempts+1 END,
                        lease_until=excluded.lease_until,claim_id=excluded.claim_id,last_error=NULL,updated_at=excluded.updated_at
                    WHERE e.status!='complete' AND NOT {FILE_CARD_ENRICHMENT_BLOCKED}""",
