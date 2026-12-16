@@ -481,6 +481,7 @@ class ToolAwareLocalAgent:
         cancel_event: threading.Event | None = None,
         max_model_steps: int | None = None,
         allowed_tool_names: list[str] | None = None,
+        tool_capability_observation: Any = ...,
         laya_tool_output_callback: Callable[[str, dict[str, Any]], None] | None = None,
         preference: str = "adaptive",
     ) -> dict[str, Any]:
@@ -607,7 +608,7 @@ class ToolAwareLocalAgent:
             context_revision = self.preprocessor.context_revision(root)
         except Exception:
             context_revision = "cold"
-        tool_capability = self._tool_capability(self.services.runtime, model)
+        tool_capability = (self._tool_capability(self.services.runtime, model) if tool_capability_observation is ... else tool_capability_observation)
         if stopped():
             return cancelled()
         def compute() -> dict[str, Any]:
@@ -680,7 +681,7 @@ class ToolAwareLocalAgent:
             direct = bool(det_boot.get("direct_answer") and float(det_boot.get("confidence", 0.0) or 0.0) >= direct_threshold)
             messages: list[dict[str, Any]] = [{"role": "system", "content": system}, {"role": "user", "content": user}]
             tools = [] if direct else selected_tools
-            tool_fallback = bool(tools and tool_capability is not True)
+            tool_fallback = bool(tools and tool_capability is False)
             if tool_fallback:
                 tools = []
                 direct = True

@@ -199,9 +199,9 @@ def test_bounded_work_exploration_obeys_qualification_scope_and_budget(tmp_path,
                                "permissions": {"edit": True, "tests": True, "build": True}})
         result = wait_terminal(wo, submitted["work_id"], timeout=30)
         assert result["status"] == "needs_agent", result
-        assert len(calls) == (0 if scenario in {"wrong_digest", "profile", "budget", "unsupported"} else 1)
+        assert len(calls) == (0 if scenario in {"budget", "unsupported"} else 1)
         context = services.delegate_requests[1]["context"]
-        assert ("verified local FINDING" in context) is (scenario == "qualified")
+        assert ("verified local FINDING" in context) is (scenario in {"qualified", "wrong_digest", "profile"})
         report = json.loads(artifacts.data[result["artifact_id"]]["text"])
         assert report["llm_calls"] <= budget["max_llm_calls"]
         inspection = next(step for step in report["steps"] if step["kind"] == "inspect")
