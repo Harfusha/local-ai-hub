@@ -604,7 +604,7 @@ class ServiceDelegationMixin:
     @request_budgeted
     def speculative_draft(self, args: dict[str, Any], *, cancel_event: threading.Event | None = None) -> dict[str, Any]:
         """Return a bounded advisory draft with accurately scoped verification."""
-        from .execution_admission import capability_rejection, installed_policy
+        from .execution_admission import installed_policy
 
         reject_retired_tenancy_fields(args)
         aliases = {"prompt", "path", "cwd"} & args.keys()
@@ -615,8 +615,6 @@ class ServiceDelegationMixin:
             if flag in args and type(args[flag]) is not bool:
                 return {"success": False, "error_code": "invalid_request", "error": f"{flag} must be a boolean",
                         "terminal": True, "retryable": False}
-        if installed and args.get("use_cascade") is True:
-            return capability_rejection("Speculative cascade has no qualified end-to-end recipe with an admitted final synthesis budget; use direct-v1.")
 
         def unresolved(result: Any) -> bool:
             return not isinstance(result, dict) or result.get("success") is not True or any(
@@ -681,6 +679,7 @@ class ServiceDelegationMixin:
                 float(args.get("temperature", 0.1)),
                 source="speculative-draft:tier1",
                 priority=5,
+                **({"allow_model_fallback": False, "route": {"task_type": "code", "purpose": "local_ai_task.speculative_draft", "model": draft_model, "advisory_model": draft_model, "local_only": True}} if installed else {}),
                 **({"cancel_event": cancel_event} if cancel_event is not None else {}),
             )
             if unresolved(draft_res):
@@ -703,6 +702,7 @@ class ServiceDelegationMixin:
                     float(args.get("temperature", 0.1)),
                     source="speculative-draft:tier3",
                     priority=5,
+                    **direct_options,
                     **({"cancel_event": cancel_event} if cancel_event is not None else {}),
                 )
                 cascade_layers.append(fast_model)
