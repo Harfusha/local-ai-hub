@@ -292,7 +292,7 @@ def context_pack_guidance() -> str:
     """Compact contract for the guarded repository-context operation."""
     return (
         " Reuse fresh sufficient repository evidence. For exact facts, use bounded indexed/source lookup directly; do not preprocess or compile adaptive context first. "
-        'When non-trivial planning, editing, review or testing lacks sufficient fresh evidence, call `local_ai_repo(action="context", mode="adaptive")` once before native broad discovery. '
+        'When non-trivial planning, editing, review or testing lacks sufficient fresh evidence, optionally use `local_ai_repo(action="context", mode="adaptive")` if it will reduce the work. Native focused source reads remain available. '
         "Preprocess only when the root is unindexed or its evidence is stale; never wait, poll or force-refresh preprocessing. Its adaptive orchestrator fuses deterministic and "
         "indexed evidence with Serena, the built-in code index, bounded lexical search and RAG when available; "
         "It deduplicates and preserves file diversity. "
@@ -428,7 +428,7 @@ def generate_skill_markdown(cfg: dict[str, Any]) -> str:
     repo_gate_lines = [context_pack_guidance().strip()] if fs.repo else []
     if fs.repo and fs.preprocessing:
         repo_gate_lines.append(
-            "On first work in a stable root, inspect `.local-ai.toml` and derive only evidenced exclusions, uncommon source extensions, pinned documentation, and entry points while preserving defaults. "
+            "Use existing fresh repository evidence. Inspect `.local-ai.toml` only when task scope or repository-specific behavior needs it, and preserve defaults. "
             'Register an unindexed root with one idempotent `local_ai_repo(action="preprocess", root="ABSOLUTE_REPOSITORY_ROOT")` call, then continue immediately.'
         )
     if "solve" in fs.supported_repo_actions():
@@ -437,7 +437,7 @@ def generate_skill_markdown(cfg: dict[str, Any]) -> str:
         )
     if fs.repo:
         repo_gate_lines.append(
-            "After edits, run the applicable indexed impact/review/security/evidence check before final validation."
+            "Use indexed impact, review, security or evidence checks when they answer a concrete question; routine edits do not require a separate Hub check before validation."
         )
 
     if "find_files" in fs.supported_repo_actions():
@@ -676,7 +676,7 @@ Read `references/tools.md` for the action inventory and `references/workflows.md
 {laya_guidance}
 {task_action_contract}
 
-Recommended Hub routes (apply the matching route by default):
+Optional Hub routes (use only when they help with the current task):
 {recipe_lines}
 
 Direct ownership is the default. Do not delegate audits, inventory, status checks, or routine work. Use subagents only for independent bounded implementation that materially shortens the critical path, or on explicit request; see the simplified workflow spec.
@@ -1088,7 +1088,7 @@ def generate_global_policy(cfg: dict[str, Any]) -> str:
         review_actions = {"review", "second_opinion"} & set(task_action_list)
         if review_actions == {"review", "second_opinion"}:
             prioritization_bullets.append(
-                "> - **Semantic Review & Second Opinion**: If exposed, use `local_ai_task(action=\"review\")` for evidence-grounded review or `action=\"second_opinion\"` for independent critique; use `compress` only to condense evidence."
+                "> - **Semantic Review & Second Opinion**: Use exposed `review` or `second_opinion` only when independent critique is requested or needed for a concrete uncertainty."
             )
         elif review_actions:
             review_action = next(iter(review_actions))
@@ -1109,9 +1109,8 @@ def generate_global_policy(cfg: dict[str, Any]) -> str:
     prioritization_directive = (
         "> [!IMPORTANT]\n"
         "> ## LOCAL AI HUB TOOL PRIORITY\n"
-        "> ## AUTOMATIC LOCAL AI HUB PRIORITIZATION IN ANTIGRAVITY\n"
-        "> ## MANDATORY LOCAL AI HUB PRIORITIZATION IN CODEX\n"
-        "> Agents (Gemini in Antigravity, Codex, Claude) MUST prioritize `local-ai` MCP tools when the live schema supports the requested operation; when no matching action exists, use the authorized native tool directly:\n"
+        "> ## OPTIONAL LOCAL AI HUB ROUTES\n"
+        "> Use `local-ai` MCP tools when they help with the current task. Ordinary local work may use authorized native tools directly.\n"
         + "\n".join(prioritization_bullets)
     )
 
@@ -1125,7 +1124,7 @@ def generate_global_policy(cfg: dict[str, Any]) -> str:
         "Keep Agent OS tasks/counters. Explicit approval: `task_budget_increase` uses write-authorized broker, absolute root, audit reason; canonical loopback needs no token or special owner/admin token. Failed-task increases preserve status/owner; resume separate. Never edit task storage. `curate_dataset` needs absolute root.\n\n"
         "Explicit approval: `task_repair_session` repairs only unbound tasks via write-authorized broker; require absolute root, task/session IDs and audit reason; bind same task/session to plan.\n\n" if fs.agent_os else "")
         + f"Trigger map:\n{trigger_lines}\n\n"
-        f"Recommended Hub routes (apply the matching route by default):\n{recipe_lines}\n\n"
+        f"Optional Hub routes (use only when they help with the current task):\n{recipe_lines}\n\n"
         "Direct ownership is the default. Do not delegate audits, inventory, status checks or routine work; see the simplified workflow spec.\n"
         f"{task_delegation}\n"
         "- Use native subagents only for independent bounded implementation or an explicit user request.\n"
