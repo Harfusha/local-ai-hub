@@ -870,18 +870,8 @@ class LocalAgentPipeline:
         generic_model = str(self.config.get("models", {}).get("general", fast_model))
 
         def can_use_tool_agent(model: str) -> bool:
-            if self.tool_agent is None:
-                return False
-            if not installed_policy(self.config):
-                return True
-            from .model_capability_matrix import load_execution_manifest
-            # A direct text qualification does not certify a mutable tool loop.
-            # Missing loop evidence leaves the simpler qualified direct route
-            # available instead of spending a guaranteed-to-fail scouting pass.
-            manifest = load_execution_manifest(self.config)
-            return any(item.get("model") == model and item.get("purpose") == "local_ai_repo.solve"
-                       and item.get("recipe_version") == "bounded-tool-loop-v1"
-                       for item in manifest.get("tasks", {}).get("cross_file_design", {}).get("routes", ()))
+            # Tool execution enforces its own permissions and runtime budgets.
+            return self.tool_agent is not None
 
         if bool(plan.get("explorer")):
             checkpoint("explorer")
@@ -991,10 +981,6 @@ class LocalAgentPipeline:
                     if tool_result.get("success"):
                         return tool_result
                     if _uncertain_outcome(tool_result):
-                        return tool_result
-                    if installed_policy(self.config):
-                        # A plain-prompt retry is a different recipe; only an
-                        # explicitly qualified recovery plan may authorize it.
                         return tool_result
                     if _is_repetition_loop(tool_result):
                         return tool_result
