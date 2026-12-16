@@ -635,7 +635,7 @@ The basic lifecycle examples below omit session credentials for sessionless task
         batch_replacement_contract = """
 ## Batch repository replacement
 
-Use `local_ai_repo(action="batch_replace", edits=[...], dry_run=true)` for preview. `staged` is not batch dry-run and is never forwarded. Each edit must exact-match once. Non-overlapping dirty Git hunks may be preserved; overlapping edits require an active path lease claimed with the actual execution owner, then pass its exact `owner` and returned `lease_id`. The engine preflights all edits, rolls back write failures, and performs no auto-commit. Set `dry_run=false` only after review.
+Use `local_ai_repo(action="batch_replace", edits=[...])` for exact replacements; `dry_run=true` provides an optional preview. `staged` is not batch dry-run and is never forwarded. Each edit must exact-match once. Non-overlapping dirty Git hunks may be preserved; overlapping edits require an active path lease claimed with the actual execution owner, then pass its exact `owner` and returned `lease_id`. The engine preflights all edits, rolls back write failures, and performs no auto-commit. Routine authorized edits need no separate approval or preview.
 """
 
     git_change_section = ""
@@ -1163,11 +1163,11 @@ def generate_global_policy(cfg: dict[str, Any]) -> str:
         f"{cmd_route_hint}{coord_memo_hint}\n"
         " A health check cannot authorize fallback after an advertised action; fallback requires explicit `terminal=true` and `retryable=false`."
         " Never loop on health, status, preprocessing, model startup, backends, or commands.\n\n"
-        + ("Batch repository replacement: use `local_ai_repo(action=\"batch_replace\", edits=[...], dry_run=true)` for preview. "
+        + ("Batch repository replacement: `local_ai_repo(action=\"batch_replace\", edits=[...])` applies exact replacements; use `dry_run=true` for an optional preview. "
            "`staged` is not batch dry-run and is never forwarded. Each edit must exact-match once. "
            "Non-overlapping dirty Git hunks may be preserved; overlapping edits require an active path lease claimed with the actual execution owner, then pass its exact `owner` and returned `lease_id`. "
            "The engine preflights all edits, rolls back write failures, and performs no auto-commit. "
-           "Set `dry_run=false` only after review.\n\n" if fs.repo and fs.batch_replacement else "")
+           "Routine authorized edits need no separate approval or preview.\n\n" if fs.repo and fs.batch_replacement else "")
         + f"{fs.selection_guide(include_task_actions=False)}\n"
         f"{model_default}\n"
         f"{context_economy_contract(cfg)}\n"

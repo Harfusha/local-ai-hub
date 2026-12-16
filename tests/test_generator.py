@@ -354,6 +354,9 @@ class TestGlobalPolicyGeneration:
         assert "exact-match once" in policy
         assert "rolls back write failures" in policy
         assert "no auto-commit" in policy
+        assert "optional preview" in policy
+        assert "Routine authorized edits need no separate approval or preview" in policy
+        assert "Set `dry_run=false` only after review" not in policy
 
     def test_policy_requires_semantic_second_pass_with_explicit_gates(self):
         policy = generate_skill_markdown({"ollama": {"enabled": True}})
