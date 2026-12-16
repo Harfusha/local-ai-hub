@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
-from local_ai_hub.service_bounded_assist import ServiceBoundedAssistMixin
+from local_ai_hub.service_bounded_assist import (
+    BOUNDED_ASSIST_PROMPT_CONTRACT, ServiceBoundedAssistMixin, _structured_assist_schema,
+)
 
 
 class Fake(ServiceBoundedAssistMixin):
     def __init__(self, *, output=None, manifest=None):
-        self.config = {"_assist_manifest": manifest or {}}
+        self.config = {"_assist_manifest": manifest or {}, "models": {"fast_code": "small:1.5b"}}
         self.calls = []
         self.output = output
         self.runtime = SimpleNamespace(model_digest=lambda _model, **_kwargs: "a" * 64)
@@ -46,48 +48,77 @@ def request():
             "text": "ERROR disk full", "labels": ["ERROR", "INFO"], "max_tokens": 128}
 
 
-def test_qualified_assist_executes_only_one_bounded_inference():
+def test_structured_schemas_keep_source_spans_and_literal_values():
+    summary = _structured_assist_schema("summarize", "API failed. Service recovered.", {})
+    assert summary["anyOf"][0]["properties"]["spans"]["items"]["enum"] == ["API failed.", "Service recovered."]
+    extract = _structured_assist_schema("extract", "The API returned HTTP 503.", {"status": "integer"})
+    status = extract["anyOf"][0]["properties"]["fields"]["properties"]["status"]["properties"]
+    assert status["span"]["enum"] == [None, "503"]
+    assert status["value"]["type"] == ["integer", "null"]
+
+
+def test_assist_accepts_explicit_configured_reasoning_model():
+    service = Fake(output={"label": "ERROR", "spans": ["ERROR"]})
+    service.config["models"]["reasoning"] = "reasoner:9b"
+    generate = service._generate
+    def generate_selected(*args, **kwargs):
+        return {**generate(*args, **kwargs), "model": args[0]}
+    service._generate = generate_selected
+    result = service.assist({**request(), "model": "reasoner:9b"})
+    assert result["success"] is True
+    assert service.calls[0][0][0] == "reasoner:9b"
+
+
+def test_assist_executes_one_bounded_local_inference_without_receipt_gate():
     service = Fake(output={"label": "ERROR", "spans": ["ERROR"]}, manifest=MANIFEST)
     result = service.assist(request())
     assert result["success"] is True
     assert result["complete"] is True
-    assert result["model_digest"] == "a" * 64
+    assert result["model"] == "small:1.5b"
+    assert result["advisory_only"] is True
+    assert "task_product" not in result
     assert len(service.calls) == 1
-    assert service.calls[0][1]["format"] == "json"
+    schema = service.calls[0][1]["format"]
+    assert schema["anyOf"][0]["properties"]["label"]["enum"] == ["ERROR", "INFO"]
+    assert schema["anyOf"][1]["properties"]["abstain"]["const"] is True
     assert service.calls[0][1]["internal"] is True
+    assert service.calls[0][1]["route"] == {
+        "model": "small:1.5b", "advisory_model": "small:1.5b",
+        "task_kind": "classify", "purpose": "log_level", "local_only": True,
+        "language": "en", "modality": "text", "domain": "general",
+        "prompt_contract": BOUNDED_ASSIST_PROMPT_CONTRACT, "label_count": 2, "field_count": 0,
+    }
 
 
-def test_unqualified_assist_never_calls_model():
+def test_missing_evaluation_manifest_does_not_hide_assist():
     service = Fake(output={"label": "ERROR", "spans": ["ERROR"]})
     result = service.assist(request())
-    assert result["error_code"] == "assist_not_qualified"
-    assert service.calls == []
+    assert result["success"] is True
+    assert len(service.calls) == 1
 
 
-def test_changed_or_unavailable_installed_model_identity_never_runs():
+def test_assist_does_not_refresh_model_digest_as_an_execution_gate():
     for digest in ("b" * 64, None):
-        service = Fake(manifest=MANIFEST)
+        service = Fake(output={"label": "ERROR", "spans": ["ERROR"]}, manifest=MANIFEST)
         service.runtime.model_digest = lambda _model, **_kwargs: digest
         result = service.assist(request())
-        assert result["error_code"] == "assist_model_identity_unavailable"
-        assert result["retryable"] is (digest is None)
-        assert result["terminal"] is (digest is not None)
-        assert service.calls == []
+        assert result["success"] is True
+        assert len(service.calls) == 1
 
 
-def test_assist_requests_fresh_installed_identity():
+def test_assist_does_not_force_refresh_installed_identity():
     service = Fake(output={"label": "ERROR", "spans": ["ERROR"]}, manifest=MANIFEST)
     calls = []
     service.runtime.model_digest = lambda model, **kwargs: calls.append((model, kwargs)) or "a" * 64
     assert service.assist(request())["success"] is True
-    assert calls == [("small:1.5b", {"force_refresh": True})]
+    assert calls == []
 
 
-def test_unsupported_purpose_cannot_relabel_architecture_review():
-    service = Fake(manifest=MANIFEST)
+def test_purpose_is_a_label_not_a_qualification_key():
+    service = Fake(output={"label": "ERROR", "spans": ["ERROR"]}, manifest=MANIFEST)
     result = service.assist({**request(), "purpose": "architecture_review"})
-    assert result["error_code"] == "assist_not_qualified"
-    assert service.calls == []
+    assert result["success"] is True
+    assert len(service.calls) == 1
 
 
 def test_invalid_labels_and_extra_fields_fail_before_generation():
@@ -111,7 +142,7 @@ def test_abstention_is_not_a_completed_task():
     assert result["complete"] is False
     assert result["result"]["abstained"] is True
 
-def test_qualified_assist_cannot_fallback_to_unrelated_model():
+def test_assist_uses_exact_configured_local_model_without_fallback():
     service = Fake(output={"label": "ERROR", "spans": ["ERROR"]}, manifest=MANIFEST)
     result = service.assist(request())
     assert result["success"] is True
@@ -128,7 +159,7 @@ def test_execution_policy_rejection_prevents_inference():
     assert result["error_code"] == "assist_context_unavailable"
     assert service.calls == []
 
-def test_cache_key_is_pinned_to_qualification_and_disables_semantic_reuse():
+def test_assist_cache_scope_uses_model_and_fixed_prompt_contract():
     service = Fake(output={"label": "ERROR", "spans": ["ERROR"]}, manifest=MANIFEST)
     a = service.assist(request())
     assert a["success"] is True
@@ -136,34 +167,16 @@ def test_cache_key_is_pinned_to_qualification_and_disables_semantic_reuse():
     assert len(args["project_config_digest"]) == 64
     assert args["project_config_digest"] == args["semantic_context_fingerprint"]
 
-    import copy
-    changed = copy.deepcopy(MANIFEST)
-    changed["tasks"]["classify"]["routes"][0]["model_digest"] = "b" * 64
-    service2 = Fake(output={"label": "ERROR", "spans": ["ERROR"]}, manifest=changed)
-    service2.runtime.model_digest = lambda _model, **_kwargs: "b" * 64
+    service2 = Fake(output={"label": "ERROR", "spans": ["ERROR"]}, manifest={})
     assert service2.assist(request())["success"] is True
-    assert service2.calls[0][1]["project_config_digest"] != args["project_config_digest"]
+    assert service2.calls[0][1]["project_config_digest"] == args["project_config_digest"]
 
 
-def test_cache_key_changes_with_host_and_output_contract():
-    import copy
-    first = copy.deepcopy(MANIFEST)
-    first["tasks"]["classify"]["routes"][0].update(host_fingerprint="host-a", output_schema_id="schema-a")
-    second = copy.deepcopy(first)
-    second["tasks"]["classify"]["routes"][0].update(host_fingerprint="host-b", output_schema_id="schema-b")
-    services = [Fake(output={"label": "ERROR", "spans": ["ERROR"]}, manifest=m) for m in (first, second)]
-    for service in services:
-        assert service.assist(request())["success"] is True
-    assert services[0].calls[0][1]["project_config_digest"] != services[1].calls[0][1]["project_config_digest"]
-
-def test_invalid_qualification_fails_closed_before_inference():
-    import copy
-    broken = copy.deepcopy(MANIFEST)
-    del broken["tasks"]["classify"]["routes"][0]["provider"]
-    service = Fake(manifest=broken)
-    result = service.assist(request())
-    assert result["error_code"] == "assist_invalid_qualification"
-    assert service.calls == []
+def test_assist_cache_scope_changes_with_requested_purpose():
+    service = Fake(output={"label": "ERROR", "spans": ["ERROR"]})
+    service.assist(request())
+    service.assist({**request(), "purpose": "incident_label"})
+    assert service.calls[0][1]["project_config_digest"] != service.calls[1][1]["project_config_digest"]
 
 
 def test_partial_extraction_keeps_valid_literal_fields_and_rejects_the_original_result():
@@ -219,9 +232,9 @@ def test_repository_search_uses_wildcard_language_and_exact_prompt_contract():
     wrong_prompt = {"tasks": {"summarize": {"state": "green", "routes": [{
         **route, "prompt_contract_id": "other-prompt.v1",
     }]}}}
-    rejected = Fake(output={"summary": "Not qualified.", "spans": ["text"]}, manifest=wrong_prompt)
-    assert rejected.assist({
+    independent = Fake(output={"summary": "A short summary.", "spans": ["text"]}, manifest=wrong_prompt)
+    assert independent.assist({
         "task_kind": "summarize", "purpose": REPOSITORY_SEARCH_PURPOSE,
         "language": "*", "text": "text", "max_tokens": 128,
-    })["error_code"] == "assist_not_qualified"
-    assert rejected.calls == []
+    })["success"] is True
+    assert len(independent.calls) == 1
