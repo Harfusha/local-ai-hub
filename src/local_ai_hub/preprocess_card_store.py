@@ -273,11 +273,14 @@ class PreprocessCardStoreMixin:
     @staticmethod
     def _file_card_deferral_delay(result: dict[str, Any]) -> float | None:
         from . import preprocess as services_module
-        if result.get("terminal") is True or result.get("outcome_unknown") or result.get("cleanup_unconfirmed"):
+        if any(result.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress", "_lah_partial_response")):
             return None
         missing_estimate = result.get("last_admission_reason") == "target_vram_estimate_unavailable"
-        if result.get("preempted"):
+        # A confirmed preemption ends this attempt and can be rescheduled.
+        if result.get("preempted") is True:
             default = 0.0
+        elif result.get("terminal") is True:
+            return None
         elif result.get("retryable") is True or (missing_estimate and result.get("last_admission_state") == "rejected"):
             default = 300.0 if missing_estimate else 60.0
         else:
