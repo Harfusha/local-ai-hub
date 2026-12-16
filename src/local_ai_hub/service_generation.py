@@ -3,7 +3,7 @@ from __future__ import annotations
 from .trace_context import current as current_trace_context, observer
 from .monotonic_deadline import DeadlineExceededError, current_deadline
 from .prompt_contracts import MODEL_SUBSTITUTION_CONTRACT_VERSION, can_substitute_model
-from .execution_admission import (advisory_text_generation, generation_boundary, installed_policy,
+from .execution_admission import (advisory_text_generation, generation_boundary,
                                  measured_usage, model_input_tokens, request_budgeted)
 from .request_budget import BudgetExceededError, ExecutionBudget, current_execution_budget, execution_budget_scope
 from .monotonic_deadline import MonotonicDeadline
@@ -235,10 +235,12 @@ class ServiceGenerationMixin:
                     "error": "The complete input does not fit the active context; narrow the evidence.",
                     "operation_not_started": True, "terminal": True, "retryable": False}
         options = dict(base_payload.get("options", {}))
+        raw_semantic_query = semantic_query
         if not semantic_query and prompt:
             clean_first = re.sub(r"^(TASK|QUESTION|INSTRUCTION|PROMPT|Problem|PROBLEM):\s*", "", prompt.strip(), flags=re.I)
             first_line = clean_first.split("\n\n", 1)[0].splitlines()[0] if clean_first else ""
             if len(first_line.strip()) >= 8:
+                raw_semantic_query = first_line.strip()
                 semantic_query = normalize_query(first_line.strip())
         elif semantic_query:
             semantic_query = normalize_query(semantic_query)
@@ -262,10 +264,17 @@ class ServiceGenerationMixin:
             project_config_digest=project_config_digest,
             project_namespace=project_namespace,
         )
+        # Bind every part of the prompt outside the query to the cache scope.
+        # Ambiguous occurrences cannot safely be replaced by a semantic query.
+        prompt_context = None
+        if isinstance(raw_semantic_query, str) and raw_semantic_query and prompt.count(raw_semantic_query) == 1:
+            before, after = prompt.split(raw_semantic_query, 1)
+            prompt_context = stable_hash({"before": before, "after": after})
         semantic_scope_data = {
             "model": model, "system": system, "options": options, "think": base_payload.get("think"), "execution": execution_scope,
             "context": norm_context_fp, "source": source.split(":", 1)[0], "app_version": __version__,
-            "repository_revision": repository_revision,
+            "repository_revision": repository_revision, "format": base_payload.get("format"),
+            "prompt_context": prompt_context,
         }
         if project_config_digest or project_namespace:
             semantic_scope_data.update({
@@ -286,13 +295,14 @@ class ServiceGenerationMixin:
         # while the source text varies per request. Reusing semantic results here
         # can return a summary of a different document, so only the exact prompt
         # cache is safe for compression.
+        scoped_semantic_context = bool(semantic_context_fingerprint) or bool(repository_revision)
         allow_semantic_cache = (
             use_cache
             and not raw_mode
             and admission_action not in {"compress", "assist", "second_opinion"}
             and not execution_scope["independent_assessment"]
-            and not installed_policy(self.config)
-            and not (is_code_bound and not repository_revision)
+            and prompt_context is not None
+            and (not is_code_bound or scoped_semantic_context)
         )
         started = time.perf_counter()
         cache_layer = "miss"
