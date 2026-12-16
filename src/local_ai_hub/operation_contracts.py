@@ -1863,8 +1863,8 @@ def operation_actions(tool: str, features: Any = None) -> tuple[str, ...]:
             if capability_profile_available(profile, capability_minimum_profile(tool, action))
         )
         gate_attributes = {
-            "local_semantic_analysis": "local_semantic_analysis",
-            "local_code_generation": "local_code_generation_qualified",
+            "local_semantic_analysis": "tasks",
+            "local_code_generation": "code_generation_enabled",
             "bounded_local_work": "bounded_work_enabled",
         }
         actions = tuple(
