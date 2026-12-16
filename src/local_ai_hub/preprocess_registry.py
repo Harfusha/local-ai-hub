@@ -974,6 +974,17 @@ class PreprocessRegistryMixin:
         )
         self._wake_all(); return self.status(resolved)
 
+    @staticmethod
+    def _retry_exhausted_card_failures(con: sqlite3.Connection, now: float, root: str | None = None) -> None:
+        # An explicit resume starts a new attempt window for confirmed failures.
+        # Unknown outcomes and active claims must never be replayed here.
+        scope = " AND content_hash IN (SELECT content_hash FROM file_refs WHERE root=?)" if root is not None else ""
+        con.execute(
+            "UPDATE file_card_enrichment SET attempts=0,retry_after=0,updated_at=? "
+            "WHERE status='failed' AND attempts>=3 AND lease_until<=?" + scope,
+            (now, now, root) if root is not None else (now, now),
+        )
+
     def resume(self, root: str | None = None, *, source: str = "manual") -> dict[str, Any]:
         from . import preprocess as services_module
         if source not in {"manual", "battery"}:
@@ -994,6 +1005,8 @@ class PreprocessRegistryMixin:
             except OSError: pass
             def _resume_all(con: sqlite3.Connection) -> None:
                 con.execute("UPDATE projects SET paused=0, status=CASE WHEN status='paused' THEN 'queued' ELSE status END, retry_after=0, next_check_at=?, updated_at=?", (services_module.time.time(), services_module.time.time()))
+                if source == "manual":
+                    self._retry_exhausted_card_failures(con, services_module.time.time())
                 self._rebalance_processing_slots(con)
             self._write_retry(_resume_all, actor_priority=0)
             self._wake_all()
@@ -1002,6 +1015,8 @@ class PreprocessRegistryMixin:
         def _resume_tx(con: sqlite3.Connection) -> None:
             now = services_module.time.time()
             con.execute("UPDATE projects SET paused=0,status='queued',phase=CASE WHEN phase='complete' THEN 'inventory' ELSE phase END,retry_after=0,next_check_at=?,last_requested_at=? WHERE root=?", (now, now, resolved))
+            if source == "manual":
+                self._retry_exhausted_card_failures(con, now, resolved)
             self._rebalance_processing_slots(con, preferred_root=resolved)
         self._write_retry(_resume_tx, actor_priority=0)
         self._wake_all(); return self.status(resolved)
