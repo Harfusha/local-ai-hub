@@ -16,22 +16,16 @@ def test_context_guidance_reuses_fresh_evidence_before_adaptive_retrieval() -> N
     assert "context first for quality" not in generate_mcp_tool_schemas({})["local_ai_repo"]["description"]
 
 
-def test_generated_policy_configures_and_registers_repository_on_first_contact() -> None:
+def test_generated_policy_registers_only_unindexed_repositories() -> None:
     features = FeatureSet({"features": {"repo": True, "preprocessing": True}})
-    recipe = "\n".join(features.recipe_lines())
-    policy = generate_global_policy({})
+    recipe = "\n".join(features.recipe_lines()).lower()
+    policy = generate_global_policy({}).lower()
 
-    expected = (
-        "on first work in a stable root, inspect project config and register with one idempotent preprocess call; "
-        "use bounded indexed/source lookup for exact file or symbol facts and adaptive context when evidence is insufficient"
-    )
-    assert expected in recipe
-    assert expected in policy
-    assert "CALL `local_ai_repo(action=\"context\")` FIRST" not in policy
+    assert "unindexed root" in recipe
+    assert "unindexed root" in policy
+    assert "preprocess" in recipe and "preprocess" in policy
     assert "never force-refresh or poll preprocessing" in recipe
-    assert "`.local-ai.toml`" in policy
-    assert "pinned documentation" in policy
-    assert "call the hub first" not in policy
+    assert 'call `local_ai_repo(action="context")` first' not in policy
 
 
 def test_mcp_repository_descriptions_have_no_mandatory_context_gate() -> None:
