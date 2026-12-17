@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from .scheduler import QueueFullError
 from .trace_context import current as current_trace_context, observer
 from .monotonic_deadline import DeadlineExceededError, current_deadline
 from .prompt_contracts import MODEL_SUBSTITUTION_CONTRACT_VERSION
@@ -801,6 +802,18 @@ class ServiceGenerationMixin:
                         scheduler_state = str(state)
                     cancel_requested = True
                 except Exception as exc:
+                    if isinstance(exc, QueueFullError) and exc.reason in {
+                        "queue_limit", "gpu_outcome_unknown", "cpu_outcome_unknown",
+                    }:
+                        if probe_generation is not None:
+                            self.breakers.abandon_probe(breaker_key, probe_generation=probe_generation)
+                        # Shared admission cannot be fixed by switching models.
+                        return {
+                            "success": False, "error": str(exc), "error_code": exc.reason,
+                            "model": candidate, "operation_not_started": True,
+                            "admission": exc.admission, "retryable": exc.retryable,
+                            "terminal": exc.terminal,
+                        }
                     retryable = getattr(exc, "retryable", None)
                     if retryable is None:
                         retryable = is_retryable_local_backend_error(exc)

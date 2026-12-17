@@ -524,3 +524,26 @@ def test_generation_respects_short_output_ceiling(tmp_path, limit):
         )
     assert result["success"] is True, result
     assert runtime.calls[0]["payload"]["options"]["num_predict"] == limit
+
+
+@pytest.mark.parametrize("reason", ["queue_limit", "gpu_outcome_unknown", "cpu_outcome_unknown"])
+def test_shared_scheduler_rejection_does_not_switch_models(tmp_path, reason):
+    from local_ai_hub.scheduler import QueueFullError
+
+    service, runtime, scheduler = _service(tmp_path)
+    service.config["models"]["general"] = "custom-local:latest"
+    service.model_policy = ModelExecutionPolicy(service.config)
+
+    def rejected(model, **kwargs):
+        scheduler.calls.append({"model": model})
+        raise QueueFullError("shared capacity unavailable", reason=reason,
+                             retryable=reason == "queue_limit")
+
+    scheduler.submit = rejected
+    result = _generate(service)
+    assert result["success"] is False
+    assert result["error_code"] == reason
+    assert result["operation_not_started"] is True
+    assert result["retryable"] is (reason == "queue_limit")
+    assert len(scheduler.calls) == 1
+    assert runtime.calls == []
