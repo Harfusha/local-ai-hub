@@ -35,8 +35,8 @@ class TestSkillGeneration:
         from local_ai_hub.agent_task_models import GoalContract
         from local_ai_hub.verified_execution import normalize_execution
 
-        skill = generate_skill_markdown({})
-        line = next(line for line in skill.splitlines() if 'action="task_create", root=' in line)
+        workflow = generate_skill_references({})["workflows.md"]
+        line = next(line for line in workflow.splitlines() if 'action="task_create", root=' in line)
         call = ast.parse(line.strip().strip("`"), mode="eval").body
         payload = ast.literal_eval(next(arg.value for arg in call.keywords if arg.arg == "contract"))
         contract = GoalContract.from_dict(payload)
@@ -44,6 +44,14 @@ class TestSkillGeneration:
             contract.acceptance_criteria, contract.slo_profile["verified_execution"],
         )
         assert set(execution["units"]) == set(contract.acceptance_criteria)
+
+    def test_agent_os_details_are_loaded_on_demand(self):
+        skill = generate_skill_markdown({})
+        workflow = generate_skill_references({})["workflows.md"]
+        assert "Skip routine solo edits" in skill
+        assert 'action="task_create", root=' not in skill
+        assert 'action="task_create", root=' in workflow
+        assert "Session-bound task mutations" in workflow
 
     def test_git_change_guidance_tracks_the_enabled_read_surface(self):
         skill = generate_skill_markdown({})
@@ -75,13 +83,16 @@ class TestSkillGeneration:
         assert 'action="definition"' not in guidance
 
     def test_full_single_owner_contract_lives_in_skill_and_policy_points_to_it(self):
-        config = {"ollama": {"enabled": True}, "hardware": {"profile": "high"}}
+        config = {
+            "ollama": {"enabled": True}, "hardware": {"profile": "high"},
+            "models": {"fast_code": "qwen2.5-coder:3b"},
+        }
         skill = generate_skill_markdown(config)
         policy = generate_global_policy(config)
 
         assert "one Local AI Hub installation on one PC serves one human" in skill
         assert "Load `local-ai-orchestrator` for full ownership, scope" in policy
-        assert "Whisper transcription uses CPU by default" in skill
+        assert "Whisper transcription runs locally on CPU" in skill
 
     def test_enabled_backend_skill_contains_all_core_components(self):
         skill = generate_skill_markdown({"ollama": {"enabled": True}, "hardware": {"profile": "high"}, "features": {"local_semantic_analysis": True}})
@@ -99,8 +110,8 @@ class TestSkillGeneration:
     def test_checkpoint_example_contains_complete_canonical_payload(self):
         from local_ai_hub.operation_contracts import validate_operation_call
 
-        skill = generate_skill_markdown({"ollama": {"enabled": True}})
-        line = next(line for line in skill.splitlines() if 'local_ai_coord(action="task_checkpoint"' in line)
+        workflow = generate_skill_references({"ollama": {"enabled": True}})["workflows.md"]
+        line = next(line for line in workflow.splitlines() if 'local_ai_coord(action="task_checkpoint"' in line)
         call = ast.parse(line.strip().strip("`"), mode="eval").body
         arguments = {arg.arg: ast.literal_eval(arg.value) for arg in call.keywords}
         assert validate_operation_call("local_ai_coord", arguments) is None
@@ -186,11 +197,13 @@ class TestSkillGeneration:
         policy = generate_global_policy(config)
         recipes = "\n".join(FeatureSet.from_config(config).recipe_lines())
 
-        for output in (skill, policy, recipes):
+        workflow = generate_skill_references(config)["workflows.md"]
+        for output in (policy, recipes, workflow):
             assert 'memory_record", root="/repo", scope="repository"' not in output
             assert 'local_ai_repo(action="knowledge_query"' in output
             assert "/api/repo/knowledge/manage" in output
             assert "task/session-scoped" in output
+        assert "Skip routine solo edits" in skill
 
 
 class TestSkillReferences:
@@ -218,9 +231,9 @@ class TestSkillReferences:
 
         for generated in (skill, refs["tools.md"], refs["workflows.md"]):
             normalized = generated.lower()
-            assert "qualified semantic assistance is optional" in normalized
+            assert "local text actions are optional and advisory" in normalized
             assert "semantic output is advisory" in normalized
-            assert "state the concrete gate" in normalized
+            assert "state the concrete runtime reason" in normalized
             assert "local_ai_status" not in generated
         assert "local_ai_status" not in policy
 
@@ -237,14 +250,18 @@ class TestSkillReferences:
         for generated in (refs["tools.md"], refs["workflows.md"]):
             normalized = generated.lower()
             assert "deterministic/indexed evidence only" in normalized
-            assert "qualified semantic assistance is optional" not in normalized
-            assert "local_ai_task" not in generated
+            assert "local text actions are optional and advisory" not in normalized
+            if not cfg.get("features", {}).get("tasks", True):
+                assert "local_ai_task" not in generated
+            else:
+                assert 'local_ai_task(action="reason"' not in generated
+                assert 'local_ai_task(action="review"' not in generated
 
     def test_references_include_semantic_handoff_in_tools_card_when_enabled(self):
         refs = generate_skill_references({"ollama": {"enabled": True}})
 
-        assert "qualified semantic assistance is optional" in refs["tools.md"].lower()
-        assert "state the concrete gate" in refs["tools.md"].lower()
+        assert "local text actions are optional and advisory" in refs["tools.md"].lower()
+        assert "state the concrete runtime reason" in refs["tools.md"].lower()
 
     def test_references_required_semantic_second_pass(self):
         cfg = {"ollama": {"enabled": True}}
@@ -253,7 +270,7 @@ class TestSkillReferences:
 
         for generated in (skill, refs["workflows.md"]):
             normalized = generated.lower()
-            assert "qualified semantic assistance is optional" in normalized
+            assert "local text actions are optional and advisory" in normalized
             assert "first obtain the smallest sufficient deterministic/indexed evidence" in normalized
             assert "semantic output is advisory" in normalized
         assert "local_ai_status" in skill
@@ -265,7 +282,7 @@ class TestSkillReferences:
 
         for generated in (skill, refs["workflows.md"]):
             normalized = generated.lower()
-            assert "qualified semantic assistance is optional" in normalized
+            assert "local text actions are optional and advisory" in normalized
             assert "first obtain the smallest sufficient deterministic/indexed evidence" in normalized
             assert "skip when exact evidence already satisfies the requested output" in normalized
         assert "local_ai_status" in skill
@@ -307,6 +324,7 @@ class TestGlobalPolicyGeneration:
         )
 
         low = generate_skill_markdown({"hardware": {"profile": "low"}})
+        low_with_model = generate_skill_markdown({"ollama": {"enabled": True}, "hardware": {"profile": "low"}})
         balanced = generate_skill_markdown({
             "features": {"search_summaries": True, "local_semantic_analysis": True},
             "hardware": {"profile": "balanced"},
@@ -316,22 +334,37 @@ class TestGlobalPolicyGeneration:
                 "prompt_contract_id": ASSIST_PROMPT_CONTRACT_ID,
             }]}}},
         })
-        high = generate_skill_markdown({"features": {"local_semantic_analysis": True, "local_vision": True, "local_code_generation": True, "bounded_local_work": True}, "hardware": {"profile": "high"}})
+        high = generate_skill_markdown({"features": {"local_semantic_analysis": True, "local_code_generation": True, "bounded_local_work": True}, "hardware": {"profile": "high"}})
 
-        assert 'local_ai_task(action="compress")' in low
-        assert 'local_ai_task(action="reason")' not in low
-        assert 'summarize_results=true' not in low
+        assert 'local_ai_task(action="reason", problem="...")' in low
+        assert 'local_ai_task(action="reason", problem="...")' in low_with_model
+        assert 'summarize_results=true' in low
         assert 'local_ai_task(action="reason", problem="...")' in balanced
         assert 'summarize_results=true' in balanced
         assert 'local_ai_work(action="submit"' not in balanced
-        assert 'local_ai_work(action="submit"' not in high
+        assert 'local_ai_work(action="submit"' in high
+        assert "only after high/max profile" not in high
+        assert "qualified task-specific route" not in high
+        assert "explicit feature opt-in" not in high
+        assert "quality gates apply" not in high
+        assert "Model evaluation describes response quality" in high
         gated_high = generate_skill_markdown({"hardware": {"profile": "high"}})
-        assert 'local_ai_task(action="reason")' not in gated_high
+        assert 'local_ai_task(action="reason", problem="...")' in gated_high
         assert 'local_ai_work(action="submit"' not in gated_high
+        disabled = generate_skill_markdown({"features": {"bounded_local_work": False}})
+        assert 'local_ai_work(action="submit"' not in disabled
 
     def test_policy_reuses_fresh_evidence_and_keeps_exact_lookups_bounded(self):
-        generated = (generate_skill_markdown({}),)
-        assert "local-ai-orchestrator" in generate_global_policy({})
+        cfg = {"features": {"preprocessing": True}}
+        generated = (generate_skill_markdown(cfg),)
+        global_policy = generate_global_policy(cfg).lower()
+        references = generate_skill_references(cfg)
+        assert "local-ai-orchestrator" in global_policy
+        assert "optional hub routes (use only when they help with the current task)" in global_policy
+        assert "apply the matching route by default" not in global_policy
+        assert "keep agent os tasks/counters." not in global_policy
+        assert "use bounded `local_ai_repo` when useful" in global_policy
+        assert "every non-trivial repository task: start with indexed" not in global_policy
 
         for content in generated:
             policy = content.lower()
@@ -340,6 +373,15 @@ class TestGlobalPolicyGeneration:
             assert "do not preprocess or compile adaptive context first" in policy
             assert "first useful operation" not in policy
             assert "preprocess\", root=abs_root) exactly once" not in policy
+            assert "only when it is unindexed" in policy
+            assert "routine edits do not require a separate hub check" in policy
+            assert "optionally use `local_ai_repo(action=\"context\"" in policy
+            assert "only when task scope or repository-specific behavior needs it" in policy
+            assert "on first stable-root work" not in policy
+            assert "after edits, run the applicable indexed impact/review/security/evidence check" not in policy
+            assert "optional hub routes (use only when they help with the current task)" in policy
+            assert "apply the matching route by default" not in policy
+            assert "ordinary multi-step solo work needs no task lifecycle" in references["multi-agent.md"].lower()
 
     def test_policy_without_commands_and_rag(self):
         policy = generate_global_policy({"features": {"commands": False, "rag": False}})
@@ -362,8 +404,8 @@ class TestGlobalPolicyGeneration:
         policy = generate_skill_markdown({"ollama": {"enabled": True}})
         normalized = policy.lower()
 
-        assert "qualified semantic assistance is optional" in normalized
-        assert "state the concrete gate" in normalized
+        assert "local text actions are optional and advisory" in normalized
+        assert "state the concrete runtime reason" in normalized
         assert "local_ai_task" in policy
 
     def test_disabled_local_tasks_do_not_claim_mandatory_local_execution(self):
@@ -377,7 +419,7 @@ class TestGlobalPolicyGeneration:
         policy = generate_skill_markdown({"ollama": {"enabled": True}})
         normalized = policy.lower()
 
-        assert "qualified semantic assistance is optional" in normalized
+        assert "local text actions are optional and advisory" in normalized
         assert "semantic output is advisory" in normalized
         assert "local_ai_task" in policy
 
@@ -385,7 +427,7 @@ class TestGlobalPolicyGeneration:
         policy = generate_skill_markdown({"ollama": {"enabled": True}, "features": {"local_semantic_analysis": True}, "hardware": {"profile": "high"}})
         normalized = policy.lower()
 
-        assert "qualified semantic assistance is optional" in normalized
+        assert "local text actions are optional and advisory" in normalized
         assert "skip when exact evidence already satisfies the requested output" in normalized
         assert "local_ai_task" in policy
 
@@ -453,39 +495,28 @@ class TestMcpSchemasGeneration:
         assert "verify_receipt" not in repo_actions_full
         assert "verify_receipt" in schemas_full["local_ai_coord"]["parameters"]["properties"]["action"]["enum"]
 
-    def test_work_schema_keeps_recovery_but_hides_submit_below_high(self):
-        schemas = generate_mcp_tool_schemas({"hardware": {"profile": "balanced"}})
+    def test_work_schema_keeps_recovery_when_submissions_disabled(self):
+        schemas = generate_mcp_tool_schemas({"features": {"bounded_local_work": False}})
         actions = schemas["local_ai_work"]["parameters"]["properties"]["action"]["enum"]
 
         assert "submit" not in actions
         assert {"status", "wait", "get", "cancel"}.issubset(actions)
 
-    def test_work_schema_hides_submit_without_current_qualification(self):
+    def test_work_schema_exposes_submit_without_model_qualification(self):
         schemas = generate_mcp_tool_schemas({"features": {"bounded_local_work": True}, "hardware": {"profile": "high"}})
         work_schema = schemas["local_ai_work"]["parameters"]
         actions = work_schema["properties"]["action"]["enum"]
 
-        assert "submit" not in actions
+        assert {"submit", "continue"}.issubset(actions)
         assert {"status", "wait", "get", "cancel"}.issubset(actions)
 
-    def test_search_summary_option_is_hidden_below_balanced(self):
+    def test_search_summary_option_is_exposed_without_profile_gate(self):
         schemas = generate_mcp_tool_schemas({"hardware": {"profile": "low"}})
 
-        assert "summarize_results" not in schemas["local_ai_repo"]["parameters"]["properties"]
+        assert "summarize_results" in schemas["local_ai_repo"]["parameters"]["properties"]
 
-    def test_search_summary_option_is_exposed_from_cpu_with_exact_qualification(self):
-        from local_ai_hub.model_capability_matrix import (
-            ASSIST_PROMPT_CONTRACT_ID, ASSIST_OUTPUT_SCHEMAS, REPOSITORY_SEARCH_PURPOSE,
-        )
-
-        schemas = generate_mcp_tool_schemas({
-            "features": {"search_summaries": True}, "hardware": {"profile": "cpu"},
-            "_assist_manifest": {"tasks": {"summarize": {"state": "green", "routes": [{
-                "purpose": REPOSITORY_SEARCH_PURPOSE, "language": "*",
-                "output_schema_id": ASSIST_OUTPUT_SCHEMAS["summarize"],
-                "prompt_contract_id": ASSIST_PROMPT_CONTRACT_ID,
-            }]}}},
-        })
+    def test_search_summary_option_is_exposed_without_eval_receipt(self):
+        schemas = generate_mcp_tool_schemas({"hardware": {"profile": "cpu"}})
 
         assert schemas["local_ai_repo"]["parameters"]["properties"]["summarize_results"]["type"] == "boolean"
 
@@ -507,10 +538,11 @@ class TestMcpSchemasGeneration:
     def test_task_schema_tiers_semantic_and_generation_actions(self):
         low = generate_mcp_tool_schemas({"hardware": {"profile": "low"}})["local_ai_task"]["parameters"]["properties"]["action"]["enum"]
         balanced = generate_mcp_tool_schemas({"features": {"local_semantic_analysis": True}, "hardware": {"profile": "balanced"}})["local_ai_task"]["parameters"]["properties"]["action"]["enum"]
-        high = generate_mcp_tool_schemas({"features": {"local_semantic_analysis": True, "local_vision": True, "local_code_generation": True, "local_automation": True}, "hardware": {"profile": "high"}})["local_ai_task"]["parameters"]["properties"]["action"]["enum"]
+        high = generate_mcp_tool_schemas({"features": {"local_semantic_analysis": True, "local_code_generation": True},
+            "automation": {"enabled": True}, "hardware": {"profile": "high"}})["local_ai_task"]["parameters"]["properties"]["action"]["enum"]
 
-        assert "compress" in low and "reason" not in low and "review" not in low
-        assert "reason" in balanced and "review" in balanced and "vision" not in balanced
+        assert {"compress", "reason", "review", "second_opinion"}.issubset(low)
+        assert "reason" in balanced and "review" in balanced and "vision" in balanced
         assert {"vision", "scaffold", "complete_code", "automation"}.issubset(high)
 
         schemas_trimmed = generate_mcp_tool_schemas({
@@ -531,8 +563,9 @@ class TestMcpSchemasGeneration:
         assert properties["dry_run"] == {"type": "boolean", "default": False}
 
     def test_disabled_batch_replacement_is_omitted_from_policy_and_schema(self):
-        policy = generate_global_policy({})
-        properties = generate_mcp_tool_schemas({})["local_ai_repo"]["parameters"]["properties"]
+        config = {"features": {"batch_replacement": False}}
+        policy = generate_global_policy(config)
+        properties = generate_mcp_tool_schemas(config)["local_ai_repo"]["parameters"]["properties"]
         actions = properties["action"]["enum"]
 
         assert "batch_replace" not in policy
@@ -545,16 +578,16 @@ class TestMcpSchemasGeneration:
 
         for name in ("local_ai_repo", "local_ai_task"):
             normalized = schemas[name]["description"].lower()
-            assert "qualified semantic assistance is optional" in normalized
+            assert "local text actions are optional and advisory" in normalized
             assert "semantic output is advisory" in normalized
-            assert "state the concrete gate" in normalized
+            assert "state the concrete runtime reason" in normalized
 
     def test_schema_handoff_contract_respects_status_gate(self):
         schemas = generate_mcp_tool_schemas({"features": {"status": False}, "ollama": {"enabled": True}})
 
         for name in ("local_ai_repo", "local_ai_task"):
             description = schemas[name]["description"]
-            assert "qualified semantic assistance is optional" in description.lower()
+            assert "local text actions are optional and advisory" in description.lower()
             assert "local_ai_status" not in description
 
     @pytest.mark.parametrize(
@@ -569,7 +602,7 @@ class TestMcpSchemasGeneration:
 
         normalized = schemas["local_ai_repo"]["description"].lower()
         assert "deterministic/indexed evidence only" in normalized
-        assert "qualified semantic assistance is optional" not in normalized
+        assert "local text actions are optional and advisory" not in normalized
         assert "local_ai_task" not in schemas["local_ai_repo"]["description"]
 
 
@@ -663,7 +696,17 @@ def test_model_role_guidance_never_promotes_name_inference_to_task_qualification
     cfg = {"ollama": {"enabled": True}, "hardware": {"profile": "high"},
            "models": {"fast_code": "unverified:14b", "heavy_code": "unverified:32b"}}
     skill = generate_skill_markdown(cfg)
-    assert "Configured model roles, not task qualifications" in skill
+    assert "Configured model roles do not prove response quality" in skill
+    assert "bounded advisory vision does not require an evaluation receipt" in skill
     assert "unverified:14b" in skill
     assert "unverified:32b" in skill
     assert "Required semantic second pass" not in skill
+
+
+def test_global_policy_keeps_hub_routing_optional():
+    from local_ai_hub.generator import generate_global_policy
+
+    policy = generate_global_policy({})
+    assert "OPTIONAL LOCAL AI HUB ROUTES" in policy
+    assert "MUST prioritize" not in policy
+    assert "DO NOT use broad native discovery" not in policy
