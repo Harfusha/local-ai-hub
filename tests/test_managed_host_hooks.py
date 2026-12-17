@@ -270,8 +270,6 @@ def test_claude_session_start_receives_static_laya_guidance_without_hub_call(tmp
     from local_ai_hub.repo_plan import host_hooks
     advertise_laya_guidance(monkeypatch)
 
-    warmups = []
-    monkeypatch.setattr(host_hooks, "_trigger_repo_warmup", lambda root: warmups.append(root))
     result = host_hooks.handle_host_event(tmp_path, "claude", {
         "hook_event_name": "SessionStart",
         "session_id": "session-claude",
@@ -280,7 +278,6 @@ def test_claude_session_start_receives_static_laya_guidance_without_hub_call(tmp
         "transcript_path": str(tmp_path / "private.jsonl"),
     })
 
-    assert warmups == [tmp_path]
     assert "additionalContext" in result["hookSpecificOutput"]
     assert "typed Laya advice" in result["hookSpecificOutput"]["additionalContext"]
     assert "private.jsonl" not in json.dumps(result)
@@ -530,7 +527,7 @@ def test_opencode_session_start_and_user_prompt_submit_injects_plan_context(tmp_
     }
     res = handle_host_event(tmp_path, "opencode", session_start_payload)
     assert "additionalContext" in res
-    assert "Local AI Hub Proactive Context" in res["additionalContext"]
+    assert "Routine solo work does not need plans" in res["additionalContext"]
     assert "plan_123" in res["additionalContext"]
     assert "task_1" in res["additionalContext"]
 
@@ -541,9 +538,7 @@ def test_opencode_session_start_and_user_prompt_submit_injects_plan_context(tmp_
         "prompt": "Fix bug in hooks",
     }
     res_prompt = handle_host_event(tmp_path, "opencode", user_prompt_payload)
-    assert "additionalContext" in res_prompt
-    assert "Local AI Hub Proactive Context" in res_prompt["additionalContext"]
-    assert "plan_123" in res_prompt["additionalContext"]
+    assert res_prompt == {}
 
 
 def test_opencode_pre_tool_use_denies_bare_pytest_and_outside_edits(tmp_path):
@@ -748,7 +743,6 @@ def test_gemini_before_tool_keeps_native_small_reads_when_hub_is_offline(tmp_pat
 def test_gemini_session_start_injects_static_laya_context_without_prompt(tmp_path, monkeypatch):
     from local_ai_hub.repo_plan import host_hooks
 
-    monkeypatch.setattr(host_hooks, "_trigger_repo_warmup", lambda root: None)
     advertise_laya_guidance(monkeypatch)
     result = host_hooks.handle_host_event(tmp_path, "gemini_cli", {
         "hook_event_name": "SessionStart",
@@ -1061,3 +1055,17 @@ def test_dependency_install_refuses_incompatible_customization(tmp_path):
     with pytest.raises(ValueError, match="existing"):
         install_superpowers("gemini_cli", repo_root=tmp_path, package_root=tmp_path,
                             executable=sys.executable, operator_authorized=True, consent=True)
+
+
+@pytest.mark.parametrize("host", ["codex", "claude", "opencode"])
+def test_prompt_does_not_repeat_repository_or_task_warmup(tmp_path, monkeypatch, host):
+    from local_ai_hub.repo_plan import host_hooks
+
+    def unexpected(*args):
+        pytest.fail("prompt performed background discovery")
+
+    monkeypatch.setattr(host_hooks, "_fetch_hub_task_summary", unexpected)
+    monkeypatch.setattr(host_hooks, "_active_plan_summary", unexpected)
+    host_hooks.handle_host_event(tmp_path, host, {
+        "hook_event_name": "UserPromptSubmit", "session_id": "s-1", "cwd": str(tmp_path), "prompt": "hello",
+    })

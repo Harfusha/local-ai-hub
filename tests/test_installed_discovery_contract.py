@@ -25,16 +25,16 @@ def test_installed_metadata_matches_enabled_selector_and_nested_schemas(profile)
         "features": {
             "local_semantic_analysis": True,
             "local_code_generation": True,
-            "local_automation": True,
             "bounded_local_work": True,
         },
+        "automation": {"enabled": True},
         "laya": {"enabled": False},
     }
     features = FeatureSet(config)
     schemas = generate_mcp_tool_schemas(config)
     if features.work_orchestrator:
-        assert features.bounded_work_qualified is False
-        assert "submit" not in features.supported_work_actions()
+        assert features.bounded_work_enabled is True
+        assert "submit" in features.supported_work_actions()
     for tool, schema in schemas.items():
         selector = OPERATION_CONTRACTS[tool]["selector_field"]
         actions = schema["parameters"]["properties"][selector]["enum"]
@@ -46,17 +46,19 @@ def test_installed_metadata_matches_enabled_selector_and_nested_schemas(profile)
     assert "laya_decision" not in coord["x-operation-contract"]["actions"]
     assert "laya_decision" not in coord["parameters"]["properties"]["action"]["enum"]
     assert "laya_decision" not in json.dumps(coord)
-    if profile in {"cpu", "integrated", "low"}:
-        assert "reason" not in schemas["local_ai_task"]["x-operation-contract"]["actions"]
-        assert "solve" not in schemas["local_ai_repo"]["x-operation-contract"]["actions"]
+    # These are advisory local operations. The active provider and request
+    # resource envelope are checked at execution; hardware labels do not hide
+    # them from the live action schema.
+    assert "reason" in schemas["local_ai_task"]["x-operation-contract"]["actions"]
+    assert "solve" in schemas["local_ai_repo"]["x-operation-contract"]["actions"]
 
 
-def test_qualified_bounded_work_is_discoverable_from_current_route():
+def test_bounded_work_is_discoverable_without_model_qualification():
     config = qualified_work_config({"hardware": {"profile": "high"}})
     features = FeatureSet(config)
     schema = generate_mcp_tool_schemas(config)["local_ai_work"]
 
-    assert features.bounded_work_qualified
+    assert features.bounded_work_enabled
     assert "submit" in features.supported_work_actions()
     assert "submit" in schema["parameters"]["properties"]["action"]["enum"]
     assert "submit" in schema["x-operation-contract"]["actions"]
@@ -101,7 +103,6 @@ def test_hooks_only_mention_laya_when_enabled_without_probing_hardware(tmp_path,
         return {"laya": {"enabled": enabled}}
 
     monkeypatch.setattr(config, "load_config", load)
-    monkeypatch.setattr(host_hooks, "_trigger_repo_warmup", lambda root: None)
     monkeypatch.setattr(host_hooks, "_fetch_hub_task_summary", lambda root: "")
     result = host_hooks.handle_host_event(tmp_path, host, {
         "hook_event_name": event, "session_id": "fixture", "cwd": str(tmp_path),

@@ -95,19 +95,6 @@ RG_BOUNDED_PATTERN = re.compile(
 
 
 
-def _trigger_repo_warmup(root_str: str) -> None:
-    """Asynchronously warm up repository preprocessing cache on session start."""
-    if not root_str or not _is_hub_online():
-        return
-    try:
-        req = urllib.request.Request(
-            "http://127.0.0.1:11435/api/repo/preprocess",
-            data=json.dumps({"root": root_str}, separators=(",", ":")).encode("utf-8"),
-            headers={"Content-Type": "application/json", "User-Agent": "AntigravityHook"},
-        )
-        urllib.request.urlopen(req, timeout=0.2)
-    except Exception:
-        pass
 
 
 def _fetch_active_task_context(root_str: str) -> str:
@@ -180,7 +167,6 @@ def handle_session_start(payload: dict[str, Any]) -> dict[str, Any]:
     ):
         return {}
     workspace_root = str(workspaces[0]).strip()
-    _trigger_repo_warmup(workspace_root)
     active_task_ctx = _fetch_active_task_context(workspace_root)
 
     guidance = (

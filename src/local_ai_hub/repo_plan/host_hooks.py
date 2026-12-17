@@ -491,17 +491,6 @@ def install_superpowers(
             "dependency": dependency, "host_activation": "not_verified"}
 
 
-def _trigger_repo_warmup(root: Path) -> None:
-    try:
-        import urllib.request
-        req = urllib.request.Request(
-            "http://127.0.0.1:11435/api/repo/preprocess",
-            data=json.dumps({"root": str(root)}).encode("utf-8"),
-            headers={"Content-Type": "application/json", "User-Agent": "HostHook"},
-        )
-        urllib.request.urlopen(req, timeout=0.5)
-    except Exception:
-        pass
 
 
 def _is_hub_online() -> bool:
@@ -1062,12 +1051,10 @@ def handle_host_event(repo_root: str | Path, host: str, payload: Any) -> dict[st
         return _verified_execution_stop(root, payload)
 
     if host in {"codex", "claude"} and event in {"SessionStart", "UserPromptSubmit", "SubagentStart"}:
-        if event == "SessionStart":
-            _trigger_repo_warmup(Path(cwd))
         guidance = _host_context_guidance()
         if event == "SubagentStart":
             guidance += " Respect active task lease boundaries."
-        task_info = _fetch_hub_task_summary(cwd)
+        task_info = _fetch_hub_task_summary(cwd) if event in {"SessionStart", "SubagentStart"} else ""
         if task_info:
             guidance = f"{guidance} {task_info}"
         return {"hookSpecificOutput": {
@@ -1099,20 +1086,20 @@ def handle_host_event(repo_root: str | Path, host: str, payload: Any) -> dict[st
         # OpenCode retains its configured allow/ask flow for all other commands.
         return {}
 
-    if host == "opencode" and event in ("SessionStart", "UserPromptSubmit"):
-        _trigger_repo_warmup(root)
+    if host == "opencode" and event == "SessionStart":
         plan_summary = _active_plan_summary(root)
         parts = [
-            "Local AI Hub Proactive Context: Local AI Hub is active and monitoring repository integrity.",
+            "Local AI Hub is available for useful repository evidence and shared coordination.",
+            "Routine solo work does not need plans, Agent OS tasks, checkpoints or receipts "
+            "unless the user requests formal tracking or coordination requires them. "
+            "Host permissions and explicitly requested validation remain authoritative.",
         ]
         if plan_summary:
             parts.append(f"Active project plan:\n{plan_summary}")
-        parts.append(
-            "Guidance: Prioritize Local AI Hub MCP tools (local_ai_repo, local_ai_artifact, local_ai_coord) "
-            "over broad unconstrained directory searches. Mint authentic receipts via "
-            "local_ai_coord(action='verify_completion') before completing goals."
-        )
         return {"additionalContext": "\n\n".join(parts)}
+
+    if host == "opencode" and event == "UserPromptSubmit":
+        return {}
 
     if host == "opencode" and event == "PreToolUse":
         tool_name = str(payload.get("tool_name") or "")
@@ -1140,7 +1127,6 @@ def handle_host_event(repo_root: str | Path, host: str, payload: Any) -> dict[st
         }}
 
     if event == "SessionStart":
-        _trigger_repo_warmup(root)
         if host in {"gemini_cli", "claude"}:
             return {"hookSpecificOutput": {
                 "additionalContext": _host_context_guidance(),

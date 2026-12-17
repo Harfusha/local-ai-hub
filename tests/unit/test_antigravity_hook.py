@@ -252,15 +252,12 @@ def test_antigravity_hook_session_start_dynamic_task_context(monkeypatch):
         "_fetch_active_task_context",
         lambda root: "Active Local AI Hub task: task_test (active). Next action: Verify tests.",
     )
-    warmup_calls = []
-    monkeypatch.setattr(antigravity_hook, "_trigger_repo_warmup", lambda root: warmup_calls.append(root))
 
     res = antigravity_hook.handle_session_start({"workspacePaths": ["C:\\test_repo"]})
     assert len(res["injectSteps"]) == 1
     sys_msg = res["injectSteps"][0]["systemMessage"]["systemMessage"]
     assert "Active Local AI Hub task: task_test (active)" in sys_msg
     assert "local-ai-orchestrator" in sys_msg
-    assert warmup_calls == ["C:\\test_repo"]
 
 
 def test_antigravity_local_edits_do_not_require_review_or_tests(tmp_path, monkeypatch):
