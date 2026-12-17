@@ -30,7 +30,7 @@ Trigger map:
 - `local_ai_repo` preprocessing: register unindexed roots once; maintenance actions only on request, never retries.
 - `local_ai_task`: optional local advisory text when useful; output is not model-qualified or authoritative, so verify it before relying on it. Exposed actions (review/reason/second_opinion/explore/compress/delegate).
 - Tier-available semantic actions only: `review|reason|second_opinion|explore|compress|delegate`; unavailable actions stay omitted.
-- `local_ai_task` specialized work (code, vision, audio, browser/desktop, benchmark/evaluation, candidate workflows, routing/batch, async jobs): matching requests and exposed actions only.
+- `local_ai_task` specialized work (code, vision, browser/desktop, benchmark/evaluation, candidate workflows, routing/batch, async jobs): matching requests and exposed actions only.
 - `local_ai_task` async jobs (status/wait/result/cancel/continue): require a known job ID; readiness uses `local_ai_status`.
 - `local_ai_coord` repair/deletion/budget/GPU controls require action-specific authorization and audit fields.
 - `local_ai_work`: manage handoffs; bounded submission uses exact paths and optional command allowlists, and the main agent reviews the handoff before integration.
