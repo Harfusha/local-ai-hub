@@ -1100,6 +1100,7 @@ class ServiceDelegationMixin:
                     "error": "No benchmark models are configured.", "operation_not_started": True,
                     "terminal": True, "retryable": False, "results": []}
         results=[]
+        first_unstarted_error = None
         for model in models:
             started=time.perf_counter()
             raw = self._generate(model, "Reply exactly: OK", "", 8, 0.0,
@@ -1113,10 +1114,20 @@ class ServiceDelegationMixin:
             results.append({"model": raw.get("model", model), "success": success,
                 "elapsed_ms": round(elapsed, 1),
                 **{key: raw[key] for key in ("error", "error_code", "terminal", "retryable", "outcome_unknown",
-                    "cleanup_unconfirmed", "in_progress", "eval_count", "execution_budget") if key in raw}})
+                    "operation_not_started", "cleanup_unconfirmed", "in_progress", "eval_count", "execution_budget") if key in raw}})
             if not success:
+                uncertain = any(raw.get(flag) for flag in (
+                    "outcome_unknown", "cleanup_unconfirmed", "in_progress", "timed_out", "cancelled", "partial"))
+                if raw.get("operation_not_started") is True and not uncertain:
+                    # An unavailable model does not invalidate independent suite entries.
+                    first_unstarted_error = first_unstarted_error or raw
+                    continue
                 return {**raw, "success": False, "results": results, "autotune": tuner_status()}
-        return {"success":all(x["success"] for x in results),"results":results,"autotune":tuner_status()}
+        if first_unstarted_error and any(row["success"] for row in results):
+            return {"success": False, "partial": True, "error_code": "benchmark_partial_failure",
+                    "error": "Some configured models could not start.", "results": results, "autotune": tuner_status()}
+        return {**(first_unstarted_error or {}), "success": all(x["success"] for x in results),
+                "results": results, "autotune": tuner_status()}
 
     def evaluation(self, payload: dict[str, Any]) -> dict[str, Any]:
         action = str(payload.get("action", "report")).strip().lower()
