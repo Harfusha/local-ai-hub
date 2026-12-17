@@ -209,3 +209,20 @@ def test_request_metrics_distinguishes_attempts_from_shared_results(tmp_path, mo
         assert unavailable["last_attempt_at"] is None
     finally:
         store.close()
+
+
+def test_request_metrics_distinguishes_zero_attempts_from_missing_evidence(tmp_path):
+    store = TelemetryStore(tmp_path, flush_interval_seconds=0.01)
+    try:
+        store.record(event_type="inference", request_id="shared", cache_hit=True)
+        store.record(event_type="inference", request_id="shared", coalesced=True)
+        store.record(event_type="inference", request_id="legacy")
+        shared = store.request_metrics("shared")
+        legacy = store.request_metrics("legacy")
+        assert shared["inference_attempts"] == 0
+        assert shared["inference_attempts_status"] == "observed_zero"
+        assert shared["last_attempt_success"] is None
+        assert legacy["inference_attempts"] == 0
+        assert legacy["inference_attempts_status"] == "unknown"
+    finally:
+        store.close()
