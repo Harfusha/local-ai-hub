@@ -113,14 +113,14 @@ def laya_checkpoint_configuration(config: Mapping[str, object]) -> tuple[str | N
         )
         fields = {
             "hf_repo_id": isinstance(repo_id, str) and repo_id in TRAINED_MODEL_FILES,
-            "hf_revision": _pinned_revision(revision),
-            "hf_sha256": has_model_identity,
+            "hf_revision": revision == "" or _pinned_revision(revision),
+            "hf_sha256": hashes == {} or has_model_identity,
         }
         return "hf", tuple(field for field, valid in fields.items() if not valid)
     return None, ("checkpoint_path", "revision", "expected_sha256")
 
 
-def _observe_local_laya_hashes(directory: Path) -> dict[str, str]:
+def _observe_local_laya_hashes(directory: Path, *, hf_cache: bool = False) -> dict[str, str]:
     """Identify an operator-selected local snapshot for the worker handoff."""
     root = directory.resolve(strict=True)
     required = {"rl_agent_config.json", "model.safetensors", "tokenizer/tokenizer.json"}
@@ -132,7 +132,13 @@ def _observe_local_laya_hashes(directory: Path) -> dict[str, str]:
             continue
         if not path.is_file():
             raise FileNotFoundError("installed Laya checkpoint is incomplete")
-        if not path.resolve(strict=True).is_relative_to(root):
+        resolved = path.resolve(strict=True)
+        blob_root = root.parent.parent / "blobs"
+        in_cache = (
+            hf_cache and root.parent.name == "snapshots" and _pinned_revision(root.name)
+            and blob_root.is_dir() and resolved.is_relative_to(blob_root.resolve(strict=True))
+        )
+        if not resolved.is_relative_to(root) and not in_cache:
             raise ValueError("local Laya checkpoint contains an external file link")
         digest = hashlib.sha256()
         with path.open("rb") as source:
@@ -230,11 +236,18 @@ def resolve_laya_checkpoint(
 
     repo_id = cast(str, runtime_cfg["hf_repo_id"])
     hf_revision = cast(str, runtime_cfg.get("hf_revision", ""))
-    hf_sha256 = cast(dict[str, str], runtime_cfg["hf_sha256"])
-    checkpoint = download_trained_model(
-        repo_id,
-        hf_revision,
-        hf_sha256,
-        allow_download=laya_downloads_allowed(models_cfg),
-    )
-    return str(checkpoint), hf_revision, hf_sha256
+    hf_sha256 = cast(dict[str, str], runtime_cfg.get("hf_sha256", {}))
+    if hf_revision and hf_sha256:
+        checkpoint = download_trained_model(
+            repo_id, hf_revision, hf_sha256, allow_download=laya_downloads_allowed(models_cfg),
+        )
+        return str(checkpoint), hf_revision, hf_sha256
+    # An unpinned selection may use an existing local snapshot only. Observe
+    # its actual identity and retain any explicitly supplied integrity checks.
+    checkpoint = resolve_runtime_trained_model(repo_id, hf_revision, hf_sha256, allow_download=False)
+    actual_revision = checkpoint.name
+    if not _pinned_revision(actual_revision) or (hf_revision and actual_revision != hf_revision):
+        raise ValueError("local Laya snapshot has no matching immutable revision")
+    observed = _observe_local_laya_hashes(checkpoint, hf_cache=True)
+    observed.update(hf_sha256)
+    return str(checkpoint), actual_revision, observed

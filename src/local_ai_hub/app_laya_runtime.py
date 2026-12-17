@@ -43,7 +43,7 @@ def _configured_laya_checkpoint_revision(runtime_cfg: Mapping[str, Any]) -> str:
         raise RuntimeError("pinned Laya checkpoint is unavailable locally or could not be verified")
     if source == "local":
         return str(runtime_cfg.get("revision") or Path(runtime_cfg["checkpoint_path"]).name)
-    return str(runtime_cfg["hf_revision"])
+    return str(runtime_cfg.get("hf_revision") or "")
 
 
 class AppLayaRuntimeMixin:
@@ -307,6 +307,8 @@ class AppLayaRuntimeMixin:
         if not isinstance(runtime_cfg, dict):
             runtime_cfg = {}
         configured_revision = _configured_laya_checkpoint_revision(runtime_cfg)
+        if not configured_revision:
+            configured_revision = self._resolve_laya_request_checkpoint(runtime_cfg)[1]
         if type(runtime_cfg.get("allow_cpu", True)) is not bool:
             raise RuntimeError("laya.runtime.allow_cpu must be a boolean")
 
@@ -473,6 +475,8 @@ class AppLayaRuntimeMixin:
         if not isinstance(runtime_cfg, dict):
             runtime_cfg = {}
         configured_revision = _configured_laya_checkpoint_revision(runtime_cfg)
+        if not configured_revision:
+            configured_revision = self._resolve_laya_request_checkpoint(runtime_cfg)[1]
 
         canonical_root = str(Path(root).resolve(strict=True))
         project = resolve_project_context(canonical_root, Path(self.config["server"]["state_dir"]))

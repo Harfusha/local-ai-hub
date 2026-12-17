@@ -123,13 +123,13 @@ def test_download_rejects_missing_or_mismatched_checkpoint_file(
     assert len(calls) == 1
 
 
-def test_laya_hugging_face_configuration_requires_pin_and_hashes():
+def test_laya_hugging_face_configuration_rejects_moving_revision():
     source, missing = trained_models.laya_checkpoint_configuration(
         {"hf_repo_id": _LAYA_MODEL, "hf_revision": "main", "hf_sha256": {}}
     )
 
     assert source == "hf"
-    assert {"hf_revision", "hf_sha256"}.issubset(missing)
+    assert missing == ("hf_revision",)
 
 
 def test_laya_hash_manifest_must_cover_weights_and_tokenizer():

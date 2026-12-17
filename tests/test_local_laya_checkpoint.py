@@ -61,3 +61,43 @@ def test_local_checkpoint_identity_is_reused_and_mutation_detected(tmp_path, mon
     (checkpoint / "model.safetensors").write_bytes(b"changed")
     with pytest.raises(ValueError, match="SHA-256 mismatch"):
         trained_models.verify_hash_manifest(checkpoint, hashes)
+
+
+def test_cached_hf_laya_checkpoint_needs_no_manual_pins(tmp_path, monkeypatch):
+    import sys
+
+    revision = "a" * 40
+    snapshot = tmp_path / "models--laya" / "snapshots" / revision
+    (snapshot / "tokenizer").mkdir(parents=True)
+    for name in ("rl_agent_config.json", "model.safetensors", "tokenizer/tokenizer.json"):
+        (snapshot / name).write_bytes(name.encode())
+    calls = []
+
+    def snapshot_download(**kwargs):
+        calls.append(kwargs)
+        return str(snapshot)
+
+    monkeypatch.setitem(sys.modules, "huggingface_hub", SimpleNamespace(snapshot_download=snapshot_download))
+    config = {"hf_repo_id": "Harfusha/local-ai-hub-laya-run-expanded"}
+    assert trained_models.laya_checkpoint_configuration(config) == ("hf", ())
+    path, resolved_revision, hashes = trained_models.resolve_laya_checkpoint(config, {"allow_laya_downloads": True})
+    assert (path, resolved_revision) == (str(snapshot), revision)
+    assert set(hashes) == {"rl_agent_config.json", "model.safetensors", "tokenizer/tokenizer.json"}
+    assert calls[0]["local_files_only"] is True
+    assert calls[0]["revision"] is None
+    trained_models.verify_hash_manifest(snapshot, hashes)
+    (snapshot / "model.safetensors").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        trained_models.verify_hash_manifest(snapshot, hashes)
+
+
+def test_cached_hf_laya_rejects_mismatched_revision(tmp_path, monkeypatch):
+    import sys
+
+    snapshot = tmp_path / ("b" * 40)
+    snapshot.mkdir()
+    monkeypatch.setitem(sys.modules, "huggingface_hub", SimpleNamespace(snapshot_download=lambda **_: str(snapshot)))
+    with pytest.raises(ValueError, match="matching immutable revision"):
+        trained_models.resolve_laya_checkpoint({
+            "hf_repo_id": "Harfusha/local-ai-hub-laya-run-expanded", "hf_revision": "a" * 40,
+        }, {})
