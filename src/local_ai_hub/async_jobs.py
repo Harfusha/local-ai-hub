@@ -1845,6 +1845,7 @@ class AsyncJobManager:
                 result = {
                     "success": False,
                     "error": "async executor returned a non-object result",
+                    "outcome_unknown": True,
                     "retryable": False,
                 }
         except BudgetExceededError as exc:
@@ -1862,7 +1863,10 @@ class AsyncJobManager:
             else:
                 result = {"success": False, "error": str(exc), "retryable": exc.retryable}
         except Exception as exc:
-            result = {"success": False, "error": str(exc), "retryable": True}
+            # The executor may have dispatched before raising. Reconcile the
+            # outcome instead of silently repeating the operation.
+            result = {"success": False, "error": f"async executor raised {type(exc).__name__}",
+                      "outcome_unknown": True, "retryable": False}
         finally:
             _JOB_PROGRESS.reset(progress_token)
             _JOB_CANCELLED.reset(cancel_token)
@@ -1874,9 +1878,11 @@ class AsyncJobManager:
         pre_artifact_available = False
         final = {}
         if type(result.get("success")) is not bool:
-            result = {"success": False, "error": "async executor success must be an explicit boolean", "retryable": False}
+            result = {"success": False, "error": "async executor success must be an explicit boolean",
+                      "outcome_unknown": True, "retryable": False}
         if result.get("success") and str(result.get("state", "")) in {"queued", "running"}:
-            result = {"success": False, "error": "async executor returned non-terminal state", "retryable": True}
+            result = {"success": False, "error": "async executor returned non-terminal state",
+                      "outcome_unknown": True, "retryable": False}
 
         # N06 Phase 1: Pre-check ownership and store artifact outside DB write transaction
         pre_artifact_id = ""

@@ -1659,7 +1659,7 @@ def test_completed_job_returns_artifact_backed_result(tmp_path):
         manager.close()
 
 
-def test_malformed_executor_result_fails_job_without_retry(tmp_path):
+def test_malformed_executor_result_has_unknown_outcome_without_retry(tmp_path):
     scheduler = _Scheduler()
     manager = AsyncJobManager(
         {"server": {"state_dir": str(tmp_path / "state")}, "async_jobs": {"wait_max_seconds": 90}},
@@ -1670,12 +1670,12 @@ def test_malformed_executor_result_fails_job_without_retry(tmp_path):
     try:
         submitted = manager.submit("reason", {"task": "bad result"})
 
-        _wait_for_terminal(manager, submitted["job_id"], "failed")
+        _wait_for_terminal(manager, submitted["job_id"], "outcome_unknown")
         result = manager.result(submitted["job_id"])
 
         assert result["success"] is False
         assert result["retryable"] is False
-        assert manager.status(submitted["job_id"])["state"] == "failed"
+        assert manager.status(submitted["job_id"])["state"] == "outcome_unknown"
     finally:
         manager.close()
 
@@ -2400,5 +2400,30 @@ def test_async_missing_spent_allowance_does_not_replay_an_interrupted_job(tmp_pa
         assert not called
         assert row["state"] == "failed"
         assert json.loads(row["result_json"])["budget_reason"] == "persisted_allowance_unknown"
+    finally:
+        manager.close()
+
+@pytest.mark.parametrize("reply", ["exception", "nonobject", "missing_success", "running"])
+def test_executor_uncertain_outcome_never_replays(tmp_path, reply):
+    manager, _scheduler = _manager(tmp_path)
+    calls = []
+
+    def executor(action, payload):
+        calls.append(action)
+        if reply == "exception":
+            raise RuntimeError("private executor detail")
+        if reply == "nonobject":
+            return None
+        if reply == "missing_success":
+            return {"state": "running"}
+        return {"success": True, "state": "running"}
+
+    manager.executor = executor
+    try:
+        submitted = manager.submit("reason", {"task": "synthetic", "root": str(tmp_path), "request_id": "uncertain-reason"})
+        status = _wait_for_terminal(manager, submitted["job_id"], "outcome_unknown")
+        assert status["attempts"] == 1
+        assert calls == ["reason"]
+        assert manager.retry(submitted["job_id"], str(tmp_path))["outcome_unknown"] is True
     finally:
         manager.close()
