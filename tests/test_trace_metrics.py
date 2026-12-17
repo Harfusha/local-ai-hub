@@ -66,6 +66,13 @@ def test_request_metrics_aggregate_only_matching_inference_usage(tmp_path):
         "avoided_cloud_tokens": 25,
         "gross_avoided_cloud_tokens": 30,
         "net_cloud_token_delta": -12,
+        "coalesced_calls": 0,
+        "inference_attempts": 0,
+        "inference_attempts_status": "unknown",
+        "last_attempt_at": None,
+        "last_attempt_status": "unknown",
+        "last_attempt_error_type": None,
+        "last_attempt_success": None,
     }
 
 
@@ -169,3 +176,36 @@ def test_trace_detail_http_still_returns_bounded_pages(tmp_path, monkeypatch):
     assert handler.responses[0][1]["response_bytes"] == len(
         http_server._json_bytes(handler.responses[0][1])
     )
+
+
+def test_request_metrics_distinguishes_attempts_from_shared_results(tmp_path, monkeypatch):
+    store = TelemetryStore(tmp_path, flush_interval_seconds=0.01)
+    try:
+        import time
+
+        now = time.time()
+        store.record(event_type="inference", request_id="trace-request", cache_hit=True)
+        store.record(event_type="inference", request_id="trace-request", coalesced=True)
+        store.record_stage(stage="inference_attempt", request_id="trace-request", success=False,
+                           error_type="http_503", created_at=now + 0.1)
+        store.record_stage(stage="inference_attempt", request_id="trace-request", success=True,
+                           created_at=now + 0.2)
+        store.record_stage(stage="inference_attempt", request_id="other", success=True,
+                           created_at=now + 0.3)
+        metrics = store.request_metrics("trace-request")
+        assert metrics["inference_events"] == 2
+        assert metrics["cache_hits"] == 1
+        assert metrics["coalesced_calls"] == 1
+        assert metrics["inference_attempts"] == 2
+        assert metrics["inference_attempts_status"] == "observed"
+        assert metrics["last_attempt_at"] == now + 0.2
+        assert metrics["last_attempt_status"] == "success"
+        assert metrics["last_attempt_success"] is True
+
+        monkeypatch.setattr(store, "flush", lambda _timeout: False)
+        unavailable = store.request_metrics("trace-request")
+        assert unavailable["available"] is False
+        assert unavailable["inference_attempts_status"] == "unknown"
+        assert unavailable["last_attempt_at"] is None
+    finally:
+        store.close()

@@ -52,13 +52,22 @@ class TelemetryQueryMixin:
             "avoided_cloud_tokens": 0,
             "gross_avoided_cloud_tokens": 0,
             "net_cloud_token_delta": 0,
+            "coalesced_calls": 0,
+            "inference_attempts": 0,
+            "inference_attempts_status": "unknown",
+            "last_attempt_at": None,
+            "last_attempt_status": "unknown",
+            "last_attempt_error_type": None,
+            "last_attempt_success": None,
         }
         request_id = str(request_id or "").strip()
         if not self.enabled or not request_id or len(request_id) > 128:
             return empty
-        self.flush(0.5)
+        if not self.flush(0.5):
+            return empty
         try:
             with closing(self._connect()) as con:
+                con.execute("BEGIN")
                 row = con.execute(
                     """SELECT COUNT(*),
                               SUM(CASE WHEN event_type='inference' THEN 1 ELSE 0 END),
@@ -68,16 +77,28 @@ class TelemetryQueryMixin:
                               SUM(CASE WHEN event_type='inference' THEN output_tokens ELSE 0 END),
                               SUM(avoided_cloud_tokens),
                               SUM(gross_avoided_cloud_tokens),
-                              SUM(net_cloud_token_delta)
+                              SUM(net_cloud_token_delta),
+                              SUM(CASE WHEN event_type='inference' AND coalesced=1 THEN 1 ELSE 0 END),
+                              SUM(CASE WHEN event_type='stage' AND stage='inference_attempt' THEN 1 ELSE 0 END),
+                              SUM(CASE WHEN event_type='inference' AND (cache_hit=1 OR coalesced=1)
+                                       THEN 1 ELSE 0 END)
                        FROM events WHERE request_id=?""",
+                    (request_id,),
+                ).fetchone()
+                last_attempt = con.execute(
+                    """SELECT created_at, success, error_type FROM events
+                       WHERE request_id=? AND event_type='stage' AND stage='inference_attempt'
+                       ORDER BY created_at DESC, id DESC LIMIT 1""",
                     (request_id,),
                 ).fetchone()
         except (sqlite3.OperationalError, sqlite3.DatabaseError):
             return empty
         inference_events = int(row[1] or 0)
         cache_hits = int(row[2] or 0)
+        attempts = int(row[10] or 0)
+        attempt_status = inference_attempt_status(last_attempt[1], last_attempt[2]) if last_attempt else "unknown"
         return {
-            "available": inference_events > 0,
+            "available": inference_events > 0 or attempts > 0,
             "inference_events": inference_events,
             "cache_hits": cache_hits,
             "cache_hit_rate": round(cache_hits / inference_events, 4) if inference_events else None,
@@ -87,6 +108,18 @@ class TelemetryQueryMixin:
             "avoided_cloud_tokens": int(row[6] or 0),
             "gross_avoided_cloud_tokens": int(row[7] or 0),
             "net_cloud_token_delta": int(row[8] or 0),
+            "coalesced_calls": int(row[9] or 0),
+            "inference_attempts": attempts,
+            "inference_attempts_status": (
+                "observed" if attempts else
+                "observed_zero" if inference_events and int(row[11] or 0) == inference_events else "unknown"
+            ),
+            "last_attempt_at": float(last_attempt[0]) if last_attempt else None,
+            "last_attempt_status": attempt_status,
+            "last_attempt_error_type": (
+                inference_attempt_error_type(last_attempt[1], last_attempt[2]) if last_attempt else None
+            ),
+            "last_attempt_success": True if attempt_status == "success" else False if attempt_status == "failure" else None,
         }
     def recent_http(self, limit: int = 50, *, _flush: bool = True) -> list[dict[str, Any]]:
         """Return recent persisted API requests for the operator request history."""
