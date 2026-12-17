@@ -344,7 +344,7 @@ class ServiceGenerationMixin:
                 failure["outcome_unknown"] = True
             return failure
 
-        def compute_inner() -> dict[str, Any]:
+        def compute_inner(*, skip_primary: bool = False, initial_error: str = "") -> dict[str, Any]:
             nonlocal semantic_score, semantic_miss_reason
             if allow_semantic_cache and semantic_query:
                 detailed_get = getattr(self.semantic_cache, "get_with_reason", None)
@@ -389,7 +389,7 @@ class ServiceGenerationMixin:
             candidates = [requested_model]
             if allow_model_fallback and not sharing_active and not explicit_model:
                 candidates.extend(self._fallback_models(requested_model))
-            errors: list[str] = []
+            errors: list[str] = [initial_error] if initial_error else []
             attempt_failures: list[dict[str, Any]] = []
             retryable_error = False
             circuit_open_error = False
@@ -409,6 +409,8 @@ class ServiceGenerationMixin:
                         retryable=failed["retryable"], recovered=recovered,
                     )
             for index, candidate in enumerate(candidates):
+                if skip_primary and index == 0:
+                    continue
                 if time.monotonic() >= request_deadline:
                     timeout_error = True
                     errors.append("model request deadline exceeded before next attempt")
@@ -1111,6 +1113,9 @@ class ServiceGenerationMixin:
                     )
                 work.capture_trace_identity(current_trace_context())
 
+            subscriber_deadline, subscriber_execution_deadline = request_deadline, execution_deadline
+            subscriber_cancel = cancel_event
+
             def compute_shared(work: Any) -> dict[str, Any]:
                 nonlocal cancel_event, request_deadline, execution_deadline, shared_work, sharing_active
                 shared_work, sharing_active = work, True
@@ -1133,6 +1138,23 @@ class ServiceGenerationMixin:
                 logical_ticket.complete(output_tokens=measured_usage(raw, "backend_eval_count"),
                                         input_tokens=measured_usage(raw, "backend_prompt_eval_count"),
                                         confirmed=raw.get("success") is True)
+            # Shared work owns only the primary attempt. Each subscriber must
+            # admit any fallback against its own budget and cancellation scope.
+            if (isinstance(raw, dict) and raw.get("success") is False
+                    and raw.get("retryable") is True and allow_model_fallback and not explicit_model
+                    and self._fallback_models(requested_model)
+                    and not any(raw.get(key) for key in (
+                        "outcome_unknown", "cleanup_unconfirmed", "in_progress", "timed_out",
+                        "preempted", "cancel_requested", "_lah_partial_response", "operation_not_started",
+                    ))
+                    and raw.get("error_code") not in {
+                        "execution_budget_exceeded", "execution_contract_mismatch", "execution_scope_missing",
+                    }
+                    and not subscriber_cancel.is_set()):
+                cancel_event, request_deadline = subscriber_cancel, subscriber_deadline
+                execution_deadline, shared_work, sharing_active = subscriber_execution_deadline, None, False
+                raw = compute_inner(skip_primary=True, initial_error=str(raw.get("error") or "primary failed"))
+                cache_hit = coalesced = False
         else:
             raw, cache_hit, coalesced = _generation_cache_dispatch(
                 self.generation_cache, cache_key, compute, compute_inner,

@@ -458,3 +458,56 @@ def test_configured_fallback_does_not_depend_on_model_name_qualification(tmp_pat
         assert result["model"] == fallback
         assert result["fallback_used"] is True
         assert models == [MODEL, fallback]
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_shared_configured_fallback_respects_explicit_model(tmp_path, explicit):
+    service, runtime, _scheduler = _service(tmp_path)
+    fallback = "custom-local:latest"
+    service.config["models"]["general"] = fallback
+    service.model_policy = ModelExecutionPolicy(service.config)
+
+    def behavior(**_kwargs):
+        if len(runtime.calls) == 1:
+            return {"error": "connection refused"}
+        return runtime.completed()
+
+    runtime.behavior = behavior
+    from local_ai_hub.request_budget import ExecutionBudget, execution_budget_scope
+    budget = ExecutionBudget.from_request(service.config, {"execution_budget": {"max_model_calls": 2, "max_model_switches": 1, "max_retries": 1}})
+    with execution_budget_scope(budget):
+        result = service._generate(MODEL, PROMPT, SYSTEM, 64, 0.0, source="delegate:worker", priority=5,
+                                   route={**ROUTE, "model_override": explicit, "model": MODEL}, use_cache=True)
+    models = [call["payload"]["model"] for call in runtime.calls]
+    if explicit:
+        assert result["success"] is False
+        assert models == [MODEL]
+    else:
+        assert result["success"] is True, result
+        assert result["model"] == fallback
+        assert result["fallback_used"] is True
+        assert models == [MODEL, fallback]
+
+@pytest.mark.parametrize("uncertain", [False, True])
+def test_shared_fallback_respects_budget_and_unknown_outcomes(tmp_path, uncertain):
+    service, runtime, _scheduler = _service(tmp_path)
+    service.config["models"]["general"] = "custom-local:latest"
+    service.model_policy = ModelExecutionPolicy(service.config)
+
+    def behavior(**_kwargs):
+        if uncertain:
+            return {"error": "response lost", "outcome_unknown": True}
+        return {"error": "connection refused"}
+
+    runtime.behavior = behavior
+    budget = ExecutionBudget.from_request(service.config, {"execution_budget": {
+        "max_model_calls": 1 if not uncertain else 2, "max_model_switches": 1, "max_retries": 1,
+    }})
+    with execution_budget_scope(budget, independent=True):
+        result = _generate(service)
+    assert result["success"] is False
+    assert [call["payload"]["model"] for call in runtime.calls] == [MODEL]
+    if uncertain:
+        assert result["outcome_unknown"] is True
+    else:
+        assert result["error_code"] == "execution_budget_exceeded"
