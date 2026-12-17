@@ -1880,7 +1880,9 @@ class AsyncJobManager:
         if type(result.get("success")) is not bool:
             result = {"success": False, "error": "async executor success must be an explicit boolean",
                       "outcome_unknown": True, "retryable": False}
-        if result.get("success") and str(result.get("state", "")) in {"queued", "running"}:
+        if (result.get("in_progress") is True or result.get("waiting") is True
+                or str(result.get("state", "")) in {"queued", "running"}):
+            # A downstream operation may still be running. Never dispatch it again.
             result = {"success": False, "error": "async executor returned non-terminal state",
                       "outcome_unknown": True, "retryable": False}
 

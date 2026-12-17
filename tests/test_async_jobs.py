@@ -2403,7 +2403,7 @@ def test_async_missing_spent_allowance_does_not_replay_an_interrupted_job(tmp_pa
     finally:
         manager.close()
 
-@pytest.mark.parametrize("reply", ["exception", "nonobject", "missing_success", "running"])
+@pytest.mark.parametrize("reply", ["exception", "nonobject", "missing_success", "running", "in_progress", "waiting"])
 def test_executor_uncertain_outcome_never_replays(tmp_path, reply):
     manager, _scheduler = _manager(tmp_path)
     calls = []
@@ -2416,6 +2416,8 @@ def test_executor_uncertain_outcome_never_replays(tmp_path, reply):
             return None
         if reply == "missing_success":
             return {"state": "running"}
+        if reply in {"in_progress", "waiting"}:
+            return {"success": False, reply: True, "retryable": True}
         return {"success": True, "state": "running"}
 
     manager.executor = executor
