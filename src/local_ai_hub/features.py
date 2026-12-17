@@ -714,11 +714,11 @@ class FeatureSet:
         if self.repo:
             repo_actions = set(self.supported_repo_actions())
             preprocessing = (
-                " For an unindexed root, inspect project config and register with one idempotent preprocess call. Never force-refresh or poll preprocessing."
+                " Register an unindexed root with one idempotent preprocess call when indexed evidence will help. Inspect project config only when its settings affect the task. Never force-refresh or poll preprocessing."
                 if "preprocess" in repo_actions else ""
             )
             lines.append(
-                "- Recipe — Explore: reuse current evidence. Use bounded indexed/source lookup for exact file or symbol facts and adaptive context when evidence is insufficient."
+                "- Recipe — Explore: reuse current evidence. Prefer bounded indexed/source lookup for exact file or symbol facts; focused native reads are fine. Optional adaptive context can help when evidence is insufficient."
                 + preprocessing
             )
             lease_hint = " Claim `local_ai_coord` leases for overlapping paths." if self.coord else ""
@@ -734,9 +734,11 @@ class FeatureSet:
                 if "knowledge_query" in self.supported_repo_actions() else ""
             )
             lines.append(
-                '- Recipe — Agent OS: for tracking, coordination or formal acceptance, use `local_ai_coord(action="task_create")` with concrete criteria. '
-                'Use `memory_find`, `task_checkpoint` and `memory_record` for task/session-scoped findings. '
-                'Attach authentic receipts and use `verify_completion` before closure.'
+                '- Recipe — Agent OS: use `task_create` for requested tracking, cross-owner coordination or formal acceptance. '
+                'Use task/session-scoped memory and checkpoints when resumption needs them. '
+                'Use receipts and `verify_completion` when formal acceptance is requested. '
+                'Routine tracked work needs only the progress information useful for resumption. '
+                'Routine solo work needs no task lifecycle.'
                 + knowledge
                 + ' Publish durable knowledge only through operator-reviewed Git workflow at `/api/repo/knowledge/manage`.'
             )
@@ -777,14 +779,23 @@ class FeatureSet:
     # ------------------------------------------------------------------
 
     @classmethod
-    def from_config(cls, cfg: dict[str, Any]) -> "FeatureSet":
-        """Construct from merged config with current bounded-assist evidence."""
-        if isinstance(cfg, dict) and cfg.get("_assist_evidence_path"):
-            from .model_capability_matrix import load_assist_manifest, load_execution_manifest
+    def from_config(
+        cls, cfg: dict[str, Any], *, execution_manifest: dict[str, Any] | None = None,
+        refresh_execution_manifest: bool = False,
+    ) -> "FeatureSet":
+        """Reuse loaded evidence; refresh execution evidence only on request."""
+        if not isinstance(cfg, dict):
+            return cls(cfg)
+        updates = {}
+        evidence_path = cfg.get("_assist_evidence_path")
+        if execution_manifest is not None:
+            updates["_execution_manifest"] = execution_manifest
+        elif refresh_execution_manifest or (evidence_path and not isinstance(cfg.get("_execution_manifest"), dict)):
+            from .model_capability_matrix import load_execution_manifest
 
-            cfg = {
-                **cfg,
-                "_execution_manifest": load_execution_manifest(cfg),
-                "_assist_manifest": load_assist_manifest(cfg),
-            }
-        return cls(cfg)
+            updates["_execution_manifest"] = load_execution_manifest(cfg)
+        if evidence_path and not isinstance(cfg.get("_assist_manifest"), dict):
+            from .model_capability_matrix import load_assist_manifest
+
+            updates["_assist_manifest"] = load_assist_manifest(cfg)
+        return cls({**cfg, **updates} if updates else cfg)
