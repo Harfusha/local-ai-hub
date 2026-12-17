@@ -109,7 +109,7 @@ def test_adapter_capability_reports():
         "claude": ["SessionStart", "UserPromptSubmit", "SubagentStart", "PreToolUse", "PermissionRequest", "PostToolUse"],
         "opencode": ["context", "execute.after", "permission.evaluate"],
         "cursor": ["sessionStart", "beforeShellExecution", "afterFileEdit"],
-        "windsurf": ["pre_run_command", "pre_read_code", "pre_mcp_tool_use", "post_write_code"],
+        "windsurf": ["pre_run_command", "pre_read_code", "pre_mcp_tool_use"],
         "devin": ["SessionStart", "PreToolUse", "PostToolUse"],
         "vscode": ["sessionStart", "preToolUse", "postToolUse"],
         "gemini_cli": ["SessionStart", "BeforeAgent", "BeforeTool", "AfterTool"],

@@ -1704,7 +1704,7 @@ def test_copilot_hook_installs_reversibly_and_preserves_unowned_file(tmp_path, c
     assert json.loads(target.read_text(encoding="utf-8"))["hooks"] == {"custom": []}
 
 
-def test_windsurf_hooks_install_bounded_command_read_mcp_and_edit_checks(tmp_path, monkeypatch):
+def test_windsurf_hooks_install_bounded_command_read_and_mcp_checks(tmp_path, monkeypatch):
     install = tmp_path / "install"
     hook_source = install / "src" / "local_ai_hub" / "windsurf_hook.py"
     hook_source.parent.mkdir(parents=True)
@@ -1716,7 +1716,7 @@ def test_windsurf_hooks_install_bounded_command_read_mcp_and_edit_checks(tmp_pat
 
     assert setup.sync_windsurf_policy_hooks(target, install, python, False)
     configured = json.loads(target.read_text(encoding="utf-8"))
-    assert set(configured["hooks"]) == {"pre_run_command", "pre_read_code", "pre_mcp_tool_use", "post_write_code"}
+    assert set(configured["hooks"]) == {"pre_run_command", "pre_read_code", "pre_mcp_tool_use"}
     for event in configured["hooks"].values():
         assert event[0]["command"].endswith('windsurf_hook.py"')
         assert event[0]["show_output"] is True

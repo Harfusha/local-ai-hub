@@ -3463,7 +3463,7 @@ def sync_windsurf_policy_hooks(
     hub_python: Path,
     backup_enabled: bool,
 ) -> bool:
-    """Install reversible Windsurf policy pre-hooks and post-write checks."""
+    """Install reversible Windsurf policy pre-hooks."""
     hook_script = install_dir / "src" / "local_ai_hub" / "windsurf_hook.py"
     if not hook_script.is_file():
         log(f"Windsurf hook source is unavailable: {hook_script}")
@@ -3473,7 +3473,6 @@ def sync_windsurf_policy_hooks(
         "pre_run_command": {"command": command, "show_output": True},
         "pre_read_code": {"command": command, "show_output": True},
         "pre_mcp_tool_use": {"command": command, "show_output": True},
-        "post_write_code": {"command": command, "show_output": True},
     }
     path.parent.mkdir(parents=True, exist_ok=True)
     existed = path.exists()

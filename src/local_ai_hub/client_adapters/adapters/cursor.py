@@ -50,7 +50,7 @@ class WindsurfAdapter(BaseClientAdapter):
         client_id="windsurf",
         display_name="Windsurf IDE (Codeium)",
         hook_support=HookSupport.PRE_POST_TOOL,
-        hook_events=("pre_run_command", "pre_read_code", "pre_mcp_tool_use", "post_write_code"),
+        hook_events=("pre_run_command", "pre_read_code", "pre_mcp_tool_use"),
         instruction_targets=(InstructionTarget.WINDSURFRULES,),
         has_token_tracking=False,
         has_reasoning_tokens=False,

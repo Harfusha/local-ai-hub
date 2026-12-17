@@ -776,32 +776,15 @@ def test_windsurf_hook_fails_closed_when_payload_cannot_be_evaluated(payload_kin
     assert "could not evaluate" in error or "exceeds its limit" in error
 
 
-def test_windsurf_post_write_hook_reports_static_check_warning_without_blocking(monkeypatch, capsys, tmp_path):
+@pytest.mark.parametrize("filename", ["changed.py", "settings.json", "notes.md"])
+def test_windsurf_post_write_does_not_run_hidden_checks(monkeypatch, capsys, tmp_path, filename):
     import local_ai_hub.windsurf_hook as windsurf_hook
+    from local_ai_hub import shadow_compiler
 
-    target = tmp_path / "changed.py"
+    monkeypatch.setattr(shadow_compiler, "shadow_check", lambda *a, **k: pytest.fail("hidden check"))
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({
-        "agent_action_name": "post_write_code",
-        "tool_info": {"file_path": str(target)},
+        "agent_action_name": "post_write_code", "tool_info": {"file_path": str(tmp_path / filename)},
     })))
-
-    def fake_shadow_check(path):
-        assert path == str(target)
-        return {"syntax_ok": False, "error": "invalid syntax"}
-
-    monkeypatch.setattr(windsurf_hook, "_shadow_check", fake_shadow_check)
-    assert windsurf_hook.main() == 0
-    assert "SYNTAX ERROR in changed.py" in capsys.readouterr().err
-
-
-def test_windsurf_post_write_hook_ignores_unsupported_file_types(monkeypatch, capsys, tmp_path):
-    import local_ai_hub.windsurf_hook as windsurf_hook
-
-    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({
-        "agent_action_name": "post_write_code",
-        "tool_info": {"file_path": str(tmp_path / "notes.md")},
-    })))
-    monkeypatch.setattr(windsurf_hook, "_shadow_check", lambda _path: pytest.fail("unexpected check"))
     assert windsurf_hook.main() == 0
     assert capsys.readouterr().err == ""
 

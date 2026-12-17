@@ -1,4 +1,4 @@
-"""Windsurf Cascade hooks for bounded command, read, MCP, and edit checks."""
+"""Windsurf Cascade hooks for bounded command, read, and MCP checks."""
 from __future__ import annotations
 
 import json
@@ -14,12 +14,6 @@ from local_ai_hub.repo_plan.host_hooks import _check_codex_tool_use
 MAX_INPUT_BYTES = 65536
 MAX_COMMAND_BYTES = 16000
 MAX_PATH_BYTES = 4096
-
-
-def _shadow_check(file_path: str) -> dict[str, Any]:
-    from .shadow_compiler import shadow_check
-
-    return shadow_check(file_path)
 
 
 def _policy_decision(payload: Any) -> dict[str, str]:
@@ -72,29 +66,7 @@ def _policy_decision(payload: Any) -> dict[str, str]:
     if not isinstance(file_path, str) or len(file_path.encode("utf-8")) > MAX_PATH_BYTES:
         raise ValueError("invalid Windsurf file payload")
     if event == "post_write_code":
-        if Path(file_path).suffix.lower() not in {".py", ".json"}:
-            return {}
-        try:
-            receipt = _shadow_check(file_path)
-        except Exception as exc:
-            return {
-                "decision": "warn",
-                "warning": f"Local AI Hub could not check {Path(file_path).name}: {type(exc).__name__}.",
-            }
-        if not receipt.get("syntax_ok"):
-            return {
-                "decision": "warn",
-                "warning": f"SYNTAX ERROR in {Path(file_path).name}: {receipt.get('error') or 'invalid syntax'}.",
-            }
-        violations = [
-            v for v in receipt.get("violations", [])
-            if isinstance(v, dict) and v.get("severity") == "high"
-        ]
-        if violations:
-            return {
-                "decision": "warn",
-                "warning": f"INVARIANT VIOLATION in {Path(file_path).name}: {violations[0].get('message', 'high-severity invariant failed')}.",
-            }
+        # Previously installed hooks may still send this event.
         return {}
     return _check_codex_tool_use("read_file", {"path": file_path})
 
