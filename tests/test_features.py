@@ -231,7 +231,7 @@ def test_speculative_proposal_is_available_without_quality_gate_but_lint_keeps_o
 
 
 def test_task_submit_queue_is_available_on_cpu_profile():
-    features = FeatureSet({"hardware": {"profile": "cpu"}, "async_jobs": {"enabled": True}})
+    features = FeatureSet({"hardware": {"profile": "cpu"}})
 
     assert "submit" in features.supported_task_actions()
 
@@ -917,3 +917,9 @@ def test_nvidia_hardware_rejects_drivers_without_compute_cap_query(monkeypatch):
         "--query-gpu=name,memory.total,driver_version,compute_cap",
     ]
 
+
+
+def test_async_submission_can_be_explicitly_disabled():
+    features = FeatureSet({"async_jobs": {"enabled": False}})
+    assert "submit" not in features.supported_task_actions()
+    assert {"status", "wait", "result", "cancel"}.issubset(features.supported_task_actions())

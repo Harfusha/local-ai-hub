@@ -69,7 +69,7 @@ class FeatureSet:
             and bool(tok.get("compact_responses", True))
         )
         self.rag: bool = bool(feat.get("rag", True))
-        self.async_jobs: bool = _tbl("async_jobs").get("enabled", False) is True
+        self.async_jobs: bool = _tbl("async_jobs").get("enabled", True) is True
         # Startup ownership and permission to use an existing backend are
         # independent: an externally managed Ollama may already be online.
         ollama_table = _tbl("ollama")
