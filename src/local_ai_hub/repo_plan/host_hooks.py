@@ -868,7 +868,7 @@ def handle_host_event(repo_root: str | Path, host: str, payload: Any) -> dict[st
         # Older registrations may still deliver Stop. Never block host exit.
         return {}
 
-    if host in {"codex", "claude"} and event in {"SessionStart", "UserPromptSubmit", "SubagentStart"}:
+    if host in {"codex", "claude"} and event in {"SessionStart", "SubagentStart"}:
         guidance = _host_context_guidance()
         if event == "SubagentStart":
             guidance += " Respect active task lease boundaries."
@@ -932,11 +932,8 @@ def handle_host_event(repo_root: str | Path, host: str, payload: Any) -> dict[st
                     return {"decision": "deny", "reason": f"Target edit path outside repository root: {exc}"}
         return {}
 
-    if host == "gemini_cli" and event == "BeforeAgent":
-        return {"hookSpecificOutput": {
-            "hookEventName": event,
-            "additionalContext": _host_context_guidance(),
-        }}
+    if event == "UserPromptSubmit" or (host == "gemini_cli" and event == "BeforeAgent"):
+        return {}
 
     if event == "SessionStart":
         if host in {"gemini_cli", "claude"}:

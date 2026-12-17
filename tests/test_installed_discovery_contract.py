@@ -90,9 +90,9 @@ def test_laya_disabled_action_cannot_be_dispatched():
 
 
 @pytest.mark.parametrize("host,event", [
-    ("codex", "SessionStart"), ("codex", "UserPromptSubmit"), ("codex", "SubagentStart"),
-    ("claude", "SessionStart"), ("claude", "UserPromptSubmit"), ("claude", "SubagentStart"),
-    ("gemini_cli", "SessionStart"), ("gemini_cli", "BeforeAgent"),
+    ("codex", "SessionStart"), ("codex", "SubagentStart"),
+    ("claude", "SessionStart"), ("claude", "SubagentStart"),
+    ("gemini_cli", "SessionStart"),
 ])
 @pytest.mark.parametrize("enabled", [False, True])
 def test_hooks_only_mention_laya_when_enabled_without_probing_hardware(tmp_path, monkeypatch, host, event, enabled):

@@ -156,7 +156,7 @@ def test_steering_lock_serializes_capture_and_fails_closed(tmp_path):
     assert lock.exists()
 
 
-def test_codex_user_prompt_hook_adds_guidance_without_persisting_or_echoing_prompt(tmp_path, monkeypatch):
+def test_codex_user_prompt_hook_does_not_repeat_guidance_or_persist_prompt(tmp_path, monkeypatch):
     from local_ai_hub.repo_plan.host_hooks import handle_host_event
     advertise_laya_guidance(monkeypatch)
     payload = {"hook_event_name": "UserPromptSubmit", "session_id": "session-1",
@@ -164,15 +164,13 @@ def test_codex_user_prompt_hook_adds_guidance_without_persisting_or_echoing_prom
     first = handle_host_event(tmp_path, "codex", payload)
     second = handle_host_event(tmp_path, "codex", payload)
     assert first == second
-    output = first["hookSpecificOutput"]
-    assert output["hookEventName"] == "UserPromptSubmit"
-    assert "Laya output as advisory" in output["additionalContext"]
+    assert first == {}
     assert "private-prompt-marker" not in json.dumps(first)
     assert probe_host_capabilities("codex", tmp_path).support_level != "enforced"
     assert not (tmp_path / ".local-ai-hub").exists()
 
 
-def test_gemini_before_agent_adds_static_laya_guidance_without_prompt_access(tmp_path, monkeypatch):
+def test_gemini_before_agent_does_not_repeat_guidance_or_access_prompt(tmp_path, monkeypatch):
     from local_ai_hub.repo_plan.host_hooks import handle_host_event
     advertise_laya_guidance(monkeypatch)
 
@@ -183,9 +181,7 @@ def test_gemini_before_agent_adds_static_laya_guidance_without_prompt_access(tmp
         "prompt": "private-prompt-marker",
     })
 
-    output = result["hookSpecificOutput"]
-    assert output["hookEventName"] == "BeforeAgent"
-    assert "typed Laya advice" in output["additionalContext"]
+    assert result == {}
     assert "private-prompt-marker" not in json.dumps(result)
     assert not (tmp_path / ".local-ai-hub").exists()
 
@@ -226,7 +222,7 @@ def test_claude_subagent_start_receives_laya_guidance_without_transcript_access(
     assert "private.jsonl" not in json.dumps(result)
 
 
-def test_claude_user_prompt_hook_adds_guidance_without_echoing_or_deciding(tmp_path, monkeypatch):
+def test_claude_user_prompt_hook_does_not_repeat_guidance_or_decide(tmp_path, monkeypatch):
     from local_ai_hub.repo_plan.host_hooks import handle_host_event
     advertise_laya_guidance(monkeypatch)
 
@@ -237,9 +233,7 @@ def test_claude_user_prompt_hook_adds_guidance_without_echoing_or_deciding(tmp_p
         "prompt": "private-prompt-marker",
     })
 
-    output = result["hookSpecificOutput"]
-    assert output["hookEventName"] == "UserPromptSubmit"
-    assert "typed Laya advice" in output["additionalContext"]
+    assert result == {}
     assert "private-prompt-marker" not in json.dumps(result)
     assert "decision" not in result
     assert not (tmp_path / ".local-ai-hub").exists()
@@ -1011,3 +1005,15 @@ def test_prompt_does_not_repeat_repository_or_task_warmup(tmp_path, monkeypatch,
     host_hooks.handle_host_event(tmp_path, host, {
         "hook_event_name": "UserPromptSubmit", "session_id": "s-1", "cwd": str(tmp_path), "prompt": "hello",
     })
+
+@pytest.mark.parametrize(("host", "event"), [
+    ("codex", "UserPromptSubmit"), ("claude", "UserPromptSubmit"),
+    ("gemini_cli", "BeforeAgent"), ("opencode", "UserPromptSubmit"),
+])
+def test_prompt_does_not_reload_guidance(tmp_path, monkeypatch, host, event):
+    from local_ai_hub.repo_plan import host_hooks
+    monkeypatch.setattr(host_hooks, "_host_context_guidance", lambda: pytest.fail("repeated discovery"))
+    result = host_hooks.handle_host_event(tmp_path, host, {
+        "hook_event_name": event, "session_id": "s", "cwd": str(tmp_path),
+    })
+    assert result == {}
