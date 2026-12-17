@@ -528,7 +528,15 @@ class PolicyEngine:
                 budget = self.get_budget(task.task_id)
             except BudgetUnavailableError:
                 return PolicyDecision(allowed=False, reason="budget state unavailable", owner=POLICY_OWNER, side_effect_class=side_effect_class)
-            if budget.is_exhausted():
+            # Local work does not spend the external-call dimension. External
+            # dispatch reserves that dimension at its own authorization boundary.
+            local_work_with_budget = (
+                risk_class is RiskClass.WRITE
+                and side_effect_class in {"write", "workspace_write", "process_execution"}
+                and budget.used_tokens < budget.max_tokens
+                and budget.used_compute_seconds < budget.max_compute_seconds
+            )
+            if budget.is_exhausted() and not local_work_with_budget:
                 return PolicyDecision(
                     allowed=False,
                     requires_approval=False,
