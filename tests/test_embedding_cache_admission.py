@@ -48,3 +48,12 @@ def test_embedding_admission_occurs_once_after_slot_acquisition(monkeypatch):
     vectors, _ = embeddings.EmbeddingModel._encode_st_batch(model, ["text"], query=False, priority=1)
     assert vectors == [[1.0, 2.0]]
     assert events == ["slot", "admit"]
+
+
+def test_missing_optional_embedding_prompt_does_not_block_configured_model():
+    from types import SimpleNamespace
+
+    model = _embedding_model(_Cache(), provider="sentence-transformers")
+    model._model = SimpleNamespace(prompts={"query": "Search: "}, default_prompt_name="missing")
+    assert model._embedding_prompt(False) == ""
+    assert model._embedding_prompt(True) == "Search: "

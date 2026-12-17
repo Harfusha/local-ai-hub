@@ -1523,8 +1523,8 @@ class EmbeddingModel:
         name = "query" if query and isinstance(prompts, dict) and "query" in prompts else default
         prefix = prompts.get(name, "") if isinstance(prompts, dict) and name is not None else ""
         if not isinstance(prefix, str) or (name is not None and (not isinstance(prompts, dict) or name not in prompts)):
-            raise AuxiliaryAdmissionError({"success": False, "error_code": "model_task_not_qualified",
-                "error": "The embedding model's actual prompt metadata is unavailable.", "terminal": True, "retryable": False})
+            # Prompt metadata is optional; use unprefixed input when unavailable.
+            return ""
         return prefix
 
     def _embedding_input_tokens(self, texts: list[str], query: bool) -> int:
