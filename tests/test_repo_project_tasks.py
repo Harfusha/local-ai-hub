@@ -221,5 +221,26 @@ def test_task_validation_rejects_missing_criteria(tmp_path: Path):
             "phase": "", "next_action": "", "blockers": [], "affected_paths": [],
         },
     }
+    invalid_task["contract"]["slo_profile"] = {"verified_execution": {"version": 1, "units": {}}}
     with pytest.raises(RepoPlanValidationError, match="at least one acceptance criterion"):
         build_project_task_record(store, invalid_task)
+
+def test_routine_project_task_needs_no_acceptance_criteria(tmp_path: Path):
+    store = _setup_repo(tmp_path)
+    task = {
+        "task_id": "routine-task",
+        "status": "planned",
+        "contract": {
+            "goal": "Answer a question", "description": "",
+            "acceptance_criteria": [], "constraints": [], "non_goals": [], "risk_profile": "normal",
+        },
+        "checkpoint": {"phase": "", "next_action": "", "blockers": [], "affected_paths": []},
+    }
+    record = build_project_task_record(store, task)
+    validate_project_task_payload(record)
+    formal = dict(record)
+    formal["payload"] = {**record["payload"], "contract": {**record["payload"]["contract"], "slo_profile": {
+        "verified_execution": {"version": 1, "units": {}},
+    }}}
+    with pytest.raises(RepoPlanValidationError, match="acceptance criterion"):
+        validate_project_task_payload(formal)

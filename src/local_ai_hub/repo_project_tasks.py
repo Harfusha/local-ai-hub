@@ -112,9 +112,9 @@ def validate_project_task_payload(record: Mapping[str, Any]) -> None:
         if (not isinstance(items, list) or len(items) > count_limit
                 or not all(_text(item, text_limit) for item in items)):
             raise _reject(f"Invalid task contract {key}")
-    if not contract["acceptance_criteria"]:
-        raise _reject("Task contract requires at least one acceptance criterion")
     if "slo_profile" in contract:
+        if not contract["acceptance_criteria"]:
+            raise _reject("Verified task contract requires at least one acceptance criterion")
         profile = contract["slo_profile"]
         # Only the portable verification specification belongs in Git. Other
         # SLO data can contain private runtime hints or local receipt identities.
