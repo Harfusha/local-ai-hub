@@ -3553,10 +3553,6 @@ def sync_copilot_tool_hooks(
         "preToolUse": [{
             "type": "command", "command": command + " --event preToolUse", "timeoutSec": 5,
         }],
-        "postToolUse": [{
-            "type": "command", "command": command + " --event postToolUse",
-            "matcher": "^(create|edit)$", "timeoutSec": 5,
-        }],
     }
     skipped = {event.casefold() for event in (skip_events or set())}
     configured_hooks = {

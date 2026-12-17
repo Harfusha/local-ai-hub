@@ -1481,7 +1481,7 @@ def test_copilot_plugin_route_still_installs_distinct_tool_hooks(tmp_path):
     )
 
     hooks = json.loads((copilot / "hooks" / "local-ai-hub.json").read_text(encoding="utf-8"))
-    assert set(hooks["hooks"]) == {"preToolUse", "postToolUse"}
+    assert set(hooks["hooks"]) == {"preToolUse"}
     assert any("Copilot Hub plugin cache is client-managed" in action for action in actions)
 
 
@@ -1573,8 +1573,7 @@ def test_copilot_plugin_route_installs_only_missing_tool_hook_events(tmp_path, s
         {"agent_copilot_mcp": False, "agent_copilot_hooks": True}, actions,
     )
 
-    managed = json.loads((copilot / "hooks" / "local-ai-hub.json").read_text(encoding="utf-8"))
-    assert set(managed["hooks"]) == {"postToolUse"}
+    assert not (copilot / "hooks" / "local-ai-hub.json").exists()
     assert any("pretooluse" in action.casefold() for action in actions)
 
 
@@ -1694,10 +1693,7 @@ def test_copilot_hook_installs_reversibly_and_preserves_unowned_file(tmp_path, c
     assert hook["command"].endswith("--host copilot --event preToolUse")
     assert hook["timeoutSec"] == 5
     assert "timeout" not in hook
-    post_hook = configured["hooks"]["postToolUse"][0]
-    assert post_hook["command"].endswith("--host copilot --event postToolUse")
-    assert post_hook["matcher"] == "^(create|edit)$"
-    assert post_hook["timeoutSec"] == 5
+    assert set(configured["hooks"]) == {"preToolUse"}
 
     target.write_text('{"version":1,"hooks":{"custom":[]}}\n', encoding="utf-8")
     assert not setup.sync_copilot_tool_hooks(target, install, python, False)
