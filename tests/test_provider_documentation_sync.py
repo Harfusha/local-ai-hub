@@ -272,10 +272,18 @@ def test_release_provider_asset_check_matches_current_operator_prompts():
     assert violations(ROOT) == []
 
 
-def test_current_api_inventory_matches_provider_contracts():
-    from tools.surface_inventory import main
+def test_generated_provider_schemas_match_current_action_contracts():
+    from local_ai_hub.features import FeatureSet
+    from local_ai_hub.generator import generate_mcp_tool_schemas
+    from local_ai_hub.operation_contracts import operation_actions
 
-    assert main(["--root", str(ROOT), "--check"]) == 0
+    for config in ({}, {"features": {"local_semantic_analysis": False}}):
+        features = FeatureSet.from_config(config)
+        schemas = generate_mcp_tool_schemas(config)
+        for tool in ("local_ai_repo", "local_ai_task"):
+            if tool in schemas:
+                action = schemas[tool]["parameters"]["properties"]["action"]
+                assert tuple(action["enum"]) == operation_actions(tool, features)
 
 
 @pytest.mark.parametrize(
