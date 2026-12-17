@@ -88,15 +88,17 @@ def laya_checkpoint_configuration(config: Mapping[str, object]) -> tuple[str | N
     hashes = config.get("expected_sha256", {})
     if checkpoint_path != "" or revision != "" or hashes != {}:
         path = Path(checkpoint_path) if isinstance(checkpoint_path, str) and "\x00" not in checkpoint_path else None
-        has_model_identity = (
+        valid_hashes = (
             isinstance(hashes, dict)
             and _valid_hash_manifest(hashes)
             and {"model.safetensors", "tokenizer/tokenizer.json"}.issubset(hashes)
         )
         fields = {
-            "checkpoint_path": path is not None and path.is_absolute(),
-            "revision": isinstance(revision, str) and bool(revision) and path is not None and path.name == revision,
-            "expected_sha256": has_model_identity,
+            "checkpoint_path": path is not None and path.is_absolute() and 0 < len(path.name) <= 128,
+            "revision": revision == "" or (
+                isinstance(revision, str) and path is not None and path.name == revision
+            ),
+            "expected_sha256": hashes == {} or valid_hashes,
         }
         return "local", tuple(field for field, valid in fields.items() if not valid)
 
@@ -116,6 +118,30 @@ def laya_checkpoint_configuration(config: Mapping[str, object]) -> tuple[str | N
         }
         return "hf", tuple(field for field, valid in fields.items() if not valid)
     return None, ("checkpoint_path", "revision", "expected_sha256")
+
+
+def _observe_local_laya_hashes(directory: Path) -> dict[str, str]:
+    """Identify an operator-selected local snapshot for the worker handoff."""
+    root = directory.resolve(strict=True)
+    required = {"rl_agent_config.json", "model.safetensors", "tokenizer/tokenizer.json"}
+    optional = {"encoder/config.json", "tokenizer/tokenizer_config.json"}
+    observed: dict[str, str] = {}
+    for relative in sorted(required | optional):
+        path = root / relative
+        if relative in optional and not path.exists():
+            continue
+        if not path.is_file():
+            raise FileNotFoundError("installed Laya checkpoint is incomplete")
+        if not path.resolve(strict=True).is_relative_to(root):
+            raise ValueError("local Laya checkpoint contains an external file link")
+        digest = hashlib.sha256()
+        with path.open("rb") as source:
+            for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                digest.update(chunk)
+        observed[relative] = digest.hexdigest()
+    if not required.issubset(observed):
+        raise FileNotFoundError("installed Laya checkpoint is incomplete")
+    return observed
 
 
 def download_trained_model(
@@ -169,11 +195,11 @@ def resolve_laya_checkpoint(
     if missing:
         raise RuntimeError(f"Laya checkpoint fields are missing or invalid: {', '.join(missing)}")
     if source == "local":
-        return (
-            cast(str, runtime_cfg["checkpoint_path"]),
-            cast(str, runtime_cfg["revision"]),
-            cast(dict[str, str], runtime_cfg["expected_sha256"]),
-        )
+        path = Path(cast(str, runtime_cfg["checkpoint_path"]))
+        hashes = cast(dict[str, str], runtime_cfg.get("expected_sha256", {}))
+        if not hashes:
+            hashes = _observe_local_laya_hashes(path)
+        return str(path), cast(str, runtime_cfg.get("revision") or path.name), hashes
 
     repo_id = cast(str, runtime_cfg["hf_repo_id"])
     hf_revision = cast(str, runtime_cfg.get("hf_revision", ""))

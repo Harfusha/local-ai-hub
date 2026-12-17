@@ -41,7 +41,9 @@ def _configured_laya_checkpoint_revision(runtime_cfg: Mapping[str, Any]) -> str:
     source, missing = laya_checkpoint_configuration(runtime_cfg)
     if source is None or missing:
         raise RuntimeError("pinned Laya checkpoint is unavailable locally or could not be verified")
-    return str(runtime_cfg["revision" if source == "local" else "hf_revision"])
+    if source == "local":
+        return str(runtime_cfg.get("revision") or Path(runtime_cfg["checkpoint_path"]).name)
+    return str(runtime_cfg["hf_revision"])
 
 
 class AppLayaRuntimeMixin:
@@ -67,7 +69,20 @@ class AppLayaRuntimeMixin:
         models_cfg = self.config.get("models", {})
         allow_download = isinstance(models_cfg, Mapping) and models_cfg.get("allow_laya_downloads") is True
         try:
-            return resolve_laya_checkpoint(runtime_cfg, {"allow_laya_downloads": allow_download})
+            # Reuse the observed identity until configuration changes. The
+            # runtime verifies the files again when it loads the checkpoint.
+            key = json.dumps({name: runtime_cfg.get(name) for name in (
+                "checkpoint_path", "revision", "expected_sha256",
+                "hf_repo_id", "hf_revision", "hf_sha256",
+            )}, sort_keys=True, separators=(",", ":")), allow_download
+            with self._laya_runtime_adapter_lock:
+                cached = getattr(self, "_laya_checkpoint_identity", None)
+                if cached is not None and cached[0] == key and Path(cached[1][0]).is_dir():
+                    path, revision, hashes = cached[1]
+                    return path, revision, dict(hashes)
+                resolved = resolve_laya_checkpoint(runtime_cfg, {"allow_laya_downloads": allow_download})
+                self._laya_checkpoint_identity = (key, resolved)
+                return resolved[0], resolved[1], dict(resolved[2])
         except Exception as exc:
             raise RuntimeError("pinned Laya checkpoint is unavailable locally or could not be verified") from exc
 
