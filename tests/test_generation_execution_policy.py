@@ -429,3 +429,32 @@ def test_automatic_and_explicit_configured_routes_run_without_evaluation_receipt
 
     assert explicit["success"], explicit
     assert len(runtime.calls) == len(scheduler.calls) == 1
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_configured_fallback_does_not_depend_on_model_name_qualification(tmp_path, explicit):
+    service, runtime, _scheduler = _service(tmp_path)
+    fallback = "custom-local:latest"
+    service.config["models"]["general"] = fallback
+    service.model_policy = ModelExecutionPolicy(service.config)
+
+    def behavior(**_kwargs):
+        if len(runtime.calls) == 1:
+            return {"error": "connection refused"}
+        return runtime.completed()
+
+    runtime.behavior = behavior
+    from local_ai_hub.request_budget import ExecutionBudget, execution_budget_scope
+    budget = ExecutionBudget.from_request(service.config, {"execution_budget": {"max_model_calls": 2, "max_model_switches": 1, "max_retries": 1}})
+    with execution_budget_scope(budget):
+        result = service._generate(MODEL, PROMPT, SYSTEM, 64, 0.0, source="delegate:worker", priority=5,
+                                   route={**ROUTE, "model_override": explicit, "model": MODEL}, use_cache=False)
+    models = [call["payload"]["model"] for call in runtime.calls]
+    if explicit:
+        assert result["success"] is False
+        assert models == [MODEL]
+    else:
+        assert result["success"] is True, result
+        assert result["model"] == fallback
+        assert result["fallback_used"] is True
+        assert models == [MODEL, fallback]

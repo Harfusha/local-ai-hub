@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 from typing import Iterable
 
 
-MODEL_SUBSTITUTION_CONTRACT_VERSION = 1
+MODEL_SUBSTITUTION_CONTRACT_VERSION = 2
 
 
 @dataclass(frozen=True)

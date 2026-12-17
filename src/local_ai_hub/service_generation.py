@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from .trace_context import current as current_trace_context, observer
 from .monotonic_deadline import DeadlineExceededError, current_deadline
-from .prompt_contracts import MODEL_SUBSTITUTION_CONTRACT_VERSION, can_substitute_model
+from .prompt_contracts import MODEL_SUBSTITUTION_CONTRACT_VERSION
 from .execution_admission import (advisory_text_generation, generation_boundary,
                                  measured_usage, model_input_tokens, request_budgeted)
 from .request_budget import BudgetExceededError, ExecutionBudget, current_execution_budget, execution_budget_scope
@@ -384,34 +384,11 @@ class ServiceGenerationMixin:
                         "model": requested_model,
                     }
 
-            tier_ranks = {"fast_code": 0, "general": 0, "heavy_code": 1, "reasoning": 2}
-
-            def model_tier_rank(candidate_model: str) -> int:
-                return max(
-                    (rank for role_name, rank in tier_ranks.items()
-                     if str(self.config.get("models", {}).get(role_name, "")) == str(candidate_model or "")),
-                    default=0,
-                )
-
-            requested_rank = model_tier_rank(requested_model)
-            fallback_operation = effective_route.get("task_type")
-            if fallback_operation is None:
-                source_operation, _, source_detail = source.replace("-", "_").partition(":")
-                fallback_operation = (
-                    source_detail if source_operation == "delegate" and source_detail else source_operation
-                )
-                if source_operation == "pipeline" and source_detail in {
-                    "explorer", "explorer_fallback", "worker", "worker_refine", "critic",
-                }:
-                    fallback_operation = "review" if source_detail == "critic" else "solve"
-            # Fallback stays within explicitly configured, compatible model roles.
+            # Fallback roles are explicitly configured. Model-name capability
+            # guesses cannot establish whether a physical request will work.
             candidates = [requested_model]
             if allow_model_fallback and not sharing_active and not explicit_model:
-                candidates.extend(
-                    candidate for candidate in self._fallback_models(requested_model)
-                    if model_tier_rank(candidate) >= requested_rank
-                    and can_substitute_model(requested_model, candidate, fallback_operation)
-                )
+                candidates.extend(self._fallback_models(requested_model))
             errors: list[str] = []
             attempt_failures: list[dict[str, Any]] = []
             retryable_error = False
