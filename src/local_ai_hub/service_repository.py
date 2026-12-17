@@ -192,17 +192,21 @@ _EMBEDDING_LOAD_WAIT_CAP_SECONDS = 8.0
 
 
 class ServiceRepositoryMixin:
-    def _encode_openvino_bounded(
+    def _encode_embedding_bounded(
         self, texts: list[str], *, model: str, query: bool, priority: int, wait_timeout: float,
-        expected_model_digest: str | None = None,
-        expected_backend: str | None = None, expected_device: str | None = None,
-        cancel_event: threading.Event | None = None, language: str = "en",
     ) -> dict[str, Any]:
+        try:
+            bounded_wait = max(0.0, auxiliary_timeout(float(wait_timeout)))
+        except BudgetExceededError as error:
+            return {**error.result(), "request_not_sent": True, "operation_not_started": True}
+        if bounded_wait <= 0:
+            return {"success": False, "error_code": "embedding_wait_timeout", "timed_out": True,
+                    "request_not_sent": True, "operation_not_started": True,
+                    "terminal": True, "retryable": False}
+        wait_deadline = time.monotonic() + bounded_wait
         key = stable_hash({
             "service": id(self), "embedder": id(self.embeddings), "model": model,
-            "texts": texts, "query": query, "expected_model_digest": expected_model_digest,
-            "expected_backend": expected_backend, "expected_device": expected_device,
-            "language": language,
+            "texts": texts, "query": query,
             "budget": current_execution_budget().budget_id if current_execution_budget() is not None else "",
         })
         with _EMBEDDING_LOAD_LOCK:
@@ -211,24 +215,13 @@ class ServiceRepositoryMixin:
                 if not _EMBEDDING_LOAD_CAPACITY.acquire(blocking=False):
                     return {
                         "success": False, "error_code": "embedding_busy",
-                        "error": "OpenVINO embedding model is warming up; retry shortly",
+                        "error": "Embedding workers are busy",
                         "operation_not_started": True, "retryable": True, "terminal": False,
                     }
                 try:
-                    encoder = (
-                        self.embeddings.encode_qualified
-                        if expected_model_digest is not None else self.embeddings.encode
-                    )
-                    encode_options = (
-                        {"expected_model_digest": expected_model_digest, "cancel_event": cancel_event,
-                         "expected_backend": expected_backend, "expected_device": expected_device,
-                         "language": language}
-                        if expected_model_digest is not None else {}
-                    )
                     future = _EMBEDDING_LOAD_EXECUTOR.submit(
-                        contextvars.copy_context().run, encoder, texts,
+                        contextvars.copy_context().run, self.embeddings.encode, texts,
                         query=query, priority=priority, wait_timeout_seconds=wait_timeout,
-                        **encode_options,
                     )
                 except Exception:
                     _EMBEDDING_LOAD_CAPACITY.release()
@@ -243,38 +236,51 @@ class ServiceRepositoryMixin:
 
                 future.add_done_callback(forget_finished)
 
-        try:
-            bounded_wait = max(0.0, min(float(wait_timeout), auxiliary_timeout(_EMBEDDING_LOAD_WAIT_CAP_SECONDS)))
-        except BudgetExceededError as error:
-            return {**error.result(), "outcome_unknown": not future.done(),
-                    "cleanup_unconfirmed": not future.done(), "terminal": future.done(), "retryable": False,
-                    "timed_out": not future.done()}
-        wait_deadline = time.monotonic() + bounded_wait
         from .monotonic_deadline import current_deadline
 
         request_deadline = current_deadline()
         if request_deadline is not None:
             wait_deadline = min(wait_deadline, request_deadline.deadline)
+        from .client import CURRENT_REQUEST_CANCEL_EVENT
+
+        cancellation = CURRENT_REQUEST_CANCEL_EVENT.get()
         try:
             while True:
-                check_auxiliary_budget("OpenVINO load wait")
+                if cancellation is not None and cancellation.is_set():
+                    return {"success": False, "cancelled": True, "terminal": future.done(),
+                            "retryable": False, "outcome_unknown": not future.done(),
+                            "cleanup_unconfirmed": not future.done()}
+                check_auxiliary_budget("embedding worker wait")
                 try:
                     result = future.result(timeout=min(0.05, max(0.0, wait_deadline - time.monotonic())))
-                    if time.monotonic() >= wait_deadline:
-                        raise FutureTimeout
+                    check_auxiliary_budget("embedding worker result")
                     break
                 except FutureTimeout:
+                    # The worker may itself raise TimeoutError. It is the same
+                    # exception type as a wait timeout, so inspect the future
+                    # before polling again.
+                    if future.done():
+                        try:
+                            result = future.result()
+                            check_auxiliary_budget("embedding worker result")
+                            break
+                        except FutureTimeout:
+                            return {
+                                "success": False, "error_code": "embedding_execution_timeout",
+                                "error": "embedding execution timed out", "timed_out": True,
+                                "outcome_unknown": True, "terminal": False, "retryable": False,
+                            }
                     if time.monotonic() >= wait_deadline:
                         raise
         except BudgetExceededError as error:
             return {**error.result(), "outcome_unknown": not future.done(),
                     "cleanup_unconfirmed": not future.done(), "terminal": future.done(), "retryable": False,
-                    "timed_out": not future.done()}
+                    "timed_out": error.reason == "deadline" or not future.done()}
         except FutureTimeout:
             return {
-                "success": False, "error_code": "embedding_warming",
-                "error": "OpenVINO embedding model is still warming up",
-                "timed_out": True, "outcome_unknown": True, "retryable": True,
+                "success": False, "error_code": "embedding_wait_timeout",
+                "error": "Embedding work is still running",
+                "timed_out": True, "outcome_unknown": True, "retryable": False,
                 "terminal": False,
             }
         return result if isinstance(result, dict) else {"success": False, "error": "embedding failed"}
@@ -284,7 +290,8 @@ class ServiceRepositoryMixin:
               background: bool | None = None, wait_timeout: float | None = None,
               cancel_event: threading.Event | None = None,
               _embedding_operation: str | None = None,
-              language: str | None = None) -> dict[str, Any]:
+              language: str | None = None,
+              execution_budget: dict[str, Any] | None = None) -> dict[str, Any]:
         backend = self.config["models"].get("embedding_backend", "sentence-transformers")
         model = str(self.config.get("models", {}).get("embedding", "qwen3-embedding:0.6b"))
         if not texts:
@@ -332,9 +339,15 @@ class ServiceRepositoryMixin:
                 token = CURRENT_REQUEST_CANCEL_EVENT.set(linked)
                 try:
                     encode_options = {} if wait_timeout is None else {"wait_timeout_seconds": wait_timeout}
-                    if backend == "openvino" and wait_timeout is not None:
-                        return reject_uncertain(self._encode_openvino_bounded(
-                            batch, model=model, query=query, priority=priority, wait_timeout=wait_timeout,
+                    budget = current_execution_budget()
+                    if wait_timeout is not None or budget is not None:
+                        remaining = max(0.0, budget.deadline.deadline - time.monotonic()) if budget is not None else float(wait_timeout)
+                        if wait_timeout is not None:
+                            remaining = min(remaining, float(wait_timeout))
+                        if backend == "openvino":
+                            remaining = min(remaining, _EMBEDDING_LOAD_WAIT_CAP_SECONDS)
+                        return reject_uncertain(self._encode_embedding_bounded(
+                            batch, model=model, query=query, priority=priority, wait_timeout=remaining,
                         ))
                     return reject_uncertain(self.embeddings.encode(batch, query=query, priority=priority, **encode_options))
                 finally:
