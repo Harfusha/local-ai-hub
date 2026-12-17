@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from unittest.mock import patch
 import pytest
 
 from local_ai_hub import mcp_server
@@ -70,7 +71,8 @@ def test_tools_list_wire_exposes_action_scoped_repo_steps() -> None:
     schema = tool.inputSchema
     pipeline_rule = next(
         constraint for constraint in schema.get("then", {}).get("allOf", [])
-        if constraint.get("if", {}).get("properties", {}).get("action", {}).get("const") == "pipeline"
+        if "pipeline" in constraint.get("if", {}).get("properties", {}).get("action", {}).get("enum", ())
+        or constraint.get("if", {}).get("properties", {}).get("action", {}).get("const") == "pipeline"
     )
     assert "steps" in pipeline_rule.get("then", {}).get("required", [])
     steps = schema["properties"]["steps"]
@@ -110,7 +112,7 @@ def test_running_tools_list_refreshes_task_schema_when_capability_generation_cha
     list_handler = mcp_server.mcp._mcp_server.request_handlers[t.ListToolsRequest]
 
     monkeypatch.setattr(mcp_server, "FEATURES", initial_features)
-    monkeypatch.setattr(mcp_server.FeatureSet, "from_config", classmethod(lambda cls, cfg: refreshed_features))
+    monkeypatch.setattr(mcp_server.FeatureSet, "from_config", classmethod(lambda cls, cfg, **kwargs: refreshed_features))
     monkeypatch.setattr(mcp_server, "operation_actions", lambda name, features: ["assist"])
     monkeypatch.setattr(
         mcp_server, "operation_tool_input_schema",
@@ -162,21 +164,23 @@ def test_measurement_ranking_refreshes_features_without_republishing_schema(monk
     fresh = feature_snapshot(1700)
     monkeypatch.setattr(mcp_server, "FEATURES", old)
     monkeypatch.setattr(config_module, "refresh_mcp_host_snapshot", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(mcp_server.FeatureSet, "from_config", classmethod(lambda _cls, _cfg: fresh))
+    monkeypatch.setattr(mcp_server.FeatureSet, "from_config", classmethod(lambda _cls, _cfg, **kwargs: fresh))
 
     assert mcp_server._refresh_assist_capability_projection() is False
     assert mcp_server.FEATURES is fresh
 
 
-def test_running_tools_call_refreshes_capabilities_before_action_validation(monkeypatch) -> None:
+def test_only_status_call_refreshes_capabilities_before_action_validation(monkeypatch) -> None:
     refreshes = []
     monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda: refreshes.append(True))
 
     response = asyncio.run(mcp_server._compact_mcp_call_tool("local_ai_task", {"action": "invalid-action"}))
 
-    assert refreshes == [True]
+    assert refreshes == []
     assert response[1]["success"] is False
     assert response[1]["terminal"] is True
+    asyncio.run(mcp_server._compact_mcp_call_tool("local_ai_status", {"detail": "invalid"}))
+    assert refreshes == [True]
 
 
 def test_server_advertises_and_sends_tools_list_changed_on_runtime_refresh(monkeypatch) -> None:
@@ -196,14 +200,14 @@ def test_server_advertises_and_sends_tools_list_changed_on_runtime_refresh(monke
     monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda: True)
     token = request_ctx.set(SimpleNamespace(session=Session(), meta={}))
     try:
-        asyncio.run(mcp_server._compact_mcp_call_tool("local_ai_task", {"action": "invalid-action"}))
+        asyncio.run(mcp_server._compact_mcp_call_tool("local_ai_status", {"detail": "invalid"}))
     finally:
         request_ctx.reset(token)
 
     assert notifications == ["notifications/tools/list_changed"]
 
 
-def test_real_feature_set_refreshes_classify_green_to_grey_for_list_and_stale_call(monkeypatch, tmp_path) -> None:
+def test_real_feature_set_keeps_assist_schema_and_dispatch_independent_of_qualification(monkeypatch, tmp_path) -> None:
     import json
 
     from capability_evidence_support import config as qualified_config, evidence as qualified_evidence
@@ -231,7 +235,7 @@ def test_real_feature_set_refreshes_classify_green_to_grey_for_list_and_stale_ca
         evidence_path.write_text(json.dumps(snapshot), encoding="utf-8")
 
     initial = mcp_server.FeatureSet.from_config(cfg)
-    assert initial.assist_kinds == ()
+    assert initial.assist_kinds == ("classify", "extract", "summarize")
     monkeypatch.setattr(mcp_server, "CFG", cfg)
     monkeypatch.setattr(mcp_server, "FEATURES", initial)
 
@@ -246,28 +250,25 @@ def test_real_feature_set_refreshes_classify_green_to_grey_for_list_and_stale_ca
         green_response = asyncio.run(list_handler(t.ListToolsRequest(method="tools/list")))
         green_tool = next(item for item in green_response.root.tools if item.name == "local_ai_task")
         assert "assist" in green_tool.inputSchema["properties"]["action"]["enum"]
-        nested_rules = green_tool.inputSchema.get("then", {}).get("allOf", [])
-        assert any(
-            rule.get("if", {}).get("properties", {}).get("action", {}).get("const") == "assist"
-            and rule.get("then", {}).get("properties", {}).get("task_kind", {}).get("enum") == ["classify"]
-            for rule in nested_rules
-        )
-        assert mcp_server.FEATURES.assist_kinds == ("classify",)
+        assert green_tool.inputSchema["properties"]["task_kind"]["enum"] == ["classify", "extract", "summarize"]
+        assert mcp_server.FEATURES.assist_kinds == ("classify", "extract", "summarize")
 
         evidence_path.write_text(json.dumps({
             "schema_version": 1, "installed": [], "qualifications": [], "host_results": [],
         }), encoding="utf-8")
         grey_response = asyncio.run(list_handler(t.ListToolsRequest(method="tools/list")))
         grey_tool = next(item for item in grey_response.root.tools if item.name == "local_ai_task")
-        assert "assist" not in grey_tool.inputSchema["properties"]["action"]["enum"]
-        assert mcp_server.FEATURES.assist_kinds == ()
+        assert "assist" in grey_tool.inputSchema["properties"]["action"]["enum"]
+        assert grey_tool.inputSchema == green_tool.inputSchema
+        assert mcp_server.FEATURES.assist_kinds == ("classify", "extract", "summarize")
 
-        stale_call = asyncio.run(mcp_server._compact_mcp_call_tool("local_ai_task", {
-            "action": "assist", "task_kind": "classify", "purpose": "log_level", "text": "warning",
-        }))
-        assert stale_call[1]["success"] is False
-        assert stale_call[1]["status_code"] == 400
-        assert "assist" not in stale_call[1]["error"] or "invalid action" in stale_call[1]["error"]
+        with patch("local_ai_hub.mcp_server.CLIENT.post", return_value={"success": True, "result": {"label": "warning"}}) as post:
+            call = asyncio.run(mcp_server._compact_mcp_call_tool("local_ai_task", {
+                "action": "assist", "task_kind": "classify", "purpose": "log_level",
+                "language": "en", "text": "warning", "labels": ["warning", "error"],
+            }))
+        assert call[1]["success"] is True, call[1]
+        assert any(call.args[0] == "/api/assist" for call in post.call_args_list)
     finally:
         tool.parameters = previous_parameters
         tool.description = previous_description

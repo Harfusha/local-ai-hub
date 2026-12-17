@@ -392,7 +392,7 @@ def _live_input_schema(tool_name: str, features: FeatureSet) -> dict[str, Any]:
     return schema
 
 
-def _refresh_assist_capability_projection() -> bool:
+def _refresh_assist_capability_projection(*, probe_host: bool = False) -> bool:
     """Refresh live MCP task contracts when reviewed evidence changes.
 
     FastMCP captures schemas at registration time, while the bounded-assist
@@ -400,14 +400,16 @@ def _refresh_assist_capability_projection() -> bool:
     and call validation aligned with that same generation.
     """
     global FEATURES
-    try:
+    refreshed_host = False
+    if probe_host:
         from .config import refresh_mcp_host_snapshot
 
-        refresh_mcp_host_snapshot(CFG)
-    except Exception:
-        # Host identity is optional for the MCP process; unavailable evidence
-        # remains grey and deterministic tools retain their existing contract.
-        pass
+        refreshed_host = refresh_mcp_host_snapshot(CFG)
+    if CFG.get("_assist_evidence_path") and not refreshed_host:
+        from .model_capability_matrix import load_assist_manifest, load_execution_manifest
+
+        CFG["_execution_manifest"] = load_execution_manifest(CFG)
+        CFG["_assist_manifest"] = load_assist_manifest(CFG)
     old_manifest = getattr(FEATURES, "assist_manifest", None)
     if not isinstance(old_manifest, dict):
         return False

@@ -168,10 +168,12 @@ def test_mcp_host_snapshot_is_deferred_then_taken_once_when_reranker_evidence_ap
     }), encoding="utf-8")
 
     assert mcp_server._refresh_assist_capability_projection() is True
+    assert probes == []
+    assert mcp_server._refresh_assist_capability_projection(probe_host=True) is True
     assert mcp_server.FEATURES.assist_manifest["capabilities"]["reranking"]["state"] == "green"
     assert mcp_server.FEATURES.capability_status()["reranking"]["available"] is True
     assert probes == ["high"]
-    assert mcp_server._refresh_assist_capability_projection() is False
+    assert mcp_server._refresh_assist_capability_projection(probe_host=True) is False
     assert probes == ["high"]
 
 
@@ -399,3 +401,22 @@ def test_fp4_detection_and_model_overrides():
     assert qwen35["route_eligible"] is False
     assert "qwen3.5:9b-q4_K_M" not in routes
     assert "qwen2.5-coder:14b" not in routes
+
+
+def test_mcp_startup_does_not_probe_hardware_for_historical_qualifications(tmp_path, monkeypatch):
+    from local_ai_hub import hardware
+
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "model-capability-evidence.json").write_text(
+        '{"schema_version":2,"qualifications":[{}]}', encoding="utf-8"
+    )
+    config_path = tmp_path / "mcp.toml"
+    config_path.write_text(
+        '[local_ai_hub]\nconfig_schema_version = 1\n'
+        f'[server]\nstate_dir = "{state.as_posix()}"\n'
+        '[hardware]\nprofile = "high"\n', encoding="utf-8"
+    )
+    monkeypatch.setattr(hardware, "detect_hardware", lambda *_: pytest.fail("unexpected hardware probe"))
+    config = load_mcp_config(config_path)
+    assert config["_hardware"].get("inventory_deferred") is True

@@ -713,8 +713,9 @@ def load_mcp_config(path: str | os.PathLike[str] | None = None) -> dict[str, Any
     config = load_config(path, probe_hardware=False)
     if config["_hardware"]["profile"] == "auto":
         return load_config(path)
+    # Host identity is only needed for explicit evidence inspection. Ordinary
+    # MCP startup must not probe hardware because old evaluations exist.
     config["_mcp_host_snapshot_attempted"] = False
-    refresh_mcp_host_snapshot(config)
     return config
 
 

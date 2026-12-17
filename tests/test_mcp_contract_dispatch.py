@@ -92,7 +92,6 @@ def test_compress_input_error_points_to_canonical_text_without_dispatch(monkeypa
     monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda: False)
     monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
     monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "high")
-    monkeypatch.setattr(mcp_server.FEATURES, "local_semantic_analysis", True)
     monkeypatch.setattr(mcp_server.FEATURES, "execution_manifest", execution_manifest_for_task_actions(("compress",)))
     monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
 
@@ -250,7 +249,7 @@ def test_live_mcp_schema_publishes_action_conditions_and_output_schema() -> None
     assert "allOf" not in input_schema
     assert input_schema["if"] == {}
     assert any(
-        branch.get("then", {}).get("required") == ["action", "artifact_id"]
+        branch.get("then", {}).get("required") == ["artifact_id"]
         for branch in input_schema["then"]["allOf"]
     )
     assert output_schema["type"] == "object"
@@ -314,7 +313,7 @@ def test_live_repo_schema_refreshes_when_feature_gate_changes_without_assist_gen
     # Simulate a feature-gate change that does not alter the assist manifest.
     fresh_features.assist_manifest = published_features.assist_manifest
     monkeypatch.setattr(mcp_server, "FEATURES", published_features)
-    monkeypatch.setattr(mcp_server.FeatureSet, "from_config", classmethod(lambda _cls, _cfg: fresh_features))
+    monkeypatch.setattr(mcp_server.FeatureSet, "from_config", classmethod(lambda _cls, _cfg, **_options: fresh_features))
     monkeypatch.setattr(config, "refresh_mcp_host_snapshot", lambda _cfg: None)
     monkeypatch.setattr(
         mcp_server, "_client_adapter",
@@ -365,7 +364,7 @@ def test_live_repo_schema_refreshes_stale_registration_when_features_are_unchang
     monkeypatch.setattr(
         mcp_server.FeatureSet,
         "from_config",
-        classmethod(lambda _cls, _cfg: fresh_features),
+        classmethod(lambda _cls, _cfg, **_options: fresh_features),
     )
     monkeypatch.setattr(config, "refresh_mcp_host_snapshot", lambda _cfg: None)
     monkeypatch.setattr(
