@@ -756,17 +756,11 @@ def _http_hardware_capability_error(
             "retryable": False,
         }
     if capability in {("local_ai_work", "submit"), ("local_ai_work", "continue")}:
-        from .model_capability_matrix import load_execution_manifest
-
-        bounded = FeatureSet({
-            **dict(config or {}), "_execution_manifest": load_execution_manifest(config or {}),
-        })
-        if not bounded.operation_qualified(*capability):
-            operation = "submission" if capability[1] == "submit" else "continuation"
+        if not FeatureSet(dict(config or {})).bounded_work_enabled:
             return {
                 "success": False, "unsupported": True, "status_code": 403,
-                "error_code": f"work_{operation}_not_qualified",
-                "error": f"work {operation} requires current bounded_local_work qualification",
+                "error_code": "bounded_work_disabled",
+                "error": "bounded local work is disabled in configuration",
                 "terminal": True, "retryable": False,
             }
     return None
