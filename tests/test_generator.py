@@ -435,7 +435,7 @@ class TestMcpSchemasGeneration:
 
     def test_empty_config_omits_backend_dependent_tools(self):
         schemas = generate_mcp_tool_schemas({"ollama": {"enabled": False}})
-        assert "local_ai_task" not in schemas
+        assert set(schemas["local_ai_task"]["parameters"]["properties"]["action"]["enum"]) == {"transcribe", "status", "wait", "result", "cancel"}
         assert "local_ai_work" not in schemas
         assert "local_ai_repo" in schemas
 
