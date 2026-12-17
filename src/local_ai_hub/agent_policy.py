@@ -532,7 +532,7 @@ class PolicyEngine:
             # dispatch reserves that dimension at its own authorization boundary.
             local_work_with_budget = (
                 risk_class is RiskClass.WRITE
-                and side_effect_class in {"write", "workspace_write", "process_execution"}
+                and side_effect_class in {"write", "workspace_write"}
                 and budget.used_tokens < budget.max_tokens
                 and budget.used_compute_seconds < budget.max_compute_seconds
             )
