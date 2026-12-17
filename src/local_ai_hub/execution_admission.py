@@ -272,6 +272,9 @@ def admit_transport(runtime: Any, endpoint: str, payload: Mapping[str, Any], *,
 
 def request_budgeted(function: Callable[..., Any]) -> Callable[..., Any]:
     """Share one server-owned ledger through nested SDK/HTTP/MCP service calls."""
+    from inspect import signature
+    parameters = signature(function)
+
     @wraps(function)
     def wrapped(self: Any, *args: Any, **kwargs: Any) -> Any:
         # Portable source builders and isolated mixins have no resolved runtime.
@@ -282,6 +285,11 @@ def request_budgeted(function: Callable[..., Any]) -> Callable[..., Any]:
         payload = args[0] if args and isinstance(args[0], Mapping) else kwargs.get("args", {})
         if not isinstance(payload, Mapping):
             payload = {}
+        if budget is None and "max_tokens" not in payload:
+            if "max_tokens" in parameters.parameters:
+                supplied = parameters.bind_partial(self, *args, **kwargs).arguments.get("max_tokens")
+                if supplied is not None:
+                    payload = {**payload, "max_tokens": supplied}
         if "execution_budget" not in payload and kwargs.get("execution_budget") is not None:
             payload = {"execution_budget": kwargs["execution_budget"]}
         report_budget = payload.get("execution_budget") is not None

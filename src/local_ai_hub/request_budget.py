@@ -148,6 +148,13 @@ class ExecutionBudget:
                 raise ValueError(f"execution_budget.{name} exceeds the server limit")
             limits[name] = value
         limits = {name: min(value, hard[name]) for name, value in limits.items()}
+        # A requested generation ceiling also bounds the shared output ledger.
+        requested_output = payload.get("max_tokens")
+        if type(requested_output) is int and requested_output > 0:
+            limits["max_output_tokens"] = min(
+                requested_output, requested.get("max_output_tokens", hard["max_output_tokens"]),
+                hard["max_output_tokens"],
+            )
         started = time.time() if started_at is None else float(_number(started_at, "started_at", integer=False))
         budget = cls(limits, expires_at=started + limits["timeout_seconds"])
         parent_deadline = current_deadline()
