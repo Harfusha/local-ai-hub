@@ -259,8 +259,9 @@ class ModelExecutionPolicy:
         except (TypeError, ValueError, OverflowError):
             context_factor = 1.0
         target = max(4096, int(min(max_ctx, max(4096, target)) * max(0.0, min(1.0, context_factor))))
-        if max(256, safe_out) + reserve + 1024 > target:
-            raise ValueError("context cannot fit requested output, reserve and minimum prompt budget")
+        available_prompt = target - max(256, safe_out) - reserve
+        if available_prompt < 1:
+            raise ValueError("context cannot fit requested output, reserve and prompt")
 
         default_think = bool(cfg.get("thinking", False))
         raw_think_roles = cfg.get("thinking_roles", ["reasoning", "critic", "second-opinion"])
@@ -283,10 +284,10 @@ class ModelExecutionPolicy:
 
         configured_prompt_cap = _safe_int(
             cfg.get("max_prompt_tokens", target - reserve),
-            max(1024, target - reserve),
-            minimum=1024,
+            max(1, target - reserve),
+            minimum=1,
         )
-        prompt_budget = max(1024, min(configured_prompt_cap, target - max(256, safe_out) - reserve))
+        prompt_budget = min(configured_prompt_cap, available_prompt)
         return ExecutionProfile(tier, target, max_ctx, parallel, think, prompt_budget)
 
     def parallel_limit(self, model: str) -> int:
