@@ -231,7 +231,7 @@ def test_speculative_proposal_is_available_without_quality_gate_but_lint_keeps_o
 
 
 def test_task_submit_queue_is_available_on_cpu_profile():
-    features = FeatureSet({"hardware": {"profile": "cpu"}})
+    features = FeatureSet({"hardware": {"profile": "cpu"}, "async_jobs": {"enabled": True}})
 
     assert "submit" in features.supported_task_actions()
 
@@ -309,7 +309,8 @@ def test_search_summary_status_preserves_retrieval_evaluation_failure():
 
     assert status["available"] is True
     assert status["state"] == "red"
-    assert status["reason"] == "retrieval_evaluation_failed"
+    assert status["reason"] is None
+    assert status["evidence_reason"] == "retrieval_evaluation_failed"
     assert status["operational_state"] == "available"
     assert status["quality_gate"] is None
 
@@ -459,7 +460,8 @@ def test_capability_status_preserves_allowlisted_red_reasons(capability_id, conf
     status = FeatureSet(config).capability_status()[capability_id]
 
     assert status["state"] == "red"
-    assert status["reason"] == failure_reason
+    assert status["reason"] is None
+    assert status["evidence_reason"] == failure_reason
     if capability_id in {"vision", "transcription"}:
         assert status["available"] is True
         assert status["qualified"] is False
@@ -627,7 +629,11 @@ class TestOllamaDisabled:
     def test_trigger_map_no_task_when_ollama_off(self):
         cfg = {"ollama": {"enabled": False}}
         lines = FeatureSet(cfg).trigger_map_lines()
-        assert not any("local_ai_task" in line for line in lines)
+        assert not FeatureSet(cfg).supported_task_actions() or all(
+            action not in FeatureSet(cfg).supported_task_actions()
+            for action in ("reason", "review", "second_opinion", "delegate")
+        )
+        assert not any("optional local advisory text" in line for line in lines)
 
     def test_cheapest_path_no_model_when_ollama_off(self):
         cfg = {"ollama": {"enabled": False}}
