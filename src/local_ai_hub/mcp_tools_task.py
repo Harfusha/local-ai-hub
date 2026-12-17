@@ -297,11 +297,11 @@ def local_ai_task(
             "status",
             extra_fields=[*(extra_fields or []), "progress_percent", "current_stage", "progress_available"],
         )
-    # Explicit short limits are allowed down to the receiving operation's floor.
-    # Compression uses a target with its own 128-token minimum.
+    # Text generation accepts any positive output ceiling. Compression uses
+    # a target with a separate 128-token minimum.
     if action in {"delegate", "explore", "reason", "review", "second_opinion", "compress"}:
-        output_floor = 128 if action == "compress" else 64
-        if max_tokens and (type(max_tokens) is not int or max_tokens < output_floor):
+        output_floor = 128 if action == "compress" else 1
+        if type(max_tokens) is not int or max_tokens < 0 or 0 < max_tokens < output_floor:
             return {"success": False, "error": f"max_tokens must be at least {output_floor} when specified for {action}",
                     "operation_not_started": True, "terminal": True, "retryable": False}
     if action in {"candidate_create", "candidate_advance", "candidate_promote"}:
