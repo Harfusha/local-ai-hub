@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .preprocess_card_store import ENRICHABLE_DETERMINISTIC_MODELS
+from .preprocess_card_store import ENRICHABLE_DETERMINISTIC_MODELS, file_card_outcome_uncertain
 from .preprocess_contract import FILE_CARD_SYSTEM
 from .telemetry_attempts import inference_attempt_callback
 
@@ -12,9 +12,7 @@ def _is_safe_vram_budget_admission_rejection(result: dict[str, Any]) -> bool:
     if (
         result.get("retryable") is not True
         or result.get("terminal") is True
-        or result.get("outcome_unknown")
-        or result.get("cleanup_unconfirmed")
-        or result.get("in_progress")
+        or file_card_outcome_uncertain(result)
         or result.get("cancelled")
     ):
         return False
@@ -214,7 +212,7 @@ class PreprocessCardsMixin:
                 timeout=float(self.cfg.get("background_request_timeout_seconds", 300)),
                 **attempt_kwargs,
             )
-            if any(response.get(key) for key in ("preempted", "outcome_unknown", "cleanup_unconfirmed", "in_progress", "cancelled")):
+            if file_card_outcome_uncertain(response) or response.get("preempted") or response.get("cancelled"):
                 return {**response, "success": False}
             if response.get("done_reason") == "length":
                 return {
@@ -653,10 +651,8 @@ class PreprocessCardsMixin:
                         and not (model_circuit_open or repetition_loop or safe_vram_fallback)
                     )
                     or (result.get("terminal") and not repetition_loop)
-                    or any(result.get(key) for key in (
-                        "outcome_unknown", "cleanup_unconfirmed", "in_progress",
-                        "cancelled", "output_truncated",
-                    ))):
+                    or file_card_outcome_uncertain(result)
+                    or result.get("cancelled") or result.get("output_truncated")):
                 return False
             if repetition_loop or model_circuit_open or safe_vram_fallback:
                 return True
@@ -849,7 +845,7 @@ class PreprocessCardsMixin:
             if not generated.get("success"):
                 recorded = self._finish_file_card_enrichment(
                     claim, success=False,
-                    outcome_unknown=any(generated.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress", "_lah_partial_response")),
+                    outcome_unknown=file_card_outcome_uncertain(generated),
                     error=str(generated.get("error") or generated.get("error_code") or "model generation failed"),
                 )
                 if recorded:

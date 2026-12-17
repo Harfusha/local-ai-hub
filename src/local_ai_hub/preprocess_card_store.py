@@ -26,6 +26,13 @@ PATH_SENSITIVE_FILE_CARD_SOURCES = {
 }
 
 
+def file_card_outcome_uncertain(result: dict[str, Any]) -> bool:
+    """A downstream attempt may still be running; do not reschedule it."""
+    return (any(result.get(key) for key in (
+        "outcome_unknown", "cleanup_unconfirmed", "in_progress", "waiting", "_lah_partial_response",
+    )) or str(result.get("state") or "") in {"queued", "running"})
+
+
 def path_file_card_key(content_hash: str, source: str, root: str, path: str) -> str:
     from . import preprocess as services_module
     return services_module.stable_hash({
@@ -273,7 +280,7 @@ class PreprocessCardStoreMixin:
     @staticmethod
     def _file_card_deferral_delay(result: dict[str, Any]) -> float | None:
         from . import preprocess as services_module
-        if any(result.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress", "_lah_partial_response")):
+        if file_card_outcome_uncertain(result):
             return None
         missing_estimate = result.get("last_admission_reason") == "target_vram_estimate_unavailable"
         # A confirmed preemption ends this attempt and can be rescheduled.
