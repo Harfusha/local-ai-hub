@@ -7,10 +7,6 @@ from .execution_admission import (advisory_text_generation, generation_boundary,
                                  measured_usage, model_input_tokens, request_budgeted)
 from .request_budget import BudgetExceededError, ExecutionBudget, current_execution_budget, execution_budget_scope
 from .monotonic_deadline import MonotonicDeadline
-from .scheduler import current_execution_timing
-from .execution_observations import (admit_execution_estimate, begin_execution_recovery,
-                                     execution_context, finish_execution_observation)
-import uuid
 
 from .services import (
     Any as Any,
@@ -309,7 +305,6 @@ class ServiceGenerationMixin:
         semantic_score = 0.0
         semantic_miss_reason = ""
         requested_model = model
-        physical_request_id = uuid.uuid4().hex
         shared_work = None
         sharing_active = False
 
@@ -596,26 +591,6 @@ class ServiceGenerationMixin:
                         ), record_handoff=single_direct_handoff and not reports_http_attempts)
 
                     def request_candidate() -> dict[str, Any]:
-                        current_qualification = None
-                        timing = current_execution_timing()
-                        observed_context = execution_context(
-                            self.config, self.runtime, current_qualification, payload,
-                            input_tokens=model_input_tokens(payload), output_tokens=max_tokens,
-                            load_state=timing["load_state"] if timing else "cold",
-                            concurrency=timing["concurrency"] if timing else 1,
-                        )
-                        estimate = admit_execution_estimate(
-                            getattr(self, "tuner", None), observed_context,
-                            remaining_seconds=max(0.0, request_deadline - time.monotonic()),
-                        )
-                        if not estimate["success"]:
-                            return estimate
-                        recovery = begin_execution_recovery(self.breakers, observed_context)
-                        if recovery is not None and not recovery.allowed:
-                            return {"success": False, "incomplete": True, "operation_not_started": True,
-                                    "error_code": "execution_scope_blocked", "terminal": True, "retryable": False,
-                                    "error": "The serving backend or exact resource shape is awaiting bounded recovery.",
-                                    "blocked_scope": recovery.blocked_scope}
                         active_budget = current_execution_budget()
                         ticket = None
                         if active_budget is not None:
@@ -626,31 +601,13 @@ class ServiceGenerationMixin:
                                     shared_work_id=shared_work.work_id if shared_work is not None else "",
                                 )
                             except BudgetExceededError as error:
-                                if recovery is not None:
-                                    self.breakers.abandon_execution(recovery)
                                 return error.result()
-                        physical_started = time.perf_counter()
-                        try:
-                            physical_route = (
-                                {**effective_route, "advisory_model": candidate_model}
-                                if advisory_text and not explicit_model else effective_route
-                            )
-                            with generation_boundary(self.config, source, physical_route):
-                                response = request_candidate_backend()
-                        except Exception as error:
-                            response = {"success": False, "error": str(error), "error_type": type(error).__name__}
-                            raise
-                        finally:
-                            if "response" in locals():
-                                try:
-                                    finish_execution_observation(
-                                        getattr(self, "tuner", None), self.breakers, observed_context, recovery,
-                                        response, (time.perf_counter() - physical_started) * 1000,
-                                        physical_id=f"{shared_work.work_id if shared_work is not None else physical_request_id}:{index}",
-                                        scheduler_timing=current_execution_timing(),
-                                    )
-                                except Exception:
-                                    logger.debug("Execution observation could not be persisted", exc_info=True)
+                        physical_route = (
+                            {**effective_route, "advisory_model": candidate_model}
+                            if advisory_text and not explicit_model else effective_route
+                        )
+                        with generation_boundary(self.config, source, physical_route):
+                            response = request_candidate_backend()
                         if ticket is not None:
                             confirmed = bool(_backend_completion_metadata(response)) and not any(
                                 response.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress")
@@ -786,18 +743,6 @@ class ServiceGenerationMixin:
 
                 try:
                     scheduler_options = {"background": True} if source.startswith("preprocess:") else {}
-                    scheduled_context = execution_context(
-                        self.config, self.runtime, None,
-                        base_payload, input_tokens=model_input_tokens(base_payload), output_tokens=max_tokens,
-                        load_state="cold",
-                    )
-                    estimate = admit_execution_estimate(
-                        getattr(self, "tuner", None), scheduled_context,
-                        remaining_seconds=max(0.0, request_deadline - time.monotonic()),
-                    )
-                    if not estimate["success"]:
-                        return estimate
-                    scheduler_options.update(estimate["scheduler_options"])
                     result = self.scheduler.submit(
                         candidate, source=source if index == 0 else f"{source}:fallback", execute=run, priority=priority,
                         wait_timeout=max(0.05, request_deadline - time.monotonic()),
