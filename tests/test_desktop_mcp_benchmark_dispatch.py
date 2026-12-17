@@ -83,3 +83,22 @@ def test_mcp_benchmark_reaches_configured_service_runner_without_loading_models(
                for row in generated)
     assert len(observed) == 2
     assert response["autotune"] == {"observations": 2}
+
+
+def test_benchmark_over_mcp_protocol_preserves_explicit_arguments(mcp_diagnostics_enabled):
+    from mcp.shared.memory import create_connected_server_and_client_session
+
+    async def exercise():
+        async with create_connected_server_and_client_session(mcp_server.mcp) as session:
+            for extra in ({}, {"response_profile": "compact"}, {"execution_budget": None},
+                          {"model": "fixture"}):
+                result = await session.call_tool("local_ai_task", {"action": "benchmark", **extra})
+                yield_result = result.structuredContent
+                assert isinstance(yield_result, dict)
+                assert yield_result["success"] is ("execution_budget" not in extra and "model" not in extra)
+
+    with patch("local_ai_hub.mcp_server.CLIENT.post", return_value={"success": True}) as post:
+        asyncio.run(exercise())
+        calls = [call for call in post.call_args_list if call.args[0] == "/api/benchmark"]
+        assert len(calls) == 2
+        assert all(call.args[1] == {} for call in calls)
