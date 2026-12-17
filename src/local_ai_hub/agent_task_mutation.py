@@ -467,7 +467,10 @@ class TaskMutationMixin:
 
         if self.policy_engine and current.status == TaskStatus.ACTIVE:
             budget = self.policy_engine.get_budget(task_id)
-            if budget.is_exhausted():
+            # Recording local progress does not consume an external call.
+            local_limit_reached = (budget.used_tokens >= budget.max_tokens
+                                   or budget.used_compute_seconds >= budget.max_compute_seconds)
+            if budget.is_exhausted() and local_limit_reached:
                 return self.fail(
                     task_id,
                     reason=f"TASK_BUDGET_EXCEEDED: used_tokens={budget.used_tokens}/{budget.max_tokens}, used_compute_seconds={budget.used_compute_seconds:.1f}/{budget.max_compute_seconds:.1f}s",
