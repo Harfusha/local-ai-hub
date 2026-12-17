@@ -17,8 +17,6 @@ import os
 import re
 import shlex
 import sys
-import urllib.error
-import urllib.request
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -39,13 +37,7 @@ HOSTS = {"codex": (".codex/hooks.json", "UserPromptSubmit", "PreToolUse"),
 HOOK_ONLY_HOSTS = {"opencode"}
 SUPERPOWERS_VERSION = "7.0.1"
 MAX_JSON_BYTES = 131072
-REPO_SOURCE_SUFFIXES = {
-    ".c", ".cc", ".cpp", ".cs", ".go", ".h", ".hh", ".hpp", ".java",
-    ".hcl", ".html", ".js", ".jsx", ".json", ".jsonc", ".kt", ".mjs",
-    ".cjs", ".php", ".py", ".pyi", ".rb", ".rs", ".sh", ".sql",
-    ".swift", ".ts", ".tsx", ".toml", ".vue", ".ps1", ".yaml", ".yml",
-    ".xml", ".css", ".scss", ".proto", ".tf", ".cmake",
-}
+
 
 
 def bounded_text(value: Any, name: str, limit: int, *, allow_empty: bool = False) -> str:
@@ -491,49 +483,6 @@ def install_superpowers(
             "dependency": dependency, "host_activation": "not_verified"}
 
 
-
-
-def _is_hub_online() -> bool:
-    """Use Hub-first navigation only while the local HTTP API is responsive."""
-    try:
-        request = urllib.request.Request(
-            "http://127.0.0.1:11435/health",
-            headers={"Accept": "application/json", "User-Agent": "HostHook"},
-        )
-        with urllib.request.urlopen(request, timeout=0.15) as response:
-            return 200 <= response.status < 300
-    except (OSError, urllib.error.URLError, TimeoutError, ValueError):
-        return False
-
-
-def _fetch_hub_task_summary(root_path: str | Path | None) -> str:
-    """Fetch concise active task context from Hub HTTP API if online."""
-    if not _is_hub_online():
-        return ""
-    try:
-        data = json.dumps({"root": str(root_path or ""), "status": "active"}).encode("utf-8")
-        req = urllib.request.Request(
-            "http://127.0.0.1:11435/api/coord/task_list",
-            data=data,
-            headers={"Content-Type": "application/json", "User-Agent": "HostHook"},
-        )
-        with urllib.request.urlopen(req, timeout=0.15) as resp:
-            coord_data = json.loads(resp.read().decode("utf-8"))
-            tasks = coord_data.get("tasks") or coord_data.get("items") or []
-            if tasks and isinstance(tasks, list):
-                first_task = tasks[0]
-                tid = first_task.get("task_id") or first_task.get("id") or "active"
-                t_status = first_task.get("status") or "active"
-                next_act = first_task.get("checkpoint", {}).get("next_action") or ""
-                parts = [f"Active task: {tid} ({t_status})."]
-                if next_act:
-                    parts.append(f"Next: {next_act[:80]}.")
-                return " ".join(parts)
-    except Exception:
-        pass
-    return ""
-
-
 def _host_context_guidance() -> str:
     """Keep hook advice aligned with configured discovery without starting a Hub.
 
@@ -610,68 +559,10 @@ def _verified_execution_stop(root: Path, payload: dict[str, Any]) -> dict[str, A
                 pass
 
 
-def _is_repository_source_path(path: Path) -> bool:
-    return path.suffix.lower() in REPO_SOURCE_SUFFIXES
-
-
-def _hub_navigation_denial(action: str) -> dict[str, str]:
-    if action == "read":
-        reason = (
-            "Local AI Hub is online. Locate source with local_ai_repo(action='search' or 'code_index'), "
-            "then fetch an exact bounded file slice with local_ai_artifact(action='source')."
-        )
-    else:
-        reason = (
-            "Local AI Hub is online. Route repository searches through "
-            "local_ai_repo(action='search' or 'code_index') for indexed, bounded evidence."
-        )
-    return {"decision": "deny", "reason": reason}
-def _active_plan_summary(root: Path) -> str:
-    plans_dir = root / ".local-ai-hub" / "plans"
-    if not plans_dir.is_dir():
-        return ""
-    try:
-        active_plans: list[dict[str, Any]] = []
-        for plan_file in sorted(plans_dir.glob("*.plan.json")):
-            if plan_file.is_symlink() or getattr(plan_file, "is_junction", lambda: False)():
-                continue
-            if plan_file.stat().st_size > MAX_JSON_BYTES:
-                continue
-            try:
-                data = json.loads(plan_file.read_text(encoding="utf-8"))
-            except Exception:
-                continue
-            if isinstance(data, dict) and data.get("lifecycle") == "active":
-                plan_id = str(data.get("id") or plan_file.stem)
-                desc = str(data.get("description") or "").strip()
-                tasks = data.get("tasks") if isinstance(data.get("tasks"), dict) else {}
-                active_tasks: list[str] = []
-                for tid, tinfo in tasks.items():
-                    if isinstance(tinfo, dict) and tinfo.get("work_status") in ("in_progress", "active"):
-                        t_desc = str(tinfo.get("description") or tid).strip()[:80]
-                        active_tasks.append(f"{tid} ({t_desc})")
-                active_plans.append({
-                    "id": plan_id,
-                    "desc": desc[:150],
-                    "active_tasks": active_tasks[:3],
-                })
-        if not active_plans:
-            return ""
-        lines: list[str] = []
-        for p in active_plans[:2]:
-            lines.append(f"- Plan '{p['id']}': {p['desc']}")
-            if p["active_tasks"]:
-                lines.append(f"  Active tasks: {', '.join(p['active_tasks'])}")
-        return "\n".join(lines)
-    except Exception:
-        return ""
-
-
 def _check_codex_tool_use(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
     name = (tool_name or "").lower().strip()
     cmd = str(args.get("command") or args.get("CommandLine") or "").strip()
 
-    hub_online = _is_hub_online()
 
     # 0. Token Economy: Check verbose / unconstrained git commands
     if cmd:
@@ -716,30 +607,6 @@ def _check_codex_tool_use(tool_name: str, args: dict[str, Any]) -> dict[str, Any
                 "reason": f"Verbose compileall '{cmd}' is blocked by Token Economy. Append '-q' (e.g. '{cmd} -q').",
             }
 
-    # Keep repository discovery on indexed Hub evidence while its API is ready.
-    # Offline behavior remains available so the hook cannot strand the agent.
-    if hub_online and cmd and re.search(
-        r"\b(?:rg|ripgrep|grep|findstr|find|fd|fdfind|Select-String|sls|git\s+(?:grep|ls-files))\b",
-        cmd,
-        re.IGNORECASE,
-    ):
-        if not re.search(r"\s(?:--help|--version|-[hV])(?:\s|$)", cmd, re.IGNORECASE):
-            return _hub_navigation_denial("search")
-    if hub_online and cmd and re.search(
-        r"\b(?:Get-ChildItem|gci)\b.*(?:-Recurse|-r)\b|\bdir\b.*(?:\/s|-Recurse)\b",
-        cmd,
-        re.IGNORECASE,
-    ):
-        return _hub_navigation_denial("search")
-
-    # Avoid shell aliases for direct source reads while preserving ordinary
-    # documentation/config reads and the offline native fallback.
-    if hub_online and cmd and re.search(r"\b(?:Get-Content|gc|cat|type)\b", cmd, re.IGNORECASE):
-        path_matches = re.findall(r"(?:['\"]([^'\"]+)['\"]|(?<!\w)([^\s|;&]+))", cmd)
-        candidates = [Path(a or b) for a, b in path_matches if (a or b)]
-        if any(_is_repository_source_path(path) for path in candidates):
-            return _hub_navigation_denial("read")
-
     # 1. Bare pytest check across 17,500+ tests
     if cmd and re.search(r"\b(?:python\s+(?:-m\s+)?pytest|pytest)\b", cmd, re.IGNORECASE):
         parts = cmd.split()
@@ -780,8 +647,6 @@ def _check_codex_tool_use(tool_name: str, args: dict[str, Any]) -> dict[str, Any
     path_str = str(args.get("path") or args.get("file_path") or args.get("Path") or "")
     if name in ("view_file", "read_file", "read") and path_str:
         p = Path(path_str)
-        if hub_online and _is_repository_source_path(p):
-            return _hub_navigation_denial("read")
         if p.is_file() and p.name.lower() not in {"agents.md", "pyproject.toml", ".gitignore"}:
             start = args.get("start_line") or args.get("line_start")
             end = args.get("end_line") or args.get("line_end")
@@ -1054,9 +919,6 @@ def handle_host_event(repo_root: str | Path, host: str, payload: Any) -> dict[st
         guidance = _host_context_guidance()
         if event == "SubagentStart":
             guidance += " Respect active task lease boundaries."
-        task_info = _fetch_hub_task_summary(cwd) if event in {"SessionStart", "SubagentStart"} else ""
-        if task_info:
-            guidance = f"{guidance} {task_info}"
         return {"hookSpecificOutput": {
             "hookEventName": event,
             "additionalContext": guidance[:512],
@@ -1087,15 +949,12 @@ def handle_host_event(repo_root: str | Path, host: str, payload: Any) -> dict[st
         return {}
 
     if host == "opencode" and event == "SessionStart":
-        plan_summary = _active_plan_summary(root)
         parts = [
             "Local AI Hub is available for useful repository evidence and shared coordination.",
             "Routine solo work does not need plans, Agent OS tasks, checkpoints or receipts "
             "unless the user requests formal tracking or coordination requires them. "
             "Host permissions and explicitly requested validation remain authoritative.",
         ]
-        if plan_summary:
-            parts.append(f"Active project plan:\n{plan_summary}")
         return {"additionalContext": "\n\n".join(parts)}
 
     if host == "opencode" and event == "UserPromptSubmit":

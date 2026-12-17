@@ -504,7 +504,7 @@ def test_opencode_permission_request_rejects_unbounded_or_unrelated_events(tmp_p
         handle_host_event(tmp_path, "opencode", {**base, "tool_name": "Bash", "tool_input": {"command": "x" * 4100}})
 
 
-def test_opencode_session_start_and_user_prompt_submit_injects_plan_context(tmp_path):
+def test_opencode_session_start_and_prompt_do_not_scan_plans(tmp_path):
     import json
     from local_ai_hub.repo_plan.host_hooks import handle_host_event
 
@@ -528,8 +528,8 @@ def test_opencode_session_start_and_user_prompt_submit_injects_plan_context(tmp_
     res = handle_host_event(tmp_path, "opencode", session_start_payload)
     assert "additionalContext" in res
     assert "Routine solo work does not need plans" in res["additionalContext"]
-    assert "plan_123" in res["additionalContext"]
-    assert "task_1" in res["additionalContext"]
+    assert "plan_123" not in res["additionalContext"]
+    assert "task_1" not in res["additionalContext"]
 
     user_prompt_payload = {
         "hook_event_name": "UserPromptSubmit",
@@ -669,7 +669,6 @@ def test_cursor_shell_hook_denies_policy_violations_and_keeps_user_approval(tmp_
 def test_codex_read_hook_enforces_shared_80_line_limit(tmp_path, monkeypatch):
     from local_ai_hub.repo_plan import host_hooks
     handle_host_event = host_hooks.handle_host_event
-    monkeypatch.setattr(host_hooks, "_is_hub_online", lambda: False, raising=False)
 
     source = tmp_path / "long.py"
     source.write_text("\n".join(f"line_{i}" for i in range(81)), encoding="utf-8")
@@ -685,59 +684,26 @@ def test_codex_read_hook_enforces_shared_80_line_limit(tmp_path, monkeypatch):
     assert "> 80 lines" in result["hookSpecificOutput"]["permissionDecisionReason"]
 
 
-def test_gemini_before_tool_routes_source_reads_and_bounded_search_through_hub(tmp_path, monkeypatch):
+def test_gemini_allows_bounded_native_reads_and_search_without_hub_probes(tmp_path, monkeypatch):
     from local_ai_hub.repo_plan import host_hooks
-    monkeypatch.setattr(host_hooks, "_is_hub_online", lambda: True, raising=False)
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **k: pytest.fail("unexpected network probe"))
     source = tmp_path / "small.py"
-    source.write_text("value = 1\n", encoding="utf-8")
-    base = {
-        "hook_event_name": "BeforeTool",
-        "session_id": "session-1",
-        "cwd": str(tmp_path),
-    }
-
-    read = host_hooks.handle_host_event(tmp_path, "gemini_cli", {
-        **base, "tool_name": "read_file", "tool_input": {"file_path": str(source)},
-    })
-    search = host_hooks.handle_host_event(tmp_path, "gemini_cli", {
-        **base, "tool_name": "run_shell_command", "tool_input": {"command": "rg -m 5 needle src"},
-    })
-
-    assert read["decision"] == "deny"
-    assert "local_ai_repo" in read["reason"]
-    assert search["decision"] == "deny"
-    assert "local_ai_repo" in search["reason"]
-
-    powershell_read = host_hooks.handle_host_event(tmp_path, "gemini_cli", {
-        **base,
-        "tool_name": "run_shell_command",
-        "tool_input": {"command": "Get-Content .\\small.py"},
-    })
-    recursive_list = host_hooks.handle_host_event(tmp_path, "gemini_cli", {
-        **base,
-        "tool_name": "run_shell_command",
+    source.write_text("value = 1", encoding="utf-8")
+    base = {"hook_event_name": "BeforeTool", "session_id": "session-1", "cwd": str(tmp_path)}
+    for name, args in (
+        ("read_file", {"file_path": str(source)}),
+        ("run_shell_command", {"command": "rg -m 5 needle src"}),
+        ("run_shell_command", {"command": "Get-Content .small.py"}),
+    ):
+        result = host_hooks.handle_host_event(tmp_path, "gemini_cli", {
+            **base, "tool_name": name, "tool_input": args,
+        })
+        assert result == {}
+    recursive = host_hooks.handle_host_event(tmp_path, "gemini_cli", {
+        **base, "tool_name": "run_shell_command",
         "tool_input": {"command": "Get-ChildItem -Recurse src"},
     })
-    assert powershell_read["decision"] == "deny"
-    assert "local_ai_artifact" in powershell_read["reason"]
-    assert recursive_list["decision"] == "deny"
-    assert "local_ai_repo" in recursive_list["reason"]
-
-
-def test_gemini_before_tool_keeps_native_small_reads_when_hub_is_offline(tmp_path, monkeypatch):
-    from local_ai_hub.repo_plan import host_hooks
-
-    monkeypatch.setattr(host_hooks, "_is_hub_online", lambda: False, raising=False)
-    source = tmp_path / "small.py"
-    source.write_text("value = 1\n", encoding="utf-8")
-    result = host_hooks.handle_host_event(tmp_path, "gemini_cli", {
-        "hook_event_name": "BeforeTool",
-        "session_id": "session-offline",
-        "cwd": str(tmp_path),
-        "tool_name": "read_file",
-        "tool_input": {"file_path": str(source)},
-    })
-    assert result == {}
+    assert recursive == {}
 
 
 def test_gemini_session_start_injects_static_laya_context_without_prompt(tmp_path, monkeypatch):
@@ -1061,11 +1027,8 @@ def test_dependency_install_refuses_incompatible_customization(tmp_path):
 def test_prompt_does_not_repeat_repository_or_task_warmup(tmp_path, monkeypatch, host):
     from local_ai_hub.repo_plan import host_hooks
 
-    def unexpected(*args):
-        pytest.fail("prompt performed background discovery")
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **k: pytest.fail("unexpected network probe"))
 
-    monkeypatch.setattr(host_hooks, "_fetch_hub_task_summary", unexpected)
-    monkeypatch.setattr(host_hooks, "_active_plan_summary", unexpected)
     host_hooks.handle_host_event(tmp_path, host, {
         "hook_event_name": "UserPromptSubmit", "session_id": "s-1", "cwd": str(tmp_path), "prompt": "hello",
     })

@@ -103,7 +103,6 @@ def test_hooks_only_mention_laya_when_enabled_without_probing_hardware(tmp_path,
         return {"laya": {"enabled": enabled}}
 
     monkeypatch.setattr(config, "load_config", load)
-    monkeypatch.setattr(host_hooks, "_fetch_hub_task_summary", lambda root: "")
     result = host_hooks.handle_host_event(tmp_path, host, {
         "hook_event_name": event, "session_id": "fixture", "cwd": str(tmp_path),
         "prompt": "private prompt must never enter advice",
