@@ -440,10 +440,11 @@ class FeatureSet:
                 ),
                 "qualified": bool(qualified),
                 "minimum_profile": minimum,
-                "reason": evidence_reason or reason,
+                "reason": reason,
+                "evidence_reason": evidence_reason,
                 "backend": definition.get("backend", "local_model"),
                 "feature_gate": definition.get("feature_gate"),
-                "provider_readiness": "measured" if usable and qualified and self.execution_manifest is not None else "not_checked",
+                "provider_readiness": "not_checked",
                 "authority": definition.get("authority", "advisory"),
                 "quality_gate": (None if capability_id in {
                     "semantic_analysis", "repository_review", "cross_file_design",
