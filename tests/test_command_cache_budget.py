@@ -54,10 +54,12 @@ def test_cached_command_does_not_spend_another_external_call(tmp_path, monkeypat
         broker.run("git status --short", str(tmp_path), task_id="task", record_verification=False)
     assert not broker._inflight
 
-    monkeypatch.setattr("local_ai_hub.command_run._snapshot_rollback_scope",
-                        lambda *_args, **_kwargs: (None, "invalid scope"))
+    def unexpected_snapshot(*_args, **_kwargs):
+        raise AssertionError("read-only commands do not need rollback snapshots")
+
+    monkeypatch.setattr("local_ai_hub.command_run._snapshot_rollback_scope", unexpected_snapshot)
     for _ in range(2):
-        rejected = broker.run("git status --short", str(tmp_path), record_verification=False,
-                              paths=["example.py"])
-        assert rejected["rollback_scope_invalid"]
+        result = broker.run("git status --short", str(tmp_path), record_verification=False,
+                            paths=["example.py"])
+        assert result["success"]
         assert not broker._inflight

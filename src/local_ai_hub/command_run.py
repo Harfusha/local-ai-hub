@@ -52,7 +52,7 @@ class CommandRunMixin:
         force: bool = False,
         task_id: str = "",
         criterion: str = "",
-        record_verification: bool = True,
+        record_verification: bool | None = None,
         auto_fix: bool = False,
         fix_generator: Any | None = None,
         max_repair_attempts: int = 3,
@@ -76,6 +76,10 @@ class CommandRunMixin:
         stdin: str | bytes | None = None,
         input: str | bytes | None = None,
     ) -> dict[str, Any]:
+        # Ordinary commands do not mint formal verification evidence.
+        # An explicit criterion or opt-in retains the tracked workflow.
+        if record_verification is None:
+            record_verification = bool(task_id and criterion)
         if env is not None and _environment_overrides is None:
             _environment_overrides = env
         if request_cancel_event is not None and request_cancel_event.is_set():
@@ -458,24 +462,25 @@ class CommandRunMixin:
                 cached_timings = result.get("phase_timings_ms", {})
                 result["phase_timings_ms"] = {**cached_timings, **phase_timings_ms}
                 result.update({"cache_hit": True, "coalesced": False, "classification": classification, "repo_state": state, "repository_revision": str(state.get("fingerprint", ""))})
-                self._record_command_verification(
-                    result,
-                    task_id=task_id,
-                    criterion=criterion or f"command:{self._safe_label(command)}",
-                    command=command,
-                    command_id=f"cache_{uuid.uuid4().hex}",
-                    command_digest=hashlib.sha256(command.encode("utf-8")).hexdigest(),
-                    repository_revision=str(state.get("fingerprint", "")),
-                    duration_ms=float(result.get("duration_ms", 0) or 0),
-                    cached=True,
-                    project_alias=project_alias,
-                    project_config_digest=project_config_digest,
-                    project_environment_sha256=project_environment_sha256,
-                    configured_command_sha256=configured_command_sha256,
-                    caller_arguments_sha256=caller_arguments_sha256,
-                    project_alias_required=project_alias_required,
-                    repository_root=str(state.get("root") or cwd),
-                )
+                if record_verification:
+                    self._record_command_verification(
+                        result,
+                        task_id=task_id,
+                        criterion=criterion or f"command:{self._safe_label(command)}",
+                        command=command,
+                        command_id=f"cache_{uuid.uuid4().hex}",
+                        command_digest=hashlib.sha256(command.encode("utf-8")).hexdigest(),
+                        repository_revision=str(state.get("fingerprint", "")),
+                        duration_ms=float(result.get("duration_ms", 0) or 0),
+                        cached=True,
+                        project_alias=project_alias,
+                        project_config_digest=project_config_digest,
+                        project_environment_sha256=project_environment_sha256,
+                        configured_command_sha256=configured_command_sha256,
+                        caller_arguments_sha256=caller_arguments_sha256,
+                        project_alias_required=project_alias_required,
+                        repository_root=str(state.get("root") or cwd),
+                    )
                 return self._compact(result, command)
         phase_timings_ms["result_cache_lookup_ms"] = round((time.perf_counter() - cache_lookup_started) * 1000, 3)
 
@@ -667,7 +672,7 @@ class CommandRunMixin:
             except Exception:
                 pass
         pre_execution_criterion_input_sha256 = None
-        if task_id and classification.get("class") in {"test", "benchmark"}:
+        if record_verification and task_id and classification.get("class") in {"test", "benchmark"}:
             pre_execution_criterion_input_sha256 = self._command_criterion_input_sha256(
                 task_id, criterion or f"command:{self._safe_label(command)}", command,
                 str(state.get("root") or cwd),

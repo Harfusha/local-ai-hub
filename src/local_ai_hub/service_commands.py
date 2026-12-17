@@ -181,7 +181,7 @@ class ServiceCommandMixin:
                 str(args.get("command", "")), str(args.get("cwd", args.get("root", "."))),
                 timeout=int(args.get("timeout", 0) or 0) or None, force=bool(args.get("force", False)),
                 task_id=str(args.get("task_id", "")), criterion=str(args.get("criterion", "")),
-                record_verification=bool(args.get("record_verification", True)),
+                record_verification=bool(args["record_verification"]) if "record_verification" in args else None,
                 auto_fix=bool(args.get("auto_fix", False)),
                 fix_generator=self._synthesize_repair_patch if bool(args.get("auto_fix", False)) else None,
                 log_callback=log_callback,
