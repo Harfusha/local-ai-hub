@@ -511,3 +511,16 @@ def test_shared_fallback_respects_budget_and_unknown_outcomes(tmp_path, uncertai
         assert result["outcome_unknown"] is True
     else:
         assert result["error_code"] == "execution_budget_exceeded"
+
+
+@pytest.mark.parametrize("limit", [1, 16, 63])
+def test_generation_respects_short_output_ceiling(tmp_path, limit):
+    service, runtime, _scheduler = _service(tmp_path)
+    runtime.behavior = lambda **_kwargs: {**runtime.completed(), "eval_count": 1}
+    budget = ExecutionBudget.from_request(service.config, {"execution_budget": {"max_output_tokens": 256}})
+    with execution_budget_scope(budget, independent=True):
+        result = service._generate(
+            MODEL, PROMPT, SYSTEM, limit, 0.0, source="delegate:worker", priority=5, route=ROUTE,
+        )
+    assert result["success"] is True, result
+    assert runtime.calls[0]["payload"]["options"]["num_predict"] == limit

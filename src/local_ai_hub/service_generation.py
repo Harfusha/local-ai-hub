@@ -161,7 +161,11 @@ class ServiceGenerationMixin:
         request_deadline = time.monotonic() + request_timeout
         if parent_deadline is not None:
             request_deadline = min(request_deadline, parent_deadline.deadline)
-        max_tokens = max(1 if raw_mode else 64, min(int(max_tokens), int(saving.get("max_local_output_tokens", 8192))))
+        max_tokens = min(int(max_tokens), int(saving.get("max_local_output_tokens", 8192)))
+        if max_tokens < 1:
+            return {"success": False, "complete": False, "error_code": "invalid_output_budget",
+                    "error": "The output budget must be positive.",
+                    "operation_not_started": True, "terminal": True, "retryable": False}
         if request_budget is not None:
             remaining_output = int(request_budget.limits["max_output_tokens"]) - int(request_budget.snapshot()["usage"]["output_tokens"])
             max_tokens = min(max_tokens, remaining_output)
