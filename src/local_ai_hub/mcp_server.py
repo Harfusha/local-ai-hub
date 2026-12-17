@@ -406,10 +406,9 @@ def _refresh_assist_capability_projection(*, probe_host: bool = False) -> bool:
 
         refreshed_host = refresh_mcp_host_snapshot(CFG)
     if CFG.get("_assist_evidence_path") and not refreshed_host:
-        from .model_capability_matrix import load_assist_manifest, load_execution_manifest
+        from .model_capability_matrix import load_capability_projections
 
-        CFG["_execution_manifest"] = load_execution_manifest(CFG)
-        CFG["_assist_manifest"] = load_assist_manifest(CFG)
+        CFG["_execution_manifest"], CFG["_assist_manifest"] = load_capability_projections(CFG)
     old_manifest = getattr(FEATURES, "assist_manifest", None)
     if not isinstance(old_manifest, dict):
         return False

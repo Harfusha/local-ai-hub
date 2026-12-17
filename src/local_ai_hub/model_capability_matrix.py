@@ -1146,9 +1146,10 @@ def load_capability_evidence(config: Mapping[str, Any]) -> dict[str, Any]:
     return evidence
 
 
-def load_execution_manifest(config: Mapping[str, Any]) -> dict[str, Any]:
+def load_execution_manifest(config: Mapping[str, Any], *, evidence: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Revalidate bounded source evidence; ignore all precomputed green flags."""
-    evidence = load_capability_evidence(config)
+    if evidence is None:
+        evidence = load_capability_evidence(config)
     return resolve_execution_manifest(config, installed=_safe_records(evidence.get("installed", [])),
                                       qualifications=_safe_records(evidence.get("qualifications", [])),
                                       host_results=_safe_records(evidence.get("host_results", [])),
@@ -1455,9 +1456,17 @@ def current_embedding_retrieval_route(
     return route
 
 
-def load_assist_manifest(config: Mapping[str, Any]) -> dict[str, Any]:
-    """Read bounded reviewed evidence, not a pre-computed, writable green flag."""
+def load_capability_projections(config: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Build both views from the same bounded evidence read."""
     evidence = load_capability_evidence(config)
+    return (load_execution_manifest(config, evidence=evidence),
+            load_assist_manifest(config, evidence=evidence))
+
+
+def load_assist_manifest(config: Mapping[str, Any], *, evidence: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """Read bounded reviewed evidence, not a pre-computed, writable green flag."""
+    if evidence is None:
+        evidence = load_capability_evidence(config)
     return resolve_bounded_assist_manifest(
         config,
         installed=_safe_records(evidence.get("installed", [])),
