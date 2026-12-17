@@ -188,7 +188,6 @@ _EMBEDDING_LOAD_CAPACITY = threading.BoundedSemaphore(1)
 # called below, so the callback must be able to reacquire this lock.
 _EMBEDDING_LOAD_LOCK = threading.RLock()
 _EMBEDDING_LOADS: dict[str, Future[Any]] = {}
-_EMBEDDING_LOAD_WAIT_CAP_SECONDS = 8.0
 
 
 class ServiceRepositoryMixin:
@@ -344,8 +343,6 @@ class ServiceRepositoryMixin:
                         remaining = max(0.0, budget.deadline.deadline - time.monotonic()) if budget is not None else float(wait_timeout)
                         if wait_timeout is not None:
                             remaining = min(remaining, float(wait_timeout))
-                        if backend == "openvino":
-                            remaining = min(remaining, _EMBEDDING_LOAD_WAIT_CAP_SECONDS)
                         return reject_uncertain(self._encode_embedding_bounded(
                             batch, model=model, query=query, priority=priority, wait_timeout=remaining,
                         ))

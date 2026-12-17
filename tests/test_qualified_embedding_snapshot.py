@@ -123,3 +123,22 @@ def test_configured_encoder_wait_observes_cancellation(tmp_path):
         signal.join(timeout=5)
         assert _EMBEDDING_LOAD_CAPACITY.acquire(timeout=5)
         _EMBEDDING_LOAD_CAPACITY.release()
+
+
+def test_openvino_respects_caller_wait_budget(monkeypatch, tmp_path):
+    service = object.__new__(ServiceRepositoryMixin)
+    service.config = {
+        "server": {"state_dir": str(tmp_path)},
+        "features": {"rag": True, "local_models": True},
+        "models": {"embedding": "owner/bge", "embedding_backend": "openvino"},
+    }
+    waits = []
+
+    def encode_bounded(_batch, **options):
+        waits.append(options["wait_timeout"])
+        return {"success": True, "embeddings": [[1.0]]}
+
+    monkeypatch.setattr(service, "_encode_embedding_bounded", encode_bounded)
+    result = service.embed(["text"], wait_timeout=12.0)
+    assert result["success"] is True, result
+    assert waits == [12.0]
