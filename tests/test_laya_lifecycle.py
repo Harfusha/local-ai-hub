@@ -460,18 +460,19 @@ def test_config_allows_service_without_a_checkpoint():
 def test_local_revision_must_match_directory_before_loading(tmp_path):
     runtime = {"checkpoint_path": str(tmp_path / "revision-1"), "revision": "revision-2"}
     config = _canonical_config({"laya": {"idle_unload_seconds": 600, "runtime": runtime}})
-    with pytest.raises(ConfigError, match="laya.runtime requires revision"):
+    with pytest.raises(ConfigError, match="revision"):
         validate_config(config)
     runtime["revision"] = "revision-1"
-    validate_config(config)
+    validate_config(_canonical_config({"laya": {"idle_unload_seconds": 600, "runtime": runtime}}))
 
 
-def test_partial_laya_checkpoint_is_rejected_without_legacy_enabled_gate(tmp_path):
-    with pytest.raises(ConfigError, match="laya.runtime requires revision"):
-        validate_config(_canonical_config({"laya": {"idle_unload_seconds": 600, "runtime": {
-            "enabled": False,
-            "checkpoint_path": str(tmp_path / "pinned-revision"),
-        }}}))
+def test_local_checkpoint_does_not_require_manual_pins(tmp_path):
+    runtime = {"checkpoint_path": str(tmp_path / "local-model"),
+               "revision": "", "expected_sha256": {}}
+    validate_config(_canonical_config({"laya": {"idle_unload_seconds": 600, "runtime": runtime}}))
+    runtime["expected_sha256"] = {"model.safetensors": "invalid"}
+    with pytest.raises(ConfigError, match="expected_sha256"):
+        validate_config(_canonical_config({"laya": {"idle_unload_seconds": 600, "runtime": runtime}}))
 
 
 @pytest.mark.parametrize("value", [0, 1.5, 599, 601, 86400])

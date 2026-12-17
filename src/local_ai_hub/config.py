@@ -320,23 +320,11 @@ def validate_config(data: dict[str, Any]) -> None:
     allow_laya_cpu = laya_runtime.get("allow_cpu", False)
     if type(allow_laya_cpu) is not bool:
         raise ConfigError("laya.runtime allow_cpu must be a boolean")
-    checkpoint_path = laya_runtime.get("checkpoint_path", "")
-    revision = laya_runtime.get("revision", "")
-    expected_hashes = laya_runtime.get("expected_sha256", {})
-    checkpoint_configured = checkpoint_path != "" or revision != "" or expected_hashes != {}
-    if checkpoint_configured:
-        if (not isinstance(checkpoint_path, str) or not checkpoint_path
-                or not Path(checkpoint_path).is_absolute()):
-            raise ConfigError("laya.runtime requires an absolute checkpoint_path")
-        if (not isinstance(revision, str) or not revision or Path(checkpoint_path).name != revision):
-            raise ConfigError("laya.runtime requires revision matching the checkpoint directory")
-        if not isinstance(expected_hashes, dict) or not expected_hashes:
-            raise ConfigError("laya.runtime requires expected_sha256 hashes")
-        for filename, digest in expected_hashes.items():
-            if (not isinstance(filename, str) or Path(filename).is_absolute()
-                    or ".." in Path(filename).parts or not isinstance(digest, str)
-                    or not re.fullmatch(r"[0-9a-f]{64}", digest)):
-                raise ConfigError("laya.runtime expected_sha256 contains an invalid path or digest")
+    from .trained_models import laya_checkpoint_configuration
+
+    source, invalid_fields = laya_checkpoint_configuration(laya_runtime)
+    if source is not None and invalid_fields:
+        raise ConfigError(f"laya.runtime invalid checkpoint configuration: {', '.join(invalid_fields)}")
 
     resilience = data.get("resilience", {})
     _number(resilience, "singleflight_wait_timeout_seconds", minimum=0.1, maximum=3600)

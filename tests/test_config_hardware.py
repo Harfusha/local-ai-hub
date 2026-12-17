@@ -83,7 +83,7 @@ def test_transport_config_applies_only_explicit_profile_feature_gates(tmp_path: 
     assert {"reason", "review", "second_opinion"} <= set(features.supported_task_actions())
     for capability, expected_available in (
         ("semantic_analysis", True),
-        ("repository_review", False),
+        ("repository_review", True),
         ("cross_file_design", True),
     ):
         status = features.capability_status()[capability]
@@ -95,7 +95,7 @@ def test_transport_config_applies_only_explicit_profile_feature_gates(tmp_path: 
             "available" if expected_available else "unqualified"
         )
         assert status["provider_readiness"] == "not_checked"
-    assert features.capability_status()["search_summaries"]["available"] is False
+    assert features.capability_status()["search_summaries"]["available"] is True
 
 
 def test_mcp_host_snapshot_is_deferred_then_taken_once_when_reranker_evidence_appears(tmp_path: Path, monkeypatch):
@@ -169,7 +169,7 @@ def test_mcp_host_snapshot_is_deferred_then_taken_once_when_reranker_evidence_ap
 
     assert mcp_server._refresh_assist_capability_projection() is True
     assert mcp_server.FEATURES.assist_manifest["capabilities"]["reranking"]["state"] == "green"
-    assert mcp_server.FEATURES.reranker_qualification is not None
+    assert mcp_server.FEATURES.capability_status()["reranking"]["available"] is True
     assert probes == ["high"]
     assert mcp_server._refresh_assist_capability_projection() is False
     assert probes == ["high"]
