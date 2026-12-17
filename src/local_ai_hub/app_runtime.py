@@ -488,6 +488,7 @@ class AppRuntimeMixin:
         last_snapshot = 0.0
         last_maintenance = 0.0
         last_recovery_sweep: float | None = None
+        last_db_maintenance = time.monotonic()
         maintenance_interval = max(60.0, float(cfg.get("maintenance_interval_seconds", 1800.0)))
         while not self._shutdown.wait(interval):
             try:
@@ -534,27 +535,26 @@ class AppRuntimeMixin:
                                 self.agent_state.memory.reap_expired()
                         except Exception as exc:
                             self.logger.debug("watchdog: agent_state maintenance failed: %s", type(exc).__name__)
+                    last_maintenance = now
+                # Full integrity checks, truncating checkpoints and vacuum
+                # belong to explicit maintenance. Routine optimization must
+                # not compete with queued or running inference.
+                if (now - last_db_maintenance >= maintenance_interval
+                        and not sched.get("queued", 0) and not sched.get("inflight", 0)):
+                    last_db_maintenance = now
                     try:
                         from .sqlite_support import optimize_db
                         state_dir = Path(self.config["server"]["state_dir"])
                         for db_name in (
-                            "agent_state.sqlite",
-                            "async_jobs.sqlite3",
-                            "code-index.sqlite3",
-                            "cache.sqlite",
-                            "rag.sqlite3",
-                            "preprocess.sqlite3",
-                            "artifacts.sqlite3",
+                            "agent_state.sqlite", "async_jobs.sqlite3", "code-index.sqlite3",
+                            "cache.sqlite", "rag.sqlite3", "preprocess.sqlite3", "artifacts.sqlite3",
                         ):
                             db_file = state_dir / db_name
                             if db_file.exists():
-                                res = optimize_db(db_file, wal_checkpoint=True, vacuum=False, quick_check=True, timeout_seconds=2.5)
-                                if res.get("quick_check") and res["quick_check"] != "ok":
-                                    self.logger.error("watchdog: SQLite database %s reported corruption: %s", db_name, res["quick_check"])
-                                    self.telemetry.record_system("sqlite_corruption_detected", database=db_name, error=res["quick_check"])
-                    except Exception:
-                        pass
-                    last_maintenance = now
+                                optimize_db(db_file, wal_checkpoint=False, vacuum=False, quick_check=False,
+                                            freelist_maintenance=False, timeout_seconds=0.1)
+                    except Exception as exc:
+                        self.logger.debug("watchdog: database optimization failed: %s", type(exc).__name__)
                 if now - last_snapshot >= snapshot_interval:
                     stats = sched.get("stats", {}) if isinstance(sched, dict) else {}
                     prep = self.preprocessor.stats()
