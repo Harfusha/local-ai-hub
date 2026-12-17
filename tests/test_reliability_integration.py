@@ -775,18 +775,18 @@ def test_agent_policy_has_actionable_adoption_triggers_and_recipes():
     policy = generate_global_policy(cfg)
     expected = (
         "Trigger map:",
-        "every non-trivial repository task: start with indexed `local_ai_repo` evidence",
+        "repository evidence: use bounded `local_ai_repo` when useful; native source reads are also appropriate",
         "native command tool",
         "exact located source or stored evidence: bounded `local_ai_artifact` slice/get",
         "durable task state, shared findings, memory, or overlapping edits: `local_ai_coord`",
         "`local_ai_rag` only after indexed repository evidence is insufficient",
-        "Qualified semantic assistance is optional: first obtain the smallest sufficient deterministic/indexed evidence.",
+        "Local text actions are optional and advisory: first obtain the smallest sufficient deterministic/indexed evidence",
         "Skip when exact evidence already satisfies the requested output",
         "Recipe — Explore:",
         "Recipe — Change:",
         "Recipe — Validate:",
     )
-    assert "indexed `local_ai_repo` evidence" in policy
+    assert "use bounded `local_ai_repo` when useful" in policy
     assert "Single-owner and repository scope contract" in policy
 
     skill = generate_skill_markdown(cfg)
@@ -836,13 +836,13 @@ def test_agent_policy_has_default_delegation_triggers():
     }
     expected = (
         "Direct ownership is the default.",
-        "Qualified semantic assistance is optional",
+        "Local text actions are optional and advisory",
         "Use native subagents only for independent bounded implementation or an explicit user request.",
         "Do not duplicate tasks or chats.",
     )
     policy = generate_global_policy(cfg)
     skill = generate_skill_markdown(cfg)
-    assert "Load the installed `local-ai-orchestrator` skill when available" in policy
+    assert "Load `local-ai-orchestrator` for full ownership" in policy
     assert "Single-owner and repository scope contract" in policy
     for phrase in expected:
         assert phrase in skill

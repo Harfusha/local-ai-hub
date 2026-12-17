@@ -376,7 +376,7 @@ def describe_repo(
             "Primary repository worker for repository navigation, symbols, and impact with aggregate-bounded responses; optional max_response_tokens, response_profile, reuse_key. Reuse fresh sufficient evidence; use bounded indexed/source lookup directly for exact facts. When non-trivial work lacks sufficient fresh evidence, adaptive context fuses deterministic/indexed evidence, Serena, bounded lexical search and RAG, then returns grounded diverse context. Send the task/context rather than handmade grep terms. It accepts guarded task/phase/focus fields, requires evidence IDs and reuse candidates first, treats deterministic/indexed evidence as authoritative, limits local models to ranking/compression of structured evidence, and requires `override_reason` plus approval when requested. Raw model/debug fields require detailed diagnostics enabled by the operator; extra_fields cannot enable them. Omitted mode selects adaptive; explicit fast selects deterministic retrieval. Use deterministic/indexed actions for exact facts, symbols, diff and tests; exact work uses zero model calls, including when complete exact evidence satisfies a quality-mode request. After calling an advertised Hub action, use native fallback only when its result explicitly has terminal=true and retryable=false. For `review_diff`, prefer Hub-computed root/base/path scope; supplied diff and the final rendered prompt must fit the qualified envelope. If a fragment exceeds the 512-token review budget and cannot be split safely, narrow by path/diff or exclude generated/minified files; never replay unchanged input. If review exceeds 32 segments, narrow by path or split files. Use `code_index` for indexed symbol lookup. Actions: search, code_index, context, solve, review_diff, callers, dead_code, preprocess (idempotent registration of a stable repository root; do not force-refresh or poll)."
             f"{semantic_note}{solve_note}{semantic_handoff_contract(semantic_enabled, features.status)}"
             " Serena-backed retrieval or indexing may create .serena metadata in the repository; do not use it when workspace writes are prohibited."
-            " Use when: every non-trivial repository task needs indexed evidence or a bounded Hub operation."
+            " Use when: bounded indexed evidence or a Hub operation helps; ordinary local work may use native tools."
             " Skip when: the task is not repository-scoped or fresh evidence already answers it and no independent Hub scope exists."
             f"{argument_note}"
         )
@@ -407,7 +407,7 @@ def describe_repo(
         " After calling an advertised Hub action, use native fallback only when its result explicitly has terminal=true and retryable=false."
         " Always pass the stable absolute project root; never rely on MCP cwd. Never loop or increase timeouts indefinitely."
         f"{argument_note}"
-        " Use when: every non-trivial repository task needs indexed evidence or a bounded Hub operation."
+        " Use when: bounded indexed evidence or a Hub operation helps; ordinary local work may use native tools."
         " Skip when: the task is not repository-scoped or fresh evidence already answers it and no independent Hub scope exists."
         f"{actions_note(features.supported_repo_actions())}"
         f"{specialized_note('local_ai_repo')}"

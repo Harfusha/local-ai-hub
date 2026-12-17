@@ -619,7 +619,7 @@ class FeatureSet:
         if self.status:
             lines.append("- local inference readiness: call `local_ai_status` once when it affects the next step")
         if self.repo:
-            lines.append("- every non-trivial repository task: start with indexed `local_ai_repo` evidence")
+            lines.append("- repository evidence: use bounded `local_ai_repo` when useful; native source reads are also appropriate")
         if self.artifacts:
             lines.append("- exact located source or stored evidence: bounded `local_ai_artifact` slice/get")
         if self.coord:
@@ -638,7 +638,7 @@ class FeatureSet:
         for spec_line in self.specialized_trigger_lines():
             if any(spec_line.startswith(prefix) for prefix in (
                 "- `local_ai_status`:",
-                "- `local_ai_repo`: every non-trivial",
+                "- `local_ai_repo`: optional bounded",
                 "- `local_ai_rag`:",
                 "- `local_ai_artifact`:",
                 "- `local_ai_coord`: substantial task",
@@ -656,7 +656,7 @@ class FeatureSet:
 
         repo = set(self.supported_repo_actions())
         if repo:
-            lines.append("- `local_ai_repo`: every non-trivial repo task; indexed lookup first, adaptive context for evidence gaps, targeted checks after changes.")
+            lines.append("- `local_ai_repo`: optional bounded repository evidence when useful; use indexed lookup or adaptive context only when it reduces work.")
         if repo and self.search_summaries:
             lines.append("- Search summaries: set `summarize_results=true` only when an advisory summary is useful; exact search results remain authoritative.")
         if repo & {"patch", "revert", "batch_replace", "ast_refactor", "generate_tests", "generate_tests_for_diff", "generate_mocks", "generate_types", "type_stubs", "synthesize_rules", "split_changes", "resolve_imports", "delegate"}:

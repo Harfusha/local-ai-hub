@@ -1206,7 +1206,7 @@ description: Reduce repetitive agent context and tool output while preserving ve
    a task or checkpoint just to save context. Avoid repeating unaffected
    diagnostics in each subsequent conversation.
 5. For code edits, quote only minimal source context needed to apply a precise
-   patch. Always inspect dependent APIs and run focused tests before broader
+   patch. Inspect affected interfaces and run focused checks when useful before broader
    release tests.
 6. Collapse successful repetitive output into a count and reference. Preserve
    complete failure details when needed for diagnosis, including file names,
