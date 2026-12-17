@@ -366,32 +366,44 @@ class CommandRunMixin:
                 }
             abs_cwd = str(Path(cwd).resolve())
             command = f'docker run --rm -v "{abs_cwd}:/workspace" -w /workspace {docker_image} {command}'
-        if task_id and self.policy_engine:
-            budget = self.policy_engine.get_budget(task_id)
-            if budget.is_exhausted():
-                exhausted = ", ".join(
-                    f"{channel}={used}/{maximum}"
-                    for channel, used, maximum in (
-                        ("tokens", budget.used_tokens, budget.max_tokens),
-                        ("compute_seconds", budget.used_compute_seconds, budget.max_compute_seconds),
-                        ("external_calls", budget.used_external_calls, budget.max_external_calls),
+        def budget_rejection():
+            if task_id and self.policy_engine:
+                budget = self.policy_engine.get_budget(task_id)
+                if budget.is_exhausted():
+                    exhausted = ", ".join(
+                        f"{channel}={used}/{maximum}"
+                        for channel, used, maximum in (
+                            ("tokens", budget.used_tokens, budget.max_tokens),
+                            ("compute_seconds", budget.used_compute_seconds, budget.max_compute_seconds),
+                            ("external_calls", budget.used_external_calls, budget.max_external_calls),
+                        )
+                        if used >= maximum
                     )
-                    if used >= maximum
-                )
-                return {
-                    "success": False,
-                    "error": (
-                        f"task budget exhausted ({exhausted}): task_id={task_id}, "
-                        f"used_tokens={budget.used_tokens}, max_tokens={budget.max_tokens}, "
-                        f"used_compute_seconds={budget.used_compute_seconds}, "
-                        f"max_compute_seconds={budget.max_compute_seconds}, "
-                        f"used_external_calls={budget.used_external_calls}, "
-                        f"max_external_calls={budget.max_external_calls}"
-                    ),
-                    "terminal": True,
-                    "retryable": False,
-                    "budget_exhausted": True,
-                }
+                    return {
+                        "success": False,
+                        "error": (
+                            f"task budget exhausted ({exhausted}): task_id={task_id}, "
+                            f"used_tokens={budget.used_tokens}, max_tokens={budget.max_tokens}, "
+                            f"used_compute_seconds={budget.used_compute_seconds}, "
+                            f"max_compute_seconds={budget.max_compute_seconds}, "
+                            f"used_external_calls={budget.used_external_calls}, "
+                            f"max_external_calls={budget.max_external_calls}"
+                        ),
+                        "terminal": True,
+                        "retryable": False,
+                        "budget_exhausted": True,
+                    }
+            return None
+
+        budget_after_cache = (
+            not force and not bypass_cache and not is_mutating
+            and not _transaction_context and bool(classification["cacheable"])
+        )
+        if not budget_after_cache:
+            rejection = budget_rejection()
+            if rejection is not None:
+                return rejection
+
         try:
             key, state = self._key(
                 command, cwd, classification,
@@ -534,6 +546,10 @@ class CommandRunMixin:
                 last_result = self._last.get(key)
             if last_result is None:
                 owner_result = getattr(event, "owner_result", None)
+                if isinstance(owner_result, Mapping) and owner_result.get("budget_exhausted"):
+                    return {"success": False, "budget_exhausted": True, "coalesced": True,
+                            "operation_not_started": True, "terminal": True, "retryable": False,
+                            "error": "Shared command was not started because its owner exhausted its budget"}
                 waiter_result = {
                     "success": False,
                     "error": "command ended without a definitive cacheable result",
@@ -555,6 +571,27 @@ class CommandRunMixin:
             result = dict(last_result)
             result.update({"cache_hit": False, "coalesced": True, "classification": classification, "repo_state": state, "repository_revision": str(state.get("fingerprint", ""))})
             return self._compact(result, command)
+
+        if budget_after_cache:
+            try:
+                rejection = budget_rejection()
+            except BaseException:
+                if singleflight:
+                    with self._lock:
+                        if self._inflight.get(key) is event:
+                            self._inflight.pop(key, None)
+                        if event is not None:
+                            event.set()
+                raise
+            if rejection is not None:
+                if singleflight:
+                    with self._lock:
+                        if self._inflight.get(key) is event:
+                            self._inflight.pop(key, None)
+                        if event is not None:
+                            event.owner_result = dict(rejection)
+                            event.set()
+                return rejection
 
         # Acquire rollback handles only after every preflight and early-return path.
         # Otherwise a rejected task can retain the root directory handle on Windows.
