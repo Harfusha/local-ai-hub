@@ -512,7 +512,8 @@ def test_http_rag_search_applies_deadline_and_reranker_capability_gate(
         float(app.config["resilience"].get("repository_search_timeout_seconds", 10.0))
         if configured_timeout is None else configured_timeout
     )
-    assert started + timeout <= deadline <= handled_at + timeout
+    semantic_timeout = timeout - min(5.0, timeout * 0.2)
+    assert started + semantic_timeout <= deadline <= handled_at + semantic_timeout
     assert (query, options) == (
         "needle",
         {"workspace": "project:test", "top_k": 6, "use_reranker": True, "semantic_only": True},

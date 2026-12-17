@@ -963,62 +963,19 @@ class HTTPPostRoutesMixin:
                 )
                 query = str(payload.get("query", ""))
                 connection = getattr(self, "connection", None) if getattr(self, "headers", {}).get("X-LocalAI-Cancel-On-Disconnect") == "1" else None
-                deadline = services_module.time.perf_counter() + services_module.repository_search_timeout(services_module.APP.config)
+                from .search_modes import rag_search_deadlines, run_rag_search_with_fallback
+                search_timeout = services_module.repository_search_timeout(services_module.APP.config)
+                semantic_deadline, deadline = rag_search_deadlines(services_module.time.perf_counter(), search_timeout)
                 options = {"workspace": workspace, "top_k": int(payload.get("top_k", 8)),
                            "use_reranker": use_reranker,
                            "semantic_only": True,
-                           "deadline": deadline}
+                           "deadline": semantic_deadline}
                 if "language" in payload:
                     options["language"] = payload["language"]
 
                 def search_with_lexical_fallback(cancel_event=None):
-                    search_options = dict(options)
-                    if cancel_event is not None:
-                        search_options["cancel_event"] = cancel_event
-                    semantic_result = services_module.APP.rag.search(query, **search_options)
-                    if not (
-                        isinstance(semantic_result, dict)
-                        and semantic_result.get("success") is True
-                        and semantic_result.get("fallback") in (
-                            "embedding_backend",
-                            "embedding_route_unavailable",
-                            "document_embedding_identity_mismatch",
-                        )
-                    ):
-                        return semantic_result
-
-                    lexical_options = {
-                        **options,
-                        "semantic_only": False,
-                        "lexical_only": True,
-                    }
-                    if cancel_event is not None:
-                        lexical_options["cancel_event"] = cancel_event
-                    lexical_result = services_module.APP.rag.search(query, **lexical_options)
-                    if not (
-                        isinstance(lexical_result, dict)
-                        and lexical_result.get("success") is True
-                        and lexical_result.get("results")
-                    ):
-                        return semantic_result
-                    fallback_code = semantic_result["fallback"]
-                    fallback_reason = semantic_result.get(
-                        "reason",
-                        "embedding_backend_unavailable"
-                        if fallback_code == "embedding_backend" else fallback_code,
-                    )
-                    return {
-                        **lexical_result,
-                        **{
-                            key: semantic_result[key]
-                            for key in ("reindex_required", "embedding_retrieval_available")
-                            if key in semantic_result
-                        },
-                        "degraded": True,
-                        "semantic_fallback": fallback_code,
-                        "semantic_fallback_used": True,
-                        "semantic_fallback_reason": fallback_reason,
-                    }
+                    return run_rag_search_with_fallback(services_module.APP.rag.search, query, options,
+                                                        deadline, cancel_event)
 
                 if connection is None:
                     result = search_with_lexical_fallback()

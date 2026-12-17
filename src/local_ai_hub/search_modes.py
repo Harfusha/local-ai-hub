@@ -4,12 +4,53 @@ from __future__ import annotations
 
 import math
 import re
+import time
 from collections.abc import Mapping, Sequence
 from pathlib import PurePosixPath
 from typing import Any
 
 SEARCH_MODES = ("lexical", "rag", "hybrid")
 RRF_K = 60
+
+
+def rag_search_deadlines(now: float, timeout: float) -> tuple[float, float]:
+    """Reserve part of the existing search deadline for lexical fallback."""
+    deadline = now + timeout
+    return deadline - min(5.0, timeout * 0.2), deadline
+
+
+def should_use_rag_lexical_fallback(result: Any) -> bool:
+    # Semantic-only searches mark a degraded empty result as unsuccessful.
+    # A recognized, settled fallback is still eligible for lexical retrieval.
+    return (isinstance(result, dict)
+            and (result.get("success") is True or (
+                result.get("success") is False and result.get("degraded") is True))
+            and not any(result.get(key) for key in ("in_progress", "outcome_unknown", "cancelled", "cleanup_unconfirmed"))
+            and (not result.get("timed_out") or result.get("fallback") == "deadline_exceeded")
+            and result.get("fallback") in {
+                "embedding_backend", "embedding_route_unavailable",
+                "document_embedding_identity_mismatch", "deadline_exceeded",
+            })
+
+
+def run_rag_search_with_fallback(search: Any, query: str, options: dict[str, Any],
+                                 deadline: float, cancel_event: Any = None) -> dict[str, Any]:
+    search_options = dict(options)
+    if cancel_event is not None:
+        search_options["cancel_event"] = cancel_event
+    semantic = search(query, **search_options)
+    if (not should_use_rag_lexical_fallback(semantic) or time.perf_counter() >= deadline
+            or (cancel_event is not None and cancel_event.is_set())):
+        return semantic
+    lexical_options = {**search_options, "semantic_only": False, "lexical_only": True,
+                       "use_reranker": False, "deadline": deadline}
+    lexical = search(query, **lexical_options)
+    if not isinstance(lexical, dict) or lexical.get("success") is not True or not lexical.get("results"):
+        return semantic
+    code = semantic["fallback"]
+    return {**lexical, **{key: semantic[key] for key in ("reindex_required", "embedding_retrieval_available")
+                         if key in semantic}, "degraded": True, "semantic_fallback": code,
+            "semantic_fallback_used": True, "semantic_fallback_reason": semantic.get("reason", code)}
 
 
 def canonical_search_mode(value: Any) -> str | None:
