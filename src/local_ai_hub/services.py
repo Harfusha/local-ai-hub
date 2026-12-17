@@ -474,33 +474,14 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
         runtime_cfg = cfg.get("runtime", {})
         if not isinstance(runtime_cfg, Mapping):
             return False
-        checkpoint = runtime_cfg.get("checkpoint_path")
-        if isinstance(checkpoint, str) and checkpoint:
-            revision = runtime_cfg.get("revision")
-            hashes = runtime_cfg.get("expected_sha256")
-            checkpoint_configured = (
-                Path(checkpoint).is_absolute()
-                and Path(checkpoint).is_dir()
-                and isinstance(revision, str)
-                and bool(revision)
-                and isinstance(hashes, Mapping)
-                and bool(hashes)
-            )
-        else:
-            repo_id = runtime_cfg.get("hf_repo_id")
-            revision = runtime_cfg.get("hf_revision")
-            hashes = runtime_cfg.get("hf_sha256")
-            from .trained_models import TRAINED_MODEL_FILES
+        from .trained_models import laya_checkpoint_configuration
 
-            checkpoint_configured = (
-                isinstance(repo_id, str)
-                and repo_id in TRAINED_MODEL_FILES
-                and isinstance(revision, str)
-                and re.fullmatch(r"[0-9a-f]{40}", revision) is not None
-                and isinstance(hashes, Mapping)
-                and bool(hashes)
-            )
-        return checkpoint_configured and callable(getattr(self, "laya_decision_evaluator", None))
+        source, missing = laya_checkpoint_configuration(runtime_cfg)
+        if source is None or missing:
+            return False
+        if source == "local" and not Path(runtime_cfg["checkpoint_path"]).is_dir():
+            return False
+        return callable(getattr(self, "laya_decision_evaluator", None))
 
     def evaluate_laya_advisory(
         self, operation: Mapping[str, Any], *, root: str, baseline: Mapping[str, str],

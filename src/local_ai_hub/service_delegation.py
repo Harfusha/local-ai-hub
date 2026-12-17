@@ -36,6 +36,8 @@ class ServiceDelegationMixin:
         project_settings: Any = None,
     ) -> str | None:
         """Apply a safe typed model-route advisory to a repository request."""
+        if not self.laya_advisory_available():
+            return None
         if str(args.get("model", "")).strip():
             return None
         root_value = args.get("root")

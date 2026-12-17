@@ -8,6 +8,7 @@ from local_ai_hub.services import LocalAIServices
 def _direct_delegate_service(root, evidence_id="ev-direct"):
     service = LocalAIServices.__new__(LocalAIServices)
     service.config = {"workflow": {}}
+    service.laya_advisory_available = lambda: True
     service.router = SimpleNamespace(
         classify=lambda *_args: {
             "task_type": "code", "complexity": "fast", "semantic_required": True,
