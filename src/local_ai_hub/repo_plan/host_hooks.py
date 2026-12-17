@@ -137,7 +137,7 @@ class ManagedHostInstallation:
         if not self.python.is_absolute() or not self.python.is_file():
             raise ValueError("existing absolute Python executable required")
 
-    def _registrations(self) -> dict[str, list[dict[str, Any]]]:
+    def _registrations(self, *, events: list[str] | None = None) -> dict[str, list[dict[str, Any]]]:
         argv = [str(self.python), str(Path(__file__).resolve()), "--root", str(self.root), "--host", self.host]
         command = _command(argv, windows=os.name == "nt")
         handler: dict[str, Any] = {"type": "command", "command": command,
@@ -146,9 +146,10 @@ class ManagedHostInstallation:
             handler["commandWindows"] = _command(argv, windows=True)
         else:
             handler["name"] = "local-ai-hub-planner"
-        events = ["SessionStart", HOSTS[self.host][1]]
-        if self.host == "codex":
-            events.extend(("SubagentStart", "PreToolUse", "PermissionRequest"))
+        if events is None:
+            events = ["SessionStart"]
+            if self.host == "codex":
+                events.extend(("SubagentStart", "PreToolUse", "PermissionRequest"))
         registrations: dict[str, list[dict[str, Any]]] = {}
         for event in events:
             group: dict[str, Any] = {"hooks": [copy.deepcopy(handler)]}
@@ -156,6 +157,17 @@ class ManagedHostInstallation:
                 group["matcher"] = "Bash|apply_patch"
             registrations[event] = [group]
         return registrations
+
+    def _recognizes_owned_groups(self, groups: Any) -> bool:
+        if not isinstance(groups, dict) or not all(isinstance(key, str) for key in groups):
+            return False
+        required = {"SessionStart"}
+        optional = {HOSTS[self.host][1]}
+        if self.host == "codex":
+            required.update(("SubagentStart", "PreToolUse", "PermissionRequest"))
+            optional.update(("PostToolUse", "Stop"))
+        return (required <= set(groups) <= required | optional
+                and groups == self._registrations(events=list(groups)))
 
     def _state(self) -> tuple[dict, bytes, dict | None]:
         confined_path(self.root, self.config_path)
@@ -169,10 +181,9 @@ class ManagedHostInstallation:
                 raise ValueError("invalid host hook groups")
         manifest = read_json(self.manifest) if self.manifest.exists() else None
         if manifest is not None:
-            expected_groups = self._registrations()
             if (set(manifest) != {"schema", "root", "host", "groups", "created_config", "created_hooks"}
                     or manifest.get("schema") != 1 or manifest.get("root") != str(self.root)
-                    or manifest.get("host") != self.host or manifest.get("groups") != expected_groups
+                    or manifest.get("host") != self.host or not self._recognizes_owned_groups(manifest.get("groups"))
                     or type(manifest.get("created_config")) is not bool
                     or type(manifest.get("created_hooks")) is not bool):
                 raise ValueError("invalid host registration ownership")
@@ -187,7 +198,7 @@ class ManagedHostInstallation:
         return {"success": True, "host": self.host, "repo_root": str(self.root),
                 "config_path": str(self.config_path), "revision": revision,
                 "installed": installed, "registrations": groups, "support_level": "advisory",
-                "changes": [] if installed else [str(self.config_path), str(self.manifest)],
+                "changes": [] if installed and manifest["groups"] == groups else [str(self.config_path), str(self.manifest)],
                 "limitations": ["Host trust review and supported host version required; trust is never modified.",
                                 "Configured hooks are advisory; authenticated host event coverage not verified.",
                                 "Cloud orchestration and Antigravity are not supported by this adapter.",
@@ -215,9 +226,33 @@ class ManagedHostInstallation:
             config, _raw, manifest = self._state()
             groups = preview["registrations"]
             if manifest:
-                if not preview["installed"] or manifest["groups"] != groups:
+                if not preview["installed"]:
                     raise ValueError("owned host hook modified; explicit rollback/review required")
-                return {"success": True, "changed": False, "support_level": "advisory"}
+                if manifest["groups"] == groups:
+                    return {"success": True, "changed": False, "support_level": "advisory"}
+                old_groups = manifest["groups"]
+                hooks = config.setdefault("hooks", {})
+                for event, entries in groups.items():
+                    if event not in old_groups and any(group in hooks.get(event, []) for group in entries):
+                        raise ValueError("identical unowned registration exists; refuse adoption")
+                for event, entries in old_groups.items():
+                    if event not in groups:
+                        for group in entries:
+                            hooks[event].remove(group)
+                        if not hooks[event]:
+                            del hooks[event]
+                for event, entries in groups.items():
+                    if event not in old_groups:
+                        hooks.setdefault(event, []).extend(entries)
+                updated = {**manifest, "groups": groups}
+                atomic_json(self.root, self.manifest, updated)
+                try:
+                    atomic_json(self.root, self.config_path, config)
+                except BaseException:
+                    atomic_json(self.root, self.manifest, manifest)
+                    raise
+                return {"success": True, "changed": True, "support_level": "advisory",
+                        "requires_host_trust_review": True, "config_path": str(self.config_path)}
             if any(group in config.get("hooks", {}).get(event, []) for event, entries in groups.items() for group in entries):
                 raise ValueError("identical unowned registration exists; refuse adoption")
             manifest = {"schema": 1, "root": str(self.root), "host": self.host, "groups": groups,

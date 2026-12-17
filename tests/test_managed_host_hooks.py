@@ -66,13 +66,14 @@ def test_registration_real_schema_preserves_custom_and_rollback(tmp_path, host, 
     config = json.loads(path.read_text())
     assert config["other"] == {"secret": "preserved"}
     assert config["hooks"]["SessionStart"][0]["hooks"] == [custom]
-    handler = config["hooks"][prompt_event][0]["hooks"][0]
+    assert prompt_event not in config["hooks"]
+    handler = config["hooks"]["SessionStart"][-1]["hooks"][0]
     assert handler["type"] == "command"
     assert "host_hooks.py" in handler["command"]
     assert handler["timeout"] == (5 if host == "codex" else 5000)
     if host == "codex":
         assert set(config["hooks"]) == {
-            "SessionStart", "UserPromptSubmit", "SubagentStart", "PreToolUse",
+            "SessionStart", "SubagentStart", "PreToolUse",
             "PermissionRequest",
         }
         assert config["hooks"]["PermissionRequest"][0]["matcher"] == "Bash|apply_patch"
@@ -932,3 +933,29 @@ def test_prompt_does_not_reload_guidance(tmp_path, monkeypatch, host, event):
         "hook_event_name": event, "session_id": "s", "cwd": str(tmp_path),
     })
     assert result == {}
+
+@pytest.mark.parametrize("host,retired", [
+    ("codex", ["UserPromptSubmit", "PostToolUse", "Stop"]),
+    ("gemini_cli", ["BeforeAgent"]),
+])
+def test_registration_update_removes_only_owned_retired_hooks(tmp_path, host, retired):
+    manager = installation(tmp_path, host)
+    events = list(manager._registrations()) + retired
+    old_groups = manager._registrations(events=events)
+    custom = {"hooks": [{"type": "command", "command": "custom-hook"}]}
+    config = {"hooks": {event: [custom, *groups] for event, groups in old_groups.items()}}
+    manager.config_path.parent.mkdir(parents=True, exist_ok=True)
+    manager.config_path.write_text(json.dumps(config), encoding="utf-8")
+    manager.manifest.parent.mkdir(parents=True, exist_ok=True)
+    manager.manifest.write_text(json.dumps({
+        "schema": 1, "root": str(manager.root), "host": host, "groups": old_groups,
+        "created_config": False, "created_hooks": False,
+    }), encoding="utf-8")
+    preview = manager.preview()
+    assert preview["installed"] and preview["changes"]
+    assert manager.apply(expected_revision=preview["revision"])["changed"]
+    saved = json.loads(manager.config_path.read_text(encoding="utf-8"))
+    assert all(saved["hooks"][event] == [custom] for event in retired)
+    assert manager.rollback()["success"]
+    assert all(groups == [custom] for groups in json.loads(
+        manager.config_path.read_text(encoding="utf-8"))["hooks"].values())
