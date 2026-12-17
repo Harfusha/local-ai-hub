@@ -662,32 +662,6 @@ def fast_context(self, root: str, query: str, max_tokens: int) -> dict[str, Any]
     return packed
 
 
-def recommend_direct_rag_strategy(
-    self, root: str, query: str, *, workspace: str,
-) -> str | None:
-    """Reuse the adaptive pack's verified retrieval advisory for direct RAG search."""
-    if not isinstance(query, str) or not query.strip():
-        return None
-    available = getattr(self, "laya_advisory_available", None)
-    if not callable(available) or available() is not True:
-        return None
-    try:
-        request = ConsistencyRequest(
-            root=canonical_root(root),
-            query=query,
-            phase="discover",
-            workspace=workspace,
-            token_budget=512,
-        )
-        packed = self.adaptive_context_pack(request, mode="adaptive")
-    except Exception as exc:
-        logger.debug("Laya direct RAG strategy fallback: %s", type(exc).__name__)
-        return None
-    if not isinstance(packed, dict) or packed.get("success") is not True:
-        return None
-    strategy = packed.get("laya_retrieval_strategy")
-    return strategy if strategy in {"dense_rag", "lexical_bm25"} else None
-
 def _hybrid_context(
     self,
     root: str,
