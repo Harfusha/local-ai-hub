@@ -609,7 +609,9 @@ class CommandRunMixin:
         # Acquire rollback handles only after every preflight and early-return path.
         # Otherwise a rejected task can retain the root directory handle on Windows.
         scope_paths = declared_paths
-        if scope_paths is not None:
+        # Paths can also identify ordinary read-only commands. Only take a
+        # rollback snapshot when requested or needed to validate a mutation.
+        if scope_paths is not None and (rollback_on_failure or is_mutating or auto_fix):
             scope_snapshot, scope_error = _snapshot_rollback_scope(cwd, scope_paths)
             if scope_error:
                 scope_error_code = "rollback_scope_required" if scope_error == "rollback paths are required" else "rollback_scope_invalid"
