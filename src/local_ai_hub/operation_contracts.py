@@ -3282,7 +3282,7 @@ def validate_operation_arguments(
         return f"max_response_tokens must be >= 128 for action='{action}'"
     if tool == "local_ai_work" and action == "submit" and arguments.get("mode", "bounded") != "bounded":
         return "local_ai_work submit requires mode='bounded'"
-    if "execution_budget" in arguments:
+    if arguments.get("execution_budget") is not None:
         error = execution_budget_argument_error(tool, action, arguments["execution_budget"])
         if error:
             return error
