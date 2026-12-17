@@ -18,11 +18,11 @@ from typing import Any
 SINGLE_OWNER_CONTRACT = (
     "Single-owner and repository scope contract: one Local AI Hub installation on one PC serves one human. "
     "Loopback-only Hub access without auth token or tenant partitions. "
-    "Repository root scopes all operations. Durable Agent OS tasks, memory and verification receipts."
+    "Repository root scopes all operations. Use durable Agent OS tasks, memory and verification receipts only for requested tracking, cross-owner/session coordination, or formal acceptance; routine solo work needs none."
 )
 
 
-T21_HANDOFF_CONTRACT = """Project configuration and PathHint core: `resolve_project_context(root, state_dir)` provides effective settings. Candidate ranking: `entry_points`, request hints, then saved hints. Verification rules map task criteria to required command receipts before completion."""
+T21_HANDOFF_CONTRACT = """Project configuration and PathHint core: `resolve_project_context(root, state_dir)` provides effective settings. Candidate ranking: `entry_points`, request hints, then saved hints. For tracked tasks and formal acceptance, map declared criteria to authentic test or command results before completion. Routine solo work does not require tasks, receipts or completion gates."""
 
 T19_RUNTIME_PARITY_CONTRACT = """Installed schema is authoritative. Hub modes: `active`, `gaming`, `maintenance`, `preprocessing`. Use Agent OS tasks, checkpoints and receipts for requested tracking, coordination across owners or sessions, or formal acceptance; routine solo work needs none. If live schema lacks an action, use authorized native tool directly. Native fallback after Hub action requires `terminal=true` and `retryable=false`."""
 
@@ -91,9 +91,9 @@ _SEMANTIC_TASK_ACTION_GUIDANCE = {
     "delegate": 'For a bounded implementation or test suggestion (not execution), call `local_ai_task(action="delegate", task="...")`.',
     "explore": 'For bounded semantic exploration, call `local_ai_task(action="explore", task="...")`.',
     "reason": 'For causal diagnosis or design reasoning after evidence, call `local_ai_task(action="reason", problem="...")` and pass concise evidence in `context`.',
-    "review": 'After material edits or an audit, call `local_ai_task(action="review", code="...", task="Report actionable defects only.")`.',
+    "review": 'When an independent review could reveal a concrete defect, consider `local_ai_task(action="review", code="...", task="Report actionable defects only.")`.',
     "second_opinion": 'For a distinct independent critique, call `local_ai_task(action="second_opinion", question="...")` with the candidate and evidence.',
-    "assist": 'For a qualified bounded purpose, use `local_ai_task(action="assist")` with the published task kind, purpose, language and bounded input; unsupported purposes abstain.',
+    "assist": 'For bounded supplied-text work, use `local_ai_task(action="assist")` with task kind, purpose, language and input; include labels or fields when needed.',
     "compress": 'For large evidence after deterministic compression is insufficient, call `local_ai_task(action="compress", text="...")` with optional instructions in `task`.',
 }
 
@@ -179,7 +179,9 @@ def _categorized_operational_triggers(fs: FeatureSet) -> list[str]:
     """Generate structured operational triggers categorized by developer intent."""
     repo_actions = set(fs.supported_repo_actions()) if fs.repo else set()
     coord_actions = set(fs.supported_coord_actions()) if fs.coord else set()
-    task_actions = set(fs.supported_task_actions()) if fs.tasks else set()
+    task_actions = set(fs.supported_task_actions()) if (
+        fs.tasks or getattr(fs, "transcription_task_enabled", False)
+    ) else set()
 
     def selector(actions: set[str], *names: str) -> str:
         return "|".join(f'"{name}"' for name in names if name in actions)
@@ -272,6 +274,8 @@ def _categorized_operational_triggers(fs: FeatureSet) -> list[str]:
         task_items.append(f'- **Local Reasoning / 2nd Opinion**: Bounded local reasoning or alternative perspective -> `local_ai_task(action={reasoning}, ...)`')
     if "compress" in task_actions:
         task_items.append('- **Evidence Compression**: Compress voluminous logs/evidence -> `local_ai_task(action="compress", ...)`')
+    if "transcribe" in task_actions:
+        task_items.append('- **Transcription**: Supply the authorized audio path as `candidate` to `local_ai_task(action="transcribe", ...)`.')
 
     if task_items:
         lines.extend(["### 6. Semantic Tasks & Review (`local_ai_task`)", *task_items, ""])
@@ -349,7 +353,7 @@ def generate_skill_markdown(cfg: dict[str, Any]) -> str:
 - Skip: Self-contained questions; reuse fresh results.
 - Example: Read one bounded source slice from an authorized absolute repository root.
 - Expected: Relevant source lines with enough context to answer.
-- On failure: Report unavailable access; do not broaden reads or repeat a failed operation.
+- On failure: Preserve the result. Use bounded native reads when no Hub action exists or the action reports terminal=true and retryable=false. Do not repeat an operation with an unknown outcome.
 """
     task_action_contract = (
         "For `local_ai_task`, action inputs are strict: `benchmark` runs the configured model suite with a fixed prompt and does not accept per-input `model`, `prompt`, `timeout_seconds`, or `execution_budget`; `hardware_benchmark` accepts `model`, `prompt`, `max_tokens`, and `context_tokens` (4096–32768), with no `timeout_seconds`."
@@ -377,18 +381,14 @@ def generate_skill_markdown(cfg: dict[str, Any]) -> str:
     work_owner_note = "The main agent owns task scope, permissions, diff and test review, and final integration. Never infer tool execution or test success from model prose; verify actual tool results or traces. Missing provenance is unknown."
     # Ownership & tiering bullets
     tiering_bullets: list[str] = [
-        "- **Local AI Hub first:** its own precise bounded microtasks, repository facts, indexed search,"
-        + (" preprocess," if fs.preprocessing else "")
-        + " impact, diff/security review"
-        + (", safe commands" if fs.commands else "")
-        + (", compression, local-model synthesis and second opinions." if (fs.tasks and fs.has_any_model()) else " and targeted checks."),
+        "- **Local AI Hub:** use configured Hub tools when they save effort; focused native source reads are fine.",
         "- **Native subagents:** use the host's advertised tools only for independent bounded implementation or explicit user requests; never delegate audits or relay work.",
     ]
     if fs.tasks and fs.has_any_model():
         tiering_bullets.append("- **Local model selection:** use configured local routes and check actual provider/model readiness at execution. Evaluation evidence informs quality; advisory requests do not need a qualification receipt.")
         tiering_bullets.append(
             "- **Local model routing:** follow the active profile and user overrides, preserve the configured preprocessing provider, and verify installed model availability. Whisper transcription runs locally on CPU, supports automatic language detection and never downloads missing weights on the installed path. "
-            "Run deterministic/indexed Hub actions first for exact facts, symbols, diff and tests. Advisory model work uses the server-owned request budget and actual runtime resource checks."
+            "Prefer deterministic/indexed Hub actions for exact facts, symbols, diff and tests when they are faster. Advisory model work uses the server-owned request budget and actual runtime resource checks."
         )
     if fs.rag:
         tiering_bullets.append(
@@ -429,7 +429,7 @@ def generate_skill_markdown(cfg: dict[str, Any]) -> str:
     if fs.repo and fs.preprocessing:
         repo_gate_lines.append(
             "Use existing fresh repository evidence. Inspect `.local-ai.toml` only when task scope or repository-specific behavior needs it, and preserve defaults. "
-            'Register an unindexed root with one idempotent `local_ai_repo(action="preprocess", root="ABSOLUTE_REPOSITORY_ROOT")` call, then continue immediately.'
+            'Register a root with one idempotent `local_ai_repo(action="preprocess", root="ABSOLUTE_REPOSITORY_ROOT")` call only when it is unindexed; continue without waiting or polling.'
         )
     if "solve" in fs.supported_repo_actions():
         repo_gate_lines.append(
@@ -484,7 +484,7 @@ def generate_skill_markdown(cfg: dict[str, Any]) -> str:
             "delegate", "explore", "reason", "review", "second_opinion", "assist", "compress"
         ) if action in semantic_actions)
         if selector:
-            routing_lines.append(f'{r_idx}. `local_ai_task(action={selector})` — optional qualified assistance. Specialized operations use the shared evidence-grounded prompt contract; weak output remains advisory with a warning.{_model_capability_guidance(cfg)}')
+            routing_lines.append(f'{r_idx}. `local_ai_task(action={selector})` — optional assistance on configured local routes. Specialized operations use the shared evidence-grounded prompt contract; weak output remains advisory with a warning.{_model_capability_guidance(cfg)}')
         r_idx += 1
     if fs.artifacts:
         routing_lines.append(f'{r_idx}. `local_ai_artifact` — exact evidence/artifact slices only.')
@@ -559,75 +559,13 @@ local_ai_task(action="delegate", profile="{example_profile}", root="<absolute-ro
 Skip profiles when deterministic or indexed Hub evidence already answers the question.
 """
 
-    # Agent OS section
+    # Agent OS procedures are loaded on demand from references/workflows.md.
     agent_os_section = ""
     if fs.agent_os:
-        verification_receipt_item = (
-            '- Run bounded tests with the agent host native command tool; do not invent verification receipts.'
-        )
-        knowledge_example = ""
-        if "knowledge_query" in fs.supported_repo_actions():
-            knowledge_example = """
-- **Read durable repository knowledge:**
-  `local_ai_repo(action="knowledge_query", root="ABSOLUTE_REPOSITORY_ROOT", query="convention")`"""
-        agent_os_section = f"""
+        agent_os_section = """
 ## Agent Operating System & Durable Execution
 
-Use Agent OS for requested tracking, coordination across owners or formal acceptance. Skip routine solo edits. For tracked work, start before edits and retain the returned `task_id`.
-
-The basic lifecycle examples below omit session credentials for sessionless tasks. Apply the session-bound protocol when the returned task context contains a session.
-
-### 1. Goal Contracts & Resumption
-- **For tracked work, create a task contract before edits:**
-  `local_ai_coord(action="task_create", root="ABSOLUTE_REPOSITORY_ROOT", task_id="task-1", contract={{"goal": "Implement feature", "acceptance_criteria": ["targeted regression passes"], "slo_profile": {{"verified_execution": {{"version": 1, "units": {{"targeted regression passes": {{"evidence_type": "test"}}}}}}}}}})`
-  Use an explicitly bootstrapped project identity. Replace the example criterion with concrete obligations and declare one typed verified-execution unit per criterion; missing graph declarations are rejected. Task creation does not bootstrap a project or manufacture verification evidence.
-- Use the host's advertised native subagent tools and permissions. Apply the workspace/worktree, timeout, cancellation and sandbox controls that the host exposes; preserve the task's authorized scope and approval boundaries.
-- **For tracked work, checkpoint progress before context truncation:**
-  `local_ai_coord(action="task_checkpoint", root="ABSOLUTE_REPOSITORY_ROOT", task_id="task-1", checkpoint={{"phase": "testing", "next_action": "run integration tests", "affected_paths": ["src/main.py"], "evidence_ids": [], "blockers": [], "state_data": {{"memory_audit": {{"not_used_reason": "No supplied memory was relevant."}}}}}})`
-  Replace the root, task ID and example memory audit with the actual task values; never invent evidence or memory IDs.
-- **Resume after session restart or interruption:**
-  `local_ai_coord(action="task_resume", root="ABSOLUTE_REPOSITORY_ROOT", task_id="task-1")`
-- **Persist a human question and retrieve its answer:**
-  `local_ai_coord(action="ask", root="ABSOLUTE_REPOSITORY_ROOT", task_id="task-1", question="...")`; for a question outside a task, supply the actual `session_id` instead of `task_id`. Retain the returned `question_id` and the same task or session scope, then record the operator response with `action="answer"`, `question_id` and `answer`.
-- **Complete only after `verify_completion` passes every acceptance criterion; otherwise fail with a reason:**
-  `local_ai_coord(action="verify_completion", root="ABSOLUTE_REPOSITORY_ROOT", task_id="task-1")`, then `local_ai_coord(action="task_complete", root="ABSOLUTE_REPOSITORY_ROOT", task_id="task-1")` or `local_ai_coord(action="task_fail", root="ABSOLUTE_REPOSITORY_ROOT", task_id="task-1", reason="reason")`
-- **Explicit operator waiver:** Only when the user explicitly requests unverified completion for the task, `task_complete` accepts `operator_waiver={{"consent":true,"reason":"..."}}`. It records a waiver and does not create verification receipts.
-
-### Session-bound task mutations
-
-{TASK_SESSION_FENCING_CONTRACT}
-
-- Claim the existing task with `local_ai_coord(action="task_claim", root="ABSOLUTE_REPOSITORY_ROOT", task_id="task-1", session_id="STORED_SESSION_ID", client_instance_id="CLIENT_INSTANCE_ID")`. Replace these placeholders with the actual task values. The stable client instance ID must match `[A-Za-z0-9_.-]{{1,128}}`. Omit the response budget or supply at least 512 tokens; a larger task or fence may require more. A rejected claim with `operation_not_started=true` has allocated no new attempt.
-- For a checkpoint, add `session_id=STORED_SESSION_ID`, `attempt_fence=LATEST_FENCE`, `expected_binding_revision=CURRENT_TASK["binding_revision"]`, `expected_revision=CURRENT_TASK["checkpoint_revision"]` and a unique `idempotency_key` to the canonical payload. Obtain `CURRENT_TASK` from the successful `task_get` response after claiming. The server validates the binding digest, session and fence before deriving the stored task binding.
-- The fence applies to checkpoint, fail, transition, complete, rollback, resume, heartbeat, zombie reap and worktree cleanup. Read actions do not accept `attempt_fence`. On a binding conflict or lost fence, reload the task and resolve ownership before another mutation; never bypass the fence or replay an unchanged rejected request.
-
-### 2. Scoped Memory & Git Knowledge
-- **Record task/session-scoped findings:**
-  `local_ai_coord(action="memory_record", root="ABSOLUTE_REPOSITORY_ROOT", scope="task", task_id="task-1", kind="finding", key="finding-key", value="Verified observation")`. Replace the example key and value with an observed finding. For a session finding, use `scope="session"` and the actual `session_id` instead of `task_id`. Do not use `memory_record` for repository scope.{knowledge_example}
-- **Publish durable repository knowledge:**
-  Submit it through the operator-reviewed Git workflow at `/api/repo/knowledge/manage`.
-- **Retrieve task/session memories across turns:**
-  `local_ai_coord(action="memory_find", root="ABSOLUTE_REPOSITORY_ROOT", scope="task", task_id="task-1", query="finding-key")`; session reads use `scope="session"` and the actual `session_id` instead.
-- **Confirm or promote a scoped finding:**
-  `local_ai_coord(action="memory_promote", root="ABSOLUTE_REPOSITORY_ROOT", scope="task", task_id="task-1", record_id="ACTUAL_MEMORY_ID", target_scope="session", target_scope_id="ACTUAL_DESTINATION_SESSION_ID")`. Source identity fields identify the existing record; `target_scope_id` names the destination when changing to another named scope. Same-scope confirmation retains the existing identity. Repository knowledge uses the Git publication workflow; this HTTP/MCP action cannot approve promotion to global memory.
-
-### 3. Exact Context Compilation
-- **Compile active task state, relevant memories, negative knowledge, and active edit leases into minimal tokens:**
-  `local_ai_coord(action="context_compile", root="ABSOLUTE_REPOSITORY_ROOT", task_id="task-1", max_tokens=4000)`
-
-### 4. Verification Receipts & Completion Gates
-{verification_receipt_item}
-- **Check if all acceptance criteria are verified before completing:**
-  `local_ai_coord(action="verify_completion", root="ABSOLUTE_REPOSITORY_ROOT", task_id="task-1")`
-- **Record a direct receipt when command auto-capture is not used:**
-  Use `verify_receipt` with the explicit root and an authentic `receipt` object; never fabricate evidence or derive it from checkpoint state.
-
-### 5. Negative Knowledge & Incident Avoidance
-- **Record failed approach or incident:**
-  Use `negative_knowledge_preview` with the explicit root and canonical incident fields; it prepares a Git candidate and never publishes or writes SQLite state.
-- **Check before repeating a failed operation:**
-  `local_ai_coord(action="negative_knowledge_find", root="ABSOLUTE_REPOSITORY_ROOT", query="timeout")`
-
+Use Agent OS for requested tracking, coordination across owners, or formal acceptance. Skip routine solo edits. For tracked work retain the actual task ID and use `verify_completion` only for formal acceptance. Read `references/workflows.md` for task creation, resumption, session fences and receipt procedures when needed.
 """
 
     batch_replacement_contract = ""
@@ -647,7 +585,7 @@ Use `local_ai_repo(action="batch_replace", edits=[...])` for exact replacements;
 - Start change review with `local_ai_repo(action="split_changes", root="ABSOLUTE_REPOSITORY_ROOT", mode="summary")`. Retain its `observed_change_set_id`; inspect completeness and unresolved scopes before selecting a commit boundary. Git snapshots define change identity; advisory grouping does not authorize writes or prove dependency completeness.
 - Fetch bounded `details` or `semantic` views for the selected `changed_paths`. For `mode="preflight"`, supply those exact paths and `expected_revision` from a complete current summary. A preflight never stages or commits files.
 - After changes, take a fresh summary. Request `mode="delta"` with the prior `expected_revision` and new `current_observed_change_set_id`; follow only the returned continuation fields. A stale or incomplete observation is not a verification baseline.
-- Publication uses the operator Git workflow: preview staging, reobserve the staged tree, preview the ordered commit sequence, verify every intermediate candidate, then publish the identical sequence with its preview digest and candidate-bound receipts. Even a single commit requires this sequence. General task receipts do not prove a different candidate tree.
+- When using Hub-managed publication, preview staging, reobserve the staged tree, preview the ordered commit sequence, verify each candidate, then publish the identical sequence with its preview digest and candidate-bound receipts. Routine authorized local commits can use native Git directly without this publication workflow. General task receipts do not prove a different candidate tree.
 - Use the native desktop or `hubctl changes` for authorized operator staging and publication. Do not invent mutation actions on the read-only MCP `split_changes` surface. After an uncertain publication result, inspect the operation journal and repository state before any retry.
 - The one-time update migration is the only compatibility path for retired state and schemas. Runtime aliases, dual database reads, and fallback publication paths are unsupported.
 """
@@ -655,7 +593,7 @@ Use `local_ai_repo(action="batch_replace", edits=[...])` for exact replacements;
     laya_guidance = ""
     if "laya_decision" in fs.supported_coord_actions():
         laya_guidance = (
-            "Laya actively advises eligible model-route, context-budget, and retrieval-strategy decisions when current repository evidence and a deterministic typed baseline exist. It may also advise eligible repository solve/delegate/review/reason/second_opinion/review_diff/generate_tests/speculative_draft requests, adaptive context-pack retrieval, and long repository-scoped narrative compression. The same typed decision surface accepts taskless request scope; task IDs are optional and are recorded only when supplied and verified. Explicit models, cascade stages, FIM latency, high-risk quality floors, deterministic/permission/mutation paths remain authoritative. Lifecycle, completion, watchdog, task-scoped memory, and supervised capture remain task-bound. Request-only decisions are telemetry-only and never become supervised candidates. For source selection, use `evaluate_context_source` with aligned verified evidence IDs; taskless memory choices require repository-scoped `source_record_ids`, and task-scoped `source_record_ids` require a verified task. Laya does not fetch evidence or grant permissions. Treat proposals as advisory and preserve deterministic Hub authority and host approvals. Use Laya only when its active runtime and decision surface report available; configuration alone does not verify that a model loaded successfully."
+            "Laya may advise eligible model-route and context-budget decisions when current evidence and a deterministic typed baseline exist. It may advise eligible repository requests and adaptive context packs. Narrative compression uses Laya only with supplied verified evidence IDs. Direct RAG search does not require a separate strategy or context-pack preflight. Do not request delegation or subagent-budget advice when no execution path consumes it. The same typed decision surface accepts taskless request scope; task IDs are optional and are recorded only when supplied and verified. Explicit models, cascade stages, FIM latency, actual provider availability, context/resource limits, deterministic/permission/mutation paths remain authoritative. Lifecycle, completion, watchdog, task-scoped memory, and supervised capture remain task-bound. Request-only decisions are telemetry-only and never become supervised candidates. For source selection, use `evaluate_context_source` with aligned verified evidence IDs; taskless memory choices require repository-scoped `source_record_ids`, and task-scoped `source_record_ids` require a verified task. Laya does not fetch evidence or grant permissions. Treat proposals as advisory and preserve deterministic Hub authority and host approvals. Use Laya only when its active runtime and decision surface report available; configuration alone does not verify that a model loaded successfully."
         )
 
     # Full SKILL.md content
@@ -671,7 +609,7 @@ Generated by `src/local_ai_hub/generator.py`. Setup uses the effective configura
 Trigger map:
 {trigger_lines}
 
-The connected MCP server's current `tools/list` schema is authoritative. This bundled action list and `references/tools.md` are snapshots only. Use the host's advertised alias for lazy tools. Check runtime authorization, task permissions, backend health and quality gates.
+The connected MCP server's current `tools/list` schema is authoritative. This bundled action list and `references/tools.md` are snapshots only. Use the host's advertised alias for lazy tools. Check runtime authorization, task permissions, actual backend availability, request/resource limits and concrete action-specific requirements. Model evaluation describes response quality; it does not generally gate configured advisory actions.
 Read `references/tools.md` for the action inventory and `references/workflows.md` for detailed procedures on demand.
 {laya_guidance}
 {task_action_contract}
@@ -769,7 +707,7 @@ def generate_skill_references(cfg: dict[str, Any]) -> dict[str, str]:
         tool_bullets.append(f"- `local_ai_repo`: deterministic, code index/search{semantic_note}{analysis_note}" + (", preprocess" if fs.preprocessing else "") + f"{check_note}, patch validation and repository checks.")
     if fs.work_orchestrator:
         if "submit" in fs.supported_work_actions():
-            tool_bullets.append("- `local_ai_work`: bounded task execution when enabled; exact path scope is required, commands are optional and allowlisted, and the primary agent reviews the result.")
+            tool_bullets.append("- `local_ai_work`: bounded task execution when enabled; the repository root is the default scope, paths may narrow it, commands are optional and broker-controlled, and the primary agent reviews the result.")
         else:
             tool_bullets.append("- `local_ai_work`: inspect, wait for or cancel existing work. New submissions require the bounded-work feature to be enabled.")
     if fs.tasks and fs.has_any_model():
@@ -805,11 +743,72 @@ def generate_skill_references(cfg: dict[str, Any]) -> dict[str, str]:
     tool_lines = "\n".join(tool_bullets) if tool_bullets else "- *(All tools disabled)*"
     agent_os_reference = ""
     if fs.agent_os:
-        agent_os_reference = """
-## Agent OS trigger and lifecycle
+        verification_receipt_item = "- Run bounded tests with the agent host native command tool; do not invent verification receipts."
+        knowledge_example = ""
+        if "knowledge_query" in fs.supported_repo_actions():
+            knowledge_example = """
+- **Read durable repository knowledge:**
+  `local_ai_repo(action="knowledge_query", root="ABSOLUTE_REPOSITORY_ROOT", query="convention")`"""
+        agent_os_reference = f"""
+## Agent Operating System & Durable Execution
 
-Use this only when the user requests tracking, coordination across owners, or formal acceptance. Routine solo edits do not need a task, checkpoint, receipt, plan, test, or `verify_completion` call.
+Use Agent OS for requested tracking, coordination across owners or formal acceptance. Skip routine solo edits. For tracked work, start before edits and retain the returned `task_id`.
+
+The basic lifecycle examples below omit session credentials for sessionless tasks. Apply the session-bound protocol when the returned task context contains a session.
+
+### 1. Goal Contracts & Resumption
+- **For tracked work, create a task contract before edits:**
+  `local_ai_coord(action="task_create", root="ABSOLUTE_REPOSITORY_ROOT", task_id="task-1", contract={{"goal": "Implement feature", "acceptance_criteria": ["targeted regression passes"], "slo_profile": {{"verified_execution": {{"version": 1, "units": {{"targeted regression passes": {{"evidence_type": "test"}}}}}}}}}})`
+  Use an explicitly bootstrapped project identity. Replace the example criterion with concrete obligations and declare one typed verified-execution unit per criterion; missing graph declarations are rejected. Task creation does not bootstrap a project or manufacture verification evidence.
+- Use the host's advertised native subagent tools and permissions. Apply the workspace/worktree, timeout, cancellation and sandbox controls that the host exposes; preserve the task's authorized scope and approval boundaries.
+- **For tracked work, checkpoint progress before context truncation:**
+  `local_ai_coord(action="task_checkpoint", root="ABSOLUTE_REPOSITORY_ROOT", task_id="task-1", checkpoint={{"phase": "testing", "next_action": "run integration tests", "affected_paths": ["src/main.py"], "evidence_ids": [], "blockers": [], "state_data": {{"memory_audit": {{"not_used_reason": "No supplied memory was relevant."}}}}}})`
+  Replace the root, task ID and example memory audit with the actual task values; never invent evidence or memory IDs.
+- **Resume after session restart or interruption:**
+  `local_ai_coord(action="task_resume", root="ABSOLUTE_REPOSITORY_ROOT", task_id="task-1")`
+- **Persist a human question and retrieve its answer:**
+  `local_ai_coord(action="ask", root="ABSOLUTE_REPOSITORY_ROOT", task_id="task-1", question="...")`; for a question outside a task, supply the actual `session_id` instead of `task_id`. Retain the returned `question_id` and the same task or session scope, then record the operator response with `action="answer"`, `question_id` and `answer`.
+- **Complete only after `verify_completion` passes every acceptance criterion; otherwise fail with a reason:**
+  `local_ai_coord(action="verify_completion", root="ABSOLUTE_REPOSITORY_ROOT", task_id="task-1")`, then `local_ai_coord(action="task_complete", root="ABSOLUTE_REPOSITORY_ROOT", task_id="task-1")` or `local_ai_coord(action="task_fail", root="ABSOLUTE_REPOSITORY_ROOT", task_id="task-1", reason="reason")`
+- **Explicit operator waiver:** Only when the user explicitly requests unverified completion for the task, `task_complete` accepts `operator_waiver={{"consent":true,"reason":"..."}}`. It records a waiver and does not create verification receipts.
+
+### Session-bound task mutations
+
+{TASK_SESSION_FENCING_CONTRACT}
+
+- Claim the existing task with `local_ai_coord(action="task_claim", root="ABSOLUTE_REPOSITORY_ROOT", task_id="task-1", session_id="STORED_SESSION_ID", client_instance_id="CLIENT_INSTANCE_ID")`. Replace these placeholders with the actual task values. The stable client instance ID must match `[A-Za-z0-9_.-]{{1,128}}`. Omit the response budget or supply at least 512 tokens; a larger task or fence may require more. A rejected claim with `operation_not_started=true` has allocated no new attempt.
+- For a checkpoint, add `session_id=STORED_SESSION_ID`, `attempt_fence=LATEST_FENCE`, `expected_binding_revision=CURRENT_TASK["binding_revision"]`, `expected_revision=CURRENT_TASK["checkpoint_revision"]` and a unique `idempotency_key` to the canonical payload. Obtain `CURRENT_TASK` from the successful `task_get` response after claiming. The server validates the binding digest, session and fence before deriving the stored task binding.
+- The fence applies to checkpoint, fail, transition, complete, rollback, resume, heartbeat, zombie reap and worktree cleanup. Read actions do not accept `attempt_fence`. On a binding conflict or lost fence, reload the task and resolve ownership before another mutation; never bypass the fence or replay an unchanged rejected request.
+
+### 2. Scoped Memory & Git Knowledge
+- **Record task/session-scoped findings:**
+  `local_ai_coord(action="memory_record", root="ABSOLUTE_REPOSITORY_ROOT", scope="task", task_id="task-1", kind="finding", key="finding-key", value="Verified observation")`. Replace the example key and value with an observed finding. For a session finding, use `scope="session"` and the actual `session_id` instead of `task_id`. Do not use `memory_record` for repository scope.{knowledge_example}
+- **Publish durable repository knowledge:**
+  Submit it through the operator-reviewed Git workflow at `/api/repo/knowledge/manage`.
+- **Retrieve task/session memories across turns:**
+  `local_ai_coord(action="memory_find", root="ABSOLUTE_REPOSITORY_ROOT", scope="task", task_id="task-1", query="finding-key")`; session reads use `scope="session"` and the actual `session_id` instead.
+- **Confirm or promote a scoped finding:**
+  `local_ai_coord(action="memory_promote", root="ABSOLUTE_REPOSITORY_ROOT", scope="task", task_id="task-1", record_id="ACTUAL_MEMORY_ID", target_scope="session", target_scope_id="ACTUAL_DESTINATION_SESSION_ID")`. Source identity fields identify the existing record; `target_scope_id` names the destination when changing to another named scope. Same-scope confirmation retains the existing identity. Repository knowledge uses the Git publication workflow; this HTTP/MCP action cannot approve promotion to global memory.
+
+### 3. Exact Context Compilation
+- **When tracked task context is needed after resumption, compile relevant state:**
+  `local_ai_coord(action="context_compile", root="ABSOLUTE_REPOSITORY_ROOT", task_id="task-1", max_tokens=4000)`
+
+### 4. Verification Receipts & Completion Gates
+{verification_receipt_item}
+- **Check if all acceptance criteria are verified before completing:**
+  `local_ai_coord(action="verify_completion", root="ABSOLUTE_REPOSITORY_ROOT", task_id="task-1")`
+- **For formal acceptance requiring evidence, record a direct receipt when command auto-capture is not used:**
+  Use `verify_receipt` with the explicit root and an authentic `receipt` object; never fabricate evidence or derive it from checkpoint state.
+
+### 5. Negative Knowledge & Incident Avoidance
+- **Record failed approach or incident:**
+  Use `negative_knowledge_preview` with the explicit root and canonical incident fields; it prepares a Git candidate and never publishes or writes SQLite state.
+- **Check before repeating a failed operation:**
+  `local_ai_coord(action="negative_knowledge_find", root="ABSOLUTE_REPOSITORY_ROOT", query="timeout")`
+
 """
+    agent_os_summary = "## Agent OS trigger and lifecycle\n\nUse only for requested tracking, cross-owner coordination or formal acceptance. See workflows.md for procedures." if fs.agent_os else ""
 
     categorized_section = "\n".join(_categorized_operational_triggers(fs))
 
@@ -823,7 +822,7 @@ Use this only when the user requests tracking, coordination across owners, or fo
 ## Active MCP tools and profile-enabled actions
 {inventory}
 
-{agent_os_reference}
+{agent_os_summary}
 
 {context_economy_contract(cfg)}
 
@@ -858,7 +857,7 @@ Use this only when the user requests tracking, coordination across owners, or fo
         if "context" in analysis_actions:
             analysis_guidance.append("Use `context` for compact evidence.")
         if "solve" in analysis_actions:
-            analysis_guidance.append("Consider qualified `solve` only when exact evidence leaves a reasoning gap.")
+            analysis_guidance.append("Consider `solve` on a configured local route only when exact evidence leaves a reasoning gap.")
         if local_semantic_enabled:
             analysis_guidance.insert(0, semantic_handoff)
         if analysis_guidance and local_semantic_enabled:
@@ -880,22 +879,11 @@ Use this only when the user requests tracking, coordination across owners, or fo
 
     wf_lines = "\n".join(wf_steps)
     task_notes = ""
-    task_actions = set(fs.supported_task_actions()) if fs.tasks and fs.has_any_model() else set()
-    semantic_task_actions = _available_semantic_task_actions(fs) if task_actions else ()
+    task_actions = set(fs.supported_task_actions())
     if task_actions:
         task_action_list = "|".join(f'`{action}`' for action in fs.supported_task_actions())
-        semantic_action_guidance = " ".join(
-            _SEMANTIC_TASK_ACTION_GUIDANCE[action] for action in semantic_task_actions
-        )
         task_specific_sections: list[str] = []
-        if "second_opinion" in semantic_task_actions:
-            task_specific_sections.append(
-                "## Local second opinion\n\n"
-                "Use `local_ai_task(action=\"second_opinion\")` for a bounded candidate decision. Include the evidence and uncertainty."
-            )
-        long_output_guidance = []
-        if "compress" in semantic_task_actions:
-            long_output_guidance.append(_SEMANTIC_TASK_ACTION_GUIDANCE["compress"])
+        long_output_guidance = ["Reuse cache/coalesced results and do not duplicate in-progress work."]
         if fs.artifacts:
             long_output_guidance.append("Use `local_ai_artifact` for exact lines.")
         if long_output_guidance:
@@ -910,10 +898,16 @@ Use this only when the user requests tracking, coordination across owners, or fo
 
 This profile exposes `local_ai_task` actions: {task_action_list}. Use only exposed actions; local inference stays bounded and advisory. Keep bounded tests on the host-native command tool.
 
-{semantic_handoff} {semantic_action_guidance}
+{semantic_handoff}
 
 {task_specific_notes}
 """
+        if not fs.tasks:
+            task_notes = (
+                "## Independent local task operations\n\n"
+                f"`local_ai_task` exposes {task_action_list}. "
+                "Transcription uses the Whisper runtime; job lifecycle actions use an existing job ID.\n"
+            )
     whole_task = ""
     if fs.work_orchestrator and "submit" in fs.supported_work_actions():
         whole_task = """
@@ -944,6 +938,7 @@ For an opted-in validation failure with `local_handoff`, inspect the referenced 
 3. Request findings or a scoped patch, not autonomous final integration.
 4. Reconcile the result with Local AI Hub evidence in the main agent.
 {task_notes}
+{agent_os_reference}
 """
 
     # multi-agent.md
@@ -952,7 +947,7 @@ For an opted-in validation failure with `local_handoff`, inspect the referenced 
         if (fs.tasks and fs.has_any_model())
         else "Local AI Hub operates in deterministic/indexed mode (local inference disabled)"
     )
-    agent_os_multi_agent_note = " Agent OS through `local_ai_coord` handles non-trivial multi-step, long-running, delegated, or acceptance-criteria work: create a task contract, checkpoint phases, and verify receipts before completion." if fs.agent_os else ""
+    agent_os_multi_agent_note = " Use `local_ai_coord` for requested tracking, cross-owner coordination, or formal acceptance; ordinary multi-step solo work needs no task lifecycle." if fs.agent_os else ""
     whole_task_multi_agent_note = " For bounded implementation that benefits from a separate local work order, use `local_ai_work`; routine planning and integration stay with the main agent." if (fs.work_orchestrator and "submit" in fs.supported_work_actions()) else ""
     coord_tools_guidance = ""
     if fs.coord:
@@ -1003,13 +998,12 @@ def generate_global_policy(cfg: dict[str, Any]) -> str:
     if fs.work_orchestrator:
         if "submit" in fs.supported_work_actions():
             task_delegation += (
-                '\n- `local_ai_work(action="submit", mode="bounded")` is available when '
-                "`features.bounded_local_work=true`; provide an absolute root and exact paths, add commands only if needed, and review the returned diff."
+                '\n- `local_ai_work(action="submit", mode="bounded")` accepts scoped work; '
+                "provide an absolute root and exact paths, add commands only if needed, and review the returned diff."
             )
         else:
             task_delegation += (
-                "\n- `local_ai_work` is limited to status, wait, get and cancel on this hardware profile; "
-                "new submissions require the bounded-work feature to be enabled."
+                "\n- `local_ai_work` is limited to status, wait, get and cancel while new submissions are disabled in configuration."
             )
 
     model_default = ""
@@ -1030,7 +1024,7 @@ def generate_global_policy(cfg: dict[str, Any]) -> str:
         repo_task_first = (
             "\nReuse fresh sufficient repository evidence. For exact file or symbol lookups, use bounded indexed/source lookup directly; do not preprocess or compile adaptive context first."
             + _repo_context_note(list(repo_actions))
-            + (' On first stable-root work, inspect `.local-ai.toml` and `.local-ai.worktree.toml`; derive only evidence-backed exclusions, uncommon extensions, pinned documentation, and entry points; preserve defaults. Register only an unindexed root. Never force-refresh or poll.' if fs.preprocessing else "")
+            + (' Inspect `.local-ai.toml` and `.local-ai.worktree.toml` only when repository-specific configuration affects the task; preserve defaults. Register only an unindexed root. Never force-refresh or poll.' if fs.preprocessing else "")
             + "\n"
         )
 
@@ -1053,7 +1047,7 @@ def generate_global_policy(cfg: dict[str, Any]) -> str:
         prioritization_bullets.append(
             "> - **Enabled Local AI Hub tools** (from current configuration and profile): "
             + ", ".join(f"`{name}`" for name in active_tool_names)
-            + ". Use only live MCP action enums; runtime authorization and quality gates apply."
+            + ". Use only live MCP action enums; runtime authorization, actual backend availability, request/resource limits and concrete action-specific requirements apply. Model evaluation is not a general availability gate for configured advisory actions."
         )
     prioritization_bullets.append(
         "> - **Git operations**: The active MCP connection and its advertised schema determine which Hub actions are available; instructions do not create tools. When exposed, `git_status` and `git_diff` inspect state; `synthesize_commit` drafts a message. These actions do not run `git commit` or `git push`. Hub prioritization alone does not require a Hub approval or receipt for Git; apply a Hub-only gate only when explicit project instructions require an exposed action. If that required action is unavailable, report the mismatch and stop the mutation. Dashboard diagnostics affect diagnostic detail only; they do not expose or enable tools."
@@ -1073,7 +1067,7 @@ def generate_global_policy(cfg: dict[str, Any]) -> str:
     )
     if fs.repo:
         prioritization_bullets.append(
-            "> - **Repository & Code Search**: Call an action advertised by the current local_ai_repo MCP schema with the project root. DO NOT use broad native discovery (find, dir /s, unconstrained rg, glob) or dump entire files."
+            "> - **Repository & Code Search**: Use bounded indexed evidence when useful, or native exact-path reads for focused edits. Avoid broad discovery and full-file dumps."
         )
     if fs.agent_os or fs.coord:
         prioritization_bullets.append(
@@ -1094,7 +1088,7 @@ def generate_global_policy(cfg: dict[str, Any]) -> str:
             review_action = next(iter(review_actions))
             review_label = "Semantic Review" if review_action == "review" else "Second Opinion"
             prioritization_bullets.append(
-                f"> - **{review_label}**: Consider qualified `local_ai_task(action=\"{review_action}\")` only when the requested output needs it."
+                f"> - **{review_label}**: Consider exposed `local_ai_task(action=\"{review_action}\")` only when the requested output needs it."
             )
         elif "compress" in task_action_list:
             prioritization_bullets.append(
@@ -1121,7 +1115,7 @@ def generate_global_policy(cfg: dict[str, Any]) -> str:
         f"{laya_guidance}"
         "Diagnostics require operator-enabled detailed diagnostics, not caller control, including nested, async, artifact and SSE responses. Ordinary results, failures, authorization and evidence identity remain available.\n\n"
         + ('Only on the user\'s explicit task instruction, `task_complete` accepts `operator_waiver={"consent":true,"reason":"..."}`. It records unverified completion, not passing receipts; ownership, repository scope, mutation fences and safety checks remain. Retain the instruction; never invent consent.\n\n'
-        "Keep Agent OS tasks/counters. Explicit approval: `task_budget_increase` uses write-authorized broker, absolute root, audit reason; canonical loopback needs no token or special owner/admin token. Failed-task increases preserve status/owner; resume separate. Never edit task storage. `curate_dataset` needs absolute root.\n\n"
+        "When Agent OS tasks are in use, keep task state and counters consistent. Explicit approval: `task_budget_increase` uses write-authorized broker, absolute root, audit reason; canonical loopback needs no token or special owner/admin token. Failed-task increases preserve status/owner; resume separate. Never edit task storage. `curate_dataset` needs absolute root.\n\n"
         "Explicit approval: `task_repair_session` repairs only unbound tasks via write-authorized broker; require absolute root, task/session IDs and audit reason; bind same task/session to plan.\n\n" if fs.agent_os else "")
         + f"Trigger map:\n{trigger_lines}\n\n"
         f"Optional Hub routes (use only when they help with the current task):\n{recipe_lines}\n\n"
@@ -1130,7 +1124,7 @@ def generate_global_policy(cfg: dict[str, Any]) -> str:
         "- Use native subagents only for independent bounded implementation or an explicit user request.\n"
         "- Use the host's advertised native subagent tools and permissions; do not assume a tool name or parameter signature. Bound each task's scope, write access and isolation with controls the host exposes, preserving existing user authorization and approval boundaries.\n"
         "- Keep write scopes disjoint. The primary agent reviews and integrates directly; no ZIPs, custom owner packets, or fingerprint/hash cascades.\n"
-        "- Do not duplicate tasks or chats. Check the existing plan first and update its existing item.\n\n"
+        "- Do not duplicate tasks or chats. When tracking is requested, reuse the existing plan and task.\n\n"
         "The main agent owns planning, implementation and integration.\n\n"
         "Repository hygiene:\n"
         "- Keep source, necessary config/lockfiles and essential small fixtures in Git. "
@@ -1150,17 +1144,15 @@ def generate_global_policy(cfg: dict[str, Any]) -> str:
         + "READ-ONLY AUDIT CONTRACT:\n"
         "- Read-only excludes Git writes, `git worktree add` or removal, dependency installation, builds/imports,"
         " generated artifacts and other workspace side effects. Never label side-effecting work read-only;"
-        " assign validation separately.\n"
+        " identify validation separately when needed.\n"
         "- Before native discovery or validation retain Hub action, absolute root, status,"
         " cache/in_progress state and evidence IDs when a Hub action was called. Fallback after an advertised action requires an explicit result with `terminal=true` and `retryable=false`.\n"
-        + "- Authorized independent subagents remain permission- and scope-controlled; main agent integrates. Never delegate audit-only work.\n"
-        "- Avoid parallel duplicate commands/scopes. Tool labels are not evidence;"
-        " retain exact action, arguments, result and ownership in the audit record.\n"
+        + "- Keep delegated write scopes disjoint and authorized.\n"
+        "- Retain relevant evidence and ownership for formal audits.\n"
         + ("\nBackground preprocessing may inspect and index project files, but project-derived `validation_commands` execute repository code. Keep `preprocessing.idle_diagnostics_enabled=false` by default; set it to `true` only with explicit operator approval for those commands. On Windows, `.cmd` and `.bat` validation executables are rejected; do not route them through a shell or interpreter.\n" if fs.preprocessing else "")
         + f"{repo_task_first}\n"
         "Result protocol: reuse `cache_hit`/`coalesced`; never duplicate `in_progress=true`; back off on `retryable`/429/503; verify only the affected slice for `degraded`/`stale`. Stop escalating when evidence is sufficient. Do not fan out overlapping retrieval. Never enlarge timeouts, force-refresh, or poll transient results.\n"
         f"{cmd_route_hint}{coord_memo_hint}\n"
-        " A health check cannot authorize fallback after an advertised action; fallback requires explicit `terminal=true` and `retryable=false`."
         " Never loop on health, status, preprocessing, model startup, backends, or commands.\n\n"
         + ("Batch repository replacement: `local_ai_repo(action=\"batch_replace\", edits=[...])` applies exact replacements; use `dry_run=true` for an optional preview. "
            "`staged` is not batch dry-run and is never forwarded. Each edit must exact-match once. "
@@ -1205,9 +1197,8 @@ description: Reduce repetitive agent context and tool output while preserving ve
    routine solo work, keep a concise local note only when useful; do not create
    a task or checkpoint just to save context. Avoid repeating unaffected
    diagnostics in each subsequent conversation.
-5. For code edits, quote only minimal source context needed to apply a precise
-   patch. Inspect affected interfaces and run focused checks when useful before broader
-   release tests.
+5. For code edits, quote only the context needed for a precise patch. Inspect
+   affected APIs and run focused checks when they answer a concrete question.
 6. Collapse successful repetitive output into a count and reference. Preserve
    complete failure details when needed for diagnosis, including file names,
    relevant traces, and reproducible commands.
@@ -1373,9 +1364,14 @@ def generate_mcp_tool_schemas(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
     if operation_enabled(fs, "local_ai_task"):
         task_actions = fs.supported_task_actions()
+        task_description = (
+            "Independent local operations for Whisper transcription or existing job lifecycle actions."
+            if not fs.tasks else
+            f"Configured bounded local-model operations subject to actual backend availability, request/resource limits and action-specific rules; use deterministic/indexed tools for exact facts, symbols, diff and tests. {_semantic_handoff_contract(fs)}"
+        )
         schemas["local_ai_task"] = {
             "name": "local_ai_task",
-            "description": f"Qualified bounded local-model operations within the published task and model envelopes; use deterministic/indexed tools for exact facts, symbols, diff and tests. {_semantic_handoff_contract(fs)}" + _actions_note(task_actions),
+            "description": task_description + _actions_note(task_actions),
             "parameters": operation_parameters_schema("local_ai_task", fs),
         }
 

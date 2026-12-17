@@ -1,7 +1,7 @@
 # Multi-agent coordination
 
 Local AI Hub provides bounded microtasks via `qwen2.5-coder:3b` (local_ai_task). External cloud agents (Codex, Claude, Gemini, Cursor, Copilot) remain the principal orchestrators.
- Agent OS through `local_ai_coord` handles non-trivial multi-step, long-running, delegated, or acceptance-criteria work: create a task contract, checkpoint phases, and verify receipts before completion.
+ Use `local_ai_coord` for requested tracking, cross-owner coordination, or formal acceptance; ordinary multi-step solo work needs no task lifecycle.
  For bounded implementation that benefits from a separate local work order, use `local_ai_work`; routine planning and integration stay with the main agent.
 
 Cross-Agent Coordination Primitives:

@@ -5,12 +5,22 @@ description: "Track substantial multi-step work in an available Local AI Hub pro
 
 # Plan-led work
 
+Use this workflow only for requested tracking, cross-session coordination or formal acceptance. Routine solo edits need no plan, task, checkpoint, receipt or model review. Run focused checks when requested or useful for a concrete issue.
+
 Use the installed Hub's supported project-plan interface. Inspect the active
 schema first; a repository checkout alone does not provide MCP tools. If a
 required plan action is unavailable, report the missing capability, preserve
 existing state and stop mutations that depend on it. Do not edit plan JSON or
 invent successful synchronization. Follow the repository's contributor workflow
 for authorized work outside a connected Hub.
+
+## Quick start
+
+- Trigger: Track requested multi-step work, handoffs or formal acceptance.
+- Skip: Routine solo edits.
+- Example: `local_ai_coord(action="plan_list", root="/repo")`
+- Expected: Existing plan IDs and task summaries, or an explicit empty result.
+- On failure: Preserve current state; report unavailable plan capability and do not edit plan storage.
 
 ## Start and resume
 
@@ -28,7 +38,7 @@ for authorized work outside a connected Hub.
   supported interfaces. Specifications and design documents explain that state;
   they are not competing task boards.
 - Preserve user constraints, priorities and acceptance criteria. Record new
-  requirements or scope changes before dependent edits.
+  requirements or scope changes in the active plan when tracking is in use.
 - Use `spec_refs` to link the relevant specification and implementation design.
   Existing Superpowers documents live in `docs/superpowers/specs/` and
   `docs/superpowers/plans/`; do not assume the Superpowers skill is installed.
@@ -54,12 +64,12 @@ for authorized work outside a connected Hub.
 
 ## Verification and completion
 
-New Agent OS tasks require `slo_profile.verified_execution` with `version: 1`
+For formal Agent OS acceptance, new tasks require `slo_profile.verified_execution` with `version: 1`
 and an explicit supported `evidence_type` for every acceptance criterion.
 Use independent criteria and dependencies; declared resource/check matrices can
 cover larger inventories. Partition oversized scopes instead of omitting work.
 
-Run actual relevant checks and attach their authentic receipts. `plan_validate`
+For formal acceptance, run relevant checks and attach their authentic receipts. `plan_validate`
 checks plan structure, not implementation correctness. `verify_completion`
 checks the task's required evidence and remaining obligations before
 `task_complete`; source reading, model prose and self-reported progress do not

@@ -309,7 +309,7 @@ def test_operator_prompts_preserve_safe_install_and_update_guidance(prompt, requ
 
 
 def test_generated_task_creation_example_has_current_typed_obligations():
-    skill = generate_skill_markdown({})
+    skill = generate_skill_references({})["workflows.md"]
     line = next(line for line in skill.splitlines() if 'local_ai_coord(action="task_create",' in line)
     call = ast.parse(line.strip().strip("`"), mode="eval").body
     arguments = {keyword.arg: ast.literal_eval(keyword.value) for keyword in call.keywords}
