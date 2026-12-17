@@ -710,3 +710,12 @@ def test_global_policy_keeps_hub_routing_optional():
     assert "OPTIONAL LOCAL AI HUB ROUTES" in policy
     assert "MUST prioritize" not in policy
     assert "DO NOT use broad native discovery" not in policy
+
+
+def test_repo_schema_does_not_repeat_task_action_examples():
+    schemas = generate_mcp_tool_schemas({"ollama": {"enabled": True}})
+    repo = schemas["local_ai_repo"]["description"]
+    task = schemas["local_ai_task"]["description"]
+    assert 'local_ai_task(action="second_opinion"' not in repo
+    assert 'local_ai_task(action="second_opinion"' in task
+    assert "No quality receipt is required" in repo

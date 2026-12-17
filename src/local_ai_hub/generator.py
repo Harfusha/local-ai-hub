@@ -1352,7 +1352,9 @@ def generate_mcp_tool_schemas(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
     if operation_enabled(fs, "local_ai_repo"):
         repo_actions = fs.supported_repo_actions()
         repo_semantic_contract = (
-            f" {_semantic_handoff_contract(fs)}"
+            " Local text actions are optional and advisory. Use bounded deterministic evidence first. "
+            "Semantic output is advisory; state the concrete runtime reason if unavailable. "
+            "No quality receipt is required."
             if local_semantic_enabled
             else " Local model inference is disabled; use deterministic/indexed evidence only."
         )
