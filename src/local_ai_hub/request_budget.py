@@ -478,7 +478,7 @@ class RequestBudget:
             calls = (segments + 1) * fallbacks
         if isinstance(tasks, list):
             output_tokens = sum(
-                max(64, _positive_int(item.get("max_tokens"), 4096)) if isinstance(item, dict) else 4096
+                _positive_int(item.get("max_tokens"), 4096) if isinstance(item, dict) else 4096
                 for item in tasks
             ) * fallbacks
         else:
@@ -486,7 +486,7 @@ class RequestBudget:
                 "delegate": 4096, "reason": 4096, "review": 8192, "review_diff": 8192,
                 "second_opinion": 4096, "compress": 650,
             }
-            output_tokens = max(64, _positive_int(payload.get("max_tokens"), defaults.get(action, 1200)))
+            output_tokens = _positive_int(payload.get("max_tokens"), defaults.get(action, 1200))
             output_tokens *= calls
         task_context_tokens = (
             min(128_000, max(1, _positive_int(payload.get("max_tokens"), 4000)))
