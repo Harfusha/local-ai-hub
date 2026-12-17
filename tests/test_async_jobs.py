@@ -2295,7 +2295,7 @@ def test_async_budget_reservation_is_durable_before_backend_handoff(tmp_path):
 def test_async_client_cannot_supply_trusted_budget_state(tmp_path):
     manager, _scheduler = _manager(tmp_path)
     forged = ExecutionBudget.from_request({"hardware": {"profile": "max"}}, {
-        "execution_budget": {"max_model_calls": 32, "timeout_seconds": 300},
+        "execution_budget": {"max_model_calls": 32, "timeout_seconds": 7},
     }).snapshot()
     try:
         submitted = manager.submit("reason", {
@@ -2306,7 +2306,9 @@ def test_async_client_cannot_supply_trusted_budget_state(tmp_path):
         saved = stored[AsyncJobManager.EXECUTION_BUDGET_STATE]
         assert saved["budget_id"] != forged["budget_id"]
         assert saved["limits"]["max_model_calls"] == 1
-        assert saved["limits"]["timeout_seconds"] == 15
+        assert saved["limits"]["timeout_seconds"] == ExecutionBudget.from_request(
+            manager.config, action="reason",
+        ).limits["timeout_seconds"]
         assert AsyncJobManager.PARENT_BUDGET_ID not in stored
     finally:
         manager.close()

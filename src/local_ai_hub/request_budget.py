@@ -20,14 +20,13 @@ from .monotonic_deadline import MonotonicDeadline, current_deadline, deadline_sc
 from .budget import estimate_tokens
 
 
-# Initial automatic interactive ceilings.  They are limits, not qualification
-# evidence or targets to fill.  Explicit jobs may ask for more within operator
-# limits; merely choosing async delivery does not change these defaults.
+# Initial automatic interactive time, call and output ceilings. Input fit is
+# determined by the selected model context and the operator's hard limit.
 PROFILE_LIMITS = {
-    "cpu": (15, 1, 2048, 256), "integrated": (15, 1, 2048, 384),
-    "low": (20, 1, 4096, 512), "balanced": (30, 2, 8192, 1024),
-    "medium": (45, 2, 8192, 1536), "high": (60, 3, 16384, 2048),
-    "max": (60, 3, 16384, 3072),
+    "cpu": (15, 1, 256), "integrated": (15, 1, 384),
+    "low": (20, 1, 512), "balanced": (30, 2, 1024),
+    "medium": (45, 2, 1536), "high": (60, 3, 2048),
+    "max": (60, 3, 3072),
 }
 LIMIT_FIELDS = frozenset({
     "timeout_seconds", "max_model_calls", "max_input_tokens_per_call",
@@ -70,10 +69,16 @@ class BudgetExceededError(RuntimeError):
         self.reason, self.budget = reason, budget
 
     def result(self) -> dict[str, Any]:
+        snapshot = self.budget.snapshot() if self.budget is not None else None
+        usage = snapshot.get("usage", {}) if snapshot is not None else {}
+        not_started = bool(snapshot is not None and all(
+            usage.get(key) == 0 for key in ("model_calls", "auxiliary_calls", "physical_calls", "shared_logical_calls")
+        ))
         return {"success": False, "incomplete": True, "error": str(self),
                 "error_code": "execution_budget_exceeded", "budget_reason": self.reason,
                 "terminal": True, "retryable": False,
-                **({"execution_budget": self.budget.snapshot()} if self.budget is not None else {})}
+                **({"operation_not_started": True, "request_not_sent": True} if not_started else {}),
+                **({"execution_budget": snapshot} if snapshot is not None else {})}
 
 
 @dataclass
@@ -108,7 +113,8 @@ class ExecutionBudget:
 
     @classmethod
     def from_request(cls, config: Mapping[str, Any], payload: Mapping[str, Any] | None = None,
-                     *, started_at: float | None = None) -> ExecutionBudget:
+                     *, started_at: float | None = None, action: str | None = None,
+                     durable: bool = False) -> ExecutionBudget:
         payload = payload or {}
         request = payload.get("execution_budget", {})
         if not isinstance(request, Mapping):
@@ -119,7 +125,7 @@ class ExecutionBudget:
         hardware = hardware if isinstance(hardware, Mapping) else {}
         detected = detected if isinstance(detected, Mapping) else {}
         profile = detected.get("profile", hardware.get("profile", "cpu"))
-        seconds, calls, per_input, output = PROFILE_LIMITS.get(str(profile), PROFILE_LIMITS["cpu"])
+        seconds, calls, output = PROFILE_LIMITS.get(str(profile), PROFILE_LIMITS["cpu"])
         server = config.get("server", {})
         server = server if isinstance(server, Mapping) else {}
         configured = config.get("execution_budget", {})
@@ -132,29 +138,253 @@ class ExecutionBudget:
             "max_retries": 4, "max_model_switches": 4,
             "max_auxiliary_calls": 64, "max_auxiliary_input_tokens": 262144,
         }
+        if action == "batch_delegate":
+            # A batch accepts up to 16 independent tasks. A single-request
+            # aggregate ceiling otherwise cuts off ordinary successful items.
+            # Explicit operator limits below still take precedence.
+            hard["max_input_tokens"] *= 4
+            hard["max_output_tokens"] *= 8
         overrides = configured.get("limits", {})
         hard.update(_validated_limits(overrides, complete=False))
+        # A profile guess can reject a prompt that fits the selected model.
+        # Keep the operator's ceiling; the runtime checks the actual context.
+        per_input = hard["max_input_tokens_per_call"]
+        index_limits = {}
+        if action == "rag_index":
+            # A durable index has its own execution deadline, independent of
+            # HTTP response and interactive inference deadlines.
+            async_jobs = config.get("async_jobs", {})
+            async_jobs = async_jobs if isinstance(async_jobs, Mapping) else {}
+            index_seconds = _number(async_jobs.get("rag_index_timeout_seconds", 3600),
+                                    "async_jobs.rag_index_timeout_seconds", integer=False, positive=True)
+            if index_seconds > 14400:
+                raise ValueError("async_jobs.rag_index_timeout_seconds exceeds 14400")
+            hard["timeout_seconds"] = index_seconds
+            seconds = index_seconds
+            for name, default in (("max_auxiliary_calls", 8192),
+                                  ("max_auxiliary_input_tokens", 134217728)):
+                key = f"rag_index_{name}"
+                value = _number(async_jobs.get(key, default), f"async_jobs.{key}",
+                                integer=True, positive=True)
+                index_limits[name] = value
+                hard[name] = value
         # A caller cannot override the server's whole-request timeout.
-        hard["timeout_seconds"] = min(hard["timeout_seconds"], _number(server.get("request_timeout_seconds", 300), "server.request_timeout_seconds", integer=False, positive=True))
+        if action != "rag_index":
+            hard["timeout_seconds"] = min(hard["timeout_seconds"], _number(server.get("request_timeout_seconds", 300), "server.request_timeout_seconds", integer=False, positive=True))
+        # A requested generation length is an output ceiling. Do not silently
+        # replace it with the smaller hardware default; the operator's hard
+        # limit and any explicit execution budget still apply.
+        requested_output = payload.get("max_tokens")
+        # MCP uses zero for an omitted output limit. The service substitutes
+        # the workflow default for that sentinel before dispatch.
+        if type(requested_output) is int and requested_output == 0:
+            requested_output = None
+        profile_name = payload.get("profile")
+        profiles = config.get("ollama_subagents", {})
+        profiles = profiles.get("profiles", {}) if isinstance(profiles, Mapping) else {}
+        profile = profiles.get(profile_name, {}) if isinstance(profiles, Mapping) and isinstance(profile_name, str) else {}
+        profile = profile if isinstance(profile, Mapping) else {}
+        if action == "delegate" and profile_name and payload.get("root"):
+            action = "tool_agent"
+        if profile and action in {"delegate", "tool_agent"} and (
+            requested_output is None or action == "tool_agent" and payload.get("root")
+        ):
+            requested_output = profile.get("max_tokens", 4096)
+        if requested_output is None:
+            requested_output = {
+                "delegate": 4096, "reason": 4096, "review": 8192,
+                "second_opinion": 4096, "task_scaffold": 4096, "vision": 1200, "hardware_benchmark": 40,
+            }.get(action)
+        if type(requested_output) is int and requested_output > 0:
+            output = min(hard["max_output_tokens"], requested_output)
+        text_workflows = {"delegate", "reason", "review", "second_opinion", "task_scaffold"}
+        if action in text_workflows | {"vision", "tool_agent", "hardware_benchmark", "solve_repo", "generate_tests", "compress", "assist", "speculative_draft", "complete_code", "batch_delegate", "continue_conversation"}:
+            # These workflows include model loading and inference. Their
+            # stage-specific timeouts remain active under the server deadline.
+            seconds = hard["timeout_seconds"]
+        if action == "hardware_benchmark":
+            calls = min(1, hard["max_model_calls"])
+        if action == "transcribe":
+            from .whisper_execution import CHUNK_SECONDS, MAX_AUDIO_SECONDS
+
+            # The decoder processes each bounded audio chunk separately. The
+            # interactive model-call default must cover the whole recording.
+            chunks = (MAX_AUDIO_SECONDS + CHUNK_SECONDS - 1) // CHUNK_SECONDS
+            per_chunk = payload.get("max_tokens", 224)
+            per_chunk = per_chunk if type(per_chunk) is int and 1 <= per_chunk <= 444 else 224
+            calls = min(hard["max_model_calls"], chunks)
+            output = min(hard["max_output_tokens"], per_chunk * chunks)
+            seconds = hard["timeout_seconds"]
+        if action in text_workflows and not durable:
+            # Synchronous workflows may use configured fallbacks. Durable jobs
+            # keep their own attempt budget across dispatches and recovery.
+            resilience = config.get("resilience", {})
+            resilience = resilience if isinstance(resilience, Mapping) else {}
+            fallbacks = resilience.get("max_model_fallbacks", 2)
+            fallbacks = min(15, max(0, fallbacks)) if type(fallbacks) is int else 2
+            calls = min(hard["max_model_calls"], 1 + fallbacks)
+            if payload.get("max_tokens") in (None, 0) and type(requested_output) is int:
+                output = min(hard["max_output_tokens"], requested_output * calls)
+        if action == "tool_agent":
+            # The bounded tool loop can make multiple model steps. Its actual
+            # implementation caps local_tools.max_steps at three.
+            tools = config.get("local_tools", {})
+            tools = tools if isinstance(tools, Mapping) else {}
+            steps = tools.get("max_steps", 3)
+            steps = min(3, max(1, steps)) if type(steps) is int else 3
+            profile_steps = profile.get("max_steps", steps)
+            if type(profile_steps) is int:
+                steps = min(steps, max(1, profile_steps))
+            calls = min(hard["max_model_calls"], steps)
+            per_step = requested_output if type(requested_output) is int and requested_output > 0 else 4096
+            output = min(hard["max_output_tokens"], per_step * calls)
+        if action == "generate_tests":
+            # Test generation can use the configured compatible model fallbacks.
+            resilience = config.get("resilience", {})
+            resilience = resilience if isinstance(resilience, Mapping) else {}
+            fallbacks = resilience.get("max_model_fallbacks", 2)
+            fallbacks = min(15, max(0, fallbacks)) if type(fallbacks) is int else 2
+            calls = min(hard["max_model_calls"], 1 + fallbacks)
+            output = min(hard["max_output_tokens"], 1500 * calls)
+        if action in {"assist", "complete_code"}:
+            calls = min(hard["max_model_calls"], 1)
+            default_output = 256 if action == "assist" else 80
+            output = min(hard["max_output_tokens"],
+                         requested_output if type(requested_output) is int and requested_output > 0 else default_output)
+        if action == "speculative_draft":
+            # A draft, direct generation and optional review share the ledger.
+            draft_output = requested_output if type(requested_output) is int and requested_output > 0 else 2048
+            calls = min(hard["max_model_calls"], 3)
+            output = min(hard["max_output_tokens"], min(draft_output, 1024) + draft_output + 512)
+        if action in {"batch_delegate", "continue_conversation"}:
+            resilience = config.get("resilience", {})
+            resilience = resilience if isinstance(resilience, Mapping) else {}
+            fallbacks = resilience.get("max_model_fallbacks", 2)
+            fallbacks = min(15, max(0, fallbacks)) if type(fallbacks) is int else 2
+            if action == "batch_delegate":
+                items = payload.get("tasks", [])
+                items = items[:16] if isinstance(items, list) else []
+                task_calls = 0
+                task_output = 0
+                tools = config.get("local_tools", {})
+                tools = tools if isinstance(tools, Mapping) else {}
+                steps = tools.get("max_steps", 3)
+                steps = min(3, max(1, steps)) if type(steps) is int else 3
+                for item in items:
+                    item = item if isinstance(item, Mapping) else {}
+                    item_profile = profiles.get(item.get("profile"), {}) if isinstance(item.get("profile"), str) else {}
+                    item_profile = item_profile if isinstance(item_profile, Mapping) else {}
+                    rooted = bool(item.get("root") or item.get("cwd") or payload.get("root") or payload.get("cwd"))
+                    item_steps = steps if item_profile and rooted else 1 + fallbacks
+                    item_tokens = item_profile.get("max_tokens") if item_profile and rooted else item.get("max_tokens")
+                    item_tokens = item_tokens if type(item_tokens) is int and item_tokens > 0 else 4096
+                    task_calls += item_steps
+                    task_output += item_steps * item_tokens
+                calls = min(hard["max_model_calls"], max(1, task_calls))
+                output = min(hard["max_output_tokens"], task_output or 4096)
+            else:
+                # The conversation owns its saved output setting. Admission
+                # cannot infer it from the continuation request.
+                calls = min(hard["max_model_calls"], 1 + fallbacks)
+                output = hard["max_output_tokens"]
+        if action == "compress":
+            # Compression maps bounded chunks and may reduce their summaries.
+            # Resource-pressure fallback can make one additional call per stage.
+            from .budget import chars_for_tokens
+
+            saving = config.get("token_saving", {})
+            saving = saving if isinstance(saving, Mapping) else {}
+            chunk_tokens = saving.get("compression_chunk_tokens", 4800)
+            chunk_tokens = chunk_tokens if type(chunk_tokens) is int and chunk_tokens > 0 else 4800
+            text = payload.get("text", "")
+            text = text if isinstance(text, str) else ""
+            if payload.get("root") and payload.get("evidence_ids"):
+                laya = config.get("laya", {})
+                if isinstance(laya, Mapping) and laya.get("enabled") is True and estimate_tokens(text) > chunk_tokens:
+                    chunk_tokens = max(512, int(chunk_tokens * 0.75))
+            chunk_chars = chars_for_tokens(chunk_tokens)
+            chunks = max(1, (len(text) + chunk_chars - 1) // chunk_chars)
+            target = payload.get("target_tokens", 900)
+            target = max(128, target) if type(target) is int else 900
+            per_chunk = max(180, min(700, target // chunks + 120))
+            reduce_possible = chunks > 1 or per_chunk > target
+            stages = chunks + int(reduce_possible)
+            calls = min(hard["max_model_calls"], 2 * stages)
+            output = min(hard["max_output_tokens"],
+                         2 * (chunks * per_chunk + (target if reduce_possible else 0)))
+        if action == "solve_repo":
+            # Explorer, worker and optional refinement can each run the bounded
+            # tool loop and fall back to a plain generation. A critic and the
+            # delegate fallback share this request's budget as well.
+            pipeline = config.get("local_pipeline", {})
+            pipeline = pipeline if isinstance(pipeline, Mapping) else {}
+            tools = config.get("local_tools", {})
+            tools = tools if isinstance(tools, Mapping) else {}
+            steps = tools.get("max_steps", 3)
+            steps = min(3, max(1, steps)) if type(steps) is int else 3
+            def stage_tokens(key: str, default: int) -> int:
+                value = pipeline.get(key, default)
+                return value if type(value) is int and value > 0 else default
+
+            explorer = stage_tokens("explorer_max_tokens", 650)
+            worker = stage_tokens("worker_max_tokens", 1300)
+            critic = stage_tokens("critic_max_tokens", 750)
+            refinement = max(700, int(worker * 0.8))
+            resilience = config.get("resilience", {})
+            resilience = resilience if isinstance(resilience, Mapping) else {}
+            fallbacks = resilience.get("max_model_fallbacks", 2)
+            fallbacks = min(15, max(0, fallbacks)) if type(fallbacks) is int else 2
+            delegate_calls = max(steps if profile_name and payload.get("root") else 1 + fallbacks, 1)
+            calls = min(hard["max_model_calls"], 4 * (steps + 1) + delegate_calls)
+            output = min(hard["max_output_tokens"],
+                         (explorer + worker + refinement + critic) * (steps + 1)
+                         + delegate_calls * (requested_output if type(requested_output) is int and requested_output > 0 else 4096))
+        if action == "benchmark":
+            # The manual benchmark sends one short, non-fallback request per
+            # distinct configured model, matching the benchmark runner.
+            models = config.get("models", {})
+            models = models if isinstance(models, Mapping) else {}
+            selected = {value for key in ("fast_code", "heavy_code", "reasoning", "general")
+                        if isinstance(value := models.get(key), str) and value}
+            calls = min(hard["max_model_calls"], max(1, len(selected)))
+            output = min(hard["max_output_tokens"], 8 * calls)
+            seconds = hard["timeout_seconds"]
+        if action == "review_diff":
+            # A diff review can require several segment calls and a synthesis.
+            # Budget the bounded workflow rather than applying the single-call
+            # interactive profile to every segment combined.
+            from .service_review_diff import MAX_REVIEW_DIFF_CHUNKS
+
+            review = config.get("review", {})
+            review = review if isinstance(review, Mapping) else {}
+            async_chunks = review.get("max_async_chunks", 32)
+            chunks = (max(MAX_REVIEW_DIFF_CHUNKS, min(64, async_chunks))
+                      if payload.get("_async_job") is True and type(async_chunks) is int
+                      else MAX_REVIEW_DIFF_CHUNKS)
+            workflow_calls = 2 * chunks + 1
+            if payload.get("consensus") is True:
+                workflow_calls += chunks + 1
+            calls = min(hard["max_model_calls"], workflow_calls)
+            segment_output = requested_output if type(requested_output) is int and requested_output > 0 else 1800
+            output = min(hard["max_output_tokens"], segment_output * calls)
+            seconds = hard["timeout_seconds"]
         limits = {
             "timeout_seconds": seconds, "max_model_calls": calls,
-            "max_input_tokens_per_call": per_input, "max_input_tokens": calls * per_input,
+            "max_input_tokens_per_call": per_input,
+            "max_input_tokens": min(hard["max_input_tokens"], calls * per_input),
             "max_output_tokens": output, "max_retries": max(0, calls - 1),
             "max_model_switches": max(0, calls - 1), "max_auxiliary_calls": 8,
             "max_auxiliary_input_tokens": calls * per_input,
         }
+        limits.update(index_limits)
+        if action == "transcribe":
+            limits["max_retries"] = 0
+            limits["max_model_switches"] = 0
         for name, value in requested.items():
             if value > hard[name]:
                 raise ValueError(f"execution_budget.{name} exceeds the server limit")
             limits[name] = value
         limits = {name: min(value, hard[name]) for name, value in limits.items()}
-        # A requested generation ceiling also bounds the shared output ledger.
-        requested_output = payload.get("max_tokens")
-        if type(requested_output) is int and requested_output > 0:
-            limits["max_output_tokens"] = min(
-                requested_output, requested.get("max_output_tokens", hard["max_output_tokens"]),
-                hard["max_output_tokens"],
-            )
         started = time.time() if started_at is None else float(_number(started_at, "started_at", integer=False))
         budget = cls(limits, expires_at=started + limits["timeout_seconds"])
         parent_deadline = current_deadline()

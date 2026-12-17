@@ -10,7 +10,7 @@ import json
 from typing import Any, Callable
 
 from .budget import estimate_tokens
-from .model_capability_matrix import execution_settings_identity, load_execution_manifest
+from .model_capability_matrix import load_execution_manifest
 from .request_budget import BudgetExceededError, ExecutionBudget, current_execution_budget, execution_budget_scope
 from .monotonic_deadline import DeadlineExceededError
 
@@ -228,6 +228,15 @@ def admit_transport(runtime: Any, endpoint: str, payload: Mapping[str, Any], *,
             return None
         return capability_rejection("An evaluation cannot change its reserved payload or provider.")
     if policy is None:
+        config = getattr(runtime, "config", {})
+        if isinstance(config, Mapping) and installed_policy(config):
+            return {
+                "success": False, "complete": False, "incomplete": True,
+                "error_code": "execution_scope_missing",
+                "error": "Installed inference must enter through a Hub-owned execution scope.",
+                "operation_not_started": True, "terminal": True, "retryable": False,
+                "next_action": "Start the request through the configured Hub service.",
+            }
         return None
     _config, source, route = policy
     def reject(code: str, message: str) -> dict[str, Any]:
@@ -272,7 +281,10 @@ def admit_transport(runtime: Any, endpoint: str, payload: Mapping[str, Any], *,
 
 def request_budgeted(function: Callable[..., Any]) -> Callable[..., Any]:
     """Share one server-owned ledger through nested SDK/HTTP/MCP service calls."""
+    if getattr(function, "_request_budget_wrapped", False):
+        return function
     from inspect import signature
+
     parameters = signature(function)
 
     @wraps(function)
@@ -285,19 +297,48 @@ def request_budgeted(function: Callable[..., Any]) -> Callable[..., Any]:
         payload = args[0] if args and isinstance(args[0], Mapping) else kwargs.get("args", {})
         if not isinstance(payload, Mapping):
             payload = {}
-        if budget is None and "max_tokens" not in payload:
-            if "max_tokens" in parameters.parameters:
-                supplied = parameters.bind_partial(self, *args, **kwargs).arguments.get("max_tokens")
-                if supplied is not None:
-                    payload = {**payload, "max_tokens": supplied}
+        if budget is None and "max_tokens" in parameters.parameters and "max_tokens" not in payload:
+            # Direct generation calls can pass the output ceiling positionally
+            # instead of using a request object.
+            supplied = parameters.bind_partial(self, *args, **kwargs).arguments.get("max_tokens")
+            if supplied is not None:
+                payload = {**payload, "max_tokens": supplied}
+        if budget is None and function.__module__ == "local_ai_hub.tool_agent" and function.__name__ == "run_profile":
+            supplied = parameters.bind_partial(self, *args, **kwargs).arguments
+            payload = {**payload, "profile": supplied.get("profile_name"), "root": supplied.get("root")}
+        if budget is None and function.__module__ == "local_ai_hub.benchmark" and function.__name__ == "run":
+            supplied = parameters.bind_partial(self, *args, **kwargs).arguments
+            if "num_tokens" in supplied:
+                payload = {**payload, "max_tokens": supplied["num_tokens"]}
         if "execution_budget" not in payload and kwargs.get("execution_budget") is not None:
-            payload = {"execution_budget": kwargs["execution_budget"]}
+            payload = {**payload, "execution_budget": kwargs["execution_budget"]}
         report_budget = payload.get("execution_budget") is not None
         if (not installed_policy(config) and budget is None
                 and payload.get("execution_budget") is None):
             return function(self, *args, **kwargs)
         try:
-            budget = budget or ExecutionBudget.from_request(config, payload)
+            workflow = function.__name__ if function.__name__ in {
+                "delegate", "reason", "review", "second_opinion", "task_scaffold", "review_diff", "vision", "transcribe", "benchmark",
+            } else None
+            if function.__name__ == "solve_repo":
+                workflow = "solve_repo"
+            elif function.__name__ == "compress":
+                workflow = "compress"
+            elif function.__name__ in {"assist", "speculative_draft", "complete_code", "batch_delegate", "continue_conversation"}:
+                workflow = function.__name__
+            elif function.__name__ == "delegate_repo":
+                workflow = "delegate"
+            elif function.__name__ == "generate_tests":
+                workflow = "generate_tests"
+            elif function.__module__ == "local_ai_hub.tool_agent" and function.__name__ == "run":
+                workflow = "tool_agent"
+            elif function.__module__ == "local_ai_hub.tool_agent" and function.__name__ == "run_profile":
+                workflow = "delegate"
+            elif function.__module__ == "local_ai_hub.benchmark" and function.__name__ == "run":
+                workflow = "hardware_benchmark"
+            elif function.__name__ == "delegate_profile":
+                workflow = "delegate"
+            budget = budget or ExecutionBudget.from_request(config, payload, action=workflow)
             with execution_budget_scope(budget):
                 budget.check(function.__name__)
                 result = function(self, *args, **kwargs)
@@ -317,6 +358,7 @@ def request_budgeted(function: Callable[..., Any]) -> Callable[..., Any]:
                         "error_code": "invalid_execution_budget", "status_code": 400,
                         "terminal": True, "retryable": False, "operation_not_started": True}
             raise
+    wrapped._request_budget_wrapped = True
     return wrapped
 
 

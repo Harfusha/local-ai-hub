@@ -1308,7 +1308,8 @@ class AsyncJobManager:
         stored_payload[self.REQUEST_BUDGET_FIELD] = request_budget.snapshot()
         stored_payload[self.REQUEST_ID_SUPPLIED_MARKER] = bool(caller_request_id)
         try:
-            requested_budget = ExecutionBudget.from_request(self.config, clean)
+            budget_payload = {**clean, "_async_job": True} if action == "review_diff" else clean
+            requested_budget = ExecutionBudget.from_request(self.config, budget_payload, action=action, durable=True)
             budget = ExecutionBudget.from_snapshot(preserved_budget) if preserved_budget is not None else requested_budget
             if preserved_budget is not None:
                 # Preserve the admitted allowance while respecting any current
@@ -1808,12 +1809,14 @@ class AsyncJobManager:
                 if int(row["attempts"]) != 0:
                     raise BudgetExceededError("persisted_allowance_unknown")
                 snapshot = ExecutionBudget.from_request(
-                    self.config, payload, started_at=float(row["created_at"]),
+                    self.config, {**payload, "_async_job": True} if action == "review_diff" else payload,
+                    started_at=float(row["created_at"]), action=action, durable=True,
                 ).snapshot()
             budget = ExecutionBudget.from_snapshot(
                 snapshot, persist=self._budget_persistence_callback(job_id, int(row["attempts"]) + 1),
             )
-            current_limits = ExecutionBudget.from_request(self.config, payload).limits
+            budget_payload = {**payload, "_async_job": True} if action == "review_diff" else payload
+            current_limits = ExecutionBudget.from_request(self.config, budget_payload, action=action, durable=True).limits
             budget.narrow(current_limits)
             with execution_budget_scope(budget, independent=True):
                 if budget_admission.get("accepted") is not True or request_budget is None:
