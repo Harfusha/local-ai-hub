@@ -56,3 +56,35 @@ def test_cancelled_search_does_not_start_lexical_fallback():
 
     run_rag_search_with_fallback(search, "query", {}, time.perf_counter() + 10, cancel)
     assert len(calls) == 1
+
+@pytest.mark.parametrize("state", [{"waiting": True}, {"state": "queued"}, {"state": "running"}])
+def test_waiting_semantic_result_never_starts_lexical(state):
+    calls = []
+
+    def search(query, **options):
+        calls.append(options)
+        return {"success": True, "fallback": "embedding_backend", **state}
+
+    result = run_rag_search_with_fallback(search, "query", {}, time.perf_counter() + 10)
+    assert result["success"] is False
+    assert len(calls) == 1
+
+
+def test_cancellation_before_dispatch_runs_no_search():
+    cancel = threading.Event()
+    cancel.set()
+    result = run_rag_search_with_fallback(lambda *_a, **_kw: pytest.fail("unexpected search"),
+                                          "query", {}, time.perf_counter() + 10, cancel)
+    assert result["cancelled"] is True
+
+
+def test_lexical_unknown_outcome_is_preserved():
+    def search(query, **options):
+        if options.get("lexical_only"):
+            return {"success": True, "outcome_unknown": True, "results": [{"path": "partial"}]}
+        return {"success": True, "fallback": "embedding_backend"}
+
+    result = run_rag_search_with_fallback(search, "query", {}, time.perf_counter() + 10)
+    assert result["outcome_unknown"] is True
+    assert result["success"] is False
+    assert "semantic_fallback_used" not in result

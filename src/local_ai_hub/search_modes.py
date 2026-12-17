@@ -19,13 +19,19 @@ def rag_search_deadlines(now: float, timeout: float) -> tuple[float, float]:
     return deadline - min(5.0, timeout * 0.2), deadline
 
 
+def _rag_search_unsettled(result: Any) -> bool:
+    return isinstance(result, dict) and (
+        any(result.get(key) for key in ("in_progress", "waiting", "outcome_unknown", "cancelled", "cleanup_unconfirmed"))
+        or str(result.get("state") or "") in {"queued", "running"}
+    )
+
+
 def should_use_rag_lexical_fallback(result: Any) -> bool:
-    # Semantic-only searches mark a degraded empty result as unsuccessful.
-    # A recognized, settled fallback is still eligible for lexical retrieval.
+    # A settled semantic failure can use the remaining lexical budget.
     return (isinstance(result, dict)
             and (result.get("success") is True or (
                 result.get("success") is False and result.get("degraded") is True))
-            and not any(result.get(key) for key in ("in_progress", "outcome_unknown", "cancelled", "cleanup_unconfirmed"))
+            and not _rag_search_unsettled(result)
             and (not result.get("timed_out") or result.get("fallback") == "deadline_exceeded")
             and result.get("fallback") in {
                 "embedding_backend", "embedding_route_unavailable",
@@ -35,16 +41,26 @@ def should_use_rag_lexical_fallback(result: Any) -> bool:
 
 def run_rag_search_with_fallback(search: Any, query: str, options: dict[str, Any],
                                  deadline: float, cancel_event: Any = None) -> dict[str, Any]:
+    cancelled = {"success": False, "cancelled": True, "terminal": True, "retryable": False}
+    if cancel_event is not None and cancel_event.is_set():
+        return cancelled
     search_options = dict(options)
     if cancel_event is not None:
         search_options["cancel_event"] = cancel_event
     semantic = search(query, **search_options)
-    if (not should_use_rag_lexical_fallback(semantic) or time.perf_counter() >= deadline
-            or (cancel_event is not None and cancel_event.is_set())):
+    if cancel_event is not None and cancel_event.is_set():
+        return cancelled
+    if _rag_search_unsettled(semantic):
+        return semantic if semantic.get("success") is False else {**semantic, "success": False}
+    if not should_use_rag_lexical_fallback(semantic) or time.perf_counter() >= deadline:
         return semantic
     lexical_options = {**search_options, "semantic_only": False, "lexical_only": True,
                        "use_reranker": False, "deadline": deadline}
     lexical = search(query, **lexical_options)
+    if cancel_event is not None and cancel_event.is_set():
+        return cancelled
+    if _rag_search_unsettled(lexical):
+        return lexical if lexical.get("success") is False else {**lexical, "success": False}
     if not isinstance(lexical, dict) or lexical.get("success") is not True or not lexical.get("results"):
         return semantic
     code = semantic["fallback"]
