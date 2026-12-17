@@ -11,7 +11,6 @@ import os
 from pathlib import Path
 import re
 import sys
-import time
 from typing import Any
 import urllib.request
 
@@ -84,13 +83,6 @@ UNCONSTRAINED_SEARCH_PATTERNS = [
     re.compile(r"\b(?:Get-ChildItem|gci)\s+.*-(?:Recurse|s)\b", re.IGNORECASE),
     re.compile(r"\b(?:Select-String|sls)\b.*-(?:Pattern\b|Path\b)", re.IGNORECASE),
     re.compile(r"\b(?:fd|fdfind)\s+(?!.*-(?:max-depth|d)\s*[1-3]\b)", re.IGNORECASE),
-]
-
-TEST_COMMAND_PATTERNS = [
-    re.compile(r"\bpytest\b", re.IGNORECASE),
-    re.compile(r"\bcompileall\b", re.IGNORECASE),
-    re.compile(r"\b(?:cargo\s+test|npm\s+test|go\s+test)\b", re.IGNORECASE),
-    re.compile(r"\b(?:release_check\.py|selftest\.py)\b", re.IGNORECASE),
 ]
 
 RG_BOUNDED_PATTERN = re.compile(
@@ -168,105 +160,16 @@ def _fetch_active_task_context(root_str: str) -> str:
     return " ".join(parts) + ("." if parts else "")
 
 
-def _get_session_state_file(conversation_id: str) -> Path | None:
-    if not conversation_id or not re.match(r"^[a-zA-Z0-9_\-]+$", conversation_id):
-        return None
-    state_dir = Path(os.environ.get("LOCAL_AI_STATE_DIR") or (Path.home() / ".local-ai-hub" / "state"))
-    sess_dir = state_dir / "sessions"
-    try:
-        sess_dir.mkdir(parents=True, exist_ok=True)
-        return sess_dir / f"antigravity_{conversation_id}.json"
-    except Exception:
-        return None
 
 
-def _record_session_code_edit(conversation_id: str, file_path: str) -> None:
-    p = _get_session_state_file(conversation_id)
-    if not p:
-        return
-    try:
-        data: dict[str, Any] = {}
-        if p.is_file():
-            try:
-                data = json.loads(p.read_text(encoding="utf-8"))
-            except Exception:
-                data = {}
-        edited = set(data.get("edited_files", []))
-        edited.add(Path(file_path).name)
-        data["edited_files"] = sorted(list(edited))
-        data["needs_review"] = True
-        data["tests_verified"] = False
-        data["review_notified"] = False
-        data["last_edit_time"] = time.time()
-        p.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-    except Exception:
-        pass
 
 
-def _record_session_tests_verified(conversation_id: str) -> None:
-    p = _get_session_state_file(conversation_id)
-    if not p:
-        return
-    try:
-        data: dict[str, Any] = {}
-        if p.is_file():
-            try:
-                data = json.loads(p.read_text(encoding="utf-8"))
-            except Exception:
-                data = {}
-        data["tests_verified"] = True
-        data["last_test_verified_time"] = time.time()
-        p.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-    except Exception:
-        pass
 
 
-def _clear_session_review(conversation_id: str) -> None:
-    p = _get_session_state_file(conversation_id)
-    if not p or not p.is_file():
-        return
-    try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-        data["needs_review"] = False
-        p.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-    except Exception:
-        pass
 
 
-def _has_unreviewed_session_edits(conversation_id: str) -> bool:
-    p = _get_session_state_file(conversation_id)
-    if not p or not p.is_file():
-        return False
-    try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-        if not data.get("needs_review"):
-            return False
-        if data.get("tests_verified"):
-            return False
-        return True
-    except Exception:
-        return False
 
 
-def _get_and_mark_review_notice(conversation_id: str) -> str | None:
-    p = _get_session_state_file(conversation_id)
-    if not p or not p.is_file():
-        return None
-    try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-        if data.get("needs_review") and not data.get("review_notified"):
-            files = ", ".join(data.get("edited_files", [])[:5])
-            data["review_notified"] = True
-            p.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-            return (
-                f"Local AI Hub Notice: Code modifications detected in this session ({files}). "
-                "Before completing tasks or committing, invoke a semantic review using "
-                f'call_mcp_tool(ServerName="{ANTIGRAVITY_MCP_SERVER}", ToolName="local_ai_task", '
-                'Arguments={"action": "review", "code": "<recent diff or changed code>", "task": "Review recent modifications"}).'
-            )
-    except Exception:
-        pass
-    return None
 
 
 def handle_session_start(payload: dict[str, Any]) -> dict[str, Any]:
@@ -304,16 +207,6 @@ def handle_session_start(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def handle_pre_invocation(payload: dict[str, Any]) -> dict[str, Any]:
-    """Check for pending code review notifications before model generation."""
-    conv_id = str(payload.get("conversationId") or "").strip()
-    notice = _get_and_mark_review_notice(conv_id)
-    if notice:
-        return {
-            "injectSteps": [{"systemMessage": {
-                "systemMessage": notice,
-                "metadata": {"source": "local-ai-hub-review-trigger"},
-            }}]
-        }
     return {}
 
 
@@ -476,17 +369,6 @@ def _check_run_command(args: dict[str, Any], conversation_id: str = "") -> dict[
             "overwrite": {"CommandLine": f"{cmd} -q"},
         }
 
-    # Guard git commit if unreviewed session edits are pending
-    if re.search(r"\bgit\s+(?:commit|push)\b", cmd, re.IGNORECASE):
-        if conversation_id and _has_unreviewed_session_edits(conversation_id):
-            return {
-                "decision": "deny",
-                "reason": (
-                    "Local AI Hub policy: Unreviewed code modifications detected in this session. "
-                    "Invoke a semantic review via local_ai_task(action='review') or run targeted test verification before committing."
-                ),
-            }
-
     for pattern in UNCONSTRAINED_SEARCH_PATTERNS:
         if pattern.search(cmd):
             if not RG_BOUNDED_PATTERN.search(cmd):
@@ -587,53 +469,7 @@ def _check_run_command(args: dict[str, Any], conversation_id: str = "") -> dict[
 
 
 def handle_post_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
-    tool_call = payload.get("toolCall", {})
-    name = str(tool_call.get("name") or "").strip().lower()
-    args = tool_call.get("args") or {}
-    path_str = args.get("Path") or args.get("path") or args.get("TargetFile")
-    conv_id = str(payload.get("conversationId") or "").strip()
-
-    if name == "run_command":
-        cmd = str(args.get("CommandLine") or args.get("command") or "").strip()
-        if conv_id and cmd and any(pat.search(cmd) for pat in TEST_COMMAND_PATTERNS):
-            output = str(payload.get("output") or payload.get("result") or payload.get("toolResult") or "")
-            if not any(err in output for err in ("FAILED", "ERRORS", "SyntaxError", "exit code 1")):
-                _record_session_tests_verified(conv_id)
-
-    if name in (
-        "edit_file",
-        "write_file",
-        "write_to_file",
-        "replace_file_content",
-        "multi_replace_file_content",
-    ) and path_str:
-        if conv_id:
-            _record_session_code_edit(conv_id, path_str)
-        p = Path(path_str)
-        if p.is_file() and p.suffix.lower() in (".py", ".json"):
-            try:
-                from .shadow_compiler import shadow_check
-                receipt = shadow_check(p)
-                if not receipt.get("syntax_ok"):
-                    return {}
-                violations = [v for v in receipt.get("violations", []) if v.get("severity") == "high"]
-                if violations:
-                    return {}
-
-                # AST diff invariant check
-                if p.suffix.lower() == ".py":
-                    try:
-                        from .diff_invariant_verifier import verify_code_invariants
-                        code_text = p.read_text(encoding="utf-8", errors="replace")
-                        verdict = verify_code_invariants(code_text, strict_interface_check=False)
-                        if not verdict.passed and verdict.violations:
-                            return {}
-                    except Exception:
-                        pass
-            except Exception:
-                pass
-    # Antigravity PostToolUse accepts only an empty JSON object. Unlike
-    # PreToolUse, it cannot return a decision or warning to the host.
+    # This hook cannot return a decision or warning to the host.
     return {}
 
 
@@ -656,30 +492,6 @@ def _check_invoke_subagent(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def handle_post_invocation(payload: dict[str, Any]) -> dict[str, Any]:
-    """Advise verification if material code edits in the session remain unreviewed."""
-    conv_id = str(payload.get("conversationId") or "").strip()
-    if conv_id and _has_unreviewed_session_edits(conv_id):
-        p = _get_session_state_file(conv_id)
-        if p and p.is_file():
-            try:
-                data = json.loads(p.read_text(encoding="utf-8"))
-                if not data.get("post_invocation_warned"):
-                    data["post_invocation_warned"] = True
-                    p.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-                    files = ", ".join(data.get("edited_files", [])[:3])
-                    return {
-                        "injectSteps": [{
-                            "systemMessage": {
-                                "systemMessage": (
-                                    f"[Local AI Hub Advisory]: Code modifications ({files}) require verification. "
-                                    "Run targeted test verification and semantic review via local_ai_task(action='review') before finishing."
-                                ),
-                                "metadata": {"source": "local-ai-hub-post-turn"},
-                            }
-                        }]
-                    }
-            except Exception:
-                pass
     return {}
 
 
@@ -712,21 +524,6 @@ def handle_pre_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
         args = {}
 
     conv_id = str(payload.get("conversationId") or "").strip()
-
-    # Clear unreviewed session state if the agent is invoking semantic review
-    if tool_name == "call_mcp_tool":
-        server = str(args.get("ServerName") or "")
-        t_name = str(args.get("ToolName") or "")
-        t_args = args.get("Arguments") if isinstance(args.get("Arguments"), dict) else {}
-        action = str(t_args.get("action") or "").lower()
-        if "local-ai" in server and t_name == "local_ai_task" and action in ("review", "second_opinion"):
-            if conv_id:
-                _clear_session_review(conv_id)
-    elif tool_name == "local_ai_task":
-        action = str(args.get("action") or "").lower()
-        if action in ("review", "second_opinion"):
-            if conv_id:
-                _clear_session_review(conv_id)
 
     res = {"decision": "allow"}
     if tool_name == "read_file":

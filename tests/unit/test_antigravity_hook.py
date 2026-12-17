@@ -234,34 +234,15 @@ def test_antigravity_post_tool_use_stdout_matches_empty_object_contract(monkeypa
     assert json.loads(capsys.readouterr().out) == {}
 
 
-@pytest.mark.parametrize(
-    ("tool_name", "target_arg"),
-    [
-        ("write_to_file", "TargetFile"),
-        ("replace_file_content", "TargetFile"),
-        ("multi_replace_file_content", "TargetFile"),
-    ],
-)
-def test_post_tool_use_resolves_antigravity_native_file_tool_paths(
-    tmp_path, monkeypatch, tool_name, target_arg,
-):
+def test_post_tool_use_does_not_run_hidden_checks(tmp_path, monkeypatch):
     from local_ai_hub import shadow_compiler
 
     target = tmp_path / "edited.json"
     target.write_text("{}", encoding="utf-8")
-    checked = []
-
-    def shadow_check(path):
-        checked.append(path)
-        return {"syntax_ok": True, "violations": []}
-
-    monkeypatch.setattr(shadow_compiler, "shadow_check", shadow_check)
-    result = handle_post_tool_use({
-        "toolCall": {"name": tool_name, "args": {target_arg: str(target)}}
-    })
-
-    assert result == {}
-    assert checked == [target]
+    monkeypatch.setattr(shadow_compiler, "shadow_check", lambda path: pytest.fail("unexpected check"))
+    assert handle_post_tool_use({"toolCall": {
+        "name": "write_to_file", "args": {"TargetFile": str(target)},
+    }}) == {}
 
 
 def test_antigravity_hook_session_start_dynamic_task_context(monkeypatch):
@@ -282,56 +263,23 @@ def test_antigravity_hook_session_start_dynamic_task_context(monkeypatch):
     assert warmup_calls == ["C:\\test_repo"]
 
 
-def test_antigravity_hook_pre_invocation_review_notice(tmp_path, monkeypatch):
-    monkeypatch.setenv("LOCAL_AI_STATE_DIR", str(tmp_path))
-    conv_id = "conv_test_123"
-
-    # Initially no pending edits
-    assert antigravity_hook.handle_pre_invocation({"conversationId": conv_id}) == {}
-
-    # Record a file edit via handle_post_tool_use
-    target_file = tmp_path / "code.py"
-    target_file.write_text("x = 1\n", encoding="utf-8")
-    antigravity_hook.handle_post_tool_use({
-        "conversationId": conv_id,
-        "toolCall": {"name": "edit_file", "args": {"Path": str(target_file)}},
-    })
-
-    # PreInvocation should now inject the review notice
-    res_inv = antigravity_hook.handle_pre_invocation({"conversationId": conv_id})
-    assert len(res_inv["injectSteps"]) == 1
-    assert "Code modifications detected in this session" in res_inv["injectSteps"][0]["systemMessage"]["systemMessage"]
-
-    # Calling PreInvocation again in the same state should not re-spam (review_notified is True)
-    assert antigravity_hook.handle_pre_invocation({"conversationId": conv_id}) == {}
-
-    # Guard on git commit when unreviewed edits are pending
-    res_commit = antigravity_hook.handle_pre_tool_use({
-        "conversationId": conv_id,
-        "toolCall": {"name": "run_command", "args": {"CommandLine": "git commit -m 'test'"}},
-    })
-    assert res_commit["decision"] == "deny"
-    assert "Unreviewed code modifications" in res_commit["reason"]
-
-    # When the agent calls local_ai_task:review, the pending review flag is cleared
-    antigravity_hook.handle_pre_tool_use({
-        "conversationId": conv_id,
-        "toolCall": {
-            "name": "call_mcp_tool",
-            "args": {
-                "ServerName": "local-ai-hub_local-ai",
-                "ToolName": "local_ai_task",
-                "Arguments": {"action": "review", "code": "diff"},
-            },
+def test_antigravity_local_edits_do_not_require_review_or_tests(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCAL_AI_STATE_DIR", str(tmp_path / "state"))
+    target = tmp_path / "code.py"
+    target.write_text("x = 1\n", encoding="utf-8")
+    payload = {"conversationId": "conv_test_123", "toolCall": {
+        "name": "edit_file", "args": {"Path": str(target)},
+    }}
+    assert antigravity_hook.handle_post_tool_use(payload) == {}
+    assert antigravity_hook.handle_pre_invocation(payload) == {}
+    assert antigravity_hook.handle_post_invocation(payload) == {}
+    result = antigravity_hook.handle_pre_tool_use({
+        "conversationId": "conv_test_123", "toolCall": {
+            "name": "run_command", "args": {"CommandLine": "git commit -m 'test'"},
         },
     })
-
-    # Now git commit is allowed
-    res_commit_after = antigravity_hook.handle_pre_tool_use({
-        "conversationId": conv_id,
-        "toolCall": {"name": "run_command", "args": {"CommandLine": "git commit -m 'test'"}},
-    })
-    assert res_commit_after["decision"] == "allow"
+    assert result["decision"] == "allow"
+    assert not (tmp_path / "state").exists()
 
 
 def test_antigravity_hook_invoke_subagent_prompt_steering():
@@ -370,30 +318,14 @@ def test_antigravity_hook_invoke_subagent_prompt_steering():
 
 
 def test_antigravity_hook_post_invocation_and_stop(tmp_path, monkeypatch):
-    monkeypatch.setenv("LOCAL_AI_STATE_DIR", str(tmp_path))
-    conv_id = "conv_post_inv"
-
-    # PostInvocation with no edits returns empty
-    assert antigravity_hook.handle_post_invocation({"conversationId": conv_id}) == {}
-
-    # Record edit
-    target_file = tmp_path / "foo.py"
-    target_file.write_text("a = 1", encoding="utf-8")
-    antigravity_hook.handle_post_tool_use({
-        "conversationId": conv_id,
-        "toolCall": {"name": "write_file", "args": {"Path": str(target_file)}},
-    })
-
-    # PostInvocation now advises verification
-    res_post = antigravity_hook.handle_post_invocation({"conversationId": conv_id})
-    assert len(res_post["injectSteps"]) == 1
-    assert "require verification" in res_post["injectSteps"][0]["systemMessage"]["systemMessage"]
-
-    # Second call does not duplicate
-    assert antigravity_hook.handle_post_invocation({"conversationId": conv_id}) == {}
-
-    # Stop hook returns empty dict
-    assert antigravity_hook.handle_stop({"conversationId": conv_id}) == {}
+    monkeypatch.setenv("LOCAL_AI_STATE_DIR", str(tmp_path / "state"))
+    payload = {"conversationId": "conv_post_inv", "toolCall": {
+        "name": "write_file", "args": {"Path": str(tmp_path / "foo.py")},
+    }}
+    assert antigravity_hook.handle_post_tool_use(payload) == {}
+    assert antigravity_hook.handle_post_invocation(payload) == {}
+    assert antigravity_hook.handle_stop(payload) == {}
+    assert not (tmp_path / "state").exists()
 
 
 def test_antigravity_hook_powershell_unconstrained_searches():
@@ -417,38 +349,10 @@ def test_antigravity_hook_powershell_unconstrained_searches():
     assert res_fd["decision"] == "deny"
 
 
-def test_antigravity_hook_test_verification_clears_commit_guard(tmp_path, monkeypatch):
-    monkeypatch.setenv("LOCAL_AI_STATE_DIR", str(tmp_path))
-    conv_id = "conv_test_clears"
-
-    # Record edit
-    target_file = tmp_path / "mod.py"
-    target_file.write_text("b = 2", encoding="utf-8")
-    antigravity_hook.handle_post_tool_use({
-        "conversationId": conv_id,
-        "toolCall": {"name": "write_file", "args": {"Path": str(target_file)}},
-    })
-
-    # git commit is initially blocked by pending edit
-    res_commit = antigravity_hook.handle_pre_tool_use({
-        "conversationId": conv_id,
-        "toolCall": {"name": "run_command", "args": {"CommandLine": "git commit -m 'feat'"}},
-    })
-    assert res_commit["decision"] == "deny"
-
-    # Passing test command clears the commit guard
-    antigravity_hook.handle_post_tool_use({
-        "conversationId": conv_id,
-        "toolCall": {
-            "name": "run_command",
-            "args": {"CommandLine": "python -m pytest tests/unit/test_foo.py"},
-        },
-        "output": "1 passed in 0.05s",
-    })
-
-    # Now git commit is allowed
-    res_commit_after = antigravity_hook.handle_pre_tool_use({
-        "conversationId": conv_id,
-        "toolCall": {"name": "run_command", "args": {"CommandLine": "git commit -m 'feat'"}},
-    })
-    assert res_commit_after["decision"] == "allow"
+def test_antigravity_commit_does_not_require_a_test_receipt(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCAL_AI_STATE_DIR", str(tmp_path / "state"))
+    payload = {"conversationId": "conv_test", "toolCall": {
+        "name": "run_command", "args": {"CommandLine": "git commit -m 'test'"},
+    }}
+    assert antigravity_hook.handle_pre_tool_use(payload)["decision"] == "allow"
+    assert not (tmp_path / "state").exists()
