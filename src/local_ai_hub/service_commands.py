@@ -232,6 +232,7 @@ class ServiceCommandMixin:
                 force=bool(args.get("force", False)),
                 task_id=str(args.get("task_id", "")),
                 criterion=str(args.get("criterion", "")),
+                record_verification=bool(args["record_verification"]) if "record_verification" in args else None,
                 log_callback=log_callback,
             )
             run_res["affected_tests_summary"] = aff
