@@ -546,6 +546,10 @@ class CommandRunMixin:
                 last_result = self._last.get(key)
             if last_result is None:
                 owner_result = getattr(event, "owner_result", None)
+                if isinstance(owner_result, Mapping) and owner_result.get("operation_not_started"):
+                    return {"success": False, "operation_not_started": True, "coalesced": True,
+                            "terminal": True, "retryable": False,
+                            "error": "Shared command was not started"}
                 if isinstance(owner_result, Mapping) and owner_result.get("budget_exhausted"):
                     return {"success": False, "budget_exhausted": True, "coalesced": True,
                             "operation_not_started": True, "terminal": True, "retryable": False,
@@ -593,14 +597,25 @@ class CommandRunMixin:
                             event.set()
                 return rejection
 
+        def release_unstarted_scope():
+            if singleflight:
+                with self._lock:
+                    if self._inflight.get(key) is event:
+                        self._inflight.pop(key, None)
+                    if event is not None:
+                        event.owner_result = {"operation_not_started": True}
+                        event.set()
+
         # Acquire rollback handles only after every preflight and early-return path.
         # Otherwise a rejected task can retain the root directory handle on Windows.
         scope_paths = declared_paths
         if scope_paths is not None:
             scope_snapshot, scope_error = _snapshot_rollback_scope(cwd, scope_paths)
             if scope_error:
-                key = "rollback_scope_required" if scope_error == "rollback paths are required" else "rollback_scope_invalid"
-                return {"success": False, "error": scope_error, key: True, "terminal": True, "retryable": False}
+                scope_error_code = "rollback_scope_required" if scope_error == "rollback paths are required" else "rollback_scope_invalid"
+                release_unstarted_scope()
+                return {"success": False, "error": scope_error, scope_error_code: True, "operation_not_started": True,
+                        "terminal": True, "retryable": False}
             if rollback_on_failure and (_transaction_context or not is_mutating):
                 rollback_state = scope_snapshot
             elif scope_snapshot is not None:
@@ -608,8 +623,10 @@ class CommandRunMixin:
         elif rollback_on_failure:
             rollback_state, scope_error = _snapshot_rollback_scope(cwd, rollback_paths)
             if scope_error:
-                key = "rollback_scope_required" if scope_error == "rollback paths are required" else "rollback_scope_invalid"
-                return {"success": False, "error": scope_error, key: True, "terminal": True, "retryable": False}
+                scope_error_code = "rollback_scope_required" if scope_error == "rollback paths are required" else "rollback_scope_invalid"
+                release_unstarted_scope()
+                return {"success": False, "error": scope_error, scope_error_code: True, "operation_not_started": True,
+                        "terminal": True, "retryable": False}
 
         self.misses += 1
         started_wall = time.time()
