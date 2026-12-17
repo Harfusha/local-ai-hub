@@ -2030,7 +2030,9 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
 async def _compact_mcp_call_tool(name: str, arguments: dict[str, Any]) -> Any:
     services_module = _get_services_module()
     refresh_capabilities = getattr(services_module, "_refresh_assist_capability_projection", None)
-    capabilities_changed = bool(refresh_capabilities()) if callable(refresh_capabilities) else False
+    # Discovery and explicit status inspection refresh the published catalog.
+    # Normal calls use the current snapshot and validate at dispatch.
+    capabilities_changed = bool(refresh_capabilities()) if name == "local_ai_status" and callable(refresh_capabilities) else False
     if capabilities_changed:
         try:
             session = services_module.mcp._mcp_server.request_context.session
