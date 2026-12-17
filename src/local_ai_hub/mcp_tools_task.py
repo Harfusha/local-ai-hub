@@ -260,7 +260,7 @@ def local_ai_task(
         return {"success": False, "error": "Conversations support delegate, explore, reason and continue only", "terminal": True, "retryable": False}
     if conversation and delivery.strip().lower() != "sync":
         return {"success": False, "error": "Conversations require delivery=sync", "terminal": True, "retryable": False}
-    if action in {"submit", "status", "wait", "result", "cancel"} and not getattr(services_module.FEATURES, "async_jobs", False):
+    if action == "submit" and not getattr(services_module.FEATURES, "async_jobs", False):
         return {
             "success": False,
             "unsupported": True,
@@ -324,7 +324,11 @@ def local_ai_task(
         # The signed snapshot must survive intact; the MCP wire boundary either
         # emits this complete result or acknowledges it without a partial snapshot.
         return result if isinstance(result, dict) and result.get("success") is True else services_module._compact(result, "status")
-    if not services_module.FEATURES.tasks or not services_module.FEATURES.has_any_model():
+    whisper_available = (
+        action == "transcribe" and services_module.FEATURES.transcription_task_enabled
+        and services_module.FEATURES.transcription_enabled
+    )
+    if not whisper_available and (not services_module.FEATURES.tasks or not services_module.FEATURES.has_any_model()):
         return {"success": False, "unsupported": True, "error": "Local model execution is disabled (features.tasks=false or no Ollama runtime configured)"}
     if action == "assist":
         if delivery.strip().lower() != "sync" or conversation or profile or task_id or root or context:

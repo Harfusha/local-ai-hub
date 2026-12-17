@@ -914,9 +914,9 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
         },
     ),
     "local_ai_task": _tool_contract(
-        "local_ai_task", "tasks", "action", _TASK_ACTIONS, timeout="model 1800 seconds or long 2400 seconds; HubClient cap applies",
+        "local_ai_task", "task_tool_available", "action", _TASK_ACTIONS, timeout="model 1800 seconds or long 2400 seconds; HubClient cap applies",
         projection="semantic result", default_effect="local_model_execution",
-        feature_requirements=("has_any_model",), action_requirements={"vision": ("vision",)},
+        action_requirements={"vision": ("vision",)},
         read_only=("status", "wait", "result", "evaluation_report"),
         required={
             "assist": ("task_kind", "purpose", "text"),

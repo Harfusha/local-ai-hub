@@ -83,11 +83,9 @@ class FeatureSet:
         # An explicitly configured external auto route is hardware independent;
         # endpoint validity and health are checked by LlamaCppRouter at use time.
         self.llama_cpp: bool = bool(llama_models) and llama_mode in {"on", "auto"}
-        self.tasks: bool = (
-            bool(feat.get("tasks", True))
-            and bool(feat.get("local_models", True))
-            and (self.ollama or self.llama_cpp)
-        )
+        self.task_tools_enabled: bool = bool(feat.get("tasks", True)) and bool(feat.get("local_models", True))
+        self.task_tool_available: bool = self.task_tools_enabled
+        self.tasks: bool = self.task_tools_enabled and (self.ollama or self.llama_cpp)
         vision_model = mdl.get("vision", "qwen3-vl:4b")
         vision_model_is_valid = (
             type(vision_model) is str
@@ -127,7 +125,7 @@ class FeatureSet:
         self.vision_capability: dict[str, Any] = {"state": "grey", "routes": []}
         transcription_cfg = _tbl("transcription")
         self.transcription_enabled: bool = transcription_cfg.get("enabled", True) is not False
-        self.transcription_task_enabled: bool = self.tasks
+        self.transcription_task_enabled: bool = self.task_tools_enabled
         self.transcription_capability: dict[str, Any] = {"state": "grey", "routes": []}
         self.embedding_retrieval_enabled: bool = self.rag and feat.get("local_models", True) is not False
         self.embedding_retrieval_capability: dict[str, Any] = {"state": "grey", "routes": []}
@@ -248,6 +246,10 @@ class FeatureSet:
         return self.tasks
 
     def operation_qualified(self, tool: str, action: str) -> bool:
+        if tool == "local_ai_task" and action in {"status", "wait", "result", "cancel"}:
+            return self.task_tools_enabled
+        if tool == "local_ai_task" and action != "transcribe" and not self.tasks:
+            return False
         if tool == "local_ai_task" and action == "submit":
             return self.tasks and self.async_jobs
         if tool == "local_ai_task" and action == "automation":
