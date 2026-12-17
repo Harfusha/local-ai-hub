@@ -1184,57 +1184,8 @@ def test_offline_missing_reranker_weights_degrade_without_false_reranked_claim(t
     store.config["features"].update({"rag": True, "local_models": True, "local_reranking": True})
     store.config["_hardware"] = hardware
 
-    from local_ai_hub.model_capability_matrix import capability_evidence_path
-
-    receipt = {
-        "model": model_name, "model_digest": model_digest,
-        "receipt_id": "t11-offline-reranker-receipt", "suite_version": "source-anchored-v1",
-        "dataset_hash": "d" * 64, "run_id": "t11-offline-reranker-run", "evaluator_id": "t11-test",
-        "task_kind": "rerank", "purpose": RERANKER_PURPOSE,
-        "evaluation_id": RERANKER_EVALUATION_ID, "runtime_fingerprint": "f" * 64,
-        "language": "*", "language_coverage": ["en"],
-        "operator_reviewed": True, "reviewer_id": "t11-test-reviewer",
-        "passed": True, "critical_failures": 0, "case_count": 24,
-        "max_candidates": 16, "max_length": 128,
-        "retrieval_metrics": {
-            "status": "measured", "k": 8,
-            "baseline": {"ndcg_at_k": .5, "reciprocal_rank": .4, "recall_at_k": .7},
-            "candidate": {"ndcg_at_k": .6, "reciprocal_rank": .5, "recall_at_k": .7},
-        },
-        "valid_until": "2099-01-01T00:00:00Z",
-    }
-    host_result = {
-        "model": model_name, "model_digest": model_digest,
-        "qualification_receipt_id": receipt["receipt_id"],
-        "task_kind": "rerank", "purpose": RERANKER_PURPOSE,
-        "evaluation_id": RERANKER_EVALUATION_ID, "dataset_hash": receipt["dataset_hash"],
-        "runtime_fingerprint": receipt["runtime_fingerprint"],
-        "max_candidates": 16, "max_length": 128,
-        "host_fingerprint": host_fingerprint(hardware),
-        "measured": True, "backend": "torch", "device": "cpu",
-        "p95_total_ms": 600, "latency_budget_ms": 1000,
-        "peak_memory_bytes": 100, "memory_budget_bytes": 1000,
-        "valid_until": "2099-01-01T00:00:00Z",
-    }
-    evidence_path = capability_evidence_path(store.config)
-    assert evidence_path is not None
-    evidence_path.parent.mkdir(parents=True, exist_ok=True)
-    # Test-only evidence unlocks the qualified load path inside this temporary state directory.
-    evidence_path.write_text(json.dumps({
-        "schema_version": 2,
-        "installed": [{
-            "model": model_name, "model_digest": model_digest,
-            "installed": True, "backend_ready": True,
-        }],
-        "qualifications": [], "host_results": [],
-        "reranker_qualifications": [receipt], "reranker_host_results": [host_result],
-    }), encoding="utf-8")
-
     reranker = Reranker(store.config)
     store.reranker = reranker
-    qualification = reranker._configured_qualification()
-    assert qualification is not None
-    assert qualification["model_digest"] == model_digest
 
     def deterministic_embed(texts, **_kwargs):
         batch = list(texts)
@@ -1245,7 +1196,7 @@ def test_offline_missing_reranker_weights_degrade_without_false_reranked_claim(t
         }
 
     _install_test_embedding_route(store, SimpleNamespace(embed=deterministic_embed))
-    assert reranker.prewarm(qualification) is False
+    assert reranker.prewarm() is False
     assert loader_attempts == [True]
     root = tmp_path / "offline-reranker-project"
     root.mkdir()
@@ -1256,7 +1207,6 @@ def test_offline_missing_reranker_weights_degrade_without_false_reranked_claim(t
 
     result = store.search(
         "authenticate token", language="en", use_reranker=True, workspace=store.workspace_id(str(root)),
-        reranker_qualification=qualification,
     )
 
     assert result["success"] is True

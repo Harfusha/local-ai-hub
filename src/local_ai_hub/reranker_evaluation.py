@@ -1,8 +1,6 @@
 """Explicit offline-only reranker for source-anchored evaluation tools.
 
-Server runtime must use :class:`Reranker`, which always requires a live
-qualification. This separate type permits unqualified evaluation runs while
-forcing local-only model loading and disabling every configured download path.
+The server runtime uses configured routes. This type forces local-only model loading and disables configured downloads for evaluation.
 """
 from __future__ import annotations
 
@@ -21,6 +19,3 @@ class OfflineEvaluationReranker(Reranker):
         models["allow_hf_downloads"] = False
         scoped["models"] = models
         super().__init__(scoped, training_collector=training_collector)
-
-    def _qualification_required(self) -> bool:
-        return False

@@ -34,17 +34,14 @@ _RERANKER_DEADLINE_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_pref
 _RERANKER_DEADLINE_ADMISSION = threading.BoundedSemaphore(4)
 
 
-class _QualificationRevoked(RuntimeError):
-    pass
-
-
 def _deadline_expired(deadline: float | None) -> bool:
     return deadline is not None and time.perf_counter() >= deadline
 
 
 def _deadline_failure() -> dict[str, Any]:
     return {"success": False, "error_code": "deadline_exceeded",
-            "error": "reranker request deadline was exceeded", "retryable": True, "results": []}
+            "error": "reranker request deadline was exceeded", "timed_out": True,
+            "retryable": True, "results": []}
 
 
 def _cancelled_result() -> dict[str, Any]:
@@ -239,12 +236,6 @@ class Reranker:
         self._cache_hits = 0
         self._computed = 0
         self._execution_local = threading.local()
-        self._prewarm_request_lock = threading.Lock()
-        self._prewarm_request_thread: threading.Thread | None = None
-        self._prewarm_pending: dict[str, Any] | None = None
-        self._prewarm_waiting_release: dict[str, Any] | None = None
-        self._prewarm_attempted_generations: list[str] = []
-        self._prewarm_request_state: dict[str, Any] = {"state": "idle"}
         self._release_state_lock = threading.Lock()
         self._release_pending = False
         self._deferred_cleanup_thread: threading.Thread | None = None
@@ -259,14 +250,11 @@ class Reranker:
     def is_loaded(self) -> bool:
         return self._model is not None and not self._release_is_pending()
 
-    def prewarm(self, qualification: dict[str, Any] | None = None) -> bool:
+    def prewarm(self) -> bool:
         """Load the configured local reranker through the normal resource path."""
         if not self.enabled or self._release_is_pending():
             return False
         return self._ensure_model()
-
-    def _qualification_required(self) -> bool:
-        return False
 
     def active_model_name(self) -> str:
         return self.model_name
@@ -365,7 +353,6 @@ class Reranker:
                 if self.release(timeout_seconds=0.1):
                     with self._release_state_lock:
                         self._deferred_cleanup_state = "released"
-                    self._resume_qualified_prewarm_after_release()
                     return
                 if self._model is None:
                     with self._release_state_lock:
@@ -383,143 +370,6 @@ class Reranker:
     def deferred_cleanup_status(self) -> str:
         with self._release_state_lock:
             return self._deferred_cleanup_state
-
-    def _resume_qualified_prewarm_after_release(self) -> None:
-        """Resume one generation parked behind a physical release."""
-        with self._prewarm_request_lock:
-            qualification = self._prewarm_waiting_release
-            if qualification is None:
-                return
-            if self._prewarm_request_thread is not None and self._prewarm_request_thread.is_alive():
-                return
-            self._prewarm_waiting_release = None
-            self._prewarm_pending = qualification
-            self._prewarm_request_state = {
-                "state": "queued", "generation_id": qualification.get("generation_id")
-            }
-            thread = threading.Thread(target=self._run_qualified_prewarm,
-                                      name="reranker-qualified-prewarm", daemon=True)
-            self._prewarm_request_thread = thread
-            thread.start()
-
-    def _park_qualified_prewarm_for_release(self, qualification: dict[str, Any], key: str) -> None:
-        with self._prewarm_request_lock:
-            self._prewarm_attempted_generations = [
-                attempted for attempted in self._prewarm_attempted_generations if attempted != key
-            ]
-            self._prewarm_waiting_release = dict(qualification)
-            self._prewarm_request_state = {
-                "state": "waiting_release", "generation_id": qualification.get("generation_id")
-            }
-            self._prewarm_request_thread = None
-        # Close the race where release completed after the failed lock acquire
-        # but before the waiting generation was recorded.
-        if not self._release_is_pending():
-            self._resume_qualified_prewarm_after_release()
-
-    def _qualification_is_live(self, qualification: dict[str, Any] | None) -> bool:
-        if qualification is None:
-            return not self._qualification_required()
-        current = self._configured_qualification()
-        return self._same_qualification(current, qualification) and self._active_route_matches(qualification)
-
-    def request_qualified_prewarm(self, qualification: dict[str, Any]) -> str:
-        """Queue one bounded background load per evidence generation.
-
-        A single worker owns model loading. While it runs, a newer generation
-        replaces the one pending item. Failed generations are not retried on
-        every search; new evidence creates a new key and may be attempted.
-        """
-        if not isinstance(qualification, dict):
-            return "unqualified"
-        current = self._configured_qualification()
-        if not self._same_qualification(current, qualification):
-            return "revoked"
-        key = self._qualification_key(current)
-        if self._active_route_matches(current):
-            return "ready"
-        with self._prewarm_request_lock:
-            if self._prewarm_waiting_release is not None:
-                waiting_key = self._qualification_key(self._prewarm_waiting_release)
-                if key == waiting_key:
-                    return "waiting_release"
-                # Keep only the newest qualified generation while the prior
-                # model is physically busy and cannot yet be detached.
-                self._prewarm_waiting_release = dict(current)
-                self._prewarm_request_state = {
-                    "state": "waiting_release", "generation_id": current.get("generation_id")
-                }
-                return "waiting_release"
-            if key in self._prewarm_attempted_generations:
-                return str(self._prewarm_request_state.get("state", "failed"))
-            self._prewarm_pending = dict(current)
-            self._prewarm_request_state = {"state": "queued", "generation_id": current.get("generation_id")}
-            if self._prewarm_request_thread is None or not self._prewarm_request_thread.is_alive():
-                thread = threading.Thread(target=self._run_qualified_prewarm, name="reranker-qualified-prewarm", daemon=True)
-                self._prewarm_request_thread = thread
-                thread.start()
-        return "queued"
-
-    def qualified_prewarm_status(self) -> dict[str, Any]:
-        with self._prewarm_request_lock:
-            state = dict(self._prewarm_request_state)
-        state["cleanup_state"] = self.deferred_cleanup_status()
-        return state
-
-    def _run_qualified_prewarm(self) -> None:
-        while True:
-            with self._prewarm_request_lock:
-                qualification = self._prewarm_pending
-                self._prewarm_pending = None
-                if qualification is None:
-                    self._prewarm_request_thread = None
-                    return
-                key = self._qualification_key(qualification)
-            try:
-                current = self._configured_qualification()
-                if not self._same_qualification(current, qualification):
-                    loaded = False
-                else:
-                    if self._model is not None and not self._active_route_matches(qualification):
-                        if not self.release(timeout_seconds=0.1):
-                            if self._release_is_pending():
-                                self._park_qualified_prewarm_for_release(qualification, key)
-                                return
-                            loaded = False
-                        else:
-                            loaded = False
-                    else:
-                        loaded = False
-                    if not self._release_is_pending() and self._model is None:
-                        with self._prewarm_request_lock:
-                            if key not in self._prewarm_attempted_generations:
-                                self._prewarm_attempted_generations.append(key)
-                                del self._prewarm_attempted_generations[:-32]
-                            self._prewarm_request_state = {
-                                "state": "loading", "generation_id": qualification.get("generation_id")
-                            }
-                        current = self._configured_qualification()
-                        loaded = self._same_qualification(current, qualification) and self.prewarm(current)
-                current_after = self._configured_qualification()
-                if not self._same_qualification(current_after, qualification):
-                    if self._active_route_matches(qualification):
-                        self.release()
-                    loaded = False
-                    state = "revoked"
-                elif not loaded and self._release_is_pending():
-                    self._park_qualified_prewarm_for_release(qualification, key)
-                    return
-                else:
-                    state = "ready" if loaded and self._active_route_matches(qualification) else "failed"
-            except Exception:
-                try:
-                    if self._active_route_matches(qualification):
-                        self.release()
-                except Exception:
-                    pass
-                state = "failed"
-            with self._prewarm_request_lock:
-                self._prewarm_request_state = {"state": state, "generation_id": qualification.get("generation_id")}
 
     def _qualified_snapshot(self, expected_digest: str) -> tuple[Path, str] | None:
         candidates: list[Path] = []
@@ -928,10 +778,6 @@ class Reranker:
             return False
         if _deadline_expired(deadline):
             return False
-        if self._qualification_required():
-            qualification = qualification or self._configured_qualification()
-            if qualification is None:
-                return False
         if self._model is not None:
             if qualification is None:
                 return True
@@ -1001,7 +847,6 @@ class Reranker:
                 self._release_pending = False
                 if self._deferred_cleanup_state in {"pending", "pending_timeout"}:
                     self._deferred_cleanup_state = "released"
-            self._resume_qualified_prewarm_after_release()
             return True
 
     def close(self, timeout_seconds: float = 3.0) -> bool:
@@ -1065,8 +910,6 @@ class Reranker:
                         }
                     payload = self._prediction_payload(pairs)
                     self._admit_pairs(pairs)
-                    if not self._qualification_is_live(qualification):
-                        raise _QualificationRevoked("reranker qualification changed while waiting for inference")
                     if (cancel_event is not None and cancel_event.is_set()) or _deadline_expired(deadline):
                         return None
                     with auxiliary_call(model=self.model_name, kind="rerank", input_tokens=self._reranking_input_tokens(payload)):
@@ -1076,10 +919,6 @@ class Reranker:
                 if self._release_is_pending():
                     self.release(timeout_seconds=0.1)
                 return scores[:len(pairs)] if is_openvino_npu else scores
-            except _QualificationRevoked:
-                if self._release_is_pending():
-                    self.release(timeout_seconds=0.1)
-                raise
             except (AuxiliaryAdmissionError, BudgetExceededError):
                 raise
             except Exception as exc:
@@ -1212,22 +1051,6 @@ class Reranker:
             return self._rerank_owned(query, documents, top_k, priority, allow_cpu_fallback,
                                       qualification, cancel_event, deadline)
         try:
-            if qualification is None and self._qualification_required():
-                return {"success": False, "error_code": "reranker_unqualified",
-                        "error": "reranker lacks exact model, host and retrieval evaluation evidence",
-                        "retryable": False, "results": []}
-            if qualification is not None:
-                current = self._configured_qualification()
-                if not self._same_qualification(current, qualification):
-                    return {"success": False, "error_code": "reranker_unqualified",
-                            "error": "reranker qualification was revoked or replaced",
-                            "retryable": False, "results": []}
-                qualification = current
-                if not self._active_route_matches(qualification):
-                    self.request_qualified_prewarm(qualification)
-                    return {"success": False, "error_code": "reranker_prewarming",
-                            "error": "qualified reranker is loading; deterministic retrieval remains available",
-                            "retryable": True, "results": []}
             auxiliary_preflight(self.config, kind="reranking", model=self.model_name, purpose="relevance")
             if not self._ensure_model(allow_cpu_fallback=allow_cpu_fallback is not False,
                                       qualification=qualification, **({"deadline": deadline} if deadline is not None else {})):
@@ -1273,22 +1096,6 @@ class Reranker:
             return _cancelled_result()
         if _deadline_expired(deadline):
             return _deadline_failure()
-        if qualification is None and self._qualification_required():
-            return {"success": False, "error_code": "reranker_unqualified",
-                    "error": "reranker lacks exact model, host and retrieval evaluation evidence",
-                    "retryable": False, "results": []}
-        if qualification is not None:
-            current = self._configured_qualification()
-            if not self._same_qualification(current, qualification):
-                return {"success": False, "error_code": "reranker_unqualified",
-                        "error": "reranker qualification was revoked or replaced",
-                        "retryable": False, "results": []}
-            qualification = current
-            if not self._active_route_matches(qualification):
-                self.request_qualified_prewarm(qualification)
-                return {"success": False, "error_code": "reranker_prewarming",
-                        "error": "qualified reranker is loading; deterministic retrieval remains available",
-                        "retryable": True, "results": []}
         if allow_cpu_fallback is None:
             openvino_cfg = self.config.get("openvino") if isinstance(self.config, dict) else None
             allow_cpu_fallback = (
@@ -1404,10 +1211,6 @@ class Reranker:
             return _cancelled_result()
         if _deadline_expired(deadline):
             return _deadline_failure()
-        if not self._qualification_is_live(qualification):
-            return {"success": False, "error_code": "reranker_unqualified",
-                    "error": "reranker qualification changed while waiting for execution",
-                    "retryable": False, "results": []}
         if not documents or not isinstance(documents, (list, tuple)):
             return {"success": True, "model": self.model_name, "results": []}
         clean_docs = [str(d or "").replace("\x00", "") for d in documents if d is not None]
@@ -1472,10 +1275,6 @@ class Reranker:
             return _cancelled_result()
         if _deadline_expired(deadline):
             return _deadline_failure()
-        if not self._qualification_is_live(qualification):
-            return {"success": False, "error_code": "reranker_unqualified",
-                    "error": "reranker qualification changed while queued",
-                    "retryable": False, "results": []}
         output = dict(result)
         if isinstance(output.get("results"), list):
             output["results"] = [dict(item) if isinstance(item, dict) else item for item in output["results"]]
@@ -1541,19 +1340,11 @@ class Reranker:
         # backend/device: if inference falls through NPU -> GPU -> CPU, restart
         # lookups/computation under the new identity instead of mixing scores or
         # writing GPU results into NPU cache keys.
-        if not self._qualification_is_live(qualification):
-            return {"success": False, "error_code": "reranker_unqualified",
-                    "error": "reranker qualification changed before cache access",
-                    "retryable": False, "results": []}
         max_restarts = max(1, len(self._candidate_specs()) + 1)
         for _restart in range(max_restarts):
             result = stopped()
             if result is not None:
                 return result
-            if not self._qualification_is_live(qualification):
-                return {"success": False, "error_code": "reranker_unqualified",
-                        "error": "reranker qualification changed before cache access",
-                        "retryable": False, "results": []}
             execution_identity = self._execution_identity()
             cache_identity = self._cache_identity(allow_cpu_fallback=allow_cpu_fallback)
             use_cache = self.cache_enabled and cache_identity is not None
@@ -1572,26 +1363,14 @@ class Reranker:
                 result = stopped()
                 if result is not None:
                     return result
-                if not self._qualification_is_live(qualification):
-                    return {"success": False, "error_code": "reranker_unqualified",
-                            "error": "reranker qualification changed before cache read",
-                            "retryable": False, "results": []}
                 get_many = getattr(self.cache, "get_many", None)
                 if callable(get_many):
                     cached_scores = get_many(cache_keys)
                 else:
                     for key in dict.fromkeys(cache_keys):
-                        if not self._qualification_is_live(qualification):
-                            return {"success": False, "error_code": "reranker_unqualified",
-                                    "error": "reranker qualification changed before cache read",
-                                    "retryable": False, "results": []}
                         cached = self.cache.get(key)
                         if cached is not None:
                             cached_scores[key] = cached
-                if not self._qualification_is_live(qualification):
-                    return {"success": False, "error_code": "reranker_unqualified",
-                            "error": "reranker qualification changed during cache read",
-                            "retryable": False, "results": []}
 
             for i, doc in enumerate(documents):
                 key = cache_keys[i]
@@ -1619,10 +1398,6 @@ class Reranker:
                     result = stopped()
                     if result is not None:
                         return result
-                    if not self._qualification_is_live(qualification):
-                        return {"success": False, "error_code": "reranker_unqualified",
-                                "error": "reranker qualification changed before prediction",
-                                "retryable": False, "results": []}
                     try:
                         predicted = self._predict(
                             missing_pairs[start:stop],
@@ -1632,10 +1407,6 @@ class Reranker:
                             deadline=deadline,
                             cancel_event=cancel_event,
                         )
-                    except _QualificationRevoked:
-                        return {"success": False, "error_code": "reranker_unqualified",
-                                "error": "reranker qualification changed before prediction",
-                                "retryable": False, "results": []}
                     except TimeoutError:
                         return _deadline_failure() if _deadline_expired(deadline) else {
                             "success": False, "error": "reranker timed out waiting for an execution slot",
@@ -1649,10 +1420,6 @@ class Reranker:
                     result = stopped()
                     if result is not None:
                         return result
-                    if not self._qualification_is_live(qualification):
-                        return {"success": False, "error_code": "reranker_unqualified",
-                                "error": "reranker qualification changed during prediction",
-                                "retryable": False, "results": []}
                     try:
                         predicted_count = len(predicted)
                     except TypeError:
@@ -1684,10 +1451,6 @@ class Reranker:
                 result = stopped()
                 if result is not None:
                     return result
-                if not self._qualification_is_live(qualification):
-                    return {"success": False, "error_code": "reranker_unqualified",
-                            "error": "reranker qualification changed before cache write",
-                            "retryable": False, "results": []}
                 if pending_writes:
                     set_many = getattr(self.cache, "set_many", None)
                     if callable(set_many):
@@ -1707,10 +1470,6 @@ class Reranker:
             result = stopped()
             if result is not None:
                 return result
-            if not self._qualification_is_live(qualification):
-                return {"success": False, "error_code": "reranker_unqualified",
-                        "error": "reranker qualification changed before returning scores",
-                        "retryable": False, "results": []}
             return {
                 "success": True, "model": self.model_name, "backend": self.active_backend or self.backend,
                 "device": self.active_device or self.device, "results": ranked,
