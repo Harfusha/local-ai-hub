@@ -181,6 +181,33 @@ def download_trained_model(
     return snapshot
 
 
+def resolve_runtime_trained_model(
+    repo_id: str, revision: str, expected_sha256: str | Mapping[str, str], *, allow_download: bool = False,
+) -> Path:
+    """Use a local snapshot without requiring manually supplied pins.
+
+    Downloads still require the explicit pinned, verified artifact contract.
+    An explicitly supplied hash is always checked.
+    """
+    if repo_id not in TRAINED_MODEL_FILES:
+        raise ValueError(f"trained model repository is not allowlisted: {repo_id}")
+    if revision and not _pinned_revision(revision):
+        raise ValueError("trained model revision must be a pinned Hugging Face commit")
+    if revision and expected_sha256:
+        return download_trained_model(repo_id, revision, expected_sha256, allow_download=allow_download)
+    from huggingface_hub import snapshot_download
+
+    snapshot = Path(snapshot_download(
+        repo_id=repo_id, revision=revision or None, allow_patterns=TRAINED_MODEL_FILES[repo_id],
+        local_files_only=True,
+    ))
+    if expected_sha256:
+        hashes = ({"model.safetensors": expected_sha256} if isinstance(expected_sha256, str)
+                  else expected_sha256)
+        verify_hash_manifest(snapshot, hashes)
+    return snapshot
+
+
 def laya_downloads_allowed(models_cfg: Mapping[str, object]) -> bool:
     return models_cfg.get("allow_laya_downloads", models_cfg.get("allow_hf_downloads")) is True
 

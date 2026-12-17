@@ -379,9 +379,9 @@ class Reranker:
         if self.model_name == "Harfusha/local-ai-hub-bge-reranker-v2-m3-code":
             models_cfg = self.config.get("models", {}) if isinstance(self.config, dict) else {}
             try:
-                from .trained_models import download_trained_model
+                from .trained_models import resolve_runtime_trained_model
 
-                local_snapshot = download_trained_model(
+                local_snapshot = resolve_runtime_trained_model(
                     self.model_name, models_cfg.get("reranker_revision", ""),
                     models_cfg.get("reranker_sha256", ""),
                     allow_download=False,
@@ -445,9 +445,9 @@ class Reranker:
         if self.model_name == "Harfusha/local-ai-hub-bge-reranker-v2-m3-code":
             models_cfg = self.config.get("models", {}) if isinstance(self.config, dict) else {}
             try:
-                from .trained_models import download_trained_model
+                from .trained_models import resolve_runtime_trained_model
 
-                path = Path(download_trained_model(
+                path = Path(resolve_runtime_trained_model(
                     self.model_name, models_cfg.get("reranker_revision", ""),
                     models_cfg.get("reranker_sha256", ""),
                     allow_download=False,
@@ -635,8 +635,8 @@ class Reranker:
             if (self.model_name == "Harfusha/local-ai-hub-bge-reranker-v2-m3-code"
                     and qualified_snapshot is None):
                 models_cfg = self.config.get("models", {})
-                from .trained_models import download_trained_model
-                resolved_model_name = str(download_trained_model(
+                from .trained_models import resolve_runtime_trained_model
+                resolved_model_name = str(resolve_runtime_trained_model(
                     self.model_name,
                     models_cfg.get("reranker_revision", ""),
                     models_cfg.get("reranker_sha256", ""),

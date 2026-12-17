@@ -1014,8 +1014,8 @@ class EmbeddingModel:
                 )
                 resolved_model_name = str(snapshot_pin.path)
             if snapshot_pin is None and self.model_name == "Harfusha/local-ai-hub-bge-small-en-v1-5-code":
-                from .trained_models import download_trained_model
-                resolved_model_name = str(download_trained_model(
+                from .trained_models import resolve_runtime_trained_model
+                resolved_model_name = str(resolve_runtime_trained_model(
                     self.model_name,
                     models.get("embedding_revision", ""),
                     models.get("embedding_sha256", ""),
