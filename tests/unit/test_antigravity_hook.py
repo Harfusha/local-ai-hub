@@ -9,9 +9,6 @@ from local_ai_hub.antigravity_hook import (
 )
 
 
-@pytest.fixture(autouse=True)
-def hub_offline_by_default(monkeypatch):
-    monkeypatch.setattr(antigravity_hook, "_is_hub_online", lambda: False)
 
 
 def test_antigravity_hook_read_file_bounds():
@@ -74,42 +71,22 @@ def test_antigravity_hook_read_file_auto_clamping(monkeypatch):
         assert res_slice.get("overwrite", {}).get("EndLine") == 80
 
 
-def test_antigravity_hook_routes_source_reads_through_hub_when_online(tmp_path, monkeypatch):
+def test_antigravity_allows_bounded_native_source_reads(tmp_path):
     source_file = tmp_path / "module.py"
     source_file.write_text("value = 1\n", encoding="utf-8")
-    monkeypatch.setattr(antigravity_hook, "_is_hub_online", lambda: True)
-
     result = handle_pre_tool_use({"toolCall": {
-        "name": "read_file", "args": {"Path": str(source_file)},
+        "name": "read_file", "args": {"Path": str(source_file), "StartLine": 1, "EndLine": 1},
     }})
-
-    assert result["decision"] == "deny"
-    assert "local ai hub" in result["reason"].casefold()
-    assert "local_ai_artifact" in result["reason"]
+    assert result["decision"] == "allow"
 
 
-def test_antigravity_hook_routes_native_search_through_hub_when_online(monkeypatch):
-    monkeypatch.setattr(antigravity_hook, "_is_hub_online", lambda: True)
-
+def test_antigravity_allows_bounded_native_search_without_hub_probe():
     result = handle_pre_tool_use({"toolCall": {
         "name": "run_command", "args": {"CommandLine": "rg -n -m 5 TODO src"},
     }})
-
-    assert result["decision"] == "deny"
-    assert "Local AI Hub" in result["reason"]
-    assert "local_ai_repo" in result["reason"]
-
-
-def test_antigravity_hook_keeps_native_source_read_fallback_when_hub_offline(tmp_path, monkeypatch):
-    source_file = tmp_path / "module.py"
-    source_file.write_text("value = 1\n", encoding="utf-8")
-    monkeypatch.setattr(antigravity_hook, "_is_hub_online", lambda: False)
-
-    result = handle_pre_tool_use({"toolCall": {
-        "name": "read_file", "args": {"Path": str(source_file)},
-    }})
-
     assert result["decision"] == "allow"
+
+
 
 
 def test_antigravity_hook_run_command_guards():
@@ -245,19 +222,13 @@ def test_post_tool_use_does_not_run_hidden_checks(tmp_path, monkeypatch):
     }}) == {}
 
 
-def test_antigravity_hook_session_start_dynamic_task_context(monkeypatch):
-    monkeypatch.setattr(antigravity_hook, "_is_hub_online", lambda: True)
-    monkeypatch.setattr(
-        antigravity_hook,
-        "_fetch_active_task_context",
-        lambda root: "Active Local AI Hub task: task_test (active). Next action: Verify tests.",
-    )
-
+def test_antigravity_session_start_does_not_contact_hub(monkeypatch):
+    import urllib.request
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: pytest.fail("unexpected Hub request"))
     res = antigravity_hook.handle_session_start({"workspacePaths": ["C:\\test_repo"]})
-    assert len(res["injectSteps"]) == 1
-    sys_msg = res["injectSteps"][0]["systemMessage"]["systemMessage"]
-    assert "Active Local AI Hub task: task_test (active)" in sys_msg
-    assert "local-ai-orchestrator" in sys_msg
+    msg = res["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert "local-ai-orchestrator" in msg
+    assert "Active Local AI Hub task" not in msg
 
 
 def test_antigravity_local_edits_do_not_require_review_or_tests(tmp_path, monkeypatch):

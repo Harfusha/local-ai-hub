@@ -983,14 +983,13 @@ def test_antigravity_hook_session_start_injects_bounded_static_hub_guidance(monk
     assert len(res["injectSteps"]) == 1
     assert res["injectSteps"][0]["systemMessage"]["metadata"]["source"] == "local-ai-hub"
     message = res["injectSteps"][0]["systemMessage"]["systemMessage"]
-    assert "Laya is active advisory" in message
+    assert "Laya advice is optional" in message
     assert "permissions" in message and "approvals" in message
     assert "private prompt" not in message
 
 
 def test_antigravity_hook_pre_tool_use_read_file(tmp_path, monkeypatch):
     from local_ai_hub import antigravity_hook
-    monkeypatch.setattr(antigravity_hook, "_is_hub_online", lambda: False)
 
     # Whitelisted path
     res = antigravity_hook.handle_pre_tool_use({
@@ -1039,7 +1038,6 @@ def test_antigravity_hook_pre_tool_use_read_file(tmp_path, monkeypatch):
 
 def test_antigravity_hook_pre_tool_use_run_command(monkeypatch):
     from local_ai_hub import antigravity_hook
-    monkeypatch.setattr(antigravity_hook, "_is_hub_online", lambda: False)
 
     # Unconstrained searches denied
     for bad_cmd in ["dir /s", "dir /s /b", "findstr /s foo *", "grep -r foo .", "rg pattern", "ripgrep test"]:
@@ -1057,47 +1055,21 @@ def test_antigravity_hook_pre_tool_use_run_command(monkeypatch):
         assert res["decision"] == "allow", f"expected allow for {good_cmd}"
 
 
-def test_antigravity_hook_routes_source_reads_through_hub_when_online(tmp_path, monkeypatch):
+def test_antigravity_hook_allows_bounded_native_source_reads(tmp_path):
     from local_ai_hub import antigravity_hook
 
     source = tmp_path / "small.py"
     source.write_text("value = 1\n", encoding="utf-8")
-    monkeypatch.setattr(antigravity_hook, "_is_hub_online", lambda: True, raising=False)
-
     result = antigravity_hook.handle_pre_tool_use({
         "toolCall": {"name": "read_file", "args": {"Path": str(source)}}
     })
-
-    assert result["decision"] == "deny"
-    assert "local_ai_repo" in result["reason"]
-    assert "local_ai_artifact" in result["reason"]
+    assert result["decision"] == "allow"
 
 
-def test_antigravity_hook_routes_bounded_source_search_through_hub_when_online(monkeypatch):
+def test_antigravity_hook_allows_bounded_source_search():
     from local_ai_hub import antigravity_hook
-
-    monkeypatch.setattr(antigravity_hook, "_is_hub_online", lambda: True, raising=False)
-    for command in (
-        "rg -m 5 needle src",
-        "Get-ChildItem -Path src -Recurse | Select-String -Pattern needle",
-    ):
-        result = antigravity_hook.handle_pre_tool_use({
-            "toolCall": {"name": "run_command", "args": {"CommandLine": command}}
-        })
-
-        assert result["decision"] == "deny", command
-        assert "local_ai_repo" in result["reason"], command
-
-
-def test_antigravity_hook_keeps_native_source_fallback_when_hub_offline(tmp_path, monkeypatch):
-    from local_ai_hub import antigravity_hook
-
-    source = tmp_path / "small.py"
-    source.write_text("value = 1\n", encoding="utf-8")
-    monkeypatch.setattr(antigravity_hook, "_is_hub_online", lambda: False, raising=False)
 
     result = antigravity_hook.handle_pre_tool_use({
-        "toolCall": {"name": "read_file", "args": {"Path": str(source)}}
+        "toolCall": {"name": "run_command", "args": {"CommandLine": "rg -m 5 needle src"}}
     })
-
     assert result["decision"] == "allow"

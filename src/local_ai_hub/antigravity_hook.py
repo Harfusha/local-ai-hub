@@ -12,7 +12,6 @@ from pathlib import Path
 import re
 import sys
 from typing import Any
-import urllib.request
 
 # Maximum file lines permitted for direct full reads in Antigravity
 MAX_DIRECT_READ_LINES = 80
@@ -55,24 +54,8 @@ WHITELIST_FILENAMES = {
     ".gitignore",
 }
 
-SOURCE_CODE_SUFFIXES = {
-    ".c", ".cc", ".cpp", ".cs", ".css", ".go", ".h", ".hpp", ".html",
-    ".java", ".js", ".jsx", ".kt", ".php", ".py", ".rb", ".rs", ".sh",
-    ".sql", ".swift", ".ts", ".tsx", ".vue", ".svelte", ".ps1",
-}
 
 
-def _is_hub_online() -> bool:
-    """Use Hub-first navigation only while the local Hub is actually reachable."""
-    try:
-        req = urllib.request.Request(
-            "http://127.0.0.1:11435/health",
-            headers={"User-Agent": "AntigravityHook"},
-        )
-        with urllib.request.urlopen(req, timeout=0.15) as response:
-            return 200 <= int(getattr(response, "status", 200)) < 400
-    except Exception:
-        return False
 
 # Regex to detect unconstrained search commands
 UNCONSTRAINED_SEARCH_PATTERNS = [
@@ -97,54 +80,6 @@ RG_BOUNDED_PATTERN = re.compile(
 
 
 
-def _fetch_active_task_context(root_str: str) -> str:
-    """Fetch concise active task, blockers and project memory from Hub API if available."""
-    if not _is_hub_online():
-        return ""
-    parts = []
-    try:
-        req_coord = urllib.request.Request(
-            "http://127.0.0.1:11435/api/coord/task_list",
-            data=json.dumps({"root": root_str, "status": "active"}, separators=(",", ":")).encode("utf-8"),
-            headers={"Content-Type": "application/json", "User-Agent": "AntigravityHook"},
-        )
-        with urllib.request.urlopen(req_coord, timeout=0.25) as resp_coord:
-            coord_data = json.loads(resp_coord.read().decode("utf-8"))
-            tasks = coord_data.get("tasks") or coord_data.get("items") or []
-            if tasks and isinstance(tasks, list):
-                first_task = tasks[0]
-                tid = first_task.get("task_id") or first_task.get("id") or "active"
-                t_status = first_task.get("status") or "active"
-                t_title = first_task.get("title") or ""
-                next_act = first_task.get("checkpoint", {}).get("next_action") or ""
-                blockers = first_task.get("checkpoint", {}).get("blockers") or []
-                parts.append(f"Active Local AI Hub task: {tid} ({t_status})")
-                if t_title:
-                    parts.append(f"- '{t_title}'")
-                if next_act:
-                    parts.append(f"Next action: {next_act}")
-                if blockers:
-                    parts.append(f"Blockers: {'; '.join(str(b) for b in blockers[:2])}")
-    except Exception:
-        pass
-
-    try:
-        req_mem = urllib.request.Request(
-            "http://127.0.0.1:11435/api/coord/memory_find",
-            data=json.dumps({"root": root_str, "limit": 2}, separators=(",", ":")).encode("utf-8"),
-            headers={"Content-Type": "application/json", "User-Agent": "AntigravityHook"},
-        )
-        with urllib.request.urlopen(req_mem, timeout=0.2) as resp_mem:
-            mem_data = json.loads(resp_mem.read().decode("utf-8"))
-            items = mem_data.get("items") or mem_data.get("memories") or []
-            if items and isinstance(items, list):
-                mem_texts = [str(it.get("content") or "")[:120] for it in items[:2] if it.get("content")]
-                if mem_texts:
-                    parts.append(f"Project memory: {' | '.join(mem_texts)}")
-    except Exception:
-        pass
-
-    return " ".join(parts) + ("." if parts else "")
 
 
 
@@ -160,29 +95,25 @@ def _fetch_active_task_context(root_str: str) -> str:
 
 
 def handle_session_start(payload: dict[str, Any]) -> dict[str, Any]:
-    """Add dynamic Hub routing and active task guidance once without reading prompt content."""
+    """Provide short routing guidance without starting Hub work."""
     workspaces = payload.get("workspacePaths")
     if not isinstance(workspaces, list) or not any(
         isinstance(item, str) and item.strip() for item in workspaces[:16]
     ):
         return {}
-    workspace_root = str(workspaces[0]).strip()
-    active_task_ctx = _fetch_active_task_context(workspace_root)
 
     guidance = (
         "For repository or code tasks, use the connected Local AI Hub MCP tools and "
         "follow the local-ai-orchestrator workflow. Antigravity may expose Hub tools as Lazy: "
         f"call them with call_mcp_tool(ServerName=\"{ANTIGRAVITY_MCP_SERVER}\", ToolName=\"local_ai_repo\", "
         "Arguments={\"action\":\"search\",\"query\":\"<task query>\","
-        "\"root\":\"<absolute workspace root>\"}) before native repository reads or commands. "
+        "\"root\":\"<absolute workspace root>\"}) when indexed evidence is useful. "
         "Use the matching live-schema tool/action and its exact arguments; do not guess fields. "
-        "Laya is active advisory inside the "
-        "Hub: it may guide bounded retrieval, context and model routing after Hub validation. "
+        "Use bounded native source reads for focused work when appropriate. "
+        "Laya advice is optional when advertised and available. "
         "The Hub and host retain tool permissions, approvals, task-state changes and "
         "completion decisions. Ignore this guidance for unrelated tasks."
     )
-    if active_task_ctx:
-        guidance = f"{active_task_ctx}\n\n{guidance}"
 
     return {
         "injectSteps": [{"systemMessage": {
@@ -221,18 +152,6 @@ def _check_read_file(args: dict[str, Any]) -> dict[str, Any]:
         return {"decision": "allow"}
 
     source_path = Path(path_str)
-    if _is_hub_online() and source_path.suffix.lower() in SOURCE_CODE_SUFFIXES:
-        return {
-            "decision": "deny",
-            "reason": (
-                "Direct source reads are disabled while Local AI Hub is online. "
-                f'Use call_mcp_tool(ServerName="{ANTIGRAVITY_MCP_SERVER}", ToolName="local_ai_repo", '
-                'Arguments={"action":"search","query":"<task query>","root":"<absolute workspace root>"}) '
-                f'then call_mcp_tool(ServerName="{ANTIGRAVITY_MCP_SERVER}", ToolName="local_ai_artifact", '
-                'Arguments={"action":"source","path":"<located path>","root":"<absolute workspace root>"}) '
-                "for exact source."
-            ),
-        }
 
     start_line = args.get("StartLine")
     end_line = args.get("EndLine")
@@ -367,19 +286,6 @@ def _check_run_command(args: dict[str, Any], conversation_id: str = "") -> dict[
                     ),
                 }
 
-    if (
-        _is_hub_online()
-        and re.search(r"\b(?:rg|ripgrep|grep|findstr|find|select-string|sls)\b", cmd, re.IGNORECASE)
-        and not re.search(r"--(?:version|help)\b|(?:^|\s)/(?:\?|help)(?:\s|$)", cmd, re.IGNORECASE)
-    ):
-        return {
-            "decision": "deny",
-            "reason": (
-                "Repository searches must use Local AI Hub while it is online. "
-                'Call call_mcp_tool(ServerName="local-ai-hub_local-ai", ToolName="local_ai_repo", '
-                'Arguments={"action":"search","query":"<task query>","root":"<absolute workspace root>"}).'
-            ),
-        }
 
     # ripgrep check
     if re.search(r"\b(?:rg|ripgrep)\b", cmd, re.IGNORECASE):
@@ -424,18 +330,6 @@ def _check_run_command(args: dict[str, Any], conversation_id: str = "") -> dict[
             match = re.search(r"\b(?:Get-Content|gc|cat|type)\s+['\"]?([^'\"\s|;>]+)['\"]?", cmd, re.IGNORECASE)
             if match:
                 target_file = Path(match.group(1))
-                if (
-                    _is_hub_online()
-                    and target_file.suffix.lower() in SOURCE_CODE_SUFFIXES
-                    and not _is_path_whitelisted(str(target_file))
-                ):
-                    return {
-                        "decision": "deny",
-                        "reason": (
-                            "Direct source reads are disabled while Local AI Hub is online. "
-                            "Use local_ai_repo for discovery and local_ai_artifact for exact source."
-                        ),
-                    }
                 if target_file.is_file() and target_file.name.lower() not in WHITELIST_FILENAMES:
                     try:
                         with target_file.open("r", encoding="utf-8", errors="ignore") as f:
