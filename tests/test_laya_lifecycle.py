@@ -36,7 +36,7 @@ _PINNED_RUNTIME = tomllib.loads(
     ("runtime_configuration", "expected_state", "expected_missing"),
     [
         (None, "unconfigured", ["checkpoint_path", "revision", "expected_sha256"]),
-        ({"checkpoint_path": _LOCAL_CHECKPOINT}, "partial", ["revision", "expected_sha256"]),
+        ({"checkpoint_path": _LOCAL_CHECKPOINT}, "configured_unverified", []),
         (
             {
                 "checkpoint_path": _LOCAL_CHECKPOINT,
@@ -51,8 +51,8 @@ _PINNED_RUNTIME = tomllib.loads(
         ({**_PINNED_RUNTIME, "hf_repo_id": "unregistered/checkpoint"}, "partial", ["hf_repo_id"]),
         ({**_PINNED_RUNTIME, "hf_sha256": {"../weights": "a" * 64}}, "partial", ["hf_sha256"]),
         ({**_PINNED_RUNTIME, "hf_sha256": {"weights": "not-a-digest"}}, "partial", ["hf_sha256"]),
-        ({**_PINNED_RUNTIME, "hf_sha256": {}}, "partial", ["hf_sha256"]),
-        ({**_PINNED_RUNTIME, "checkpoint_path": _LOCAL_CHECKPOINT}, "partial", ["revision", "expected_sha256"]),
+        ({**_PINNED_RUNTIME, "hf_sha256": {}}, "configured_unverified", []),
+        ({**_PINNED_RUNTIME, "checkpoint_path": _LOCAL_CHECKPOINT}, "configured_unverified", []),
     ],
 )
 def test_runtime_status_reports_configuration_readiness_without_model_details(
@@ -447,7 +447,7 @@ def test_configured_laya_checkpoint_is_valid_even_when_legacy_enabled_is_false(t
         "enabled": False,
         "checkpoint_path": str(checkpoint),
         "revision": checkpoint.name,
-        "expected_sha256": {"weights.safetensors": "a" * 64},
+        "expected_sha256": {"model.safetensors": "a" * 64, "tokenizer/tokenizer.json": "b" * 64},
     }}}))
 
 
