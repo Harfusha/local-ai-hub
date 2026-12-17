@@ -1238,8 +1238,6 @@ class Reranker:
                 top_k = _safe_int(top_k, len(clean_docs), 1)
             pairs = [(clean_query, document) for document in clean_docs]
             batches = [pairs[start:start + 2] for start in range(0, len(pairs), 2)]
-            for batch in batches:
-                self._admit_pairs(batch)
             cached = self._rerank_uncached(clean_query, clean_docs, top_k=top_k, priority=priority,
                 allow_cpu_fallback=allow_cpu_fallback is not False, cache_only=True,
                 qualification=qualification)
@@ -1552,9 +1550,6 @@ class Reranker:
             result = stopped()
             if result is not None:
                 return result
-            if installed_policy(self.config):
-                for start in range(0, len(documents), 2):
-                    self._admit_pairs([(query, document) for document in documents[start:start + 2]])
             if not self._qualification_is_live(qualification):
                 return {"success": False, "error_code": "reranker_unqualified",
                         "error": "reranker qualification changed before cache access",
