@@ -561,7 +561,7 @@ def test_watchdog_runs_idle_worktree_sweep_only_when_scheduler_idle_and_active_m
             "server": {"state_dir": str(tmp_path)},
         }
         app._shutdown = OneIteration()
-        app.recovery = SimpleNamespace(mark_abandoned=lambda: None)
+        app.recovery = SimpleNamespace(available=True, stale_seconds=900, mark_abandoned=lambda: None)
         app.async_jobs = SimpleNamespace(tick=lambda: None)
         app.debug_traces = SimpleNamespace(cleanup=lambda: None)
         app.scheduler = SimpleNamespace(

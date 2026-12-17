@@ -487,10 +487,22 @@ class AppRuntimeMixin:
         snapshot_interval = max(interval, float(self.config.get("observability", {}).get("snapshot_interval_seconds", 60.0)))
         last_snapshot = 0.0
         last_maintenance = 0.0
+        last_recovery_sweep: float | None = None
         maintenance_interval = max(60.0, float(cfg.get("maintenance_interval_seconds", 1800.0)))
         while not self._shutdown.wait(interval):
             try:
-                self.recovery.mark_abandoned()
+                now = time.monotonic()
+                # Abandoned requests need periodic recovery, not a SQLite
+                # write on every watchdog tick. A journal failure must not
+                # stop the scheduler or preprocessing maintenance.
+                sweep_interval = min(60.0, max(1.0, self.recovery.stale_seconds))
+                if last_recovery_sweep is None or now - last_recovery_sweep >= sweep_interval:
+                    last_recovery_sweep = now
+                    try:
+                        if self.recovery.available:
+                            self.recovery.mark_abandoned()
+                    except Exception as exc:
+                        self.logger.debug("watchdog: recovery sweep failed: %s", type(exc).__name__)
                 self.async_jobs.tick()
                 self.debug_traces.cleanup()
                 self.scheduler.ensure_dispatcher()
