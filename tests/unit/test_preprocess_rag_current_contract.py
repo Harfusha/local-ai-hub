@@ -312,7 +312,7 @@ def test_indexing_passes_cached_content_and_cleans_missing_paths(prep, tmp_path,
             assert con.execute("SELECT COUNT(*) FROM source_index").fetchone()[0] == 0
 
 
-def test_rag_waits_for_missing_embedding_execution_evidence(prep, tmp_path):
+def test_rag_stops_on_terminal_embedding_failure(prep, tmp_path):
     root = str(tmp_path)
     content = "def example(): return 42\n"
     (tmp_path / "module.py").write_text(content, encoding="utf-8")
@@ -329,7 +329,7 @@ def test_rag_waits_for_missing_embedding_execution_evidence(prep, tmp_path):
         "dependency_wait": "embedding_execution_qualification",
     }
 
-    with pytest.raises(_RetryablePreprocessingError, match="no current qualified route"):
+    with pytest.raises(_NonRetryablePreprocessingError, match="no current qualified route"):
         prep._step_rag({"root": root, "workspace": "repo-workspace"})
 
     prep._set_project.assert_not_called()
@@ -338,7 +338,8 @@ def test_rag_waits_for_missing_embedding_execution_evidence(prep, tmp_path):
 
 
 @pytest.mark.parametrize("index_preserved", [True, False])
-def test_rag_waits_for_qualification_only_when_the_index_was_preserved(prep, tmp_path, index_preserved):
+@pytest.mark.parametrize("retryable", [True, False])
+def test_rag_retry_respects_explicit_retryability(prep, tmp_path, index_preserved, retryable):
     root = str(tmp_path)
     text = "cached text"
     (tmp_path / "module.py").write_text(text, encoding="utf-8")
@@ -349,23 +350,23 @@ def test_rag_waits_for_qualification_only_when_the_index_was_preserved(prep, tmp
         con.execute("UPDATE source_index SET content_hash=? WHERE root=? AND path=?", (digest, root, "module.py"))
         con.commit()
     prep.rag.index_paths_step.return_value = {
-        "success": False, "retryable": False, "index_preserved": index_preserved,
+        "success": False, "retryable": retryable, "index_preserved": index_preserved,
         "error_code": "embedding_retrieval_unavailable_index_preserved",
         "error": "semantic embedding evidence is unavailable; existing vector index was preserved",
     }
 
-    expected_error = _RetryablePreprocessingError if index_preserved else _NonRetryablePreprocessingError
+    expected_error = _RetryablePreprocessingError if retryable else _NonRetryablePreprocessingError
     with pytest.raises(expected_error) as raised:
         prep._step_rag({"root": root, "workspace": "repo-workspace"})
 
     assert raised.value.error_code == "embedding_retrieval_unavailable_index_preserved"
-    if index_preserved:
+    if retryable:
         assert raised.value.retry_after_seconds > 0
     prep._record_progress.assert_not_called()
     prep._set_project.assert_not_called()
     with closing(prep._connect()) as con:
         assert not con.execute("SELECT rag_hash=content_hash FROM file_refs WHERE path='module.py'").fetchone()[0]
-    if index_preserved:
+    if retryable:
         prep.rag.index_paths_step.return_value = {"success": True, "processed_paths": ["module.py"]}
         assert prep._step_rag({"root": root, "workspace": "repo-workspace"})
         with closing(prep._connect()) as con:
