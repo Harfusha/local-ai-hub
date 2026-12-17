@@ -73,7 +73,7 @@ def test_registration_real_schema_preserves_custom_and_rollback(tmp_path, host, 
     if host == "codex":
         assert set(config["hooks"]) == {
             "SessionStart", "UserPromptSubmit", "SubagentStart", "PreToolUse",
-            "PermissionRequest", "PostToolUse",
+            "PermissionRequest",
         }
         assert config["hooks"]["PermissionRequest"][0]["matcher"] == "Bash|apply_patch"
     assert manager.apply(expected_revision=manager.preview()["revision"])["changed"] is False
@@ -359,74 +359,15 @@ def test_claude_permission_request_hook_only_denies_policy_violations(tmp_path):
     assert safe == {}
 
 
-@pytest.mark.parametrize("tool_name", ["Edit", "Write"])
-def test_claude_post_tool_use_checks_changed_file_with_native_tool_input(tmp_path, monkeypatch, tool_name):
+@pytest.mark.parametrize("host", ["codex", "claude", "devin", "opencode"])
+def test_post_tool_use_does_not_run_hidden_checks(tmp_path, monkeypatch, host):
     from local_ai_hub import shadow_compiler
     from local_ai_hub.repo_plan.host_hooks import handle_host_event
 
-    target = tmp_path / "changed.py"
-    checked = []
-    monkeypatch.setattr(shadow_compiler, "shadow_check", lambda path, root=None: checked.append((path, root)) or {})
-    payload = {
-        "hook_event_name": "PostToolUse",
-        "session_id": "s",
-        "cwd": str(tmp_path),
-        "tool_name": tool_name,
-        "tool_input": {"file_path": str(target)},
-    }
-
-    assert handle_host_event(tmp_path, "claude", payload) == {}
-    assert checked == [(str(target), tmp_path)]
-
-
-def test_claude_post_tool_use_returns_static_findings_as_non_permission_context(tmp_path, monkeypatch):
-    from local_ai_hub import shadow_compiler
-    from local_ai_hub.repo_plan.host_hooks import handle_host_event
-
-    target = tmp_path / "changed.py"
-    monkeypatch.setattr(shadow_compiler, "shadow_check", lambda *_args, **_kwargs: {
-        "syntax_ok": False,
-        "violations": [{"severity": "high", "message": "call is missing timeout"}],
-    })
-    payload = {
-        "hook_event_name": "PostToolUse",
-        "session_id": "s",
-        "cwd": str(tmp_path),
-        "tool_name": "Edit",
-        "tool_input": {"file_path": str(target)},
-    }
-
-    result = handle_host_event(tmp_path, "claude", payload)
-    output = result["hookSpecificOutput"]
-    assert output["hookEventName"] == "PostToolUse"
-    assert "syntax error" in output["additionalContext"]
-    assert "missing timeout" in output["additionalContext"]
-    assert "permissionDecision" not in output
-
-
-def test_opencode_post_tool_use_returns_static_findings_as_non_permission_context(tmp_path, monkeypatch):
-    from local_ai_hub import shadow_compiler
-    from local_ai_hub.repo_plan.host_hooks import handle_host_event
-
-    target = tmp_path / "changed.py"
-    checked = []
-    monkeypatch.setattr(shadow_compiler, "shadow_check", lambda path, root=None: checked.append((path, root)) or {
-        "syntax_ok": False,
-        "violations": [{"severity": "high", "message": "call is missing timeout"}],
-    })
-    payload = {
-        "hook_event_name": "PostToolUse",
-        "session_id": "s",
-        "cwd": str(tmp_path),
-        "tool_name": "edit",
-        "tool_input": {"filePath": str(target), "newString": "must not be forwarded"},
-    }
-
-    result = handle_host_event(tmp_path, "opencode", payload)
-    assert checked == [(str(target), tmp_path)]
-    assert "syntax error" in result["additionalContext"]
-    assert "missing timeout" in result["additionalContext"]
-    assert set(result) == {"additionalContext"}
+    monkeypatch.setattr(shadow_compiler, "shadow_check", lambda *a, **k: pytest.fail("hidden check"))
+    payload = {"hook_event_name": "PostToolUse", "session_id": "s", "cwd": str(tmp_path),
+               "tool_name": "edit", "tool_input": {"file_path": str(tmp_path / "changed.py")}}
+    assert handle_host_event(tmp_path, host, payload) == {}
 
 
 def test_opencode_post_tool_use_rejects_non_absolute_file_path(tmp_path):
@@ -552,30 +493,6 @@ def test_opencode_pre_tool_use_denies_bare_pytest_and_outside_edits(tmp_path):
     assert allowed == {}
 
 
-def test_devin_post_tool_use_checks_edit_and_returns_context_without_permission(tmp_path, monkeypatch):
-    from local_ai_hub import shadow_compiler
-    from local_ai_hub.repo_plan.host_hooks import handle_host_event
-
-    target = tmp_path / "changed.py"
-    checked = []
-    monkeypatch.setattr(shadow_compiler, "shadow_check", lambda path, root=None: checked.append((path, root)) or {
-        "syntax_ok": False, "violations": [],
-    })
-    payload = {
-        "hook_event_name": "PostToolUse",
-        "session_id": "s",
-        "cwd": str(tmp_path),
-        "tool_name": "edit",
-        "tool_input": {"file_path": str(target)},
-    }
-
-    result = handle_host_event(tmp_path, "devin", payload)
-    assert checked == [(str(target), tmp_path)]
-    assert result["hookSpecificOutput"]["hookEventName"] == "PostToolUse"
-    assert "syntax error" in result["hookSpecificOutput"]["additionalContext"]
-    assert "decision" not in result
-
-
 def test_devin_post_tool_use_cli_accepts_configured_event_identity(tmp_path, monkeypatch, capsys):
     from local_ai_hub import shadow_compiler
     from local_ai_hub.repo_plan import host_hooks
@@ -591,7 +508,7 @@ def test_devin_post_tool_use_cli_accepts_configured_event_identity(tmp_path, mon
     assert json.loads(capsys.readouterr().out) == {}
 
 
-def test_cursor_after_file_edit_uses_shared_post_tool_check(tmp_path, monkeypatch):
+def test_cursor_after_file_edit_does_not_run_hidden_check(tmp_path, monkeypatch):
     from local_ai_hub import shadow_compiler
     from local_ai_hub.repo_plan import host_hooks
 
@@ -602,12 +519,11 @@ def test_cursor_after_file_edit_uses_shared_post_tool_check(tmp_path, monkeypatc
     assert normalized["hook_event_name"] == "PostToolUse"
     assert normalized["tool_input"]["file_path"] == str(target)
     assert host_hooks.handle_host_event(tmp_path, "cursor", normalized) == {}
-    assert checked == [(str(target), tmp_path)]
-    checked.clear()
+    assert checked == []
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"file_path": str(target)})))
 
     assert host_hooks.main(["--root", str(tmp_path), "--host", "cursor", "--event", "afterFileEdit"]) == 0
-    assert checked == [(str(target), tmp_path)]
+    assert checked == []
 
 
 def test_cursor_shell_hook_denies_policy_violations_and_keeps_user_approval(tmp_path, monkeypatch, capsys):
@@ -734,7 +650,7 @@ def test_copilot_cli_hook_reads_native_camel_case_payload(tmp_path, monkeypatch,
     assert "Unconstrained bare pytest" in decision["permissionDecisionReason"]
 
 
-def test_copilot_post_tool_use_checks_native_edit_payload_and_returns_context(tmp_path, monkeypatch):
+def test_copilot_post_tool_use_does_not_check_native_edit_payload(tmp_path, monkeypatch):
     from local_ai_hub import shadow_compiler
     from local_ai_hub.repo_plan.host_hooks import handle_host_event
 
@@ -748,9 +664,8 @@ def test_copilot_post_tool_use_checks_native_edit_payload_and_returns_context(tm
         "toolName": "edit", "toolArgs": {"filePath": str(target)},
     }
     result = handle_host_event(tmp_path, "copilot", event)
-    assert checked == [(str(target), tmp_path)]
-    assert "syntax error" in result["additionalContext"]
-    assert "permissionDecision" not in result
+    assert checked == []
+    assert result == {}
 
 
 def test_copilot_post_tool_use_cli_accepts_configured_event_identity(tmp_path, monkeypatch, capsys):

@@ -148,7 +148,7 @@ class ManagedHostInstallation:
             handler["name"] = "local-ai-hub-planner"
         events = ["SessionStart", HOSTS[self.host][1]]
         if self.host == "codex":
-            events.extend(("SubagentStart", "PreToolUse", "PermissionRequest", "PostToolUse"))
+            events.extend(("SubagentStart", "PreToolUse", "PermissionRequest"))
         registrations: dict[str, list[dict[str, Any]]] = {}
         for event in events:
             group: dict[str, Any] = {"hooks": [copy.deepcopy(handler)]}
@@ -951,43 +951,7 @@ def handle_host_event(repo_root: str | Path, host: str, payload: Any) -> dict[st
         return _format_host_tool_decision(host, _check_codex_tool_use(tool_name, tool_args))
 
     if event == "PostToolUse":
-        tool_call = payload.get("tool_call") or payload.get("toolCall") or payload.get("tool") or {}
-        tool_name = str(tool_call.get("name") or payload.get("tool_name") or "").lower()
-        tool_args = tool_call.get("args") or payload.get("tool_args") or payload.get("tool_input") or {}
-        path_str = (
-            tool_args.get("path") or tool_args.get("Path") or tool_args.get("file_path")
-            or tool_args.get("filePath")
-        )
-        if path_str and tool_name in ("create", "edit", "write", "patch", "apply_patch", "edit_file", "write_file", "replace"):
-            try:
-                if host == "opencode":
-                    path_str = str(confined_path(root, Path(path_str)))
-                from local_ai_hub.shadow_compiler import shadow_check
-                receipt = shadow_check(path_str, root=root)
-                if host in {"claude", "devin", "copilot", "opencode"} and isinstance(receipt, dict):
-                    findings: list[str] = []
-                    if receipt.get("syntax_ok") is False:
-                        findings.append(f"Static check found a syntax error in {Path(path_str).name}.")
-                    violations = receipt.get("violations")
-                    if isinstance(violations, list):
-                        for violation in violations:
-                            if isinstance(violation, dict) and violation.get("severity") == "high":
-                                message = str(violation.get("message") or "high-severity invariant failed")[:300]
-                                findings.append(f"Static check: {message}")
-                                if len(findings) >= 3:
-                                    break
-                    if findings:
-                        context = "\n".join(findings)
-                        if host == "copilot":
-                            return {"additionalContext": context}
-                        if host == "opencode":
-                            return {"additionalContext": context}
-                        return {"hookSpecificOutput": {
-                            "hookEventName": "PostToolUse",
-                            "additionalContext": context,
-                        }}
-            except Exception:
-                pass
+        # Explicit diagnostics remain available; routine edits do not create receipts.
         return {}
 
     return {}
