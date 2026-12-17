@@ -21,7 +21,6 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode
 
 # The installed registration invokes this shipped file with an explicit Python,
 # so it also works before an editable install and outside the Hub's cwd.
@@ -149,7 +148,7 @@ class ManagedHostInstallation:
             handler["name"] = "local-ai-hub-planner"
         events = ["SessionStart", HOSTS[self.host][1]]
         if self.host == "codex":
-            events.extend(("SubagentStart", "PreToolUse", "PermissionRequest", "PostToolUse", "Stop"))
+            events.extend(("SubagentStart", "PreToolUse", "PermissionRequest", "PostToolUse"))
         registrations: dict[str, list[dict[str, Any]]] = {}
         for event in events:
             group: dict[str, Any] = {"hooks": [copy.deepcopy(handler)]}
@@ -510,53 +509,6 @@ def _host_context_guidance() -> str:
     return guidance
 
 
-def _verified_execution_stop(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
-    """One opt-in continuation per host stop chain; never block on uncertainty.
-
-    The Hub authorizes scoped reads. Only a unique, active task in the same
-    host session is eligible. No assistant text or task-controlled strings
-    are injected into the host continuation prompt.
-    """
-    if payload.get("stop_hook_active") is not False:
-        return {}
-    if payload.get("background_tasks") or payload.get("session_crons"):
-        return {}
-    session = payload.get("session_id")
-    if not isinstance(session, str) or not session:
-        return {}
-    client = None
-    try:
-        from local_ai_hub.client import HubClient
-
-        client = HubClient(config_path=os.environ.get("LOCAL_AI_CONFIG") or None, auto_start=False)
-        query = urlencode({"root": str(root), "stop_session_id": session})
-        result = client.get(f"/api/agent-state/tasks?{query}", timeout=2.25, requires_heavy_work=False)
-        if result.get("success") is not True:
-            return {}
-        reason = {
-            "resolve_blocking_problem": (
-                "Local AI Hub reports an open blocking problem. Resolve it with current evidence or use an "
-                "authorized signed disposition, then recheck the task."
-            ),
-            "verify_completion": (
-                "Local AI Hub has current verification evidence for the active session task. "
-                "Recheck it and complete through the authoritative task gate if appropriate."
-            ),
-            "remaining_work": (
-                "Local AI Hub reports outstanding mandatory work in the active session task. "
-                "Call verify_completion and continue with the next obligation, or persist a genuine blocker."
-            ),
-        }.get(result.get("continuation"))
-        return {"decision": "block", "reason": reason} if reason else {}
-    except Exception:
-        # Hook transport failure is not authorization to continue or prevent exit.
-        return {}
-    finally:
-        if client is not None:
-            try:
-                client.close()
-            except Exception:
-                pass
 
 
 def _check_codex_tool_use(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -913,7 +865,8 @@ def handle_host_event(repo_root: str | Path, host: str, payload: Any) -> dict[st
         raise ValueError("unsupported hook event")
 
     if host in {"codex", "claude"} and event == "Stop":
-        return _verified_execution_stop(root, payload)
+        # Older registrations may still deliver Stop. Never block host exit.
+        return {}
 
     if host in {"codex", "claude"} and event in {"SessionStart", "UserPromptSubmit", "SubagentStart"}:
         guidance = _host_context_guidance()

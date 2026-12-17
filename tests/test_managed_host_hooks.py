@@ -14,36 +14,15 @@ def installation(root, host="codex"):
     return ManagedHostInstallation(root, host)
 
 
-@pytest.mark.parametrize(("success", "continuation", "blocked"), [
-    (True, "remaining_work", True), (False, "remaining_work", False), (True, "untrusted task text", False),
-])
-def test_codex_stop_uses_one_scoped_decision(tmp_path, monkeypatch, success, continuation, blocked):
-    from urllib.parse import parse_qs, urlsplit
-
+@pytest.mark.parametrize("host", ["codex", "claude"])
+def test_stop_never_queries_or_blocks_host_exit(tmp_path, monkeypatch, host):
     from local_ai_hub import client
     from local_ai_hub.repo_plan.host_hooks import handle_host_event
 
-    root = str(tmp_path.resolve())
-    calls = []
-
-    class Hub:
-        def __init__(self, *, config_path, auto_start):
-            assert auto_start is False
-
-        def get(self, path, *, timeout, requires_heavy_work):
-            parsed = urlsplit(path)
-            calls.append((parsed.path, parse_qs(parsed.query)))
-            return {"success": success, "continuation": continuation}
-
-        def close(self):
-            pass
-
-    monkeypatch.setattr(client, "HubClient", Hub)
-    event = {"hook_event_name": "Stop", "cwd": root, "session_id": "current-session", "stop_hook_active": False}
-
-    assert handle_host_event(root, "codex", event).get("decision") == ("block" if blocked else None), calls
-    assert handle_host_event(root, "codex", {**event, "stop_hook_active": True}) == {}
-    assert calls == [("/api/agent-state/tasks", {"root": [root], "stop_session_id": ["current-session"]})]
+    monkeypatch.setattr(client, "HubClient", lambda **kwargs: pytest.fail("unexpected Hub call"))
+    event = {"hook_event_name": "Stop", "cwd": str(tmp_path),
+             "session_id": "current-session", "stop_hook_active": False}
+    assert handle_host_event(tmp_path, host, event) == {}
 
 
 def advertise_laya_guidance(monkeypatch):
@@ -94,7 +73,7 @@ def test_registration_real_schema_preserves_custom_and_rollback(tmp_path, host, 
     if host == "codex":
         assert set(config["hooks"]) == {
             "SessionStart", "UserPromptSubmit", "SubagentStart", "PreToolUse",
-            "PermissionRequest", "PostToolUse", "Stop",
+            "PermissionRequest", "PostToolUse",
         }
         assert config["hooks"]["PermissionRequest"][0]["matcher"] == "Bash|apply_patch"
     assert manager.apply(expected_revision=manager.preview()["revision"])["changed"] is False
