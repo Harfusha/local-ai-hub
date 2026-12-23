@@ -211,6 +211,34 @@ def _config(tmp_path: Path, extra: str = "", server_bind: str | None = None):
     return load_config(str(path))
 
 
+@pytest.mark.parametrize("profile,vram,mini,smart,context", [
+    ("medium", 10240, "minicpm5:15b-a2.5b-iq3-m", "gemma4:12b-it-q4_K_M", 16384),
+    ("medium", 12288, "minicpm5:15b-a2.5b-q4-k-m", "gemma4:12b-it-q4_K_M", 32768),
+    ("high", 16384, "minicpm5:15b-a2.5b-q4-k-m", "qwen3.8:27b-iq3-s", 131072),
+    ("max", 24576, "minicpm5:15b-a2.5b-q4-k-m", "qwen3.8:27b-iq3-s", 131072),
+])
+def test_native_cuda_profile_is_selected_without_overwriting_explicit_models(tmp_path, monkeypatch, profile, vram, mini, smart, context):
+    import local_ai_hub.hardware as hw
+    detected = {"platform": "win32", "arch": "AMD64", "profile": profile,
+                "gpus": [{"vendor": "nvidia", "vram_mb": vram}], "ram": {"total_gb": 32}}
+    monkeypatch.setattr(hw, "detect_hardware", lambda *a, **k: dict(detected))
+    path = tmp_path / "config.toml"
+    base = '[local_ai_hub]\nconfig_schema_version = 1\n[ollama]\nenabled = true\n[hardware]\nprofile = "auto"\nauto_tune = true\n'
+    path.write_text(base, encoding="utf-8")
+    cfg = load_config(str(path))
+    assert cfg["models"]["general"] == cfg["models"]["heavy_code"] == mini
+    assert cfg["models"]["opencode"] == smart
+    assert cfg["llama_cpp"]["managed_with_ollama"] is True
+    assert cfg["llama_cpp"]["models"][mini]["context_length"] == context
+    assert cfg["llama_cpp"]["managed_model_logicals"] == ([mini, smart] if smart.startswith("qwen3.8") else [mini])
+    assert cfg["models"]["vision"] == PROFILE_OVERRIDES[profile]["models"]["vision"]
+    assert cfg["preprocessing"]["model"] == PROFILE_OVERRIDES[profile]["preprocessing"]["model"]
+    for override in ('[models]\nfast_code = "custom:7b"\n', '[llama_cpp]\nmode = "auto"\n'):
+        path.write_text(base + override, encoding="utf-8")
+        explicit = load_config(str(path))
+        assert explicit["llama_cpp"].get("managed_with_ollama") is not True
+
+
 def test_cpu_profile_respects_supported_model_roles(tmp_path: Path):
     cfg = _config(tmp_path)
     assert cfg["_hardware"]["profile"] == "cpu"

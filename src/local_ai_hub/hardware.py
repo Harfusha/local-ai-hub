@@ -904,6 +904,53 @@ def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None)
     return result
 
 
+def native_text_profile(detected: dict[str, Any]) -> dict[str, Any]:
+    """Native CUDA recommendations for a Windows host that selected Ollama too.
+
+    High is measured on the reference RTX 5070 Ti; Medium and Max are
+    conservative capacity projections, not measured performance promises.
+    """
+    if detected.get("platform") != "win32" or str(detected.get("arch", "")).lower() not in {"amd64", "x86_64"}:
+        return {}
+    profile = detected.get("profile")
+    if profile not in {"medium", "high", "max"}:
+        return {}
+    vram = max((_safe_vram(gpu.get("vram_mb", 0)) for gpu in detected.get("gpus", [])
+                if isinstance(gpu, dict) and gpu.get("vendor") == "nvidia" and not gpu.get("integrated")), default=0)
+    ram = detected.get("ram", {}).get("total_gb", 0)
+    if vram < 10 * 1024 or type(ram) not in (int, float) or ram < 12:
+        return {}
+    compact = vram < 12 * 1024 or ram < 16
+    full = vram >= 15 * 1024 and ram >= 24 and profile in {"high", "max"}
+    mini = "minicpm5:15b-a2.5b-iq3-m" if compact else "minicpm5:15b-a2.5b-q4-k-m"
+    smart = "qwen3.8:27b-iq3-s" if full else "gemma4:12b-it-q4_K_M"
+    mini_ctx = 131072 if full else 16384 if compact else 32768
+    mini_file = "MiniCPM5-15B-A2.5B.i1-IQ3_M.gguf" if compact else "MiniCPM5-15B-A2.5B-Q4_K_M.gguf"
+    def route(filename: str, alias: str, context: int) -> dict[str, Any]:
+        return {"url": "http://127.0.0.1:12438", "served_model": alias, "model_filename": filename,
+                "context_length": context, "gpu_layers": 99, "threads": 4, "threads_batch": 4,
+                "parallel": 1, "flash_attention": "on", "cache_type_k": "q4_0", "cache_type_v": "q4_0",
+                "batch_size": 128, "ubatch_size": 32, "load_mode": "dio", "no_host": True, "fit": "off"}
+    routes = {mini: route(mini_file, "hub-minicpm5-15b", mini_ctx)}
+    if full:
+        routes[smart] = route("Qwen3.8-27B-UD-IQ3_S.gguf", "hub-qwen38-27b", 65536)
+    text = dict.fromkeys(("background_code", "draft_code", "fast_code", "heavy_code", "general"), mini)
+    text.update({"reasoning": smart, "opencode": smart})
+    estimate = {mini: int((11 if full else 8 if compact else 10) * 1024**3), smart: int((12.5 if full else 8.5) * 1024**3)}
+    ctx = 65536 if full else 16384
+    model_execution = {name: {"parallel": 1, "context_tokens": ctx, "large_context_tokens": ctx,
+                              "max_context_tokens": mini_ctx if full else ctx, "max_prompt_tokens": (mini_ctx if full else ctx) - 4096}
+                       for name in ("background", "fast", "smart", "generic", "opencode")}
+    return {"models": text,
+            "llama_cpp": {"mode": "on", "backend": "cuda", "managed_with_ollama": True,
+                          "managed_model_logicals": list(routes), "models": routes, "fallback_to_ollama": False,
+                          "model_load_timeout_seconds": 600},
+            "scheduler": {"max_parallel": 1, "max_loaded_models": 1, "model_vram_estimates_bytes": estimate},
+            "ollama": {"num_parallel": 1}, "model_execution": model_execution,
+            "token_saving": {"caveman_by_model": {"minicpm*": True, "hub-minicpm*": True, "qwen3.8*": False, "hub-qwen38*": False}},
+            "ollama_subagents": {"profiles": {"qwen-explorer": {"model": mini}, "qwen-drafter": {"model": mini}, "qwen-critic": {"model": smart}}}}
+
+
 def _deep_merge_dict(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
     import copy
     if not isinstance(override, dict):

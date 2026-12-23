@@ -33,34 +33,12 @@ allow_hf_downloads = false
 # Vision model follows hardware profile: qwen3.5:9b on balanced/high/max,
 # qwen3-vl:4b on cpu/integrated/low. Override only when needed.
 
-# Optional local llama.cpp SYCL model router for Intel GPU inference. It listens
-# on loopback port 12438 and loads one model at a time. Auto-routing applies on
-# Intel-only systems when all model aliases are configured; otherwise Ollama runs.
+# Auto-tuning chooses a native mixed CUDA route on compatible Medium/High/Max
+# NVIDIA Windows systems when Ollama is explicitly enabled. Set a backend or
+# model mapping only to override that choice; full defaults are in defaults.toml.
 [llama_cpp]
-mode = "auto" # off | auto (external only) | on (managed install; use when Ollama is disabled)
+# mode = "auto" # off | auto (external only) | on (managed install)
 model_load_timeout_seconds = 600
-managed_model_filename = "hub-qwen-15.gguf"
-fallback_to_ollama = true
-
-[llama_cpp.models."qwen2.5-coder:0.5b"]
-url = "http://127.0.0.1:12438"
-served_model = "hub-qwen-05"
-context_length = 16384
-
-[llama_cpp.models."qwen2.5-coder:1.5b"]
-url = "http://127.0.0.1:12438"
-served_model = "hub-qwen-15"
-context_length = 32768
-
-[llama_cpp.models."qwen2.5-coder:3b"]
-url = "http://127.0.0.1:12438"
-served_model = "hub-qwen-3"
-context_length = 32768
-
-[llama_cpp.models."qwen2.5-coder:7b"]
-url = "http://127.0.0.1:12438"
-served_model = "hub-qwen-7"
-context_length = 32768
 
 [code_intelligence]
 # Enable Hub-managed Serena semantic and symbol operations.

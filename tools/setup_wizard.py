@@ -151,7 +151,9 @@ def defaults_from_config(cfg: dict[str, Any]) -> dict[str, Any]:
             features.get("pull_models_during_setup", True)
             and isinstance(ollama, dict) and ollama.get("enabled") is True
             and isinstance(server, dict) and server.get("auto_start_ollama") is True
-            and isinstance(llama_cpp, dict) and llama_cpp.get("fallback_to_ollama") is True
+            and isinstance(llama_cpp, dict) and (llama_cpp.get("fallback_to_ollama") is True
+                or (llama_cpp.get("mode") == "on" and llama_cpp.get("backend") == "cuda"
+                    and llama_cpp.get("managed_with_ollama") is True))
         ),
         "download_hf_models": bool(
             isinstance(models, dict) and models.get("allow_hf_downloads", False) is True

@@ -804,6 +804,18 @@ def load_config(
             detected["fp4_model_routes"] = static_fp4_routes(detected, provider)
             if bool(hardware_cfg.get("auto_tune", True)):
                 hardware_overlay = profile_overrides(str(detected.get("profile", "balanced")), detected)
+                # Explicit user/provider and per-role model settings always win.
+                # Mixed native defaults are selected only on a compatible host
+                # whose operator selected Ollama, without overriding its roles.
+                text_roles = {"background_code", "draft_code", "fast_code", "heavy_code", "general", "reasoning", "opencode"}
+                explicit_provider = {"mode", "backend", "managed_with_ollama", "managed_model_logical", "managed_model_logicals", "managed_model_filename", "managed_model_sha256", "models"}
+                configured = deep_merge(user, runtime)
+                if (effective.get("ollama", {}).get("enabled") is True
+                        and effective.get("smart_ollama", {}).get("enabled") is not True
+                        and not explicit_provider.intersection(configured.get("llama_cpp", {}))
+                        and not text_roles.intersection(configured.get("models", {}))):
+                    from .hardware import native_text_profile
+                    hardware_overlay = deep_merge(hardware_overlay, native_text_profile(detected))
                 defaults = deep_merge(defaults, hardware_overlay)
     except Exception as exc:
         detected = {"profile": requested_profile, "detection_error": type(exc).__name__}

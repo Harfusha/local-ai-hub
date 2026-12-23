@@ -152,7 +152,7 @@ from tools.sync_provider_docs import (  # noqa: E402
     portable_provider_skills,
     write_provider_capability_manifests,
 )
-from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime, llama_cpp_managed_selected  # noqa: E402
+from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime, llama_cpp_backend_selection, llama_cpp_managed_selected  # noqa: E402
 from local_ai_hub.generator import (
     AUTOSETUP_POLICY_BEGIN as AUTOSETUP_BEGIN,
     AUTOSETUP_POLICY_END as AUTOSETUP_END,
@@ -4842,7 +4842,9 @@ def ollama_setup_required(cfg: dict[str, Any]) -> bool:
     return (
         bool(ollama.get("enabled", False))
         and bool(server.get("auto_start_ollama", False))
-        and bool(llama_cpp.get("fallback_to_ollama", False))
+        and (bool(llama_cpp.get("fallback_to_ollama", False))
+             or (llama_cpp.get("mode") == "on" and llama_cpp.get("backend") == "cuda"
+                 and llama_cpp.get("managed_with_ollama") is True))
     )
 
 
@@ -6498,7 +6500,8 @@ def install_managed_runtime(
                 cfg, install_dir, allow_install=not args.skip_ollama_install
             )
             ollama_model_report = pull_ollama_models(cfg)
-            managed_llama_cpp_selected = llama_cpp_managed_selected(cfg)
+            managed_llama_cpp_selected = (llama_cpp_managed_selected(cfg)
+                                          or llama_cpp_backend_selection(cfg) == "ollama + llama.cpp (managed)")
             managed_llama_cpp_ok = ensure_llama_cpp_for_setup(cfg)
         except (Exception, KeyboardInterrupt) as exc:
             activation_error = exc

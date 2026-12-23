@@ -3072,6 +3072,14 @@ def test_ollama_setup_remains_enabled_for_fallback_configuration():
     ) is True
 
 
+def test_mixed_ollama_setup_provisions_other_roles_without_fallback():
+    cfg = {"ollama": {"enabled": True}, "server": {"auto_start_ollama": True}, "llama_cpp": {
+        "mode": "on", "backend": "cuda", "managed_with_ollama": True, "fallback_to_ollama": False}}
+    assert setup.ollama_setup_required(cfg)
+    cfg["server"]["auto_start_ollama"] = False
+    assert not setup.ollama_setup_required(cfg)
+
+
 def test_managed_llama_setup_runs_only_when_selected(monkeypatch, capsys):
     class ManagedRuntime:
         def __init__(self, config):
