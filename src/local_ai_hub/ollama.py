@@ -1833,6 +1833,14 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         owner = self._read_managed_owner()
         managed = owner is not None and process_owner_state(owner, self.state_dir, self.managed_name) == "owned"
         expected = self._expected_managed_profile()
+        qualified_device = self.qualified_preprocessing_device()
+        if qualified_device is not None:
+            identity = self.llama_cpp_managed.process_identity()
+            if identity is not None:
+                return {"managed": True, "managed_name": self.managed_name,
+                        "url": self.llama_cpp_managed.status()["url"], "pid": identity[0],
+                        "profile_verifiable": True, "expected": expected,
+                        "llama_cpp": self.llama_cpp_managed.status(), "qualified_device": qualified_device}
         return {
             "managed": managed,
             "managed_name": self.managed_name,
@@ -1846,6 +1854,12 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                 **self.llama_cpp_managed.status(),
             },
         }
+
+    def qualified_preprocessing_device(self) -> str | None:
+        if not isinstance(self.config.get("_preprocessing_igpu"), dict):
+            return None
+        device = self.llama_cpp_managed.current_device()
+        return device if isinstance(device, str) and device.startswith("SYCL") else None
 
     def stop_managed_server(self) -> bool:
         if llama_cpp_managed_selected(self.config):

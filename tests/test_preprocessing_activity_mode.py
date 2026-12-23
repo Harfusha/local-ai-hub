@@ -729,6 +729,38 @@ def test_background_worker_uses_configured_preprocessing_model(tmp_path, monkeyp
         worker._executor.shutdown(wait=True)
 
 
+def test_isolated_igpu_configuration_preserves_exact_trained_artifacts(tmp_path, monkeypatch):
+    import os
+    import hashlib
+    import pytest
+    from local_ai_hub.background_gpu import _isolated_igpu_config
+    from local_ai_hub.model_distribution import DISTRIBUTION_REGISTRY
+
+    if os.name != "nt":
+        pytest.skip("managed Intel SYCL provisioner is Windows-specific")
+    primary = "qwen2.5-coder-prep-v4:3b"
+    refiner = "qwen2.5-coder-prep-v3:1.5b"
+    root = tmp_path / "models"
+    root.mkdir()
+    for model in (primary, refiner):
+        entry = DISTRIBUTION_REGISTRY[model]
+        data = model.encode()
+        (root / entry["filename"]).write_bytes(data)
+        monkeypatch.setitem(DISTRIBUTION_REGISTRY, model, {**entry, "size_bytes": len(data), "expected_sha256": hashlib.sha256(data).hexdigest()})
+    config = {"server": {"state_dir": str(tmp_path)},
+              "_hardware": {"gpus": [{"vendor": "intel", "integrated": True, "name": "Intel Iris Xe"}]},
+              "preprocessing": {"model": primary, "refiner_model": refiner},
+              "llama_cpp": {"mode": "on", "models": {"other": {"url": "http://127.0.0.1:12438"}}}}
+    route = _isolated_igpu_config(config, primary)
+    assert route is not None
+    assert route["llama_cpp"]["managed_model_logicals"] == [primary, refiner]
+    assert route["llama_cpp"]["models"][primary]["url"] == "http://127.0.0.1:12439"
+    assert route["llama_cpp"]["models"][refiner]["model_filename"] == DISTRIBUTION_REGISTRY[refiner]["filename"]
+    assert set(config["llama_cpp"]["models"]) == {"other"}
+    config["_hardware"]["gpus"][0]["vendor"] = "amd"
+    assert _isolated_igpu_config(config, primary) is None
+
+
 def test_module_cards_use_preprocessing_admission():
     import threading
     from types import SimpleNamespace

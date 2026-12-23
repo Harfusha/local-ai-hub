@@ -25,6 +25,30 @@ from local_ai_hub.inference_route import scoped_required_inference_device
 from local_ai_hub.ollama import OllamaRuntime
 
 
+def test_preprocessing_sycl_qualifies_by_name_and_rejects_ambiguity():
+    from local_ai_hub.llama_cpp_runtime import qualified_sycl_device
+    output = "SYCL0: Intel(R) Arc A770 (8192 MiB)\nSYCL1: Intel(R) Iris(R) Xe Graphics (4096 MiB)"
+    assert qualified_sycl_device(output, "Intel Iris Xe Graphics") == "SYCL1"
+    assert qualified_sycl_device("SYCL0: Intel Arc A770", "Intel Iris Xe Graphics") is None
+    assert qualified_sycl_device(output + "\nSYCL2: Intel Iris Xe Graphics", "Intel Iris Xe Graphics") is None
+
+
+def test_preprocessing_managed_instance_is_separate_from_foreground(tmp_path):
+    cfg = {"server": {"state_dir": str(tmp_path), "ollama_url": "http://127.0.0.1:11438"},
+           "llama_cpp": {"mode": "on", "models": {"prep": {"url": "http://127.0.0.1:12439"}}},
+           "ollama": {"enabled": False}}
+    foreground = LlamaCppManagedRuntime(cfg)
+    background = LlamaCppManagedRuntime({**cfg, "_preprocessing_igpu": {"name": "Intel Iris Xe Graphics", "model_dir": str(tmp_path / "trained")}})
+    assert background.runtime_dir != foreground.runtime_dir
+    assert background.pid_path != foreground.pid_path
+    assert background.mode_path != foreground.mode_path
+    assert background.log_path != foreground.log_path
+    assert background.model_dir == tmp_path / "trained"
+    assert background._port_and_url() == (12439, "http://127.0.0.1:12439")
+    assert background.current_device() is None
+    assert background.device_attempts() == []
+
+
 class LlamaCppRuntimeTests(unittest.TestCase):
     def test_exact_managed_cuda_runner_reports_no_in_place_resize(self):
         router = object.__new__(LlamaCppRouter)

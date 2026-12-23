@@ -4,11 +4,13 @@ import copy
 import contextvars
 import json
 import math
+import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .budget import estimate_tokens, fit_text
 from .json_utils import loads_generated_json
@@ -56,6 +58,53 @@ def _host_memory_admission() -> str | None:
         return "system_memory_pressure" if available < 256 * 1024**2 else None
     except (OSError, RuntimeError, TypeError, ValueError, OverflowError, MemoryError):
         return "system_memory_telemetry_unavailable"
+
+
+def _isolated_igpu_config(config: dict[str, Any], model: str) -> dict[str, Any] | None:
+    """Use only the trained artifacts and an unambiguous Intel integrated adapter."""
+    if os.name != "nt":
+        return None
+    gpus = config.get("_hardware", {}).get("gpus", [])
+    intel = [row for row in gpus if isinstance(row, dict) and row.get("vendor") == "intel"]
+    candidates = [row for row in intel if row.get("integrated") is True and row.get("name")]
+    if len(candidates) != 1 or sum(row.get("name") == candidates[0]["name"] for row in intel) != 1:
+        return None
+    from .model_distribution import DISTRIBUTION_REGISTRY
+    prep = config.get("preprocessing", {})
+    selected = list(dict.fromkeys(x for x in (model, prep.get("refiner_model")) if x))
+    if any(name not in DISTRIBUTION_REGISTRY for name in selected):
+        return None
+    roots = [Path(config["server"]["state_dir"]) / "models", Path("C:/AI/models/local-ai-hub/trained/preprocessing")]
+    entries = [DISTRIBUTION_REGISTRY[name] for name in selected]
+    def available(root: Path) -> bool:
+        try:
+            return all((root / entry["filename"]).is_file() and
+                       (root / entry["filename"]).stat().st_size == entry["size_bytes"] for entry in entries)
+        except OSError:
+            return False
+    root = next((path for path in roots if available(path)), None)
+    if root is None:
+        return None
+    port = 12439
+    routes = config.get("llama_cpp", {}).get("models", {})
+    urls = [row.get("url", "") for row in routes.values() if isinstance(row, dict)]
+    urls.extend([config.get("server", {}).get("ollama_url", ""), config.get("background_gpu", {}).get("cpu_ollama_url", "")])
+    try:
+        if any(urlsplit(url).port == port for url in urls):
+            return None
+    except (TypeError, ValueError):
+        return None
+    endpoint = f"http://127.0.0.1:{port}"
+    context = int(config.get("model_execution", {}).get("background", {}).get("context_tokens", 8192))
+    return {"_preprocessing_igpu": {"name": candidates[0]["name"], "model_dir": str(root)},
+            "llama_cpp": {"mode": "on", "backend": "auto", "fallback_to_ollama": False,
+                          "managed_model_logicals": selected, "parallel": 1,
+                          "startup_timeout_seconds": 180, "model_load_timeout_seconds": 180,
+                          "models": {name: {"url": endpoint, "served_model": name,
+                                             "model_filename": entry["filename"],
+                                             "model_sha256": entry["expected_sha256"],
+                                             "context_length": context}
+                                     for name, entry in zip(selected, entries)}}}
 
 
 class IdleGPUWorker:
@@ -154,6 +203,11 @@ class IdleGPUWorker:
         bg_ollama["flash_attention"] = bool(self.cfg.get("flash_attention", bg_ollama.get("flash_attention", True)))
         bg_ollama["kv_cache_type"] = "q4_0"
         bg_ollama["gpu_overhead_bytes"] = int(self.cfg.get("gpu_overhead_bytes", bg_ollama.get("gpu_overhead_bytes", 268435456)))
+        igpu = _isolated_igpu_config(config, self.model)
+        if igpu is not None:
+            bg_config.update(igpu)
+            bg_ollama["enabled"] = False
+            bg_config["features"] = {**bg_config.get("features", {}), "pull_models_during_setup": False}
         self.runtime = OllamaRuntime(bg_config, managed_name="ollama-background")
         self.policy = ModelExecutionPolicy(bg_config)
         self._bg_config = bg_config
@@ -725,6 +779,9 @@ class IdleGPUWorker:
         runtime = runtime or self.runtime
         policy = policy or self.policy
         config = config or self._bg_config
+        if config.get("_preprocessing_igpu") and not runtime.qualified_preprocessing_device():
+            return {"success": False, "operation_not_started": True, "retryable": True,
+                    "error": "isolated preprocessing iGPU ownership is no longer verified"}
         cpu_during_foreground = self.config.get("preprocessing", {}).get("cpu_runs_during_foreground") is True
         if (preemptible or not cpu_during_foreground) and self._foreground_requested():
             return {"success": False, "preempted": True, "error": "foreground work pending"}
@@ -1102,14 +1159,18 @@ class IdleGPUWorker:
             last_error = self._last_error
             details = [dict(item) for item in self._model_details] if lease else []
         server_online = bool(lease and self.runtime.is_online())
+        candidate = getattr(self, "_bg_config", {}).get("_preprocessing_igpu")
+        qualified_device = getattr(self.runtime, "qualified_preprocessing_device", lambda: None)()
         return {
             "enabled": self.enabled,
             "model": self.model,
             "endpoint": self.endpoint,
             "preprocessing_accelerator": {
                 "preferred": "integrated_gpu",
-                "qualified": False,
-                "reason": "isolated_non_vulkan_igpu_provider_unavailable",
+                "qualified": bool(qualified_device),
+                "reason": "verified_owned_sycl_device" if qualified_device else "isolated_sycl_candidate_not_running_or_unqualified" if candidate else "isolated_non_vulkan_igpu_provider_unavailable",
+                "device": qualified_device,
+                "endpoint": "http://127.0.0.1:12439" if candidate else None,
                 "fallback": "managed_ollama_or_cpu",
             },
             "idle_seconds": self.idle_seconds,
