@@ -138,10 +138,16 @@ class IdleGPUWorker:
         # Never auto-restart a preempted background server from inside a request.
         # Session startup is owned by this class only.
         bg_config["server"]["auto_start_ollama"] = False
+        # A foreground llama.cpp route carries its own listener/pid/model map.
+        # Copying it into this worker does not create an isolated iGPU lane.
+        # Until a qualified dedicated provider exists, use the owned Ollama
+        # lane and report the preference as unavailable, not as iGPU execution.
+        bg_config.setdefault("llama_cpp", {}).update(mode="off", managed_with_ollama=False)
         bg_config.setdefault("scheduler", {})["max_parallel"] = self.parallel
         bg_config["scheduler"]["max_loaded_models"] = 1
         bg_config["scheduler"]["max_queue"] = max(self.parallel * 4, int(self.cfg.get("max_queue", 32)))
         bg_ollama = bg_config.setdefault("ollama", {})
+        bg_ollama.update(enable_vulkan=False, allow_integrated_gpu=False)
         bg_ollama["num_parallel"] = self.parallel
         bg_ollama["keep_alive"] = str(self.cfg.get("keep_alive", "10m"))
         bg_ollama["request_attempts"] = 1
@@ -158,6 +164,7 @@ class IdleGPUWorker:
         cpu_config.setdefault("scheduler", {})["max_parallel"] = self.cpu_parallel
         cpu_config["scheduler"]["max_loaded_models"] = 1
         cpu_ollama = cpu_config.setdefault("ollama", {})
+        cpu_ollama.update(enable_vulkan=False, allow_integrated_gpu=False)
         cpu_ollama["num_parallel"] = self.cpu_parallel
         cpu_ollama["keep_alive"] = str(self.cfg.get("cpu_keep_alive", "10m"))
         cpu_ollama["request_attempts"] = 1
@@ -1099,6 +1106,12 @@ class IdleGPUWorker:
             "enabled": self.enabled,
             "model": self.model,
             "endpoint": self.endpoint,
+            "preprocessing_accelerator": {
+                "preferred": "integrated_gpu",
+                "qualified": False,
+                "reason": "isolated_non_vulkan_igpu_provider_unavailable",
+                "fallback": "managed_ollama_or_cpu",
+            },
             "idle_seconds": self.idle_seconds,
             "foreground_idle_seconds": round(self.scheduler.foreground_idle_seconds(), 3),
             "parallel": self.parallel,

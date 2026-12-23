@@ -710,11 +710,21 @@ def test_background_worker_uses_configured_preprocessing_model(tmp_path, monkeyp
     config = {
         "server": {"state_dir": str(tmp_path)},
         "models": {"background_code": "other-model"},
-        "preprocessing": {"model": "configured-preprocessing-model"},
+        "preprocessing": {"model": "qwen2.5-coder-prep-v4:3b", "refiner_model": "qwen2.5-coder-prep-v3:1.5b"},
+        "ollama": {"enable_vulkan": True, "allow_integrated_gpu": True},
+        "llama_cpp": {"mode": "on", "managed_with_ollama": True},
     }
     worker = background_gpu.IdleGPUWorker(config, foreground_scheduler=object())
     try:
-        assert worker.model == "configured-preprocessing-model"
+        assert worker.model == "qwen2.5-coder-prep-v4:3b"
+        for lane in (worker.runtime, worker.cpu_runtime):
+            assert lane.config["llama_cpp"]["mode"] == "off"
+            assert lane.config["llama_cpp"]["managed_with_ollama"] is False
+            assert lane.config["ollama"]["enable_vulkan"] is False
+            assert lane.config["ollama"]["allow_integrated_gpu"] is False
+            assert lane.config["preprocessing"]["refiner_model"] == "qwen2.5-coder-prep-v3:1.5b"
+        assert config["llama_cpp"]["mode"] == "on"
+        assert config["ollama"]["enable_vulkan"] is True
     finally:
         worker._executor.shutdown(wait=True)
 
