@@ -1865,6 +1865,10 @@ fn gpu_reservation_lines(status: &Value, locale: crate::settings::Locale) -> Vec
         lines.push(translations::text(locale, "Expired reservation was cleared").into());
     }
     if let Some(reason) = status["reason_code"].as_str() {
+        let reason = match reason {
+            "expired_internal_fence_waiting_capacity_lease" => translations::text(locale, "Waiting for the local runtime to release its GPU memory"),
+            other => other,
+        };
         lines.push(format!(
             "{}: {reason}",
             translations::text(locale, "Reason")
@@ -4798,6 +4802,14 @@ mod tests {
         assert!(active.iter().any(|line| line == "Owner: benchmark:123"));
         assert!(active.iter().any(|line| line == "Generation: gen_1"));
         assert!(active.iter().any(|line| line.starts_with("Expires at: ")));
+
+        let pending = gpu_reservation_lines(&json!({
+            "success": true, "state": "active", "recovery_pending": true,
+            "manual_intervention_required": false,
+            "reason_code": "expired_internal_fence_waiting_capacity_lease"
+        }), crate::settings::Locale::English);
+        assert!(pending.iter().any(|line| line == "Reason: Waiting for the local runtime to release its GPU memory"));
+        assert!(!pending.iter().any(|line| line == "Manual intervention required"));
     }
 
     #[test]

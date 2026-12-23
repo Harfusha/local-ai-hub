@@ -518,6 +518,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Generation", "Generace"),
     ("Expires at", "Konec platnosti"),
     ("Manual intervention required", "Je nutný ruční zásah"),
+    ("Waiting for the local runtime to release its GPU memory", "Čeká se na uvolnění paměti GPU lokálním modelem"),
     (
         "Expired reservation was cleared",
         "Platnost rezervace skončila a byla vymazána",

@@ -4159,8 +4159,24 @@ class AffinityScheduler:
                 **lease_status,
             }
             if internal_fence_needs_resolution:
-                result["manual_intervention_required"] = True
-                result["reason_code"] = "expired_internal_fence_requires_operator_resolution"
+                # The live owning scheduler can recover its exact fence once
+                # linked runtime capacity is released. Do not frame a known
+                # retained capacity lease as an operator-release instruction.
+                with self._cond:
+                    waiting_for_capacity = bool(
+                        blocking_leases
+                        and record["owner"] == f"hub-scheduler:{os.getpid()}"
+                        and getattr(self, "_internal_gpu_uncertain", False)
+                        and isinstance(getattr(self, "_internal_gpu_digest", None), str)
+                        and secrets.compare_digest(record["token_digest"], self._internal_gpu_digest)
+                        and not (self._inflight or self._switching or self._gpu_prepare_in_progress
+                                 or self._background_gpu_lease)
+                    )
+                result["manual_intervention_required"] = not waiting_for_capacity
+                result["reason_code"] = ("expired_internal_fence_waiting_capacity_lease" if waiting_for_capacity
+                                         else "expired_internal_fence_requires_operator_resolution")
+                if waiting_for_capacity:
+                    result["recovery_pending"] = True
             return result
         if action == "release_authorized":
             if (type(consent) is not bool or not consent

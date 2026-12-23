@@ -49,7 +49,7 @@ def test_uncertain_internal_gpu_fence_expires_and_scheduler_recovers_when_idle(t
 
 
 def test_expired_uncertain_internal_fence_waits_for_bound_resident_lease(tmp_path):
-    now = [time.time()]
+    now = [time.time() - 10]
     store = ExternalGpuReservationStore(tmp_path / "gpu", ttl_seconds=1, clock=lambda: now[0])
     digest = "b" * 64
     assert store.claim_internal(digest)
@@ -76,6 +76,12 @@ def test_expired_uncertain_internal_fence_waits_for_bound_resident_lease(tmp_pat
     assert scheduler._external_gpu_reserved() is True
     assert store.owns_internal_fence(digest) is True
     assert scheduler._internal_gpu_uncertain is True
+    status = scheduler.gpu_reservation_operation(action="status")
+    assert status["expired"] is True
+    assert status["manual_intervention_required"] is False
+    assert status["recovery_pending"] is True
+    assert status["reason_code"] == "expired_internal_fence_waiting_capacity_lease"
+    assert status["blocking_capacity_leases_count"] == 1
 
     # Once the resident owner confirms cleanup, the original exact digest
     # can recover without operator override, external reaping, or restart.
