@@ -63,6 +63,11 @@ MANAGED_MODEL_ASSETS = {
         "Qwen3.8-27B-UD-IQ3_S.gguf", 12_040_883_104,
         "d847e2c1e4aa276e4b7b8e9ad7628050e61e165d49ab995407bc36677a6f3864",
     ),
+    "qwen3.8:27b-ud-q4-k-m": (
+        "unsloth/Qwen3.8-27B-GGUF", "4af51b3542f775b0a8e4b310bfb3f17e01c306c9",
+        "Qwen3.8-27B-UD-Q4_K_M.gguf", 16_564_259_744,
+        "1bce504dfecd84153666928a41d8a66706f0158d3a317bc5196b72819d7dc529",
+    ),
 }
 MAX_RUNTIME_BYTES = 2_000_000_000
 MAX_EXTRACTED_BYTES = 8_000_000_000
