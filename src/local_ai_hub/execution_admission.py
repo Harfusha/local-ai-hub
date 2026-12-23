@@ -313,6 +313,18 @@ def request_budgeted(function: Callable[..., Any]) -> Callable[..., Any]:
         payload = args[0] if args and isinstance(args[0], Mapping) else kwargs.get("args", {})
         if not isinstance(payload, Mapping):
             payload = {}
+        native_proxy_action = None
+        if function.__module__ == "local_ai_hub.service_commands" and function.__name__ == "proxy_request":
+            supplied = parameters.bind_partial(self, *args, **kwargs).arguments
+            proxy_payload = supplied.get("payload")
+            if isinstance(proxy_payload, Mapping):
+                payload = proxy_payload
+                endpoint = supplied.get("endpoint")
+                if endpoint in {"/api/chat", "/api/generate"} and not _pure_model_load(endpoint, payload):
+                    native_proxy_action = "chat" if endpoint == "/api/chat" else "generate"
+                    options = payload.get("options")
+                    if isinstance(options, Mapping) and type(options.get("num_predict")) is int and options["num_predict"] > 0:
+                        payload = {**payload, "max_tokens": options["num_predict"]}
         if budget is None and "max_tokens" in parameters.parameters and "max_tokens" not in payload:
             # Direct generation calls can pass the output ceiling positionally
             # instead of using a request object.
@@ -335,7 +347,7 @@ def request_budgeted(function: Callable[..., Any]) -> Callable[..., Any]:
         try:
             workflow = function.__name__ if function.__name__ in {
                 "delegate", "reason", "review", "second_opinion", "task_scaffold", "review_diff", "vision", "transcribe", "benchmark",
-            } else None
+            } else native_proxy_action
             # Auxiliary entry points have their own bounded cold-start phases.
             # Nested calls continue to share the enclosing request deadline.
             if (function.__module__, function.__name__) in {

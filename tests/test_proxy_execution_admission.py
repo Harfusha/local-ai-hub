@@ -176,3 +176,59 @@ def test_proxy_preserves_unknown_outcome_and_its_recovery_handle(tmp_path):
     assert not result["success"] and not result["terminal"] and not result["retryable"]
     assert result["job_id"] == "running-1" and result["outcome_unknown"]
     assert len(runtime.calls) == 1
+
+
+@pytest.mark.parametrize("endpoint", ["/api/chat", "/api/generate"])
+def test_native_proxy_explicit_budget_reaches_scheduler(tmp_path, endpoint):
+    from local_ai_hub.request_budget import current_execution_budget
+    service, runtime, scheduler, request = proxy_service(tmp_path)
+    service.config["_execution_manifest"] = {}
+    service.config["hardware"] = {"profile": "high"}
+    service.config["server"]["request_timeout_seconds"] = 300
+    for tier in service.config["model_execution"].values():
+        tier.update(context_tokens=8192, max_context_tokens=8192)
+    request["options"].update(num_predict=3072, num_ctx=8192)
+    request["execution_budget"] = {"max_output_tokens": 3072, "timeout_seconds": 180,
+                                    "max_model_calls": 1, "max_retries": 0}
+    seen = []
+    original_submit = scheduler.submit
+    def submit(*args, **kwargs):
+        seen.append(current_execution_budget().snapshot()["limits"])
+        return original_submit(*args, **kwargs)
+    scheduler.submit = submit
+    result = service.proxy_request(endpoint, request, source="proxy:agent")
+    assert seen and seen[0]["max_output_tokens"] == 3072
+    assert seen[0]["timeout_seconds"] == 180
+    assert seen[0]["max_model_calls"] == 1
+    assert result["execution_budget"]["usage"]["physical_calls"] == 1, result
+    assert "execution_budget" not in runtime.calls[0]["payload"]
+
+
+def test_native_proxy_rejects_operator_ceiling_before_scheduler(tmp_path):
+    service, runtime, scheduler, request = proxy_service(tmp_path)
+    service.config["_execution_manifest"] = {}
+    request["execution_budget"] = {"timeout_seconds": 301}
+    result = service.proxy_request("/api/generate", request, source="proxy:agent")
+    assert result["error_code"] == "invalid_execution_budget"
+    assert not scheduler.calls and not runtime.calls
+
+
+def test_native_proxy_default_uses_context_and_operator_ceiling(tmp_path):
+    service, runtime, scheduler, request = proxy_service(tmp_path)
+    service.config["_execution_manifest"] = {}
+    service.config["hardware"] = {"profile": "high"}
+    service.config["server"]["request_timeout_seconds"] = 300
+    service.config["execution_budget"] = {"limits": {"max_output_tokens": 3000}}
+    request["options"].pop("num_predict")
+    from local_ai_hub.request_budget import current_execution_budget
+    seen = []
+    original_submit = scheduler.submit
+    def submit(*args, **kwargs):
+        seen.append(current_execution_budget().snapshot()["limits"])
+        return original_submit(*args, **kwargs)
+    scheduler.submit = submit
+    result = service.proxy_request("/api/generate", request, source="proxy:agent")
+    assert result.get("response") == "ERROR", result
+    assert seen[0]["max_output_tokens"] == 3000
+    assert seen[0]["timeout_seconds"] == 300
+    assert runtime.calls[0]["payload"]["options"]["num_predict"] == 3000

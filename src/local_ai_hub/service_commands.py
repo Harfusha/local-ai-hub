@@ -460,6 +460,7 @@ class ServiceCommandMixin:
         model = explicit_model or str(self.config.get("models", {}).get("general", "qwen2.5-coder:7b"))
         clean = dict(payload)
         clean.pop("_hub_timeout_seconds", None)
+        clean.pop("execution_budget", None)
         if endpoint in {"/api/chat", "/api/generate"} and "expected_model_digest" in clean:
             identity_check = getattr(self.runtime, "_recheck_expected_model_digest", None)
             if not callable(identity_check):
@@ -559,7 +560,8 @@ class ServiceCommandMixin:
                         "operation_not_started": True, "terminal": True, "retryable": False}
 
         cache_allowed = (endpoint in {"/api/generate", "/api/chat"} and not model_load
-                         and not clean.get("tools") and cancel_event is None)
+                         and not clean.get("tools") and cancel_event is None
+                         and payload.get("execution_budget") is None)
         sem_scope = None
         if cache_allowed and self.semantic_cache.enabled and len(semantic_query) >= 8:
             sem_scope = _proxy_semantic_scope(endpoint, model, source, repository_root, clean, semantic_query)

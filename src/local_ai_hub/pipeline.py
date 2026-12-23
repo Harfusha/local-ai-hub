@@ -11,6 +11,7 @@ from typing import Any
 from . import __version__
 from .cache import SQLiteCache, SingleFlightCache, TieredCache, stable_hash
 from .execution_admission import request_budgeted
+from .request_budget import current_execution_budget
 from .monotonic_deadline import DeadlineExceededError, MonotonicDeadline, current_deadline, deadline_scope
 from .planner import AdaptivePlanner
 from .scheduler import shared_admission_rejection
@@ -158,7 +159,7 @@ class LocalAgentPipeline:
         self.critic_min_complexity_score = _safe_int(cfg.get("critic_min_complexity_score"), 3)
         self.worker_complexity_score = _safe_int(cfg.get("worker_min_complexity_score"), 2)
         self.max_explorer_tokens = _safe_int(cfg.get("explorer_max_tokens"), 650, min_val=1)
-        self.max_worker_tokens = _safe_int(cfg.get("worker_max_tokens"), 1300, min_val=1)
+        self.max_worker_tokens = _safe_int(cfg.get("worker_max_tokens"), 32768, min_val=1)
         self.max_critic_tokens = _safe_int(cfg.get("critic_max_tokens"), 750, min_val=1)
         # A second pass is optional even on capable hardware.
         self.same_model_worker_passes = max(1, _safe_int(cfg.get("same_model_worker_passes"), 1))
@@ -174,6 +175,8 @@ class LocalAgentPipeline:
         self.execution_policy_fp = stable_hash({
             "model_execution": self.config.get("model_execution", {}) if isinstance(self.config.get("model_execution"), dict) else {},
             "model_substitution_contract": MODEL_SUBSTITUTION_CONTRACT_VERSION,
+            "stage_output_policy": 2,
+            "stage_output_limits": [self.max_explorer_tokens, self.max_worker_tokens, self.max_critic_tokens],
         })
         state_dir = configured_state_dir(self.config)
         l2 = SQLiteCache(state_dir / "cache.sqlite", "pipeline-stage", _safe_int(cfg.get("ttl_seconds"), 604800), _safe_int(cfg.get("max_entries"), 12000))
@@ -821,7 +824,17 @@ class LocalAgentPipeline:
         )
         # Keep preparation distinct from an answer: the worker must still solve the task.
         preparation = bool(plan.get("preparation"))
+        worker_tokens = self.max_worker_tokens
+        caller_tokens = args.get("max_tokens")
+        if type(caller_tokens) is int and caller_tokens > 0:
+            worker_tokens = min(worker_tokens, caller_tokens)
         explorer_tokens = max(self.max_explorer_tokens, self.max_worker_tokens) if preparation else self.max_explorer_tokens
+        if preparation:
+            ledger = current_execution_budget()
+            if ledger is not None:
+                remaining = int(ledger.limits["max_output_tokens"]) - int(ledger.snapshot()["usage"]["output_tokens"])
+                # Preparation is useful only if the worker has capacity to finish.
+                explorer_tokens = min(explorer_tokens, max(1, remaining // 2))
         preparation_prompt = (
             "Prepare the original task before implementation: identify requirements, constraints, assumptions, "
             "ordered small steps, dependencies, and concrete checks. Distinguish evidence from guesses. "
@@ -832,11 +845,11 @@ class LocalAgentPipeline:
         if bool(plan.get("explorer")):
             checkpoint("explorer")
             explorer = self._stage(
-                {"app_version": __version__, "execution": self.execution_policy_fp, "role": "explorer", "task_strategy": explorer_strategy, "task": task, "context": context_fp, "model": explorer_model, "preparation": preparation},
+                {"app_version": __version__, "execution": self.execution_policy_fp, "role": "explorer", "task_strategy": explorer_strategy, "task": task, "context": context_fp, "model": explorer_model, "preparation": preparation, "output_ceiling": explorer_tokens},
                 lambda: (
                     self.tool_agent.run(
                         explorer_model, "explorer", task, root,
-                        max_tokens=explorer_tokens, priority=7, workspace=args.get("workspace"),
+                        max_tokens=explorer_tokens, priority=7, adaptive_output=preparation, workspace=args.get("workspace"),
                         preference=mode, task_strategy=explorer_strategy,
                         seed_context=str(packed.get("context", "")),
                         bootstrap={"deterministic": deterministic, "code_index": graph},
@@ -847,7 +860,7 @@ class LocalAgentPipeline:
                         explorer_model,
                         f"TASK:\n{task}\n\nREPO EVIDENCE:\n{packed.get('context','')}",
                         explorer_prompt,
-                        explorer_tokens, 0.05, source="pipeline:explorer", priority=7,
+                        explorer_tokens, 0.05, source="pipeline:explorer", priority=7, adaptive_output=preparation,
                         semantic_query=task, semantic_context_fingerprint=semantic_context_fp, internal=True,
                         route={"preference": mode, "task_strategy": explorer_strategy},
                     )
@@ -934,7 +947,7 @@ class LocalAgentPipeline:
             def compute_worker() -> dict[str, Any]:
                 if can_use_tool_agent():
                     tool_result = self.tool_agent.run(
-                        worker_model, "worker", task, root, max_tokens=self.max_worker_tokens, priority=6,
+                        worker_model, "worker", task, root, max_tokens=worker_tokens, priority=6, adaptive_output=True,
                         workspace=args.get("workspace"),
                         preference=mode, task_strategy=worker_strategy,
                         seed_context=f"EXPLORER STATE:\n{json_dumps(explorer.get('structured') or {'summary': explorer.get('text','')}, ensure_ascii=False, separators=(',',':'))}\n\nEVIDENCE:\n{packed.get('context','')}",
@@ -953,13 +966,13 @@ class LocalAgentPipeline:
                     worker_model,
                     f"TASK:\n{task}\n\nEXPLORER STATE:\n{json_dumps(explorer.get('structured') or {'summary': explorer.get('text','')}, ensure_ascii=False, separators=(',',':'))}\n\nEXACT/RETRIEVED EVIDENCE:\n{packed.get('context','')}",
                     "You are the scoped implementation worker. Produce the smallest correct implementation/diagnosis plan, explicit file/symbol actions, edge cases and validation. Return a concise flat list. Never nest bullet points or repeat section headers. Do not repeat evidence. If evidence is insufficient, say exactly what is missing.",
-                    self.max_worker_tokens, 0.08, source="pipeline:worker", priority=6,
+                    worker_tokens, 0.08, source="pipeline:worker", priority=6, adaptive_output=True,
                     semantic_query=task, semantic_context_fingerprint=semantic_context_fp, internal=True,
                     route={"preference": mode, "task_strategy": worker_strategy},
                 )
 
             worker = self._stage(
-                {"app_version": __version__, "execution": self.execution_policy_fp, "role": "worker", "task_strategy": worker_strategy, "task": task, "context": context_fp, "explorer": stable_hash(explorer.get("structured") or explorer.get("text", "")), "model": worker_model},
+                {"app_version": __version__, "execution": self.execution_policy_fp, "role": "worker", "task_strategy": worker_strategy, "task": task, "context": context_fp, "explorer": stable_hash(explorer.get("structured") or explorer.get("text", "")), "model": worker_model, "output_ceiling": worker_tokens},
                 compute_worker,
             )
             if cancelled():

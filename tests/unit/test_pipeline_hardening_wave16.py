@@ -43,7 +43,7 @@ def test_pipeline_init_safe_config_values(tmp_path):
     assert pipeline.critic_min_complexity_score == 3
     assert pipeline.worker_complexity_score == 2
     assert pipeline.max_explorer_tokens == 650
-    assert pipeline.max_worker_tokens == 1300
+    assert pipeline.max_worker_tokens == 32768
     assert pipeline.max_critic_tokens == 750
 
 

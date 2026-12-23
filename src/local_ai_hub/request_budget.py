@@ -249,7 +249,7 @@ class ExecutionBudget:
                 return value if type(value) is int and value > 0 else default
 
             explorer = stage_tokens("explorer_max_tokens", 650)
-            worker = stage_tokens("worker_max_tokens", 1300)
+            worker = stage_tokens("worker_max_tokens", 32768)
             critic = stage_tokens("critic_max_tokens", 750)
             refinement = max(700, int(worker * 0.8))
             resilience = config.get("resilience", {})
@@ -319,6 +319,13 @@ class ExecutionBudget:
             }.get(action)
         if type(requested_output) is int and requested_output > 0:
             output = min(hard["max_output_tokens"], requested_output)
+        if action in {"chat", "generate"}:
+            # Native generation uses the selected model context at dispatch.
+            # With no caller limit, permit the operator ceiling rather than
+            # an unrelated hardware-profile guess of 256–3072 tokens.
+            if requested_output is None:
+                output = hard["max_output_tokens"]
+            seconds = hard["timeout_seconds"]
         text_workflows = {"delegate", "reason", "review", "second_opinion", "task_scaffold"}
         if action in text_workflows | {"context", "vision", "tool_agent", "hardware_benchmark", "solve_repo", "generate_tests", "compress", "assist", "speculative_draft", "complete_code", "batch_delegate", "continue_conversation"}:
             # These workflows include model loading and inference. Their

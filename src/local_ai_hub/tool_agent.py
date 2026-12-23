@@ -560,6 +560,7 @@ class ToolAwareLocalAgent:
         laya_tool_output_callback: Callable[[str, dict[str, Any]], None] | None = None,
         preference: str = "adaptive",
         task_strategy: str | None = None,
+        adaptive_output: bool = False,
     ) -> dict[str, Any]:
         task_strategy = self.model_policy.resolve_task_strategy(model, role=role, task_strategy=task_strategy)
         deadline = current_deadline()
@@ -581,6 +582,30 @@ class ToolAwareLocalAgent:
                 return {}
             deadline.check("local tool agent backend")
             return {"timeout": deadline.remaining_seconds, "deadline": deadline.deadline}
+
+        stage_budget = current_execution_budget() if adaptive_output and role == "explorer" else None
+        stage_start_output = int(stage_budget.snapshot()["usage"]["output_tokens"]) if stage_budget is not None else 0
+
+        def fit_output(payload: dict[str, Any]) -> int:
+            if not adaptive_output:
+                return int(max_tokens)
+            ceiling = int(max_tokens)
+            budget = current_execution_budget()
+            if budget is not None:
+                ceiling = min(ceiling, int(budget.limits["max_output_tokens"]) - int(budget.snapshot()["usage"]["output_tokens"]))
+            if stage_budget is not None:
+                stage_spent = int(stage_budget.snapshot()["usage"]["output_tokens"]) - stage_start_output
+                ceiling = min(ceiling, int(max_tokens) - stage_spent)
+            if ceiling < 1:
+                raise BudgetExceededError("max_output_tokens", budget)
+            input_tokens = model_input_tokens(payload)
+            hint = self.model_policy.profile(
+                model, role=role, task_strategy=task_strategy, input_tokens=input_tokens,
+                output_tokens=256, context_budget_factor=self.services._battery_context_budget_factor(),
+                vram_free_mb=self.services._available_vram_mb(),
+                resource_device=resource_device_for_model(self.services.runtime, model),
+            )
+            return max(1, min(ceiling, hint.prompt_budget_tokens + 256 - input_tokens))
 
         def request_model(payload: dict[str, Any], trace_observer: Any) -> dict[str, Any]:
             budget = current_execution_budget()
@@ -811,10 +836,11 @@ class ToolAwareLocalAgent:
                 }
                 if tools:
                     payload["tools"] = tools
+                payload["options"]["num_predict"] = fit_output(payload)
                 request_payload, _profile = self.model_policy.apply_payload(
                     model, payload, role=role, task_strategy=task_strategy,
-                    input_tokens=max(1, len(json_dumps(messages, ensure_ascii=False, default=str)) // 4),
-                    output_tokens=int(max_tokens), preserve_explicit_think=False,
+                    input_tokens=(model_input_tokens(payload) if adaptive_output else max(1, len(json_dumps(messages, ensure_ascii=False, default=str)) // 4)),
+                    output_tokens=payload["options"]["num_predict"], preserve_explicit_think=False,
                     context_budget_factor=self.services._battery_context_budget_factor(),
                     vram_free_mb=self.services._available_vram_mb(),
                     resource_device=resource_device_for_model(self.services.runtime, model),
@@ -932,10 +958,11 @@ class ToolAwareLocalAgent:
             final_messages = messages + [{"role": "user", "content": "Tool budget ended. Finish now using only collected evidence."}]
             if stopped():
                 return cancelled()
+            final_payload = {"model": model, "messages": final_messages, "stream": False, "keep_alive": self.config.get("ollama", {}).get("keep_alive", "-1"), "options": {"num_predict": int(max_tokens), "temperature": temperature}}
+            final_payload["options"]["num_predict"] = fit_output(final_payload)
             request_payload, _profile = self.model_policy.apply_payload(
-                model,
-                {"model": model, "messages": final_messages, "stream": False, "keep_alive": self.config.get("ollama", {}).get("keep_alive", "-1"), "options": {"num_predict": int(max_tokens), "temperature": temperature}},
-                role=role, task_strategy=task_strategy, input_tokens=max(1, len(json_dumps(final_messages, ensure_ascii=False, default=str)) // 4), output_tokens=int(max_tokens), preserve_explicit_think=False,
+                model, final_payload,
+                role=role, task_strategy=task_strategy, input_tokens=(model_input_tokens(final_payload) if adaptive_output else max(1, len(json_dumps(final_messages, ensure_ascii=False, default=str)) // 4)), output_tokens=final_payload["options"]["num_predict"], preserve_explicit_think=False,
                 context_budget_factor=self.services._battery_context_budget_factor(),
                 vram_free_mb=self.services._available_vram_mb(),
                 resource_device=resource_device_for_model(self.services.runtime, model),

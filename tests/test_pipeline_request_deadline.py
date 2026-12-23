@@ -612,7 +612,8 @@ def test_shared_model_pipeline_propagates_selected_stage_strategy(tmp_path, cloc
     assert calls == [("shared", "explorer", "smart"), ("shared", "worker", "smart")]
 
 
-def test_tool_agent_retains_explicit_strategy_at_metadata_scheduler_and_chat(tmp_path):
+@pytest.mark.parametrize("adaptive,ceiling", [(False, 64), (True, 32768), (True, 512)])
+def test_tool_agent_retains_explicit_strategy_at_metadata_scheduler_and_chat(tmp_path, adaptive, ceiling):
     model = "minicpm5:15b"
     calls = []
     class Runtime:
@@ -634,8 +635,32 @@ def test_tool_agent_retains_explicit_strategy_at_metadata_scheduler_and_chat(tmp
         repo_tools=SimpleNamespace(_root=lambda root: root), _repo_cache_state=lambda _root: {})
     preprocessor = SimpleNamespace(touch_if_registered=lambda _root: None, context_revision=lambda _root: "cold", compact_context=lambda *_args: "")
     agent = ToolAwareLocalAgent(cfg, services, preprocessor, SimpleNamespace(workspace_id=lambda _root: "workspace"))
-    result = agent.run(model, "worker", "explain", str(tmp_path), 64, 5, task_strategy="smart")
+    result = agent.run(model, "worker", "explain", str(tmp_path), ceiling, 5, task_strategy="smart", adaptive_output=adaptive)
     assert result["success"] is True, result
     assert queue == [(model, "smart")]
     assert [(endpoint, strategy) for endpoint, _, strategy in calls] == [("/api/show", "smart"), ("/api/chat", "smart")]
     assert calls[1][1]["options"]["num_ctx"] == 8192
+    output = calls[1][1]["options"]["num_predict"]
+    if adaptive and ceiling > 8192:
+        from local_ai_hub.execution_admission import model_input_tokens
+        assert 2048 < output < 8192 - model_input_tokens(calls[1][1])
+    else:
+        assert output == ceiling
+
+
+def test_quality_pipeline_adaptive_stage_ceilings_preserve_caller_limit(tmp_path, clock):
+    from local_ai_hub.planner import AdaptivePlanner
+    pipeline, calls = make_pipeline(tmp_path, clock, timeout=20)
+    pipeline.planner = AdaptivePlanner(pipeline.config)
+    pipeline.direct_smart_enabled = True
+    pipeline.direct_smart_risk_score = 0
+    original = pipeline.services._generate
+    limits = []
+    def generate(model, prompt, system, max_tokens, *args, **kwargs):
+        limits.append((kwargs["source"], max_tokens, kwargs["adaptive_output"]))
+        return original(model, prompt, system, max_tokens, *args, **kwargs)
+    pipeline.services._generate = generate
+    result = pipeline.solve_repo({"root": str(tmp_path), "task": "explain the source", "mode": "quality",
+                                  "max_tokens": 4000, "execution_budget": {"max_output_tokens": 16000}})
+    assert result["success"] is True, result
+    assert limits == [("pipeline:explorer", 8000, True), ("pipeline:worker", 4000, True)]
