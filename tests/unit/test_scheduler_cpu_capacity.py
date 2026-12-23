@@ -131,6 +131,37 @@ def test_uma_gpu_capacity_uses_one_shared_physical_commit_pool():
     assert capacity[1] < 10 * gib
 
 
+def test_uma_policy_headroom_is_admitted_without_fabricating_dedicated_vram():
+    import os
+    import time
+    from local_ai_hub.scheduler import _gpu_capacity_bytes
+    from local_ai_hub.vram_balancer import VRAMBalancer
+
+    gib = 1024**3
+    now = time.time()
+    status = VRAMBalancer()._status_from_telemetry({
+        "available": True,
+        "vendor": "intel",
+        "integrated": True,
+        "shared_memory": True,
+        "vram_total_mb": 0,
+        "vram_available_mb": None,
+        "unified_memory_mb": 32 * 1024,
+        "unified_memory_available_mb": 18 * 1024,
+        "timestamp": now,
+        "host_ram_available_bytes": 16 * gib,
+        "host_ram_sample_timestamp": now,
+        "host_commit_available_bytes": 12 * gib,
+        "host_commit_sample_timestamp": now,
+        "host_commit_sample_state": "available",
+    })
+    assert status["vram_available_mb"] is None
+    assert status["policy_measurement_basis"] == "shared_unified_observed"
+    assert _gpu_capacity_bytes(status) == (32 * gib, (12 if os.name == "nt" else 16) * gib)
+    assert _gpu_capacity_bytes({**status, "host_ram_sample_timestamp": now - 60}) is None
+    assert _gpu_capacity_bytes({**status, "policy_headroom_mb": None}) is None
+
+
 def test_uma_gpu_capacity_becomes_unknown_when_present_host_sample_is_stale():
     import time
     from local_ai_hub.scheduler import _gpu_capacity_bytes

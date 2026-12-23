@@ -109,6 +109,11 @@ def _gpu_capacity_bytes(resource: Mapping[str, Any]) -> tuple[int, int] | None:
     if resource.get("available") is not True:
         return None
     total, available = resource.get("vram_total_mb"), resource.get("vram_available_mb")
+    shared_pool = resource.get("policy_measurement_basis") == "shared_unified_observed"
+    if shared_pool:
+        # The balancer preserves raw dedicated VRAM as unknown on UMA. Its
+        # measured policy headroom belongs to the single shared host pool.
+        available = resource.get("policy_headroom_mb")
     if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in (total, available)):
         return None
     try:
@@ -119,7 +124,7 @@ def _gpu_capacity_bytes(resource: Mapping[str, Any]) -> tuple[int, int] | None:
         free_bytes = round(min(total, available) * 1024 * 1024)
     except (OverflowError, ValueError):
         return None
-    shared = resource.get("integrated") is True or resource.get("shared_memory") is True
+    shared = shared_pool or resource.get("integrated") is True or resource.get("shared_memory") is True
     if shared:
         # iGPU allocations consume the same host pool. Never add DXGI/adapter
         # budget to host RAM; cap the single free pool by fresh host evidence.
