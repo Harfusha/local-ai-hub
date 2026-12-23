@@ -149,6 +149,8 @@ from tools.embedding_reset import (  # noqa: E402
 )
 from tools.prepare_release import version_parts  # noqa: E402
 from tools.sync_provider_docs import (  # noqa: E402
+    PROVIDERS,
+    expected_files as expected_portable_provider_files,
     portable_provider_skills,
     write_provider_capability_manifests,
 )
@@ -5099,7 +5101,8 @@ def write_generated_agent_manifests(install_dir: Path, hub_python: Path, serena:
     )
     if source_install:
         sync_generated_prompt_policies(SOURCE_ROOT)
-        generate_provider_plugin_skills()
+        # This checkout is also the effective installation. The published
+        # profiled assets must not be reset to the portable checkout snapshot.
     log(f"Dynamic skill, manifests, and schemas generated: {install_dir / 'generated'}")
 
 
@@ -5109,10 +5112,55 @@ def _write_current_generated(
 ) -> dict[str, list[str]]:
     from local_ai_hub.model_capability_matrix import load_execution_manifest
 
-    return write_all_generated(
+    if install_dir.resolve() == SOURCE_ROOT.resolve():
+        baseline = _in_place_portable_assets(install_dir)
+        if baseline:
+            kwargs.setdefault("portable_assets", baseline)
+    results = write_all_generated(
         {**cfg, "_execution_manifest": load_execution_manifest(cfg)},
         install_dir, hub_python, serena, **kwargs,
     )
+    if isinstance(results, dict):
+        for path in results.get("recovery", []):
+            log(f"Preserved conflicting previously generated assets before regeneration: {path}")
+    return results
+
+
+def _in_place_portable_assets(root: Path) -> dict[str, bytes]:
+    """Independent portable bytes, never a self-comparison of mutable targets."""
+    baseline: dict[str, bytes] = {}
+    try:
+        shared = portable_provider_skills(root)
+        for name, content in shared.items():
+            baseline[f"skills/{name}"] = content
+            for provider in PROVIDERS:
+                baseline[f"plugins/{provider}/local-ai-hub/skills/{name}"] = content
+        for path, content in expected_portable_provider_files(root).items():
+            name = path.relative_to(root).as_posix()
+            if name.startswith(("skills/", "plugins/")):
+                baseline[name] = content
+    except (OSError, ValueError):
+        # A partial/non-source bundle has no inferred portable authority.
+        return {}
+    # Static entrypoints and portable marker bytes are tracked release data.
+    # Compare against HEAD blobs, not against the file being overwritten.
+    # This leaves uncommitted/operator edits as conflicts even in a dirty checkout.
+    names = [f"plugins/{provider}/local-ai-hub/{entrypoint}" for provider in PROVIDERS
+             for entrypoint in ("capability-generation.json", "AGENTS.md", "CLAUDE.md", "GEMINI.md", "rules/AGENTS.md")
+             if (root / "plugins" / provider / "local-ai-hub" / entrypoint).is_file()]
+    git = shutil.which("git")
+    if git:
+        for name in names:
+            if name in baseline:
+                continue
+            try:
+                blob = subprocess.run([git, "-C", str(root), "show", f"HEAD:{name}"],
+                                      capture_output=True, timeout=5, check=False)
+                if blob.returncode == 0:
+                    baseline[name] = blob.stdout
+            except (OSError, subprocess.SubprocessError):
+                break
+    return baseline
 
 
 def build_codex_mcp_entries(install_dir: Path, hub_python: Path, serena: Path | None, cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -6230,15 +6278,18 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
         if not hub_python.exists():
             hub_python = Path(sys.executable)
         sync_packaged_defaults()
+        source_is_install = install_dir.resolve() == SOURCE_ROOT.resolve()
         _write_current_generated(
             cfg, SOURCE_ROOT, hub_python,
             portable_root=_verified_portable_source_root(),
             include_profiled_plugin_assets=should_include_profiled_plugin_assets(
                 cfg, SOURCE_ROOT, source_root=SOURCE_ROOT,
             ),
+            **({"recover_owned_generated_conflicts": True} if source_is_install else {}),
         )
         try:
-            generate_provider_plugin_skills()
+            if not should_include_profiled_plugin_assets(cfg, SOURCE_ROOT, source_root=SOURCE_ROOT):
+                generate_provider_plugin_skills()
             sync_generated_prompt_policies()
         except Exception as exc:
             log(f"Provider plugin skill generation failed: {exc}")

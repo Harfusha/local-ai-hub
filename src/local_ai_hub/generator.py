@@ -1491,6 +1491,8 @@ def write_all_generated(
     serena: Path | None = None,
     *,
     portable_root: Path | str | None = None,
+    portable_assets: dict[str, bytes] | None = None,
+    recover_owned_generated_conflicts: bool = False,
     include_profiled_plugin_assets: bool = True,
 ) -> dict[str, list[str]]:
     """Render and validate a coherent generation before replacing managed files."""
@@ -1582,8 +1584,12 @@ def write_all_generated(
     published = publish_generation(
         target_root, assets, capability_generation=fs.capability_generation,
         portable_root=Path(portable_root) if portable_root is not None else None,
+        portable_assets=portable_assets,
+        recover_owned_generated_conflicts=recover_owned_generated_conflicts,
     )
     results["generation"] = [published["generation_id"]]
+    if published.get("recovery_path"):
+        results["recovery"] = [published["recovery_path"]]
     results["activation"] = ["published_pending_provider_reload"]
     return results
 

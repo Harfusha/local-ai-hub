@@ -140,6 +140,11 @@ def test_portable_source_snapshot_and_profiled_install_overlay(tmp_path):
     profiled = (generate_global_policy(cfg).rstrip() + "\n").encode()
     assert (install / "plugins/antigravity/local-ai-hub/rules/AGENTS.md").read_bytes() == profiled
     assert (install / "plugins/codex/local-ai-hub/AGENTS.md").read_bytes() == profiled
+    from tools.verify_agent_handshake import verified_plugin_generation
+    for provider in ("antigravity", "codex", "copilot"):
+        marker, detail = verified_plugin_generation(install / "plugins" / provider / "local-ai-hub")
+        assert marker is not None, detail
+        assert marker["capability_generation"] == FeatureSet.from_config(cfg).capability_generation
 
 
 def test_setup_generate_only_uses_portable_source_instructions(tmp_path, monkeypatch):
@@ -170,6 +175,30 @@ def test_setup_generate_only_uses_portable_source_instructions(tmp_path, monkeyp
         "portable_root": None,
         "include_profiled_plugin_assets": False,
     }]
+
+
+def test_setup_in_place_keeps_effective_provider_assets(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from tools import setup
+
+    source = tmp_path / "install"
+    calls = []
+    monkeypatch.setattr(setup, "SOURCE_ROOT", source)
+    monkeypatch.setattr(setup, "configure_setup_choices", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(setup, "venv_python", lambda _path: Path(sys.executable))
+    monkeypatch.setattr(setup, "sync_packaged_defaults", lambda *_args: None)
+    monkeypatch.setattr(setup, "_verified_portable_source_root", lambda: None)
+    monkeypatch.setattr(setup, "_in_place_portable_assets", lambda _: {"plugins/copilot/local-ai-hub/skills/SKILL.md": b"portable"})
+    monkeypatch.setattr(setup, "write_all_generated", lambda *args, **kwargs: calls.append(kwargs) or {})
+    monkeypatch.setattr(setup, "generate_provider_plugin_skills", lambda: pytest.fail("must not overwrite profiled assets"))
+    monkeypatch.setattr(setup, "sync_generated_prompt_policies", lambda *_args: None)
+    args = SimpleNamespace(generate_only=True, skip_agent_config=True, skip_companion_skills=True,
+                           setup_choices=None, non_interactive=True, adopt_existing_hub_blocks=False)
+    assert setup.run_installation(args, source / "config.toml", {"setup": {"install_dir": str(source)}}, source) == 0
+    assert len(calls) == 1
+    assert calls[0]["include_profiled_plugin_assets"] is True
+    assert calls[0]["recover_owned_generated_conflicts"] is True
+    assert calls[0]["portable_assets"] == {"plugins/copilot/local-ai-hub/skills/SKILL.md": b"portable"}
 
 
 def test_main_generation_does_not_import_the_http_server():

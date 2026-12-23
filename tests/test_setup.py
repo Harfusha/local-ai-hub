@@ -3664,6 +3664,35 @@ def test_dynamic_generation_does_not_infer_a_trusted_baseline_from_module_path(t
     assert observed == [None]
 
 
+def test_in_place_generation_accepts_only_independent_portable_or_preserved_generated_bytes(tmp_path):
+    from local_ai_hub import generated_assets
+    provider = "plugins/copilot/local-ai-hub/skills/local-ai-orchestrator/references/tools.md"
+    generated = "generated/agent-policy.md"
+    assets = {provider: b"previous profiled", generated: b"previous policy"}
+    generated_assets.publish_generation(tmp_path, assets, capability_generation="before")
+    (tmp_path / provider).write_bytes(b"canonical portable")
+    (tmp_path / generated).write_bytes(b"old orphaned generated policy")
+    outputs = {provider: b"current profile", generated: b"current policy"}
+    portable = {provider: b"canonical portable"}
+    with pytest.raises(ValueError, match="managed generation conflict"):
+        generated_assets.publish_generation(tmp_path, outputs, capability_generation="after", portable_assets=portable)
+    marker = generated_assets.publish_generation(tmp_path, outputs, capability_generation="after",
+        portable_assets=portable, recover_owned_generated_conflicts=True)
+    recovery = Path(marker["recovery_path"])
+    assert (recovery / generated).read_bytes() == b"old orphaned generated policy"
+    assert not (recovery / provider).exists()
+    assert (recovery / "previous-generation.json").is_file()
+    assert generated_assets.generation_matches(tmp_path, marker["generation_id"])
+    again = generated_assets.publish_generation(tmp_path, outputs, capability_generation="after",
+        portable_assets=portable, recover_owned_generated_conflicts=True)
+    assert "recovery_path" not in again
+    (tmp_path / provider).write_bytes(b"user edited instructions")
+    with pytest.raises(ValueError, match="managed generation conflict"):
+        generated_assets.publish_generation(tmp_path, outputs, capability_generation="after",
+            portable_assets=portable, recover_owned_generated_conflicts=True)
+    assert (tmp_path / provider).read_bytes() == b"user edited instructions"
+
+
 def test_setup_generation_reloads_current_capability_manifest(tmp_path, monkeypatch):
     from local_ai_hub import model_capability_matrix
 

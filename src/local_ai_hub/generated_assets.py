@@ -138,6 +138,8 @@ def validate_payload_replacement(root: Path, incoming_root: Path,
 def publish_generation(
     root: Path, assets: Mapping[str, bytes], *, capability_generation: str,
     portable_root: Path | None = None,
+    portable_assets: Mapping[str, bytes] | None = None,
+    recover_owned_generated_conflicts: bool = False,
 ) -> dict[str, Any]:
     """Validate everything first, replace managed files, activate manifest last.
 
@@ -152,6 +154,7 @@ def publish_generation(
     if GENERATION_MANIFEST in prepared:
         raise ValueError("generation manifest is owned by the publisher")
     portable_root = Path(portable_root).absolute() if portable_root is not None else None
+    portable_assets = dict(portable_assets or {})
     if portable_root is not None and portable_root.resolve() == root.resolve():
         portable_root = None
     for name, content in prepared.items():
@@ -170,11 +173,21 @@ def publish_generation(
                 "activation": "published_pending_provider_reload"}
     root.mkdir(parents=True, exist_ok=True)
     (root / "generated").mkdir(parents=True, exist_ok=True)
+    recovery: Path | None = None
     with exclusive_file_update(root / "generated" / "capability-generation", timeout=10):
         previous = read_generation(root)
         previous_files = previous.get("files", {})
         if not isinstance(previous_files, dict):
             previous_files = {}
+        recovered: dict[str, bytes] = {}
+
+        def recoverable(name: str) -> bool:
+            parts = PurePosixPath(name).parts
+            owned_generated = (parts[0] == "generated" or name == "skills/local-ai-orchestrator/SKILL.md"
+                               or name.startswith("skills/local-ai-orchestrator/references/"))
+            identity = {key: previous.get(key) for key in ("generator_contract", "capability_generation", "files")}
+            return (recover_owned_generated_conflicts and owned_generated
+                    and previous.get("generation_id") == hashlib.sha256(_encoded(identity)).hexdigest())
 
         def matches_expected_or_portable(name: str, current: bytes, expected: bytes | None,
                                          previous_digest: Any) -> bool:
@@ -184,6 +197,8 @@ def publish_generation(
                     and hashlib.sha256(current).hexdigest() == previous_digest):
                 return True
             parts = PurePosixPath(name).parts
+            if parts and parts[0] in {"skills", "plugins"} and portable_assets.get(name) == current:
+                return True
             if portable_root is None or not parts or parts[0] not in {"skills", "plugins"}:
                 return False
             shipped = _regular_target(portable_root, name)
@@ -193,7 +208,15 @@ def publish_generation(
             path = _regular_target(root, name)
             if (path.exists() and not matches_expected_or_portable(
                     name, path.read_bytes(), prepared[name], previous_files[name])):
-                raise ValueError(f"managed generation conflict: {name}")
+                if not recoverable(name):
+                    raise ValueError(f"managed generation conflict: {name}")
+                recovered[name] = path.read_bytes()
+        if portable_assets:
+            for name in prepared.keys() - previous_files.keys():
+                path = _regular_target(root, name)
+                if (PurePosixPath(name).parts[0] in {"skills", "plugins"} and path.exists()
+                        and not matches_expected_or_portable(name, path.read_bytes(), prepared[name], None)):
+                    raise ValueError(f"managed generation conflict: {name}")
         retired = [name for name in previous_files if name not in prepared]
         # A modified old managed file has become a conflict, not permission to
         # delete operator data. Preserve it and report the publication failure.
@@ -205,6 +228,19 @@ def publish_generation(
         prepared[GENERATION_MANIFEST] = _encoded(manifest)
         targets = {name: _regular_target(root, name) for name in (*prepared, *retired)}
         before = {name: path.read_bytes() if path.exists() else None for name, path in targets.items()}
+        if recovered:
+            # Only exact conflicting files from the prior owned generation are
+            # retained. A fresh directory avoids replacing any recovery evidence.
+            recovery_parent = root / "generated" / "recovery"
+            if recovery_parent.is_symlink() or getattr(recovery_parent, "is_junction", lambda: False)():
+                raise ValueError("managed generation recovery directory is linked")
+            recovery_parent.mkdir(exist_ok=True)
+            recovery = Path(tempfile.mkdtemp(prefix="in-place-", dir=recovery_parent))
+            for name, content in recovered.items():
+                if before[name] != content:
+                    raise ValueError(f"managed generation conflict changed during recovery: {name}")
+                _replace_bytes(_regular_target(recovery, name), content)
+            _replace_bytes(recovery / "previous-generation.json", before[GENERATION_MANIFEST] or b"{}")
         changed: list[str] = []
         try:
             for name in sorted(prepared):
@@ -232,4 +268,4 @@ def publish_generation(
             if rollback_errors:
                 raise RuntimeError("generation rollback requires recovery: " + ", ".join(rollback_errors)) from error
             raise
-    return manifest
+    return {**manifest, **({"recovery_path": str(recovery)} if recovery is not None else {})}
