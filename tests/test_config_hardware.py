@@ -214,13 +214,28 @@ def _config(tmp_path: Path, extra: str = "", server_bind: str | None = None):
 def test_cpu_profile_respects_supported_model_roles(tmp_path: Path):
     cfg = _config(tmp_path)
     assert cfg["_hardware"]["profile"] == "cpu"
-    assert cfg["models"]["background_code"] == "qwen2.5-coder:3b"
-    assert cfg["models"]["fast_code"] == "qwen2.5-coder:3b"
-    assert cfg["models"]["heavy_code"] == "qwen2.5-coder:7b"
-    assert cfg["models"]["reasoning"] == "mimo-v2.6:9b-q4_K_M"
-    assert cfg["models"]["general"] == "qwen2.5-coder:7b"
+    expected = "qwen3.5:4b-q4_K_M" if cfg["_hardware"]["ram"]["total_gb"] >= 16 else "qwen3.5:2b-q4_K_M"
+    for role in ("background_code", "fast_code", "heavy_code", "reasoning", "general", "opencode"):
+        assert cfg["models"][role] == expected
     assert cfg["background_gpu"]["enabled"] is False
     assert cfg["features"]["reranker"] is True
+
+
+@pytest.mark.parametrize("profile,vram,ram,model", [
+    ("cpu", 0, 8, "qwen3.5:2b-q4_K_M"),
+    ("cpu", 0, 32, "qwen3.5:4b-q4_K_M"),
+    ("low", 4096, 16, "qwen3.5:2b-q4_K_M"),
+    ("low", 5120, 16, "qwen3.5:4b-q4_K_M"),
+    ("balanced", 6144, 16, "qwen3.5:4b-q4_K_M"),
+    ("balanced", 8192, 32, "qwen3.5:9b-q4_K_M"),
+])
+def test_small_hardware_profiles_select_single_sized_text_model(profile, vram, ram, model):
+    detected = {"gpus": [{"vendor": "nvidia", "vram_mb": vram}] if vram else [], "ram": {"total_gb": ram}}
+    effective = profile_overrides(profile, detected)
+    assert effective["models"]["general"] == effective["models"]["reasoning"] == effective["models"]["opencode"] == model
+    assert effective["scheduler"]["max_loaded_models"] == 1
+    assert effective["models"]["vision"] == PROFILE_OVERRIDES[profile]["models"]["vision"]
+    assert effective["preprocessing"]["model"] == PROFILE_OVERRIDES[profile]["preprocessing"]["model"]
 
 
 @pytest.mark.parametrize("profile", ("cpu", "integrated", "low", "balanced", "medium", "high", "max"))
@@ -260,7 +275,7 @@ def test_explicit_model_override_wins(tmp_path: Path):
 
 def test_profile_selection_thresholds():
     assert choose_profile([], 8, "auto") == "cpu"
-    assert choose_profile([], 32, "auto") == "low"
+    assert choose_profile([], 32, "auto") == "cpu"
     assert choose_profile([{"vendor": "nvidia", "vram_mb": 8 * 1024}], 32, "auto") == "balanced"
     assert choose_profile([{"vendor": "nvidia", "vram_mb": 10 * 1024}], 32, "auto") == "medium"
     assert choose_profile([{"vendor": "nvidia", "vram_mb": 16 * 1024}], 32, "auto") == "high"

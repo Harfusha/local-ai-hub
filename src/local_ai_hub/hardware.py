@@ -379,7 +379,8 @@ def choose_profile(gpus: list[dict[str, Any]], ram_gb: float, requested: str = "
     # worker is too aggressive for an iGPU that competes with system memory.
     if integrated:
         return "integrated" if ram >= 16 else "cpu"
-    return "low" if ram >= 16 else "cpu"
+    # Without a GPU, RAM alone must not select a dedicated-GPU profile.
+    return "cpu"
 
 
 @lru_cache(maxsize=4)
@@ -781,6 +782,36 @@ def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None)
         ram_gb = 0.0
     gpus_list = detected.get("gpus")
     gpus = [g for g in gpus_list if isinstance(g, dict)] if isinstance(gpus_list, list) else []
+    # Lower-end profiles use one affordable text model rather than loading
+    # separate weak legacy coding models. These are conservative theoretical
+    # selections, based on the dedicated-GPU comparison, not CPU benchmarks.
+    dedicated_mb = max((_safe_vram(gpu.get("vram_mb", 0)) for gpu in gpus if not gpu.get("integrated")), default=0)
+    if profile_name in {"cpu", "low", "balanced"} and ram_gb > 0:
+        if profile_name == "cpu":
+            model = "qwen3.5:4b-q4_K_M" if ram_gb >= 16 else "qwen3.5:2b-q4_K_M"
+        elif any(gpu.get("vendor") == "apple" for gpu in gpus):
+            model = "qwen3.5:4b-q4_K_M" if ram_gb >= 16 else "qwen3.5:2b-q4_K_M"
+        else:
+            model = ("qwen3.5:9b-q4_K_M" if dedicated_mb >= 8192 else
+                     "qwen3.5:4b-q4_K_M" if dedicated_mb >= 5120 else "qwen3.5:2b-q4_K_M")
+        roles = ("background_code", "draft_code", "fast_code", "heavy_code", "general", "reasoning", "opencode")
+        # Leave space for the desktop and Q4 KV cache; reject oversized
+        # requests rather than assuming the advertised model context fits.
+        large = model == "qwen3.5:9b-q4_K_M"
+        estimate_gib = 6.5 if large else 4.0 if "4b-" in model else 2.5
+        context = 16384 if large else 8192
+        execution = {"parallel": 1, "context_tokens": context,
+                     "large_context_tokens": context * 2, "max_context_tokens": context * 2,
+                     "max_prompt_tokens": context * 2 - 4096}
+        result = _deep_merge_dict(result, {
+            "models": dict.fromkeys(roles, model),
+            "scheduler": {"max_parallel": 1, "max_loaded_models": 1,
+                          "model_vram_estimates_bytes": {model: int(estimate_gib * 1024**3)}},
+            "model_execution": {name: execution for name in ("background", "fast", "smart", "generic", "opencode")},
+            "ollama": {"num_parallel": 1},
+            "ollama_subagents": {"profiles": {name: {"model": model} for name in
+                ("qwen-explorer", "qwen-drafter", "qwen-critic")}},
+        })
     if profile_name == "max":
         max_dedicated_vram_mb = 0
         for gpu in gpus:
@@ -862,6 +893,9 @@ def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None)
             if isinstance(value, list):
                 return [apply_variant(item) for item in value]
             if isinstance(value, str):
+                # The low-memory picks have Q4-specific capacity estimates.
+                if profile_name in {"cpu", "low", "balanced"} and value == result["models"].get("general"):
+                    return value
                 variant = fp4_routes.get(value)
                 return variant if isinstance(variant, str) and variant else value
             return value
