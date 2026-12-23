@@ -2,7 +2,7 @@
 
 Local AI Hub provides bounded microtasks via `qwen2.5-coder:3b` (local_ai_task). External cloud agents (Codex, Claude, Gemini, Cursor, Copilot) remain the principal orchestrators.
  Use `local_ai_coord` for requested tracking, cross-owner coordination, or formal acceptance; ordinary multi-step solo work needs no task lifecycle.
- For bounded implementation that benefits from a separate local work order, use `local_ai_work`; routine planning and integration stay with the main agent.
+
 
 Cross-Agent Coordination Primitives:
 - **Resource Semaphores (`semaphore_acquire`, `semaphore_release`, `semaphore_status`)**: Serialize access to exclusive single-instance tools, processes, or engines (e.g. Unity Editor, specialized hardware/ports, single-writer state) across agents and sessions. Never busy-loop; use capacity and ttl_seconds.

@@ -250,14 +250,14 @@ def test_setup_generated_work_surface_tracks_effective_capability_profile(tmp_pa
             (install_dir / "generated" / "agent-policy.md").read_text(encoding="utf-8"),
         )
 
-    assert "submit" in generated["base"][0]
-    assert generated["base"][0] == generated["base"][1]
-    for profile in ("cpu", "balanced", "medium", "high", "max"):
-        assert "submit" in generated[profile][0]
+    for profile in ("base", "cpu", "balanced", "medium", "high", "max"):
+        allowed = profile in {"high", "max"}
+        assert ("submit" in generated[profile][0]) == allowed
         assert generated[profile][0] == generated[profile][1]
-        assert 'local_ai_work(action="submit", mode="bounded")' in generated[profile][2]
-    assert all(generated[profile][0] == generated["cpu"][0] for profile in ("balanced", "medium", "high", "max"))
-    assert "new submissions require the bounded-work feature to be enabled" not in generated["base"][2]
+        assert ('local_ai_work(action="submit", mode="bounded")' in generated[profile][2]) == allowed
+        assert {"status", "wait", "get", "cancel"}.issubset(generated[profile][0])
+    assert generated["base"][0] == generated["balanced"][0]
+    assert generated["high"][0] == generated["max"][0]
 
 
 def test_install_update_security_prompts_match_current_http_contract() -> None:
