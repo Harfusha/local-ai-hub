@@ -52,7 +52,10 @@ def load_agent(checkpoint: Path, graph: Path, device: str):
     agent.session = None
     gc.collect()
     core = ov.Core()
-    compiled = core.compile_model(core.read_model(str(graph)), device_name=device)
+    # OpenVINO may choose BF16/FP16 automatically. Laya confidence is calibrated
+    # on the original model, so retain FP32 for the first parity-qualified path.
+    compiled = core.compile_model(core.read_model(str(graph)), device_name=device,
+                                  config={"INFERENCE_PRECISION_HINT": "f32"})
     agent.session = OpenVINOSession(compiled, device)
     return agent
 
@@ -71,6 +74,7 @@ def main(argv=None) -> int:
         agent = load_agent(args.checkpoint.resolve(strict=True), args.graph.resolve(strict=True), args.device)
         _reply({"success": True, "loaded": True, "device": args.device,
                 "execution_devices": agent.session.execution_devices,
+                "precision_hint": "f32",
                 "version": importlib.metadata.version("laya")})
         for raw in sys.stdin.buffer:
             if len(raw) > MAX_LINE_BYTES:
