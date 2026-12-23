@@ -62,7 +62,9 @@ def _completed_proxy_generation(value: Any) -> bool:
 
 def _proxy_semantic_scope(endpoint, model, source, repository_root, payload, query):
     """Bind semantic reuse to all input outside the current query."""
-    if not isinstance(query, str) or not query or payload.get("tools"):
+    # Similar coding prompts can change identifiers, numbers or requirements.
+    # OpenCode must use exact request caching only, never approximate answers.
+    if "opencode" in str(source).lower() or not isinstance(query, str) or not query or payload.get("tools"):
         return None
     context = dict(payload)
     prompt = context.get("prompt")
@@ -571,7 +573,8 @@ class ServiceCommandMixin:
                 return res
 
         key = stable_hash({"proxy": endpoint, "payload": clean, "source": source,
-                           "repository_root": repository_root, "app_version": __version__})
+                           "repository_root": repository_root, "app_version": __version__,
+                           "response_contract": 2})
 
         def compute() -> dict[str, Any]:
             submit_kwargs: dict[str, Any] = {"priority": int(payload.get("priority", 5))}

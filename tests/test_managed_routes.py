@@ -40,3 +40,10 @@ def test_route_selection_rejects_ambiguous_malformed_or_duplicate_names():
                 {'managed_model_logicals':['one','one']}, {'managed_model_logicals':'one'},
                 {'managed_model_logicals':[' one']}, {'managed_model_logicals':[]}, {'managed_model_logical':None}):
         assert managed_model_names(bad) == ()
+
+def test_opencode_never_reuses_approximate_generation_for_changed_numbers():
+    from local_ai_hub.service_commands import _proxy_semantic_scope
+    for n in (42, 123):
+        query = f"Return strict JSON for {n} + 17."
+        payload = {'model': 'minicpm', 'messages': [{'role': 'user', 'content': query}]}
+        assert _proxy_semantic_scope('/api/chat', 'minicpm', 'proxy:opencode', None, payload, query) is None
