@@ -4868,11 +4868,22 @@ def ensure_ollama_for_setup(cfg: dict[str, Any], install_dir: Path, *, allow_ins
 
 def ensure_llama_cpp_for_setup(cfg: dict[str, Any]) -> bool:
     """Install and start llama.cpp only when it is the explicit provider."""
-    if not llama_cpp_managed_selected(cfg):
+    from local_ai_hub.managed_routes import managed_model_names
+    llama = cfg.get("llama_cpp", {})
+    mixed = (llama.get("mode") == "on" and llama.get("backend") == "cuda"
+             and llama.get("managed_with_ollama") is True and bool(managed_model_names(llama))
+             and cfg.get("ollama", {}).get("enabled") is True)
+    if not llama_cpp_managed_selected(cfg) and not mixed:
         log("Skipping managed llama.cpp setup: Ollama or external/disabled llama.cpp is selected.")
         return True
     runtime = LlamaCppManagedRuntime(cfg)
     try:
+        if mixed:
+            # Provision the exact selected native assets; the service owns GPU
+            # residency and starts its router only when it needs a model.
+            runtime.provision()
+            log("Managed CUDA assets are ready for mixed-provider operation.")
+            return True
         if not runtime.ensure_running():
             detail = str(runtime.status().get("last_error", "") or "llama-server did not become healthy after GPU and CPU startup attempts")
             raise RuntimeError(detail)
@@ -4939,6 +4950,12 @@ def _configured_ollama_model_candidates(cfg: dict[str, Any]) -> list[str]:
     prep_model = str(cfg.get("preprocessing", {}).get("model", "") or "")
     if prep_model and prep_model not in models:
         models.append(prep_model)
+    from local_ai_hub.managed_routes import managed_model_names
+    llama = cfg.get("llama_cpp", {})
+    if (llama.get("mode") == "on" and llama.get("backend") == "cuda"
+            and llama.get("managed_with_ollama") is True and cfg.get("ollama", {}).get("enabled") is True):
+        native = set(managed_model_names(llama))
+        models = [model for model in models if model not in native]
     return models
 
 

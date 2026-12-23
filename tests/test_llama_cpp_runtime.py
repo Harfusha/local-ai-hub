@@ -1176,6 +1176,33 @@ class LlamaCppRuntimeTests(unittest.TestCase):
                 self.assertEqual(runtime.provision(), binary)
             download.assert_not_called()
 
+    def test_catalog_provisioning_is_opt_in_and_exact(self):
+        logical = "minicpm5:15b-a2.5b-q4-k-m"
+        payload = b"verified-model"
+        filename = "MiniCPM5-15B-A2.5B-Q4_K_M.gguf"
+        asset = ("owner/repo", "abc", filename, len(payload), hashlib.sha256(payload).hexdigest())
+        with tempfile.TemporaryDirectory() as temp:
+            cfg = {"server": {"state_dir": temp}, "features": {}, "llama_cpp": {
+                "managed_model_logicals": [logical], "models": {logical: {"model_filename": filename}}}}
+            runtime = LlamaCppManagedRuntime(cfg)
+            runtime.model_dir.mkdir(parents=True)
+            def fetch(url, destination, expected_sha256, max_bytes, timeout):
+                self.assertEqual(expected_sha256, asset[4])
+                self.assertEqual(max_bytes, len(payload))
+                destination.write_bytes(payload)
+            with patch("local_ai_hub.llama_cpp_runtime.MANAGED_MODEL_ASSETS", {logical: asset}), patch.object(runtime, "_download", side_effect=fetch) as download:
+                runtime._provision_catalog_models()
+                download.assert_not_called()
+                cfg["features"]["pull_models_during_setup"] = True
+                runtime._provision_catalog_models()
+                self.assertEqual((runtime.model_dir / filename).read_bytes(), payload)
+                runtime._provision_catalog_models()
+                download.assert_called_once()
+                (runtime.model_dir / filename).write_bytes(b"corrupt")
+                with self.assertRaisesRegex(RuntimeError, "unexpected size"):
+                    runtime._provision_catalog_models()
+                download.assert_called_once()
+
     def test_explicit_local_model_asset_needs_no_manual_digest_or_default_download(self):
         with (
             tempfile.TemporaryDirectory() as temp,

@@ -45,6 +45,25 @@ MODEL_URL = (
     f"{MODEL_REVISION}/{MODEL_FILENAME}?download=true"
 )
 MAX_MODEL_BYTES = 2_000_000_000
+# Known downloadable managed artifacts. Exact identities are intentionally
+# selected by both logical route and filename; custom files remain local-only.
+MANAGED_MODEL_ASSETS = {
+    "minicpm5:15b-a2.5b-q4-k-m": (
+        "openbmb/MiniCPM5-15B-A2.5B-GGUF", "b88a7997e986940c7c55bb6f584ff73d2322ae66",
+        "MiniCPM5-15B-A2.5B-Q4_K_M.gguf", 9_115_883_936,
+        "658e7b698a9ad0a7bd061b9a676a48c5c6acc0cf8bb98e327d6b3c8b306cf523",
+    ),
+    "minicpm5:15b-a2.5b-iq3-m": (
+        "mradermacher/MiniCPM5-15B-A2.5B-i1-GGUF", "00d8b761f5d7408a6e45c521991d06b5e863d688",
+        "MiniCPM5-15B-A2.5B.i1-IQ3_M.gguf", 6_668_244_672,
+        "b32411b530c30fefa8869fc891d6c6c8ec7e53b8262017fafbb0c00eee913a62",
+    ),
+    "qwen3.8:27b-iq3-s": (
+        "unsloth/Qwen3.8-27B-GGUF", "4af51b3542f775b0a8e4b310bfb3f17e01c306c9",
+        "Qwen3.8-27B-UD-IQ3_S.gguf", 12_040_883_104,
+        "d847e2c1e4aa276e4b7b8e9ad7628050e61e165d49ab995407bc36677a6f3864",
+    ),
+}
 MAX_RUNTIME_BYTES = 2_000_000_000
 MAX_EXTRACTED_BYTES = 8_000_000_000
 _CPU_VARIANTS_REQUIRING_AVX512_OR_AVX_VNNI = frozenset({
@@ -264,13 +283,15 @@ class LlamaCppManagedRuntime:
         partial = destination.with_name(destination.name + ".part")
         digest = hashlib.sha256()
         total = 0
-        deadline = time.monotonic() + 1800
+        # Large weights need a realistic transfer window, unlike small runtime archives.
+        time_limit = max(1800, max_bytes // (1024 * 1024) + 600)
+        deadline = time.monotonic() + time_limit
         try:
             request = Request(url, headers={"User-Agent": "Local-AI-Hub/4"})
             with urlopen(request, timeout=timeout) as response, partial.open("wb") as output:
                 while True:
                     if time.monotonic() >= deadline:
-                        raise TimeoutError(f"Download exceeded the 1800-second limit: {urlsplit(url).hostname}")
+                        raise TimeoutError(f"Download exceeded the {time_limit}-second limit: {urlsplit(url).hostname}")
                     chunk = response.read(1024 * 1024)
                     if not chunk:
                         break
@@ -423,8 +444,38 @@ class LlamaCppManagedRuntime:
                     self._download(MODEL_URL, self.model_path, MODEL_SHA256, MAX_MODEL_BYTES, timeout=60)
             elif not self.model_path.is_file():
                 raise RuntimeError(f"The configured local managed model is missing: {self.model_path.name}")
+        self._provision_catalog_models()
         self._write_preset()
         return binary
+
+    def _provision_catalog_models(self) -> None:
+        features = self.config.get("features", {})
+        models = self.llama_config.get("models", {})
+        if not isinstance(features, dict) or features.get("pull_models_during_setup") is not True:
+            return
+        if not isinstance(models, dict):
+            return
+        for logical in managed_model_names(self.llama_config):
+            entry = models.get(logical)
+            asset = MANAGED_MODEL_ASSETS.get(logical)
+            if not isinstance(entry, dict) or asset is None:
+                continue
+            repo, revision, filename, size, digest = asset
+            if entry.get("model_filename") != filename:
+                continue
+            if entry.get("model_sha256") not in (None, digest):
+                continue  # explicit custom digest, not a catalog artifact
+            target = self.model_dir / filename
+            if target.is_symlink() or target.resolve().parent != self.model_dir.resolve():
+                raise RuntimeError(f"Managed model path is not a regular local asset: {filename}")
+            if target.is_file():
+                if target.stat().st_size != size:
+                    raise RuntimeError(f"Existing managed model has an unexpected size: {filename}")
+                continue
+            if target.exists() or shutil.disk_usage(self.model_dir).free < size + 1024**3:
+                raise RuntimeError(f"Insufficient disk space or invalid model path: {filename}")
+            url = f"https://huggingface.co/{repo}/resolve/{revision}/{filename}?download=true"
+            self._download(url, target, digest, size, timeout=60)
 
     def _find_server(self, root: Path) -> Path | None:
         """Find the binary matching the selected release platform.

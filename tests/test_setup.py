@@ -3090,6 +3090,26 @@ def test_managed_llama_setup_runs_only_when_selected(monkeypatch, capsys):
     assert "Skipping managed llama.cpp setup" in capsys.readouterr().out
 
 
+def test_mixed_setup_only_provisions_native_and_pulls_ollama_roles(monkeypatch):
+    cfg = {"ollama": {"enabled": True}, "features": {"pull_models_during_setup": True},
+           "llama_cpp": {"mode": "on", "backend": "cuda", "managed_with_ollama": True,
+                         "managed_model_logicals": ["native-a", "native-b"]},
+           "models": {"fast_code": "native-a", "opencode": "native-b", "vision": "vision-model"},
+           "preprocessing": {"model": "trained-prep"}}
+    invoked = []
+    class ManagedRuntime:
+        def __init__(self, config):
+            assert config is cfg
+        def provision(self):
+            invoked.append("provision")
+        def ensure_running(self):
+            raise AssertionError("setup must not own the mixed GPU router")
+    monkeypatch.setattr(setup, "LlamaCppManagedRuntime", ManagedRuntime)
+    assert setup.ensure_llama_cpp_for_setup(cfg)
+    assert invoked == ["provision"]
+    assert setup.configured_ollama_models(cfg) == ["vision-model", "trained-prep"]
+
+
 def test_managed_llama_setup_fails_closed_when_server_never_becomes_healthy(monkeypatch):
     class ManagedRuntime:
         def __init__(self, config):
