@@ -852,35 +852,17 @@ def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None)
                     "generic": {"context_tokens": 16384, "max_context_tokens": 24576, "max_prompt_tokens": 14000},
                 }
             })
-    intel_integrated = any(
-        str(gpu.get("vendor", "")).lower() == "intel" and bool(gpu.get("integrated"))
-        for gpu in gpus
-    )
+    has_integrated = any(bool(gpu.get("integrated")) for gpu in gpus)
     has_npu = bool(detected.get("npus"))
-    # Quantized model selection is pinned per role above. Hardware FP4 support
-    # alone does not qualify a model/backend variant for automatic selection.
-    if has_npu:
-        # Keep embeddings on auto so a missing/unsupported NPU can fall through
-        # to the next available GPU tier. Reranker follows the same route order.
+    # Auxiliary role device policies must not replace the pinned trained model
+    # artifacts. Auto routes try a usable NPU then iGPU (then other fallbacks).
+    # A model incompatible with an available NPU must still be able to run on
+    # the iGPU; explicit user/runtime overrides remain authoritative.
+    if has_npu or has_integrated:
         result = _deep_merge_dict(result, {
             "models": {
-                "embedding": "BAAI/bge-small-en-v1.5",
-                "embedding_backend": "openvino", "embedding_device": "NPU",
-                "reranker_backend": "openvino", "reranker_device": "NPU",
-                "reranker": "cross-encoder/ms-marco-MiniLM-L6-v2",
-            },
-            "features": {"reranker": True},
-            "openvino": {"enabled": True},
-        })
-    elif profile_name in ("integrated", "cpu") and intel_integrated:
-        # Let embeddings and reranker rank all present devices; keep OpenVINO
-        # available for Intel GPU/NPU candidates.
-        result = _deep_merge_dict(result, {
-            "models": {
-                "embedding": "BAAI/bge-small-en-v1.5",
                 "embedding_backend": "auto", "embedding_device": "auto",
                 "reranker_backend": "auto", "reranker_device": "auto",
-                "reranker": "cross-encoder/ms-marco-MiniLM-L6-v2",
             },
             "features": {"reranker": True},
             "openvino": {"enabled": True},

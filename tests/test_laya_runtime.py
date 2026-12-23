@@ -234,6 +234,18 @@ def test_managed_adapter_uses_worker_from_install_root_for_probe_and_inference(t
     assert session_calls[0]["worker"] == worker
 
 
+def test_laya_prefers_igpu_and_keeps_npu_for_retrieval():
+    igpu = candidate("xpu:0", "igpu")
+    dgpu = candidate("cuda:0", "dgpu")
+    npu = candidate("npu:0", "npu")
+    cpu = candidate("cpu", "cpu")
+    assert select_laya_device([npu, dgpu, cpu, igpu]) == igpu
+    assert select_laya_device([npu, dgpu, cpu]) == dgpu
+    assert select_laya_device([npu, cpu]) == cpu
+    with pytest.raises(RuntimeError, match="no available device"):
+        select_laya_device([npu])
+
+
 def test_laya_runs_on_available_device_without_quality_receipt(tmp_path):
     loads = []
     model = adapter(tmp_path, lambda path, *, device, expected_sha256: (

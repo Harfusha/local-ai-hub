@@ -49,7 +49,7 @@ from .laya_decisions import (
     _CATEGORY_INSTRUCTIONS,
 )
 
-_DEVICE_PRIORITY = {"npu": 0, "dgpu": 1, "igpu": 2, "cpu": 3}
+_DEVICE_PRIORITY = {"igpu": 0, "dgpu": 1, "cpu": 2, "npu": 3}  # NPU is reserved for retrieval.
 _LOGGER = logging.getLogger(__name__)
 _WORKER = Path(__file__).resolve().parents[2] / "tools" / "laya_runtime_worker.py"
 
@@ -312,6 +312,7 @@ def select_laya_device(candidates: Sequence[DeviceCandidate]) -> DeviceCandidate
         if isinstance(candidate, DeviceCandidate)
         and candidate.available
         and candidate.supports_laya
+        and candidate.device_class != "npu"
     ]
     if not usable:
         raise RuntimeError("no available device supports Laya")
@@ -611,7 +612,8 @@ class LayaRuntimeAdapter:
                 for candidate in self.device_candidates
                 if candidate.available
                 and candidate.supports_laya
-                and (not opencode_has_priority() or candidate.device_class in {"cpu", "npu", "igpu"}
+                and candidate.device_class != "npu"
+                and (not opencode_has_priority() or candidate.device_class in {"cpu", "igpu"}
                      or (candidate.device_class == "dgpu" and self._capacity_manager is not None))
                 and (candidate.provider, candidate.device) not in self._failed_devices
             ),

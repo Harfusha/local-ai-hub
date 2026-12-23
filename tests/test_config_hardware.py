@@ -290,6 +290,19 @@ def test_every_nvidia_profile_keeps_auto_retrieval_routes(profile: str) -> None:
     assert overrides["models"].get("reranker_device", "auto") == "auto"
 
 
+@pytest.mark.parametrize("npus", ([], [{"vendor": "intel"}]))
+def test_auxiliary_auto_routing_preserves_shipped_trained_models(npus):
+    detected = {"gpus": [{"vendor": "intel", "integrated": True},
+                         {"vendor": "nvidia", "integrated": False, "vram_mb": 16384}],
+                "npus": npus, "ram": {"total_gb": 32}}
+    overlay = profile_overrides("high", detected)
+    models = overlay["models"]
+    assert "embedding" not in models and "reranker" not in models
+    assert models["embedding_backend"] == models["reranker_backend"] == "auto"
+    assert models["embedding_device"] == models["reranker_device"] == "auto"
+    assert overlay["openvino"]["enabled"] is True
+
+
 def test_background_work_defaults_to_low_os_priority(tmp_path: Path):
     cfg = _config(tmp_path)
     assert cfg["preprocessing"]["cpu_priority"] == "idle"
