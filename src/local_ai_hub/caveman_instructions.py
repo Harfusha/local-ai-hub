@@ -33,6 +33,26 @@ class StagedInstruction:
     duration_seconds: float
 
 
+def caveman_flags(config: dict, model: str) -> tuple[bool, bool]:
+    """Resolve strict boolean per-model glob overrides, otherwise use global flags."""
+    from fnmatch import fnmatchcase
+    saving = config.get("token_saving", {})
+    if not isinstance(saving, dict):
+        return False, False
+    overrides = saving.get("caveman_by_model", {})
+    if isinstance(overrides, dict):
+        name = str(model).strip().lower()
+        routes = config.get("llama_cpp", {}).get("models", {})
+        route = routes.get(model, {}) if isinstance(routes, dict) else {}
+        served = str(route.get("served_model", "")).strip().lower() if isinstance(route, dict) else ""
+        for pattern, enabled in overrides.items():
+            if isinstance(pattern, str) and pattern and type(enabled) is bool and (
+                fnmatchcase(name, pattern.lower()) or (served and fnmatchcase(served, pattern.lower()))
+            ):
+                return enabled, enabled
+    return saving.get("compress_local_input") is True, saving.get("concise_local_output") is True
+
+
 def compact_local_prompt(
     prompt: str,
     system: str,

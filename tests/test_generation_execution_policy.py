@@ -1466,3 +1466,21 @@ def test_scheduler_admission_expiry_does_not_dispatch_or_retry(tmp_path):
     assert result["error_code"] == "scheduler_admission_timeout"
     assert result["terminal"] is True and result["retryable"] is False
     assert runtime.calls == []
+
+
+def test_caveman_fallback_uses_its_own_policy_and_original_prompt(tmp_path):
+    service, runtime, _ = _service(tmp_path)
+    fallback = "qwen3.8:27b"
+    service.config["models"]["general"] = fallback
+    service.config["token_saving"] = {"concise_local_output": True, "compress_local_input": True, "caveman_by_model": {"qwen*": False}}
+    service.model_policy = ModelExecutionPolicy(service.config)
+    runtime.behavior = lambda **_: {"error": "connection refused"} if len(runtime.calls) == 1 else runtime.completed()
+    budget = ExecutionBudget.from_request(service.config, {"execution_budget": {"max_model_calls": 2, "max_model_switches": 1, "max_retries": 1}})
+    prompt = "Classify this bounded  log: ERROR disk full."
+    with execution_budget_scope(budget):
+        result = service._generate(MODEL, prompt, SYSTEM, 64, 0.0, source="delegate:worker", priority=5, route={**ROUTE, "model": MODEL}, use_cache=False)
+    assert result["success"] is True, result
+    first, second = [call["payload"] for call in runtime.calls]
+    assert "Caveman style" in first["system"]
+    assert second["model"] == fallback and "Caveman style" not in second["system"]
+    assert second["prompt"] == prompt

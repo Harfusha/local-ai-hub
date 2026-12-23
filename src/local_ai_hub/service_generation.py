@@ -191,14 +191,26 @@ class ServiceGenerationMixin:
                 "operation_not_started": True, "terminal": True, "retryable": False,
             }
         saving = self.config.get("token_saving", {})
-        if not raw_mode and source != "complete_code" and (saving.get("concise_local_output") is True or saving.get("compress_local_input") is True):
-            from .caveman_instructions import compact_local_prompt
-            prompt, system = compact_local_prompt(
-                prompt, system,
-                input_enabled=saving.get("compress_local_input") is True,
-                output_enabled=saving.get("concise_local_output") is True and (format is None or not source.startswith("preprocess:")),
+        original_prompt, original_system = prompt, system
+
+        def candidate_text(candidate_model: str) -> tuple[str, str]:
+            if raw_mode or source == "complete_code":
+                return original_prompt, original_system
+            from .caveman_instructions import caveman_flags, compact_local_prompt
+            # Fine-tuned preprocessing keeps its existing global policy.
+            if source.startswith("preprocess:"):
+                input_enabled = saving.get("compress_local_input") is True
+                output_enabled = saving.get("concise_local_output") is True
+            else:
+                input_enabled, output_enabled = caveman_flags(self.config, candidate_model)
+            return compact_local_prompt(
+                original_prompt, original_system,
+                input_enabled=input_enabled,
+                output_enabled=output_enabled and (format is None or not source.startswith("preprocess:")),
                 structured=format is not None,
             )
+
+        prompt, system = candidate_text(model)
         resilience = self.config.get("resilience", {})
         # Queue admission and the overall caller deadline are separate budgets.
         request_timeout = max(0.05, float(self.config.get("server", {}).get("request_timeout_seconds", 300)))
@@ -281,33 +293,35 @@ class ServiceGenerationMixin:
             prompt_share = min(estimate_tokens(prompt), max(0, available - 256))
             max_tokens = min(max_tokens, max(256, available - prompt_share))
         def prepare_candidate(candidate: str, resource_options: Mapping[str, Any] | None = None) -> tuple[Any, dict[str, Any], Any]:
+            candidate_prompt, candidate_system = candidate_text(candidate)
+            candidate_fixed_tokens = fixed_input_tokens + estimate_tokens(candidate_system) - estimate_tokens(system)
             hint = self.model_policy.profile(
                 candidate, role=role, task_strategy=task_strategy,
-                input_tokens=estimate_tokens(prompt) + fixed_input_tokens,
+                input_tokens=estimate_tokens(candidate_prompt) + candidate_fixed_tokens,
                 output_tokens=max_tokens, background=source.startswith("preprocess:"), vram_free_mb=vram_free,
                 context_budget_factor=context_budget_factor,
                 resource_device=resource_device_for_model(getattr(self, "runtime", None), candidate),
             )
             candidate_limit = min(int(saving.get("max_local_input_tokens", 56000)),
-                                  hint.prompt_budget_tokens) - fixed_input_tokens
+                                  hint.prompt_budget_tokens) - candidate_fixed_tokens
             if candidate_limit < 64:
                 raise ValueError("context cannot fit the system prompt, output schema and request prompt")
-            candidate_prepared = fit_text(prompt, candidate_limit)
+            candidate_prepared = fit_text(candidate_prompt, candidate_limit)
             candidate_payload, candidate_profile = self.model_policy.apply_payload(
-                candidate, {"model": candidate, "prompt": candidate_prepared.text, "system": system,
+                candidate, {"model": candidate, "prompt": candidate_prepared.text, "system": candidate_system,
                             "stream": False, "keep_alive": self.config.get("ollama", {}).get("keep_alive", "-1"),
                             **({"raw": True, "think": False} if raw_mode else {}),
                             "options": {"num_predict": max_tokens, "temperature": float(temperature),
                                         **dict(resource_options or {}),
                                         **({"stop": list(stop)} if stop is not None else {})}},
                 role=role, task_strategy=task_strategy,
-                input_tokens=candidate_prepared.estimated_tokens + fixed_input_tokens,
+                input_tokens=candidate_prepared.estimated_tokens + candidate_fixed_tokens,
                 output_tokens=max_tokens, background=source.startswith("preprocess:"),
                 preserve_explicit_think=raw_mode, vram_free_mb=vram_free,
                 context_budget_factor=context_budget_factor,
                 resource_device=resource_device_for_model(getattr(self, "runtime", None), candidate),
             )
-            if candidate_prepared.estimated_tokens + fixed_input_tokens > candidate_profile.prompt_budget_tokens:
+            if candidate_prepared.estimated_tokens + candidate_fixed_tokens > candidate_profile.prompt_budget_tokens:
                 raise ValueError("selected context cannot fit the prepared prompt and system input")
             if format is not None:
                 candidate_payload["format"] = format
@@ -342,6 +356,7 @@ class ServiceGenerationMixin:
             **({"raw_prompt_identity": stable_hash({"prompt": prompt, "system": system, "stop": stop}),
                 "raw_transport_contract": 2} if raw_mode else {}),
             "model_substitution_contract": MODEL_SUBSTITUTION_CONTRACT_VERSION,
+            **({"caveman_by_model": stable_hash(saving["caveman_by_model"])} if isinstance(saving.get("caveman_by_model"), dict) and saving["caveman_by_model"] else {}),
             "independent_assessment": source.replace("-", "_").split(":", 1)[0] == "second_opinion" or source.endswith(":critic"),
         }
         norm_context_fp = stable_hash(normalize_context_for_hash(semantic_context_fingerprint)) if semantic_context_fingerprint else "no-context"
@@ -547,9 +562,11 @@ class ServiceGenerationMixin:
                     if candidate == str(effective_route.get("model") or "")
                     else role
                 )
+                attempt_prompt, attempt_system = candidate_text(candidate)
+                attempt_fixed_tokens = fixed_input_tokens + estimate_tokens(attempt_system) - estimate_tokens(system)
                 candidate_hint = self.model_policy.profile(
                     candidate, role=candidate_role, task_strategy=task_strategy,
-                    input_tokens=prepared.estimated_tokens + fixed_input_tokens,
+                    input_tokens=estimate_tokens(attempt_prompt) + attempt_fixed_tokens,
                     output_tokens=max_tokens, background=source.startswith("preprocess:"),
                     vram_free_mb=vram_free, context_budget_factor=context_budget_factor,
                     resource_device=resource_device_for_model(getattr(self, "runtime", None), candidate),
@@ -572,7 +589,7 @@ class ServiceGenerationMixin:
                     # relying on implicit server truncation or turning an outage into OOM.
                     candidate_prompt_budget = min(
                         int(saving.get("max_local_input_tokens", 56000)),
-                        candidate_hint.prompt_budget_tokens - fixed_input_tokens,
+                        candidate_hint.prompt_budget_tokens - attempt_fixed_tokens,
                     )
                     if candidate_prompt_budget < 64:
                         return {
@@ -580,13 +597,13 @@ class ServiceGenerationMixin:
                             "error": "context cannot fit the system prompt, output schema and request prompt",
                             "error_code": "context_budget_exceeded", "terminal": True, "retryable": False,
                         }
-                    candidate_prepared = fit_text(prepared.text, candidate_prompt_budget)
+                    candidate_prepared = fit_text(attempt_prompt, candidate_prompt_budget)
                     if candidate_prepared.truncated:
                         return {"success": False, "complete": False, "error_code": "context_budget_exceeded",
                                 "error": "The complete evidence does not fit the candidate context.",
                                 "terminal": True, "retryable": False, "operation_not_started": True}
                     budget_call = reserve_request_call(
-                        candidate_prepared.estimated_tokens + fixed_input_tokens,
+                        candidate_prepared.estimated_tokens + attempt_fixed_tokens,
                         max_tokens,
                     )
                     if budget_call.get("accepted") is not True:
@@ -599,7 +616,7 @@ class ServiceGenerationMixin:
                         }
                     payload, candidate_profile = self.model_policy.apply_payload(
                         candidate_model,
-                        {"model": candidate_model, "prompt": candidate_prepared.text, "system": system, "stream": False,
+                        {"model": candidate_model, "prompt": candidate_prepared.text, "system": attempt_system, "stream": False,
                          "keep_alive": self.config.get("ollama", {}).get("keep_alive", "-1"),
                          **({"raw": True, "think": False} if raw_mode else {}),
                          "options": {"num_predict": max_tokens, "temperature": float(temperature),
@@ -608,7 +625,7 @@ class ServiceGenerationMixin:
                                         if candidate_model == requested_model else {}),
                                      **({"stop": list(stop)} if stop is not None else {})}},
                         role=candidate_role, task_strategy=task_strategy,
-                        input_tokens=candidate_prepared.estimated_tokens + fixed_input_tokens,
+                        input_tokens=candidate_prepared.estimated_tokens + attempt_fixed_tokens,
                         output_tokens=max_tokens,
                         background=source.startswith("preprocess:"), preserve_explicit_think=raw_mode,
                         vram_free_mb=vram_free,

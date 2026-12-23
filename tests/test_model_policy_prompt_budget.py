@@ -140,3 +140,11 @@ def test_long_context_uses_measured_resident_capacity_and_respects_model_limit()
     assert resident.num_ctx == resident.max_ctx == 131072
     old_model = policy.profile("qwen2.5-coder:7b", role="fast", requested_ctx=131072, vram_free_mb=13000)
     assert old_model.num_ctx == old_model.max_ctx == 32768
+
+
+def test_caveman_model_overrides_apply_to_final_backend_payload():
+    policy = ModelExecutionPolicy({"token_saving": {"concise_local_output": True, "compress_local_input": True, "caveman_by_model": {"qwen*": False, "minicpm*": True}}})
+    for model, enabled in (("qwen3.8:27b", False), ("MiniCPM5:15b", True)):
+        for role in ("worker", "opencode", "planner"):
+            payload, _ = policy.apply_payload(model, {"prompt": "Keep the exact schema.", "system": "Return JSON."}, role=role)
+            assert ("Caveman style" in payload["system"]) is enabled

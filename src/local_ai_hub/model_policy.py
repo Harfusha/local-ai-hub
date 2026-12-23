@@ -542,7 +542,7 @@ class ModelExecutionPolicy:
         # Apply to semantic generation only, never raw completions or trained preprocessing.
         has_generation = bool(clean.get("prompt") or clean.get("messages"))
         if has_generation and not background and role != "complete_code" and clean.get("raw") is not True:
-            from .caveman_instructions import compact_local_prompt
+            from .caveman_instructions import caveman_flags, compact_local_prompt
             effort = profile.reasoning_effort
             tier_config = self._tier_cfg(profile.tier)
             configured_effort = tier_config.get("reasoning_effort")
@@ -555,8 +555,7 @@ class ModelExecutionPolicy:
                 "high": "Work through difficult dependencies, edge cases and verification thoroughly before answering.",
                 "max": "Use the deepest useful reasoning: decompose the task, examine competing explanations and verify all material constraints and edge cases. Stop when further reasoning adds no evidence.",
             }.get(effort, "") if configured_effort and explicit_think is not False else ""
-            saving = self.config.get("token_saving", {})
-            enabled = isinstance(saving, Mapping) and saving.get("concise_local_output") is True
+            _, enabled = caveman_flags(self.config, model)
             def instruction(system: str) -> str:
                 _, system = compact_local_prompt("", system, input_enabled=False, output_enabled=enabled, structured=True)
                 if effort_text and effort_text not in system:
