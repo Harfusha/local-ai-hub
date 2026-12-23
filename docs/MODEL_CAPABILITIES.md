@@ -148,6 +148,24 @@ supplies the embedding-space identity. Query dimensions and stored vector-space
 identity are still checked before semantic ranking so incompatible vectors are
 never mixed; lexical retrieval remains available when the runtime is unavailable.
 
+## Target hardware policy (planned, not an execution claim)
+
+The 2026-12-23 device-routing decision separates accelerator roles from the text capability ceiling. Preserve the pinned trained embedding, reranker, preprocessing and Laya checkpoints. Retrieval prefers a usable, compatible NPU, then an explicitly identified iGPU, then other supported providers/CPU. Preprocessing and Laya prefer an explicitly identified iGPU; do not treat an unpinned GPU alias, an unsupported runtime or a CPU fallback as proof of iGPU use. Dedicated GPU or CPU fallback is reported honestly, and unsupported Vulkan is not automatically enabled. These preferences do not qualify a previously unverified runtime.
+
+| Effective profile | Dedicated VRAM | Proposed text models | Default capability ceiling |
+| --- | --- | --- | --- |
+| `cpu` | None | Optional Qwen 3.5 2B Q4 if RAM permits | Deterministic/indexed tools, retrieval, simple extraction/classification; no complex local reasoning or autonomous coding |
+| `integrated` | Shared RAM, not dedicated VRAM | Optional Qwen 3.5 4B Q4; Gemma E4B QAT is an alternative, not a Smart qualification | Simple bounded assistance only, no complex coding; use actual shared-memory reserve |
+| `low` | <6 GiB | Qwen 3.5 2B or 4B Q4 according to actual fit | Simple extraction/classification/short summaries, no complex reasoning/delegation/scaffolding or autonomous work |
+| `balanced` | 6–<10 GiB | Qwen 3.5 4B or 9B Q4 if genuinely resident with context/reserve | Simple + bounded medium assistance; no autonomous complex coding |
+| `medium` | 10–<15 GiB | MiniCPM5 15B Q4/IQ3 according to actual fit; Gemma 12B Q4 alternative for role-specific needs | Fast + Smart advisory work, scoped code proposals; no default Max autonomous route |
+| `high` | 15–<20 GiB | MiniCPM5 15B Q4 + Qwen 3.8 27B IQ3 (reference RTX 5070 Ti measured) | Fast/Smart/Max, complex and standalone coding as permitted by the caller |
+| `max` | ≥20 GiB | Qwen 27B Q4 or a larger compatible MoE only when it fits with the intended context and measured quality | Full capable action set subject to the actual model/runtime/resource limits |
+
+Apple unified-memory thresholds remain separate; do not treat shared RAM as dedicated VRAM. All profiles retain deterministic project introspection, lexical/RAG retrieval and specialized preprocessing/Laya where the actual provider is usable. The model proposals for unmeasured hardware are estimates, not measured performance claims. On the reference Intel Core Ultra 155H iGPU, Qwen3.5 4B/9B prepared 3/10 and 2/10, direct difficult tasks 0/6 for Qwen3.5 4B and Qwen3-VL4B; Gemma E4B QAT direct 3/10 (one hard task), 16.46 tok/s and 6.16 GiB peak RAM. These do not support general Smart/Max routing there. On RTX 5070 Ti, Qwen3.8 IQ3 own preparation 5/6 complex tasks; MiniCPM Q4 normal Caveman 3/6 and much faster; Qwen Q4 partial offload was much slower. Do not equate model architecture or number of parameters with capability.
+
+Implementation should reuse the existing `CAPABILITY_REGISTRY`, `FeatureSet.operation_enabled` and operation/schema generation rather than create a separate matrix. At present, the registry's complex operations have advisory minimum `cpu`; actual Low/4 GiB effective config with text enabled still advertises `reason`, `delegate`, `solve`, `scaffold` and `submit`. Explicit `features.tasks=false` removes their MCP and generated instruction/skill guidance, as verified. Proposed minimum tiers: complex advisory reasoning/repo solve and full code generation at `medium`, narrowly bounded medium review/explore at `balanced`, autonomous work submission at `high`; retain job read/wait/cancel and deterministic operations on all profiles. Use the same effective gate for runtime, async dispatch, generated MCP selectors, instructions, skill descriptions, and hooks. Do not require per-request quality test receipts; model availability, resource fit and role qualification remain separate. Verify whole generated surface parity before deploying the capability policy.
+
 ## Capability profiles
 
 This table reports profile labels from `CAPABILITY_REGISTRY`. They do not
