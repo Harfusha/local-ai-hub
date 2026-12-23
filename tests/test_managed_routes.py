@@ -47,3 +47,21 @@ def test_opencode_never_reuses_approximate_generation_for_changed_numbers():
         query = f"Return strict JSON for {n} + 17."
         payload = {'model': 'minicpm', 'messages': [{'role': 'user', 'content': query}]}
         assert _proxy_semantic_scope('/api/chat', 'minicpm', 'proxy:opencode', None, payload, query) is None
+
+def test_mixed_inventory_lists_both_managed_models_and_preserves_ollama_vision():
+    from unittest.mock import Mock
+    from local_ai_hub.ollama import OllamaRuntime
+    runtime = OllamaRuntime.__new__(OllamaRuntime)
+    runtime.config = {'llama_cpp': {'managed_with_ollama': True, 'managed_model_logicals': ['mini', 'qwen'], 'fallback_to_ollama': False,
+        'models': {'mini': {'context_length': 131072}, 'qwen': {'context_length': 65536}}}}
+    runtime._meta_cache = {}; runtime._meta_cache_at = {}
+    runtime.request = Mock(return_value={'models': [{'name': 'vision', 'digest': 'a'*64}, {'name': 'mini', 'digest': 'b'*64}]})
+    runtime._online_llama_cpp_models = Mock(return_value=['mini','qwen','unselected'])
+    assert runtime.installed_models() == ['vision', 'mini', 'qwen']
+    rows = {r['name']: r for r in runtime.model_listing_inventory()['models']}
+    assert rows['vision']['backend'] == 'ollama' and rows['vision']['digest'] == 'a'*64
+    assert rows['mini']['backend'] == 'llama.cpp' and 'digest' not in rows['mini']
+    assert rows['qwen']['context_length'] == 65536
+    runtime._meta_cache = {}; runtime._meta_cache_at = {}; runtime._online_llama_cpp_models = Mock(return_value=None)
+    assert runtime.installed_models() == ['vision']
+    assert runtime.model_listing_inventory()['complete'] is False

@@ -1973,6 +1973,29 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                     continue
                 if normalized_digest is not None:
                     digests[name.strip().casefold()] = normalized_digest
+            llama = getattr(self, "config", {}).get("llama_cpp", {})
+            if isinstance(llama, dict) and llama.get("managed_with_ollama") is True:
+                managed = set(managed_model_names(llama))
+                online = self._online_llama_cpp_models()
+                if online is None:
+                    inventory_complete = False
+                    online = []
+                if llama.get("fallback_to_ollama") is not True:
+                    models = [name for name in models if name not in managed]
+                routes = llama.get("models", {})
+                for name in online:
+                    if name not in managed:
+                        continue
+                    if name not in models:
+                        models.append(name)
+                    entry = routes.get(name, {}) if isinstance(routes, dict) else {}
+                    context = entry.get("context_length") if isinstance(entry, dict) else None
+                    # Exact managed identity takes precedence over an Ollama tag
+                    # of the same name, including its unrelated digest.
+                    listing_details[name.strip().casefold()] = {
+                        "installed": True, "backend": "llama.cpp", "size_bytes": None,
+                        "context_length": context if type(context) is int and context > 0 else None,
+                    }
             self._meta_cache["installed"] = models
             self._meta_cache["model_listing_snapshot"] = {
                 "complete": inventory_complete,
