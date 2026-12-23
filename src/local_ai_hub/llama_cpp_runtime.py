@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .managed_routes import managed_model_names
+
 import hashlib
 import os
 import platform
@@ -218,7 +220,7 @@ class LlamaCppManagedRuntime:
             # The packaged builds have a known minimum surface. Optional newer
             # flags are never inferred from version labels or user config.
             options = frozenset({
-                "--load-mode", "--lazy-mode", "--no-repack", "--cache-type-k", "--cache-type-v", "--flash-attn",
+                "--load-mode", "--lazy-mode", "--no-repack", "--no-host", "--fit", "--cache-type-k", "--cache-type-v", "--flash-attn",
                 "--batch-size", "--ubatch-size", "--spec-type", "--spec-draft-n-max", "--model-draft",
                 "--n-cpu-moe",
             })
@@ -446,18 +448,17 @@ class LlamaCppManagedRuntime:
 
     def _configured_routes(self) -> tuple[int, list[tuple[str, str]]]:
         models = self.llama_config.get("models", {})
-        selected = self.llama_config.get("managed_model_logical")
-        if "managed_model_logical" in self.llama_config and (
-            not isinstance(selected, str) or not selected
-            or selected != selected.strip() or not isinstance(models, dict)
-            or not isinstance(models.get(selected), dict) or "vl" in selected.lower()
+        selected = managed_model_names(self.llama_config)
+        if ("managed_model_logical" in self.llama_config or "managed_model_logicals" in self.llama_config) and (
+            not selected or not isinstance(models, dict)
+            or any(not isinstance(models.get(name), dict) or "vl" in name.lower() for name in selected)
         ):
-            raise ValueError("llama_cpp.managed_model_logical must select one configured text model")
+            raise ValueError("llama_cpp.managed_model_logical or managed_model_logicals must identify unique configured text models")
         rows: list[tuple[str, str]] = []
         port = 12438
         if isinstance(models, dict):
             for logical, entry in models.items():
-                if selected is not None and logical != selected:
+                if selected and logical not in selected:
                     continue
                 if not isinstance(entry, dict):
                     continue
@@ -475,10 +476,10 @@ class LlamaCppManagedRuntime:
 
     def _uses_global_model_file(self) -> bool:
         models = self.llama_config.get("models")
-        selected = self.llama_config.get("managed_model_logical")
+        selected = managed_model_names(self.llama_config)
         if not isinstance(models, dict) or not models:
             return True
-        entries = [models.get(selected)] if selected is not None else list(models.values())
+        entries = [models.get(name) for name in selected] if selected else list(models.values())
         if not entries:
             return True
         for entry in entries:
@@ -503,7 +504,7 @@ class LlamaCppManagedRuntime:
                 raise ValueError(f"Invalid llama.cpp {option} cache type")
             cache_options.append(f"{option} = {value}")
         configured_models = self.llama_config.get("models", {})
-        if self.managed_model_sha256 is not None and self.llama_config.get("managed_model_logical") is None and isinstance(configured_models, dict):
+        if self.managed_model_sha256 is not None and len(managed_model_names(self.llama_config)) != 1 and isinstance(configured_models, dict):
             logical_models = [name for name, entry in configured_models.items() if isinstance(entry, dict) and "vl" not in str(name).lower()]
             if len(logical_models) > 1:
                 raise ValueError("A custom managed model may serve only one logical model")
@@ -535,7 +536,7 @@ class LlamaCppManagedRuntime:
             return resolved
 
         available_options = supported_options or frozenset({
-            "--load-mode", "--lazy-mode", "--no-repack", "--cache-type-k", "--cache-type-v", "--flash-attn",
+            "--load-mode", "--lazy-mode", "--no-repack", "--no-host", "--fit", "--cache-type-k", "--cache-type-v", "--flash-attn",
             "--batch-size", "--ubatch-size", "--spec-type", "--spec-draft-n-max", "--model-draft",
             "--n-cpu-moe",
             *(set() if not self.cuda_selected else {"--moe-cache-mib"}),
@@ -725,6 +726,16 @@ class LlamaCppManagedRuntime:
                     require_option("no_repack", "--no-repack", logical, no_repack)
                     resolved_model_options["no-repack"] = "true"
                     sections.append("no-repack = true")
+            if entry.get("no_host") is True and require_option("no_host", "--no-host", logical, True):
+                resolved_model_options["no-host"] = "true"
+                sections.append("no-host = true")
+            fit = entry.get("fit")
+            if fit is not None:
+                if fit not in ("on", "off"):
+                    raise ValueError(f"Invalid llama.cpp fit for {logical}")
+                if require_option("fit", "--fit", logical, fit):
+                    resolved_model_options["fit"] = fit
+                    sections.append(f"fit = {fit}")
             for key, option in (("threads", "threads"), ("threads_batch", "threads-batch")):
                 value = entry.get(key)
                 if value is not None:
@@ -751,7 +762,8 @@ class LlamaCppManagedRuntime:
                 recoveries[logical] = fallback
         if isinstance(configured, dict):
             for logical, entry in configured.items():
-                if self.llama_config.get("managed_model_logical") is not None and logical != self.llama_config["managed_model_logical"]:
+                selected = managed_model_names(self.llama_config)
+                if selected and logical not in selected:
                     continue
                 if not isinstance(entry, dict):
                     continue
@@ -815,7 +827,8 @@ class LlamaCppManagedRuntime:
         models = self.llama_config.get("models", {})
         if not isinstance(models, dict):
             return False
-        logical = self.llama_config.get("managed_model_logical")
+        names = managed_model_names(self.llama_config)
+        logical = names[0] if len(names) == 1 else None
         if isinstance(logical, str):
             entry = models.get(logical)
         elif len(models) == 1:
@@ -832,7 +845,8 @@ class LlamaCppManagedRuntime:
         if os.name != "nt" or not self._adaptive_moe_auto_load_mode_selected():
             return False
         models = self.llama_config.get("models", {})
-        logical = self.llama_config.get("managed_model_logical")
+        names = managed_model_names(self.llama_config)
+        logical = names[0] if len(names) == 1 else None
         entry = models.get(logical) if isinstance(logical, str) else next(iter(models.values()), None)
         if not isinstance(entry, dict):
             return False
@@ -888,7 +902,8 @@ class LlamaCppManagedRuntime:
         models = self.llama_config.get("models", {})
         if not isinstance(models, dict):
             return None
-        logical = self.llama_config.get("managed_model_logical")
+        names = managed_model_names(self.llama_config)
+        logical = names[0] if len(names) == 1 else None
         if isinstance(logical, str):
             entry = models.get(logical)
         elif len(models) == 1:

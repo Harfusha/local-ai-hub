@@ -1,6 +1,8 @@
 # Ollama model preparation, admission, and unloading extracted from ollama.py
 from __future__ import annotations
 
+from .managed_routes import managed_model_names
+
 import json
 import logging
 import math
@@ -452,7 +454,7 @@ class OllamaModelsMixin:
         check_active()
         llama_options = self.config.get("llama_cpp", {})
         mixed_target = (isinstance(llama_options, dict) and llama_options.get("managed_with_ollama") is True
-                        and model == llama_options.get("managed_model_logical"))
+                        and model in managed_model_names(llama_options))
         if mixed_target:
             if not callable(post_unload_admission):
                 raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "mixed_vram_admission_required"})
@@ -707,7 +709,7 @@ class OllamaModelsMixin:
         """Whether this model uses Ollama's unload-then-load preparation path."""
         try:
             llama = self.config.get("llama_cpp", {})
-            if isinstance(llama, dict) and llama.get("managed_with_ollama") is True and model == llama.get("managed_model_logical"):
+            if isinstance(llama, dict) and llama.get("managed_with_ollama") is True and model in managed_model_names(llama):
                 return True
             if str(self.config.get("llama_cpp", {}).get("mode", "auto")).strip().lower() == "off":
                 return bool(self.config.get("ollama", {}).get("enabled", False))
@@ -718,7 +720,7 @@ class OllamaModelsMixin:
     def requires_post_unload_admission(self, model: str) -> bool:
         llama = self.config.get("llama_cpp", {})
         return bool(isinstance(llama, dict) and llama.get("managed_with_ollama") is True
-                    and model == llama.get("managed_model_logical"))
+                    and model in managed_model_names(llama))
 
     def unload_model(
         self,

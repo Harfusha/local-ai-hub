@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from .managed_routes import managed_model_names
+
 import json
 import hashlib
 import logging
@@ -940,7 +942,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                                                on_request_attempt=on_request_attempt,
                                                task_strategy=task_strategy)
             if (mixed_lock is not None and not force_ollama and isinstance(payload, dict)
-                    and payload.get("model") == llama_cfg.get("managed_model_logical")
+                    and payload.get("model") in managed_model_names(llama_cfg)
                     and isinstance(result, dict) and "error" not in result and "_lah_provider" not in result):
                 result = {**result, "_lah_provider": "ollama", "fallback_used": True}
         except Exception as exc:
@@ -1002,9 +1004,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             not force_ollama and not llama_selected and isinstance(llama_config, dict)
             and llama_config.get("managed_with_ollama") is True
             and llama_config.get("mode") == "on" and llama_config.get("backend") == "cuda"
-            and isinstance(payload, dict) and payload.get("model") == llama_config.get("managed_model_logical")
-            and isinstance(llama_config.get("managed_model_logical"), str)
-            and bool(llama_config.get("managed_model_logical"))
+            and isinstance(payload, dict) and payload.get("model") in managed_model_names(llama_config)
         )
         llama_emitted = False
 

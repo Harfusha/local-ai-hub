@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from .managed_routes import managed_model_names
+
 import base64
 import copy
 import hashlib
@@ -363,16 +365,26 @@ def validate_config(data: dict[str, Any]) -> None:
         models = llama_cpp.get("models", {})
         if not isinstance(models, dict):
             raise ConfigError("llama_cpp.models must be a TOML table")
-        if "managed_model_logical" in llama_cpp:
-            logical = llama_cpp["managed_model_logical"]
-            if (not isinstance(logical, str) or not logical or logical != logical.strip() or "vl" in logical.lower()
-                    or not isinstance(models.get(logical), dict)):
-                raise ConfigError("llama_cpp.managed_model_logical must select one configured text model")
+        selected_models = managed_model_names(llama_cpp)
+        if "managed_model_logical" in llama_cpp or "managed_model_logicals" in llama_cpp:
+            if not selected_models or any("vl" in logical.lower() or not isinstance(models.get(logical), dict)
+                                          for logical in selected_models):
+                raise ConfigError("llama_cpp.managed_model_logical or managed_model_logicals must identify unique configured text models")
+            if len(selected_models) > 1:
+                if "managed_model_sha256" in llama_cpp:
+                    raise ConfigError("Multiple managed models require individual model files, not a global digest")
+                if any(not isinstance(models[logical].get("model_filename"), str) for logical in selected_models):
+                    raise ConfigError("Multiple managed models require individually configured model filenames")
+                routes = [models[name] for name in selected_models]
+                aliases = [str(route.get("served_model", name)).strip() for name, route in zip(selected_models, routes)]
+                urls = {str(route.get("url", "")).rstrip("/") for route in routes}
+                if len(set(aliases)) != len(aliases) or len(urls) != 1:
+                    raise ConfigError("Multiple managed models require unique served aliases on one loopback router")
         if "managed_with_ollama" in llama_cpp:
             mixed = llama_cpp["managed_with_ollama"]
             if not isinstance(mixed, bool):
                 raise ConfigError("llama_cpp.managed_with_ollama must be a boolean")
-            if mixed and (mode != "on" or backend != "cuda" or "managed_model_logical" not in llama_cpp
+            if mixed and (mode != "on" or backend != "cuda" or not selected_models
                           or not isinstance(data.get("ollama"), dict) or data["ollama"].get("enabled") is not True):
                 raise ConfigError("llama_cpp.managed_with_ollama requires enabled Ollama, managed CUDA, and an explicit model")
             if mixed and isinstance(data.get("smart_ollama"), dict) and bool(data["smart_ollama"].get("enabled", False)):
@@ -487,9 +499,12 @@ def validate_config(data: dict[str, Any]) -> None:
                 raise ConfigError(
                     f"llama_cpp.models.{model}.moe_ram_cache_mib requires MoE CPU experts"
                 )
-            no_repack = entry.get("no_repack")
-            if no_repack is not None and type(no_repack) is not bool:
-                raise ConfigError(f"llama_cpp.models.{model}.no_repack must be a boolean")
+            for key in ("no_repack", "no_host"):
+                flag = entry.get(key)
+                if flag is not None and type(flag) is not bool:
+                    raise ConfigError(f"llama_cpp.models.{model}.{key} must be a boolean")
+            if entry.get("fit") is not None and entry["fit"] not in ("on", "off"):
+                raise ConfigError(f"llama_cpp.models.{model}.fit must be on or off")
             kv_cache_types = {"f16", "q4_0", "q4_1", "iq4_nl"}
             for key in ("cache_type_k", "cache_type_v"):
                 value = entry.get(key)

@@ -1112,7 +1112,7 @@ class LlamaCppRuntimeTests(unittest.TestCase):
         for key, invalid in (("n_cpu_moe", True), ("n_cpu_moe", -1), ("n_cpu_moe", 1000),
                              ("moe_cache_mib", False), ("moe_cache_mib", -1), ("moe_cache_mib", 262145),
                              ("moe_cache_mib", "512"), ("load_mode", "direct-io"), ("load_mode", []),
-                             ("no_repack", 1), ("cache_type_k", "f16"), ("batch_size", 0),
+                             ("no_repack", 1), ("no_host", 1), ("fit", []), ("cache_type_k", "bf16"), ("batch_size", 0),
                              ("ubatch_size", 131073), ("lazy_mode", "sometimes"),
                               ("spec_type", "draft-unknown"), ("spec_draft_n_max", 257),
                               ("moe_cache_fit", 1), ("moe_cache_cpu_share", -0.01),

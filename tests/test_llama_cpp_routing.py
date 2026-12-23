@@ -1266,6 +1266,11 @@ class LlamaCppRoutingTests(unittest.TestCase):
 
         with patch("local_ai_hub.llama_cpp.socket.create_connection", side_effect=_connected_socket), patch("local_ai_hub.llama_cpp._open_interruptible_response", side_effect=lambda req, deadline, _stop: fake_urlopen(req, deadline - time.monotonic())):
             result = router.request_stream("/api/chat", {"model": "qwen2.5-coder:3b", "messages": []}, lambda _text: None, timeout=2)
+        self.assertEqual(result["model"], "qwen2.5-coder:3b")
+        from local_ai_hub.opencode_gateway import to_openai_completion
+        completion = to_openai_completion(result, request_id="native-chat-1")
+        self.assertEqual(completion["model"], "qwen2.5-coder:3b")
+        self.assertEqual(completion["choices"][0]["finish_reason"], "tool_calls")
         call = result["message"]["tool_calls"][0]
         self.assertEqual(call["id"], "c1")
         self.assertEqual(call["function"]["name"], "local_ai_repo")

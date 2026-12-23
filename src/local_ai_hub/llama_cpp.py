@@ -7,6 +7,8 @@ and process lifecycle live in :mod:`llama_cpp_runtime`.
 
 from __future__ import annotations
 
+from .managed_routes import managed_model_names
+
 import base64
 import ipaddress
 import json
@@ -804,7 +806,7 @@ class LlamaCppRouter:
     def _entry(self, model: str) -> tuple[dict[str, Any], str] | None:
         if not self._hardware_allows():
             return None
-        if self.settings.get("managed_with_ollama") is True and model != self.settings.get("managed_model_logical"):
+        if self.settings.get("managed_with_ollama") is True and model not in managed_model_names(self.settings):
             return None
         models = self.settings.get("models", {})
         raw = models.get(str(model or "").strip()) if isinstance(models, dict) else None
@@ -860,7 +862,7 @@ class LlamaCppRouter:
                 self._generation_lock.release()
 
     def supports_model(self, model: str) -> bool:
-        if self.settings.get("managed_with_ollama") is True and model != self.settings.get("managed_model_logical"):
+        if self.settings.get("managed_with_ollama") is True and model not in managed_model_names(self.settings):
             return False
         models = self.settings.get("models", {})
         return isinstance(models, dict) and isinstance(models.get(str(model or "").strip()), dict)
@@ -1191,10 +1193,10 @@ class LlamaCppRouter:
         if not isinstance(models, dict):
             return {"complete": False, "models": [], "errors": {"configuration": "invalid model map"}, "endpoint_status": {}, "endpoints": {}}
         if self.settings.get("managed_with_ollama") is True:
-            logical = self.settings.get("managed_model_logical")
-            if not isinstance(logical, str) or logical not in models:
+            names = managed_model_names(self.settings)
+            if not names or any(name not in models for name in names):
                 return {"complete": False, "models": [], "errors": {"configuration": "invalid managed model"}, "endpoint_status": {}, "endpoints": {}}
-            models = {logical: models[logical]}
+            models = {name: models[name] for name in names}
 
         by_endpoint: dict[str, list[str]] = {}
         errors: dict[str, str] = {}
@@ -1984,6 +1986,7 @@ class LlamaCppRouter:
         text = "".join(text_parts)
         result: dict[str, Any] = {
             "done": True,
+            "model": str(payload.get("model", "")).strip(),
             "response": text,
             "prompt_eval_count": prompt_tokens,
             "eval_count": output_tokens,

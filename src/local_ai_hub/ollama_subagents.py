@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from .managed_routes import managed_model_names
+
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -7,7 +9,7 @@ from .prompt_contracts import build_prompt
 
 
 def _installed_model_name(
-    requested: str, installed: set[str], *, ollama_alias: bool, reserved_model: str = "",
+    requested: str, installed: set[str], *, ollama_alias: bool, reserved_model: str = "", reserved_models: tuple[str, ...] = (),
 ) -> str | None:
     """Resolve Ollama's implicit latest tag without confusing registry ports."""
     if requested in installed:
@@ -23,7 +25,7 @@ def _installed_model_name(
         return None
     # The mixed backend routes its logical name to llama.cpp, where
     # default-tag equivalence is not defined.
-    if reserved_model and reserved_model in (requested, alternate):
+    if any(name in (requested, alternate) for name in (*reserved_models, reserved_model) if name):
         return None
     return alternate if alternate in installed else None
 
@@ -77,7 +79,7 @@ class OllamaSubagentCatalog:
         return bool(isinstance(ollama, dict) and ollama.get("enabled") is True
                     and isinstance(llama, dict) and llama.get("managed_with_ollama") is True
                     and llama.get("mode") == "on" and llama.get("backend") == "cuda"
-                    and isinstance(model, str) and model and model == llama.get("managed_model_logical"))
+                    and isinstance(model, str) and model and model in managed_model_names(llama))
 
     def resolve_for_runtime(
         self, name: str, runtime: Any, *, model_override: str = "",
@@ -95,10 +97,8 @@ class OllamaSubagentCatalog:
             ollama = self.config.get("ollama", {})
             llama = self.config.get("llama_cpp", {})
             alias = isinstance(ollama, dict) and ollama.get("enabled") is True
-            reserved = llama.get("managed_model_logical", "") if isinstance(llama, dict) else ""
-            if not isinstance(reserved, str) or not self.is_managed_model(reserved):
-                reserved = ""
-            installed = (_installed_model_name(selected, available, ollama_alias=alias, reserved_model=reserved)
+            reserved = tuple(name for name in managed_model_names(llama) if self.is_managed_model(name))
+            installed = (_installed_model_name(selected, available, ollama_alias=alias, reserved_models=reserved)
                          if available is not None else None)
             return replace(profile, model=installed or selected, model_fallback=False, model_fallback_reason=""), available
         return self.resolve(name, available_models=available), available
@@ -123,20 +123,18 @@ class OllamaSubagentCatalog:
             ollama = self.config.get("ollama", {})
             llama = self.config.get("llama_cpp", {})
             ollama_alias = isinstance(ollama, dict) and ollama.get("enabled") is True
-            reserved_model = llama.get("managed_model_logical", "") if isinstance(llama, dict) else ""
-            if not isinstance(reserved_model, str) or not self.is_managed_model(reserved_model):
-                reserved_model = ""
+            reserved_models = tuple(name for name in managed_model_names(llama) if self.is_managed_model(name))
             # The Ollama inventory does not describe the managed llama.cpp route.
             # Leave availability of that exact name to the actual provider.
             installed = (requested_model if self.is_managed_model(requested_model) else
                          _installed_model_name(requested_model, available_models, ollama_alias=ollama_alias,
-                                               reserved_model=reserved_model))
+                                               reserved_models=reserved_models))
             if installed is not None:
                 model = installed
             else:
                 fallback = (default_model if self.is_managed_model(default_model) else
                             _installed_model_name(default_model, available_models, ollama_alias=ollama_alias,
-                                                  reserved_model=reserved_model))
+                                                  reserved_models=reserved_models))
                 if fallback is not None:
                     model = fallback
                     model_fallback = True

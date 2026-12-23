@@ -14,6 +14,7 @@ sys.path.insert(0, str(root / "src"))
 from local_ai_hub import __version__
 from local_ai_hub.client import HubClient
 from local_ai_hub.config import load_config
+from local_ai_hub.managed_routes import managed_model_names
 from local_ai_hub.doctor_support import (
     inference_backend_online,
     installed_models_from_status,
@@ -127,7 +128,7 @@ vision_missing = bool(vision_model and installed and vision_model not in install
 vision_status_known = bool(installed) if inference_backend == "ollama" else bool(llama_online_models)
 if inference_backend == "ollama + llama.cpp (managed)":
     def mixed_available(model: str) -> bool | None:
-        return mixed_model_available(model, logical_model=str(llama_cfg.get("managed_model_logical", "")),
+        return mixed_model_available(model, logical_model=model if model in managed_model_names(llama_cfg) else "",
             ollama_models=installed, llama_models={name for name in llama_online_models if isinstance(name, str)},
             fallback=llama_cfg.get("fallback_to_ollama") is True)
     missing_models = [model for model in configured_generation if mixed_available(model) is False]

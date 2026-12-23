@@ -21,6 +21,7 @@ from typing import Any
 from local_ai_hub.artifacts import ArtifactStore
 from local_ai_hub.benchmark import HardwareBenchmarkRunner
 from local_ai_hub.config import load_config
+from local_ai_hub.managed_routes import managed_model_names
 from local_ai_hub.ollama import OllamaRuntime
 from local_ai_hub.scheduler import AffinityScheduler
 from local_ai_hub.task_qualification import persist_task_qualification, profile_evidence_rows, run_task_cases
@@ -58,7 +59,7 @@ def _evaluation_provider(config: dict[str, Any], args: argparse.Namespace) -> st
         mapped = native.get("models", {})
         explicit_native = (native.get("mode", "auto") != "off" and isinstance(mapped, dict)
                            and args.model in mapped and (native.get("managed_with_ollama") is not True
-                               or native.get("managed_model_logical") == args.model))
+                               or args.model in managed_model_names(native)))
         requested = "llama_cpp" if ollama.get("enabled") is False or explicit_native else "ollama"
     native["managed_with_ollama"] = False
     native["fallback_to_ollama"] = False

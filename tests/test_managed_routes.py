@@ -1,0 +1,42 @@
+from pathlib import Path
+
+from local_ai_hub.managed_routes import managed_model_names
+from local_ai_hub.llama_cpp import LlamaCppRouter
+from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime
+from local_ai_hub.ollama_subagents import OllamaSubagentCatalog
+
+
+def test_multiple_cuda_models_are_exactly_selected_and_have_independent_presets(tmp_path):
+    settings = {'mode': 'on', 'backend': 'cuda', 'managed_with_ollama': True,
+                'managed_model_logicals': ['minicpm', 'qwen'], 'models': {
+                    'minicpm': {'url': 'http://localhost:12438', 'served_model': 'hub-minicpm', 'model_filename': 'mini.gguf', 'context_length': 131072, 'no_host': True, 'fit': 'off'},
+                    'qwen': {'url': 'http://localhost:12438', 'served_model': 'hub-qwen', 'model_filename': 'qwen.gguf', 'context_length': 65536, 'load_mode': 'dio'},
+                    'not-selected': {'url': 'http://localhost:12438', 'served_model': 'other'},
+                }}
+    config = {'server': {'state_dir': str(tmp_path)}, 'ollama': {'enabled': True}, 'llama_cpp': settings}
+    runtime = LlamaCppManagedRuntime(config)
+    runtime.model_dir.mkdir(parents=True)
+    for name in ('mini.gguf', 'qwen.gguf'):
+        (runtime.model_dir/name).write_bytes(b'dummy')
+    assert runtime._configured_routes() == (12438, [('hub-minicpm','minicpm'), ('hub-qwen','qwen')])
+    assert not runtime._uses_global_model_file()
+    runtime._write_preset()
+    preset=(runtime.runtime_dir/'hub.models.ini').read_text(encoding='utf-8')
+    assert '[hub-minicpm]' in preset and '[hub-qwen]' in preset and '[other]' not in preset
+    assert 'models-max = 1' in preset and 'no-host = true' in preset and 'fit = off' in preset
+    assert 'ctx-size = 131072' in preset and 'ctx-size = 65536' in preset
+    router = LlamaCppRouter(config)
+    assert router.supports_model('minicpm') and router.supports_model('qwen')
+    assert not router.supports_model('not-selected')
+    catalog = OllamaSubagentCatalog(config)
+    assert catalog.is_managed_model('minicpm') and catalog.is_managed_model('qwen')
+    assert not catalog.is_managed_model('not-selected')
+
+
+def test_route_selection_rejects_ambiguous_malformed_or_duplicate_names():
+    assert managed_model_names({'managed_model_logical': 'one'}) == ('one',)
+    assert managed_model_names({'managed_model_logicals': ['one','two']}) == ('one','two')
+    for bad in ({'managed_model_logical':'one','managed_model_logicals':['two']},
+                {'managed_model_logicals':['one','one']}, {'managed_model_logicals':'one'},
+                {'managed_model_logicals':[' one']}, {'managed_model_logicals':[]}, {'managed_model_logical':None}):
+        assert managed_model_names(bad) == ()
