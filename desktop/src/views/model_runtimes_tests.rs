@@ -20,7 +20,7 @@ fn fixture() -> Value {
             "vram_used_pct": 25.0, "vram_used_mb": 4096, "vram_total_mb": 16384,
             "vram_available_mb": 12288, "pressure_level": "nominal", "policy_headroom_mb": 11000,
             "policy_measurement_basis": "dedicated_vram", "dynamic_context_tokens": 32768,
-            "throttle_background": false, "speculative_inference": {"recommended": true, "runtime_active": false}
+            "throttle_background": false, "speculative_inference": {"recommended": true, "runtime_active": false, "draft_model":"draft-example", "target_model":"target-example", "recommendation_reason":"pressure_recommends_speculation"}
         },
         "autotune": {"enabled": true, "min_samples": 2, "persistence_enabled": true,
             "models": {"model-a": {"samples": 5, "latency_ms": 1234.5, "load_ms": 0, "tps": 25.3}}},
@@ -218,6 +218,9 @@ fn search_runtime_workspace_shows_actual_devices_fallback_and_policy_without_wri
             "25.0% measured GPU memory use",
             "Background throttled",
             "Actually active",
+            "draft-example",
+            "target-example",
+            "runtime support is not verified",
         ] {
             assert!(
                 text.contains(label),

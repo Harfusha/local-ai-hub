@@ -642,6 +642,19 @@ fn vram_card(ui: &mut egui::Ui, locale: crate::settings::Locale, snapshot: &Valu
                         scalar(locale, &speculative["runtime_active"]),
                     );
                 });
+                for (label, key) in [("Draft model", "draft_model"), ("Target model", "target_model")] {
+                    field(ui, locale, label, scalar(locale, &speculative[key]));
+                }
+                let reason = match speculative["recommendation_reason"].as_str() {
+                    Some("pressure_recommends_speculation") => "Memory policy recommends a trial; runtime support is not verified.",
+                    Some("pressure_does_not_recommend") => "Memory policy does not recommend speculation.",
+                    Some("unconfigured") => "No model pair is configured.",
+                    Some("model_size_unknown") => "Model sizes are not known.",
+                    Some("draft_not_smaller_than_target") => "Draft model is not smaller than the target.",
+                    Some("telemetry_unavailable") => "Memory telemetry is unavailable.",
+                    _ => "Not reported",
+                };
+                field(ui, locale, "Recommendation reason", translations::text(locale, reason).into());
             }
             if data["pinned_model"].is_object() {
                 field(
