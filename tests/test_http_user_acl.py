@@ -84,6 +84,15 @@ def test_config_redaction_rejects_retired_users_by_presence(retired_value):
         http_server._redact_config_secrets({"security": {"users": retired_value}})
 
 
+def test_config_snapshot_exposes_only_boolean_caveman_flags():
+    cfg = {"token_saving": {"compress_local_input": True, "concise_local_output": False, "api_token": "secret", "other": "secret"}, "security": {"api_token": "secret"}}
+    result = http_server._redact_config_secrets(cfg)
+    assert result["token_saving"] == {"compress_local_input": True, "concise_local_output": False}
+    assert result["security"]["api_token"] == "[REDACTED]"
+    invalid = http_server._redact_config_secrets({"token_saving": {"compress_local_input": "secret", "concise_local_output": 1}})
+    assert invalid["token_saving"] == "[REDACTED]"
+
+
 def test_config_validation_rejects_retired_auth_fields_after_mutation():
     config = {"security": {"api_token": "secret"}}
     with pytest.raises(ConfigError, match="security.api_token was removed"):

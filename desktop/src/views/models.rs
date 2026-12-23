@@ -747,6 +747,7 @@ fn model_configuration_category(locale: crate::settings::Locale, category: &str)
         "vision" => "Vision",
         "openvino" => "OpenVINO",
         "model_execution" => "Execution profiles",
+        "token_saving" => "Caveman",
         _ => "Other settings",
     };
     translations::text(locale, label)
@@ -789,6 +790,9 @@ fn model_configuration_field(locale: crate::settings::Locale, key: &str) -> Stri
         "max_prompt_tokens" => translations::text(locale, "Maximum prompt tokens").to_owned(),
         "context_reserve_tokens" => translations::text(locale, "Reserved context tokens").to_owned(),
         "thinking" => translations::text(locale, "Thinking").to_owned(),
+        "reasoning_effort" => translations::text(locale, "Reasoning effort").to_owned(),
+        "compress_local_input" => translations::text(locale, "Compact local input").to_owned(),
+        "concise_local_output" => translations::text(locale, "Concise local output").to_owned(),
         _ => crate::records::localized_column_label(locale, field),
     };
     if parts.first() == Some(&"model_execution") && parts.len() >= 3 {
@@ -796,9 +800,12 @@ fn model_configuration_field(locale: crate::settings::Locale, key: &str) -> Stri
             "background" => translations::text(locale, "Background"),
             "fast" => translations::text(locale, "Fast"),
             "smart" => translations::text(locale, "Smart"),
+            "opencode" => translations::text(locale, "Max (OpenCode)"),
             _ => parts[1],
         };
         format!("{profile} · {label}")
+    } else if parts.first() == Some(&"token_saving") {
+        label
     } else if parts.first() == Some(&"llama_cpp") && parts.len() == 2 {
         label
     } else if let Some(model_fields) = key.strip_prefix("llama_cpp.models.") {

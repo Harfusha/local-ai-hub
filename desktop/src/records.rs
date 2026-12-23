@@ -731,6 +731,8 @@ pub fn model_configuration_entries(response: &Value) -> Vec<(String, String)> {
         ("vision", "cloud_provider"),
         ("openvino", "enabled"),
         ("openvino", "device_priority"),
+        ("token_saving", "compress_local_input"),
+        ("token_saving", "concise_local_output"),
     ];
     const EXECUTION_FIELDS: &[&str] = &[
         "context_tokens",
@@ -741,6 +743,7 @@ pub fn model_configuration_entries(response: &Value) -> Vec<(String, String)> {
         "max_prompt_tokens",
         "context_reserve_tokens",
         "thinking",
+        "reasoning_effort",
     ];
 
     fn push_scalar(entries: &mut Vec<(String, String)>, key: String, value: &Value) {
@@ -769,7 +772,7 @@ pub fn model_configuration_entries(response: &Value) -> Vec<(String, String)> {
             push_scalar(&mut entries, format!("{section}.{field}"), value);
         }
     }
-    for profile in ["background", "fast", "smart"] {
+    for profile in ["background", "fast", "smart", "opencode"] {
         for field in EXECUTION_FIELDS {
             if let Some(value) = config
                 .get("model_execution")
@@ -2392,7 +2395,7 @@ mod model_configuration_tests {
                 "ollama": {"enabled": true, "api_key": "must-not-display"},
                 "llama_cpp": {"mode": "auto", "fallback_to_ollama": true},
                 "vision": {"cloud_fallback_enabled": false, "cloud_provider": ""},
-                "model_execution": {"smart": {"context_tokens": 32768, "parallel": 2, "secret": "must-not-display"}}
+                "model_execution": {"fast": {"reasoning_effort":"medium"}, "smart": {"context_tokens": 32768, "parallel": 2, "reasoning_effort":"high", "secret": "must-not-display"}, "opencode": {"reasoning_effort":"max"}}, "token_saving": {"compress_local_input":true, "concise_local_output":false, "secret":"must-not-display"}
             }
         });
 
@@ -2413,6 +2416,15 @@ mod model_configuration_tests {
         assert!(entries
             .iter()
             .any(|(key, value)| key == "vision.cloud_provider" && value == "not configured"));
+        for (key, value) in [
+            ("model_execution.fast.reasoning_effort", "medium"),
+            ("model_execution.smart.reasoning_effort", "high"),
+            ("model_execution.opencode.reasoning_effort", "max"),
+            ("token_saving.compress_local_input", "true"),
+            ("token_saving.concise_local_output", "false"),
+        ] {
+            assert!(entries.iter().any(|entry| entry.0 == key && entry.1 == value), "missing {key}");
+        }
         assert!(entries.iter().all(|(key, value)| !key.contains("sha256")
             && !key.contains("secret")
             && value != "must-not-display"));

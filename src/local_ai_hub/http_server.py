@@ -626,6 +626,16 @@ def _redact_config_secrets(config: dict[str, Any]) -> dict[str, Any]:
     if cached is not None and cached[0] == config_stamp:
         return json.loads(cached[1])
     view = _redact_config(config)
+    # The generic redactor deliberately hides token-prefixed keys. Only expose
+    # these two strict boolean settings, never arbitrary token_saving values.
+    saving = config.get("token_saving")
+    if isinstance(saving, dict):
+        flags = {
+            key: saving[key] for key in ("compress_local_input", "concise_local_output")
+            if type(saving.get(key)) is bool
+        }
+        if flags:
+            view["token_saving"] = flags
     for key in ("_defaults_path", "_config_path", "_runtime_override_path"):
         if key in view:
             view[key] = _safe_config_file_label(view[key])
