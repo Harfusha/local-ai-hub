@@ -104,6 +104,28 @@ class TieredOllamaRuntime:
             return "smart", self.smart, self.fast
         return "fast", self.fast, self.smart
 
+    def residency_route_key(self, model: str, task_strategy: str | None) -> str | None:
+        """Coalesce only proven same-runner, equal-context foreground strategies."""
+        if task_strategy not in {"fast", "smart"}:
+            return None
+        tiers = self.policy.identity_tiers(model)
+        if not {"fast", "smart"}.issubset(tiers):
+            return None
+        if self._runtime_for_model(model, "fast")[1] is not self._runtime_for_model(model, "smart")[1]:
+            return None
+        fast = self.policy.profile(model, task_strategy="fast", resource_device="cpu")
+        smart = self.policy.profile(model, task_strategy="smart", resource_device="cpu")
+        if (fast.num_ctx, fast.max_ctx, fast.parallel_limit, fast.prompt_budget_tokens) != (
+            smart.num_ctx, smart.max_ctx, smart.parallel_limit, smart.prompt_budget_tokens
+        ):
+            return None
+        # Equal measured default/max alone is insufficient if configured
+        # expansion thresholds or context reserves differ.
+        keys = ("context_tokens", "large_context_tokens", "max_context_tokens", "context_reserve_tokens", "parallel")
+        if any(self.policy._tier_cfg("fast").get(key) != self.policy._tier_cfg("smart").get(key) for key in keys):
+            return None
+        return "shared-foreground:fast"
+
     def adaptive_moe_fit_for_model(self, model: str, *, task_strategy: str | None = None) -> bool:
         _, runtime, _ = self._runtime_for_model(model, task_strategy)
         provider = getattr(runtime, "adaptive_moe_fit_for_model", None)

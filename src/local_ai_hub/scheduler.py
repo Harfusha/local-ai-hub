@@ -1204,8 +1204,8 @@ class AffinityScheduler:
         model_key = str(model or "").strip().casefold()
         active_key = str(getattr(self, "_active_model", None) or "").strip().casefold()
         strategy_changed = (
-            self._task_strategy_routing()
-            and task_strategy != getattr(self, "_active_task_strategy", None)
+            not self._same_strategy_route(model or "", task_strategy, getattr(self, "_active_task_strategy", None),
+                isolated=bool(background or resource is not None or getattr(self, "_active_execution_resource", None) is not None))
         )
         active_route_changed = bool(active_key and (active_key != model_key or strategy_changed))
         can_defer_switch = bool(
@@ -3209,7 +3209,7 @@ class AffinityScheduler:
                                     record["outcome_unknown"] = True
                         for job in [j for j in self._pending if j.model == target_switch
                                     and (not self._task_strategy_routing() or (
-                                        preparation_job is not None and j.task_strategy == preparation_job.task_strategy
+                                        preparation_job is not None and self._same_runtime_route(j, preparation_job)
                                     ))
                                     and self._cpu_execution_key(j.execution_resource) == self._cpu_execution_key(execution_resource)]:
                             self._pending.remove(job)
@@ -3309,14 +3309,33 @@ class AffinityScheduler:
     def _task_strategy_routing(self) -> bool:
         return getattr(getattr(self, "runtime", None), "supports_task_strategy_routing", False) is True
 
+    def _strategy_route_key(self, model: str, strategy: str | None, *, isolated: bool = False) -> str | None:
+        if not self._task_strategy_routing():
+            return None
+        if not isolated:
+            resolver = getattr(self.runtime, "residency_route_key", None)
+            if callable(resolver):
+                try:
+                    key = resolver(model, strategy)
+                    if isinstance(key, str) and key:
+                        return key
+                except Exception:
+                    pass  # Unknown residency never coalesces distinct strategies.
+        return strategy
+
+    def _same_strategy_route(self, model: str, first: str | None, second: str | None, *, isolated: bool = False) -> bool:
+        return self._strategy_route_key(model, first, isolated=isolated) == self._strategy_route_key(model, second, isolated=isolated)
+
     def _job_matches_active_route(self, job: Job) -> bool:
         if job.model != self._active_model:
             return False
-        return not self._task_strategy_routing() or job.task_strategy == self._active_task_strategy
+        return self._same_strategy_route(job.model, job.task_strategy, getattr(self, "_active_task_strategy", None),
+            isolated=bool(job.background or job.execution_resource is not None or getattr(self, "_active_execution_resource", None) is not None))
 
     def _same_runtime_route(self, first: Job, second: Job) -> bool:
-        return first.model == second.model and (
-            not self._task_strategy_routing() or first.task_strategy == second.task_strategy
+        return first.model == second.model and self._same_strategy_route(
+            first.model, first.task_strategy, second.task_strategy,
+            isolated=bool(first.background or second.background or first.execution_resource is not None or second.execution_resource is not None),
         )
 
     def _models_waiting_from(self, jobs: list[Job], exclude: str | None = None) -> list[str]:
@@ -3327,7 +3346,7 @@ class AffinityScheduler:
                 exclude is not None and job.model == exclude and not self._task_strategy_routing()
             ):
                 continue
-            key = (job.model, job.task_strategy if self._task_strategy_routing() else None)
+            key = (job.model, self._strategy_route_key(job.model, job.task_strategy, isolated=bool(job.background or job.execution_resource is not None)))
             if key in seen:
                 continue
             seen.add(key)
@@ -3379,7 +3398,7 @@ class AffinityScheduler:
 
         groups: dict[tuple[str, str | None], list[Job]] = {}
         for job in candidates:
-            key = (job.model, job.task_strategy if self._task_strategy_routing() else None)
+            key = (job.model, self._strategy_route_key(job.model, job.task_strategy, isolated=bool(job.background or job.execution_resource is not None)))
             groups.setdefault(key, []).append(job)
 
         def score(item: tuple[tuple[str, str | None], list[Job]]) -> tuple[float, float, float]:
@@ -3431,7 +3450,8 @@ class AffinityScheduler:
         with self._cond:
             return any(
                 job.model == target
-                and (not self._task_strategy_routing() or job.task_strategy == task_strategy)
+                and self._same_strategy_route(target, job.task_strategy, task_strategy,
+                    isolated=bool(job.background or job.execution_resource is not None))
                 and self._cpu_execution_key(job.execution_resource) == self._cpu_execution_key(resource)
                 and not job.done.is_set()
                 and (job.cancel_event is None or not job.cancel_event.is_set())
@@ -3465,7 +3485,8 @@ class AffinityScheduler:
 
         def matches(job: Job) -> bool:
             return (job.model == target
-                    and (not self._task_strategy_routing() or job.task_strategy == task_strategy)
+                    and self._same_strategy_route(target, job.task_strategy, task_strategy,
+                    isolated=bool(job.background or job.execution_resource is not None))
                     and self._cpu_execution_key(getattr(job, "execution_resource", None)) == resource_key)
 
         def uncertain_preparation() -> None:
@@ -3502,8 +3523,8 @@ class AffinityScheduler:
                     prepare_kwargs["execution_admission"] = cpu_admission
                 active_model = str(getattr(self, "_active_model", None) or "").strip()
                 strategy_changed = (
-                    self._task_strategy_routing()
-                    and task_strategy != getattr(self, "_active_task_strategy", None)
+                    not self._same_strategy_route(target, task_strategy, getattr(self, "_active_task_strategy", None),
+                        isolated=bool(background or execution_resource is not None or getattr(self, "_active_execution_resource", None) is not None))
                 )
                 required_check = getattr(self.runtime, "requires_post_unload_admission", None)
                 requires_admission = False
@@ -3699,7 +3720,8 @@ class AffinityScheduler:
                 self._active_since = 0.0
             else:
                 if target != self._active_model or (
-                    self._task_strategy_routing() and task_strategy != self._active_task_strategy
+                    not self._same_strategy_route(target, task_strategy, getattr(self, "_active_task_strategy", None),
+                        isolated=bool(background or execution_resource is not None or getattr(self, "_active_execution_resource", None) is not None))
                 ):
                     self._stats["model_switches"] += 1
                     self._stats["successful_switch_time_ms"] = round(

@@ -210,3 +210,47 @@ def test_dispatch_reads_gpu_reservation_only_for_gpu_work(mode):
     scheduler._cond = Condition()
     scheduler._dispatch_loop()
     assert reads == ([True] if mode == "gpu" else [])
+
+
+@pytest.mark.parametrize("contexts_match", [True, False])
+def test_shared_model_reuses_only_compatible_foreground_residency(tmp_path, contexts_match):
+    from local_ai_hub.model_policy import ModelExecutionPolicy
+    from local_ai_hub.tiered_ollama import TieredOllamaRuntime
+
+    model = "small:1.5b"
+    fast_context, smart_context = 8192, 8192 if contexts_match else 16384
+    cfg = {"server": {"state_dir": str(tmp_path)}, "scheduler": {"switch_cooldown_seconds": 0},
+           "models": {"fast_code": model, "heavy_code": model, "opencode": model}, "model_execution": {
+               "fast": {"context_tokens": fast_context, "max_context_tokens": fast_context},
+               "smart": {"context_tokens": smart_context, "max_context_tokens": smart_context}}}
+    tiered = object.__new__(TieredOllamaRuntime)
+    tiered.config = cfg
+    tiered.policy = ModelExecutionPolicy(cfg)
+    tiered.fast, tiered.smart = object(), object()
+    prepared = []
+    def prepare(model, *, task_strategy, **_kwargs):
+        prepared.append((model, task_strategy))
+        return []
+    runtime = SimpleNamespace(supports_task_strategy_routing=True,
+        residency_route_key=tiered.residency_route_key,
+        prepare_model_for_strategy=prepare, loaded_models=lambda: [], loaded_model_details=lambda **_kw: [],
+        resource_status=fresh_gpu_resource)
+    scheduler = AffinityScheduler(runtime, cfg)
+    try:
+        for strategy in ("fast", "smart", "fast"):
+            result = scheduler.submit(model, source="test", execute=lambda: {"success": True},
+                                      wait_timeout=3, task_strategy=strategy)
+            assert result["success"] is True
+        assert prepared == ([(model, "fast")] if contexts_match else [(model, x) for x in ("fast", "smart", "fast")])
+        assert scheduler._stats["model_switches"] == len(prepared)
+        foreground = _job(1, model, 5, 0)
+        foreground.task_strategy = "fast"
+        background = _job(2, model, 5, 0, background=True)
+        background.task_strategy = "smart"
+        assert not scheduler._same_runtime_route(foreground, background)
+        cpu = _job(3, model, 5, 0)
+        cpu.task_strategy = "smart"
+        cpu.execution_resource = {"route_kind": "runtime_cpu"}
+        assert not scheduler._same_runtime_route(foreground, cpu)
+    finally:
+        scheduler.close()
