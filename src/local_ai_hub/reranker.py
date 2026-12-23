@@ -16,7 +16,10 @@ from typing import Any
 
 from .cache import SQLiteCache, SingleFlightGroup, SingleFlightWaitCancelled, TieredCache, stable_hash
 from .priority_gate import CooperativePriorityGate
-from .accelerators import automatic_embedding_candidates, openvino_cache_dir, openvino_device_candidates
+from .accelerators import (
+    automatic_embedding_candidates, onnx_model_kwargs, openvino_cache_dir,
+    openvino_device_candidates, verify_pinned_onnx_device,
+)
 from .state_paths import configured_state_dir
 from .model_file_identity import SNAPSHOT_MAX_BYTES as _SNAPSHOT_MAX_BYTES, snapshot_digest_info as _snapshot_digest_info
 from .model_lifecycle import acquire_locks, load_model, release_model, uses_torch_cuda
@@ -311,7 +314,10 @@ class Reranker:
         elif backend == "openvino":
             packages.append("optimum-intel")
         elif backend.startswith("onnx-"):
-            packages.append("onnxruntime")
+            packages.append({
+                "onnx-directml": "onnxruntime-directml", "onnx-cuda": "onnxruntime-gpu",
+                "onnx-vitisai": "onnxruntime-vitisai",
+            }.get(backend, "onnxruntime"))
             packages.append("optimum")
         identity = {
             "backend": backend, "device": str(device).casefold(),
@@ -588,7 +594,8 @@ class Reranker:
         }
         if self.backend == "onnx" or self.backend.startswith("onnx-"):
             requested = str(self.device).strip()
-            requested_provider = onnx_providers.get(requested.casefold())
+            pinned_directml = bool(re.fullmatch(r"DmlExecutionProvider:\d+", requested, re.IGNORECASE))
+            requested_provider = "DmlExecutionProvider" if pinned_directml else onnx_providers.get(requested.casefold())
             if self.backend == "onnx":
                 if requested.casefold() == "auto":
                     candidates = [
@@ -600,14 +607,15 @@ class Reranker:
                     return list(dict.fromkeys(candidates))
                 if requested_provider is None:
                     return []
-                return [(f"onnx-{requested_provider.removesuffix('ExecutionProvider').casefold()}", requested_provider)]
+                return [(f"onnx-{requested_provider.removesuffix('ExecutionProvider').casefold()}",
+                         requested if pinned_directml else requested_provider)]
 
             backend_provider = onnx_providers.get(self.backend.removeprefix("onnx-").casefold())
             if backend_provider is None:
                 return []
             if requested.casefold() not in {"auto", ""} and requested_provider != backend_provider:
                 return []
-            return [(self.backend, backend_provider)]
+            return [(self.backend, requested if pinned_directml else backend_provider)]
         if self.backend == "auto":
             requested = str(self.device).strip()
             if requested.lower() != "auto":
@@ -621,6 +629,8 @@ class Reranker:
                     return selected
                 if requested.lower() in {"directml", "dml", "dmlexecutionprovider"}:
                     return [("onnx-directml", "DmlExecutionProvider")]
+                if re.fullmatch(r"DmlExecutionProvider:\d+", requested, re.IGNORECASE):
+                    return [("onnx-directml", requested)]
                 if requested.lower() in {"vitisai", "vitisai-executionprovider"}:
                     return [("onnx-vitisai", "VitisAIExecutionProvider")]
                 return [("torch", requested)]
@@ -734,7 +744,7 @@ class Reranker:
                         max_length=self.max_length,
                         backend="onnx",
                         model_kwargs={
-                            "provider": str(device),
+                            **onnx_model_kwargs(str(device)),
                             "file_name": "onnx/model.onnx",
                             "export": True,
                         },
@@ -769,7 +779,7 @@ class Reranker:
                 kwargs["device"] = "cpu"
                 kwargs["backend"] = "onnx"
                 kwargs["model_kwargs"] = {
-                    "provider": str(device),
+                    **onnx_model_kwargs(str(device)),
                     "file_name": onnx_relative_path,
                     "export": False,
                 }
@@ -868,6 +878,8 @@ class Reranker:
                     if loaded_digest is None or loaded_digest != onnx_artifact_digest:
                         raise ValueError("cached ONNX artifact changed while CrossEncoder loaded it")
                     self._loaded_onnx_artifact_sha256 = loaded_digest
+                if backend == "onnx-directml" and ":" in str(device):
+                    verify_pinned_onnx_device(getattr(model, "transformers_model", None), str(device))
                 if backend == "openvino" and str(device).upper().startswith("NPU"):
                     ov_model = getattr(model, "transformers_model", None)
                     if ov_model is None:

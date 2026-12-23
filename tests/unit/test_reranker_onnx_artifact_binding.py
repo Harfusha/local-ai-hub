@@ -135,7 +135,8 @@ def test_onnx_candidate_reports_the_optional_runtime_extra_before_export(tmp_pat
     assert "local-nlp-onnx" in instance._load_error
 
 
-def test_onnx_load_uses_verified_export_cache_and_explicit_artifact(tmp_path, monkeypatch):
+@pytest.mark.parametrize("device", ["DmlExecutionProvider", "DmlExecutionProvider:1"])
+def test_onnx_load_uses_verified_export_cache_and_explicit_artifact(tmp_path, monkeypatch, device):
     model_path = tmp_path / "model"
     model_path.mkdir()
     (model_path / "config.json").write_text('{"model_type":"bert"}', encoding="utf-8")
@@ -147,6 +148,10 @@ def test_onnx_load_uses_verified_export_cache_and_explicit_artifact(tmp_path, mo
             self.path = Path(path)
             self.kwargs = kwargs
             cache_calls.append((self.path, kwargs))
+            self.transformers_model = types.SimpleNamespace(session=types.SimpleNamespace(
+                get_providers=lambda: ["DmlExecutionProvider", "CPUExecutionProvider"],
+                get_provider_options=lambda: {"DmlExecutionProvider": {"device_id": "1"}},
+            ))
 
         def save_pretrained(self, output):
             output_path = Path(output)
@@ -160,6 +165,10 @@ def test_onnx_load_uses_verified_export_cache_and_explicit_artifact(tmp_path, mo
             return [0.95 if document == "relevant" else 0.1 for _query, document in pairs]
 
     monkeypatch.setitem(sys.modules, "sentence_transformers", types.SimpleNamespace(CrossEncoder=FakeCrossEncoder))
+    monkeypatch.setitem(sys.modules, "onnxruntime", types.SimpleNamespace(
+        SessionOptions=type("SessionOptions", (), {}),
+        ExecutionMode=types.SimpleNamespace(ORT_SEQUENTIAL="sequential"),
+    ))
     optimum = types.ModuleType("optimum")
     optimum.__path__ = []
     monkeypatch.setitem(sys.modules, "optimum", optimum)
@@ -169,7 +178,7 @@ def test_onnx_load_uses_verified_export_cache_and_explicit_artifact(tmp_path, mo
     def make_reranker():
         instance = Reranker.__new__(Reranker)
         instance.backend = "auto"
-        instance.device = "DmlExecutionProvider"
+        instance.device = device
         instance.model_name = str(model_path)
         instance.max_length = 512
         instance.batch_size = 4
@@ -182,7 +191,7 @@ def test_onnx_load_uses_verified_export_cache_and_explicit_artifact(tmp_path, mo
         instance._loaded_onnx_artifact_sha256 = None
         instance.active_backend = None
         instance.active_device = None
-        instance._candidate_specs = lambda: [("onnx-directml", "DmlExecutionProvider")]
+        instance._candidate_specs = lambda: [("onnx-directml", device)]
         instance._local_snapshot_for_model = lambda: model_path
         instance._runtime_fingerprint = lambda *_args: "f" * 64
         return instance
@@ -193,11 +202,18 @@ def test_onnx_load_uses_verified_export_cache_and_explicit_artifact(tmp_path, mo
     assert first._loaded_onnx_artifact_sha256 == expected_digest
     assert cache_calls[0][1]["backend"] == "onnx"
     assert cache_calls[0][1]["model_kwargs"]["export"] is True
-    assert cache_calls[1][1]["model_kwargs"] == {
-        "provider": "DmlExecutionProvider",
-        "file_name": "onnx/model.onnx",
-        "export": False,
-    }
+    assert cache_calls[1][1]["model_kwargs"]["provider"] == "DmlExecutionProvider"
+    assert cache_calls[1][1]["model_kwargs"]["file_name"] == "onnx/model.onnx"
+    assert cache_calls[1][1]["model_kwargs"]["export"] is False
+    if ":" in device:
+        for _, call in cache_calls[:2]:
+            assert call["model_kwargs"]["provider_options"] == {"device_id": "1"}
+    else:
+        assert cache_calls[1][1]["model_kwargs"] == {
+            "provider": "DmlExecutionProvider",
+            "file_name": "onnx/model.onnx",
+            "export": False,
+        }
     assert cache_calls[1][0].name == "artifact"
     scores = first._model.predict([("question", "irrelevant"), ("question", "relevant")])
     assert scores == [0.1, 0.95]

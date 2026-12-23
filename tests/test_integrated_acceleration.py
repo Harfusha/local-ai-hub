@@ -123,12 +123,12 @@ def test_integrated_profile_is_conservative_and_accelerates_retrieval() -> None:
     base_cfg = profile_overrides("integrated")
     assert base_cfg["model_execution"]["fast"]["context_tokens"] == 8192
     assert base_cfg["model_execution"]["smart"]["max_context_tokens"] == 12288
-    assert cfg["models"]["embedding"] == "BAAI/bge-small-en-v1.5"
-    assert cfg["models"]["embedding_backend"] == "openvino"
-    assert cfg["models"]["embedding_device"] == "NPU"
-    assert cfg["models"]["reranker"] == "cross-encoder/ms-marco-MiniLM-L6-v2"
-    assert cfg["models"]["reranker_backend"] == "openvino"
-    assert cfg["models"]["reranker_device"] == "NPU"
+    assert "embedding" not in cfg["models"]
+    assert cfg["models"]["embedding_backend"] == "auto"
+    assert cfg["models"]["embedding_device"] == "auto"
+    assert "reranker" not in cfg["models"]
+    assert cfg["models"]["reranker_backend"] == "auto"
+    assert cfg["models"]["reranker_device"] == "auto"
     assert cfg["ollama"]["allow_integrated_gpu"] is False
     assert cfg["ollama"]["enable_vulkan"] is False
     assert cfg["ollama"]["gpu_overhead_bytes"] == 1024 * 1024 * 1024
@@ -578,15 +578,193 @@ def test_automatic_embedding_candidates_order_mixed_hardware_and_gate_directml(
     without_directml = accelerators.automatic_embedding_candidates({})
     assert without_directml == [
         ("openvino", "NPU"),
-        ("openvino", "GPU.0"),
         ("openvino", "GPU.1"),
+        ("openvino", "GPU.0"),
     ]
 
     monkeypatch.setattr(accelerators, "_onnx_providers", lambda: {"DmlExecutionProvider"})
-    with_directml = accelerators.automatic_embedding_candidates({})
-    assert with_directml == [
+    monkeypatch.setattr(accelerators, "_dxgi_adapters", lambda: [])
+    assert accelerators.automatic_embedding_candidates({}) == [
         ("openvino", "NPU"),
+        ("openvino", "GPU.1"),
         ("openvino", "GPU.0"),
         ("onnx-directml", "DmlExecutionProvider"),
-        ("openvino", "GPU.1"),
     ]
+
+
+def test_auto_acceleration_pins_actual_integrated_adapter_before_cuda(monkeypatch: pytest.MonkeyPatch):
+    snapshot = {
+        "npus": [{"vendor": "amd"}],
+        "gpus": [
+            {"vendor": "nvidia", "name": "NVIDIA GeForce RTX 5070 Ti", "integrated": False},
+            {"vendor": "amd", "name": "AMD Radeon(TM) Graphics", "integrated": True},
+        ],
+    }
+    monkeypatch.setattr(hardware, "detect_hardware", lambda _: snapshot)
+    monkeypatch.setattr(accelerators, "openvino_device_candidates", lambda *_: [])
+    monkeypatch.setattr(accelerators, "openvino_runtime", lambda: {})
+    monkeypatch.setattr(accelerators, "_torch_gpu_route_for_hardware",
+                        lambda _: ("sentence-transformers", "cuda"))
+    torch = types.SimpleNamespace(cuda=types.SimpleNamespace(
+        get_device_name=lambda _: "NVIDIA GeForce RTX 5070 Ti", device_count=lambda: 1),
+        version=types.SimpleNamespace(hip=None))
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setattr(accelerators, "_onnx_providers",
+                        lambda: {"DmlExecutionProvider", "VitisAIExecutionProvider"})
+    monkeypatch.setattr(accelerators, "_dxgi_adapters", lambda: [
+        {"device_id": 0, "vendor": "nvidia", "name": "NVIDIA GeForce RTX 5070 Ti"},
+        {"device_id": 1, "vendor": "amd", "name": "AMD Radeon(TM) Graphics"},
+    ])
+
+    expected = [
+        ("onnx-vitisai", "VitisAIExecutionProvider"),
+        ("onnx-directml", "DmlExecutionProvider:1"),
+        ("sentence-transformers", "cuda"),
+        ("onnx-directml", "DmlExecutionProvider:0"),
+    ]
+    assert accelerators.automatic_embedding_candidates({}) == expected
+    config = {"models": {"embedding_backend": "auto", "embedding_device": "auto",
+                         "reranker_backend": "auto", "reranker_device": "auto"}}
+    assert EmbeddingModel(config)._candidate_specs() == expected + [("sentence-transformers", "cpu")]
+    assert Reranker(config)._candidate_specs() == [
+        ("torch" if backend == "sentence-transformers" else backend, device)
+        for backend, device in expected
+    ] + [("torch", "cpu")]
+
+
+def test_openvino_device_type_beats_ambiguous_names(monkeypatch):
+    monkeypatch.setattr(hardware, "detect_hardware", lambda _: {"gpus": []})
+    monkeypatch.setattr(accelerators, "openvino_device_candidates", lambda *_: ["GPU.0", "GPU.1"])
+    monkeypatch.setattr(accelerators, "openvino_runtime", lambda: {
+        "device_names": {"GPU.0": "Intel Graphics", "GPU.1": "Intel Graphics"},
+        "device_types": {"GPU.0": "Type.DISCRETE", "GPU.1": "Type.INTEGRATED"},
+    })
+    monkeypatch.setattr(accelerators, "_onnx_providers", lambda: set())
+    assert accelerators.automatic_embedding_candidates({}) == [
+        ("openvino", "GPU.1"), ("openvino", "GPU.0"),
+    ]
+
+def test_pinned_directml_options_and_fail_closed_readback(monkeypatch):
+    class SessionOptions:
+        pass
+
+    monkeypatch.setitem(sys.modules, "onnxruntime", types.SimpleNamespace(
+        SessionOptions=SessionOptions,
+        ExecutionMode=types.SimpleNamespace(ORT_SEQUENTIAL="sequential"),
+    ))
+    options = accelerators.onnx_model_kwargs("DmlExecutionProvider:1")
+    assert options["provider"] == "DmlExecutionProvider"
+    assert options["provider_options"] == {"device_id": "1"}
+    assert options["session_options"].enable_mem_pattern is False
+    assert options["session_options"].execution_mode == "sequential"
+    assert options["use_io_binding"] is False
+    assert accelerators.onnx_model_kwargs("DmlExecutionProvider") == {"provider": "DmlExecutionProvider"}
+
+    session = types.SimpleNamespace(
+        get_providers=lambda: ["DmlExecutionProvider", "CPUExecutionProvider"],
+        get_provider_options=lambda: {"DmlExecutionProvider": {"device_id": "1"}},
+    )
+    transformer = types.SimpleNamespace(session=session)
+    accelerators.verify_pinned_onnx_device(transformer, "DmlExecutionProvider:1")
+    with pytest.raises(RuntimeError, match="different physical adapter"):
+        accelerators.verify_pinned_onnx_device(transformer, "DmlExecutionProvider:0")
+    session.get_providers = lambda: ["CPUExecutionProvider"]
+    with pytest.raises(RuntimeError, match="could not be activated"):
+        accelerators.verify_pinned_onnx_device(transformer, "DmlExecutionProvider:1")
+
+
+def test_vendor_ort_observed_version_supports_vitis_admission(monkeypatch):
+    from local_ai_hub.auxiliary_execution import auxiliary_identity
+    monkeypatch.setitem(sys.modules, "onnxruntime", types.SimpleNamespace(__version__="1.23.1"))
+    execution = auxiliary_identity(model_digest="a" * 64, provider="onnx-vitisai",
+                                   device="VitisAIExecutionProvider", payload={"input": ["hello"]},
+                                   contract="embedding-v1")
+    assert execution["runtime_version"] == "1.23.1"
+
+
+def test_openvino_probe_preserves_driver_device_type(monkeypatch):
+    from local_ai_hub import _openvino_probe
+    core = types.SimpleNamespace(
+        available_devices=["GPU.0", "GPU.1", "NPU"],
+        get_property=lambda device, key: (
+            "Intel Graphics" if key == "FULL_DEVICE_NAME" else
+            "Type.DISCRETE" if device == "GPU.0" else "Type.INTEGRATED"
+        ),
+    )
+    monkeypatch.setitem(sys.modules, "openvino", types.SimpleNamespace(Core=lambda: core, __version__="2026.1"))
+    inventory = _openvino_probe.inventory()
+    assert inventory["device_types"] == {"GPU.0": "Type.DISCRETE", "GPU.1": "Type.INTEGRATED"}
+
+@pytest.mark.parametrize("kind", ["embedding", "reranker"])
+def test_auto_npu_compile_rejection_loads_same_model_on_integrated_gpu(kind, monkeypatch, tmp_path):
+    routes = [("openvino", "NPU"), ("openvino", "GPU.0"),
+              ("sentence-transformers", "cuda")]
+    calls = []
+
+    class FakeModel:
+        prompts = {}
+        max_seq_length = 512
+
+        def __init__(self, model_name, **kwargs):
+            device = kwargs["model_kwargs"]["device"]
+            calls.append((model_name, device))
+            self.transformers_model = types.SimpleNamespace(
+                reshape=lambda *_: None, compile=self._compile_npu,
+                config=types.SimpleNamespace(max_position_embeddings=512),
+            )
+            self.auto_model = self.transformers_model
+
+        def _compile_npu(self):
+            raise RuntimeError("NPU shape is unsupported")
+
+        def __getitem__(self, _index):
+            return self
+
+    monkeypatch.setitem(sys.modules, "sentence_transformers", types.SimpleNamespace(
+        SentenceTransformer=FakeModel, CrossEncoder=FakeModel))
+    monkeypatch.setattr("local_ai_hub.embeddings.automatic_embedding_candidates", lambda _: routes.copy())
+    monkeypatch.setattr("local_ai_hub.reranker.automatic_embedding_candidates", lambda _: routes.copy())
+    cfg = {"server": {"state_dir": str(tmp_path)}, "models": {
+        "embedding": "BAAI/bge-small-en-v1.5", "embedding_backend": "auto", "embedding_device": "auto",
+        "reranker": "BAAI/bge-reranker-base", "reranker_backend": "auto", "reranker_device": "auto",
+    }}
+    instance = EmbeddingModel(cfg) if kind == "embedding" else Reranker(cfg)
+    assert (instance._ensure_st_model() if kind == "embedding" else instance._ensure_model())
+    assert instance.active_device == "GPU.0"
+    assert calls == [(instance.model_name, "npu"), (instance.model_name, "gpu.0")]
+
+
+def test_embedding_passes_pinned_directml_adapter_options(monkeypatch, tmp_path):
+    calls = []
+
+    class FakeModel:
+        prompts = {}
+        max_seq_length = 512
+        auto_model = types.SimpleNamespace(
+            config=types.SimpleNamespace(max_position_embeddings=512),
+            session=types.SimpleNamespace(
+                get_providers=lambda: ["DmlExecutionProvider", "CPUExecutionProvider"],
+                get_provider_options=lambda: {"DmlExecutionProvider": {"device_id": "1"}},
+            ),
+        )
+
+        def __init__(self, model_name, **kwargs):
+            calls.append((model_name, kwargs))
+
+        def __getitem__(self, _index):
+            return self
+
+    monkeypatch.setitem(sys.modules, "sentence_transformers", types.SimpleNamespace(SentenceTransformer=FakeModel))
+    monkeypatch.setitem(sys.modules, "onnxruntime", types.SimpleNamespace(
+        SessionOptions=type("SessionOptions", (), {}),
+        ExecutionMode=types.SimpleNamespace(ORT_SEQUENTIAL="sequential"),
+    ))
+    cfg = {"server": {"state_dir": str(tmp_path)}, "models": {
+        "embedding": "BAAI/bge-small-en-v1.5", "embedding_backend": "auto",
+        "embedding_device": "DmlExecutionProvider:1",
+    }}
+    embedding = EmbeddingModel(cfg)
+    assert embedding._load_candidate(0), embedding._load_error
+    assert embedding.active_device == "DmlExecutionProvider:1"
+    assert calls[0][0] == embedding.model_name
+    assert calls[0][1]["model_kwargs"]["provider_options"] == {"device_id": "1"}

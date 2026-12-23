@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 from functools import lru_cache
@@ -65,7 +66,9 @@ def openvino_device_candidates(config: dict[str, Any], requested: str = "auto") 
         exact = [device for device in available if _normalise_device(device) == requested_norm]
         if exact:
             return exact
-        family = [device for device in available if _normalise_device(device).split(".", 1)[0] == requested_norm.split(".", 1)[0]]
+        if "." in requested_norm:
+            return []
+        family = [device for device in available if _normalise_device(device).split(".", 1)[0] == requested_norm]
         if family:
             return family
         return []
@@ -81,6 +84,12 @@ def openvino_device_candidates(config: dict[str, Any], requested: str = "auto") 
     for device in available:
         if device not in result:
             result.append(device)
+    gpu_slots = [index for index, device in enumerate(result) if _normalise_device(device).startswith("GPU")]
+    gpu_devices = sorted((result[index] for index in gpu_slots),
+                         key=lambda item: {"integrated": 0, "discrete": 1, "unknown": 2}[
+                             _openvino_gpu_kind(runtime, item, [])])
+    for index, device in zip(gpu_slots, gpu_devices):
+        result[index] = device
     return result
 
 
@@ -118,109 +127,211 @@ def _onnx_providers() -> set[str]:
         return set()
 
 
-def automatic_embedding_candidates(config: dict[str, Any]) -> list[tuple[str, str]]:
-    """Probe installed accelerator runtimes and return routes in policy order.
+def _device_name_key(name: str) -> str:
+    name = re.sub(r"\((?:r|tm)\)|[®™]", "", str(name).casefold())
+    return " ".join(re.findall(r"[a-z0-9]+", name))
 
-    Discovery is intentionally based on runnable provider APIs, not hardware
-    profile labels. A candidate is still validated by loading the model; callers
-    retain CPU fallback when an installed provider cannot compile it.
-    """
-    candidates: list[tuple[str, str]] = []
+
+def _gpu_kind(vendor: str, name: str, gpus: list[Any]) -> str:
+    """Classify a *specific* adapter, not any other GPU found on the host."""
+    key = _device_name_key(name)
+    matches = {
+        "integrated" if item["integrated"] else "discrete"
+        for item in gpus if isinstance(item, dict)
+        and str(item.get("vendor", "")).casefold() == vendor
+        and _device_name_key(item.get("name", "")) == key
+        and isinstance(item.get("integrated"), bool)
+    }
+    if len(matches) == 1 and key:
+        return matches.pop()
+    if len(matches) > 1:
+        return "unknown"
+    if not key or re.fullmatch(r"gpu(?: \d+)?", key):
+        return "unknown"
+    # Recognize unambiguous product branding; a missing name/VRAM observation
+    # must not turn a generic OpenVINO GPU.0 into an integrated adapter.
+    if vendor == "intel":
+        if re.search(r"\barc (?:pro )?[ab]\d{2,4}m?\b", key) or "arc pro" in key:
+            return "discrete"
+        if any(part in key for part in ("arc graphics", "iris", "uhd", "integrated")):
+            return "integrated"
+    elif vendor == "amd":
+        from .hardware import _is_integrated_gpu
+        if _is_integrated_gpu(vendor, name):
+            return "integrated"
+        if re.search(r"\bradeon (?:rx|pro)\b", key):
+            return "discrete"
+    elif vendor == "nvidia" and any(part in key for part in ("geforce", "quadro", "rtx", "tesla")):
+        return "discrete"
+    return "unknown"
+
+
+@lru_cache(maxsize=1)
+def _dxgi_adapters() -> list[dict[str, Any]]:
+    """Read physical DXGI adapter indices; ORT DML's device_id uses this order."""
+    if os.name != "nt":
+        return []
+    import ctypes
+    from uuid import UUID
+
+    class AdapterDesc(ctypes.Structure):
+        _fields_ = [
+            ("description", ctypes.c_wchar * 128), ("vendor_id", ctypes.c_uint),
+            ("device_id", ctypes.c_uint), ("subsys_id", ctypes.c_uint),
+            ("revision", ctypes.c_uint), ("dedicated_video_memory", ctypes.c_size_t),
+            ("dedicated_system_memory", ctypes.c_size_t), ("shared_system_memory", ctypes.c_size_t),
+            ("luid", ctypes.c_uint * 2),
+        ]
+
+    def method(pointer: Any, index: int, result: Any, *args: Any) -> Any:
+        table = ctypes.cast(pointer, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+        return ctypes.WINFUNCTYPE(result, ctypes.c_void_p, *args)(table[index])
+
+    factory = ctypes.c_void_p()
     try:
-        from .hardware import detect_hardware
+        # IDXGIFactory::EnumAdapters, IDXGIAdapter::GetDesc. Preserve indices,
+        # including gaps for unsupported/software adapters. Never map WMI order.
+        iid = (ctypes.c_ubyte * 16).from_buffer_copy(UUID("7b7166ec-21c7-44ae-b21a-c9ae321ae369").bytes_le)
+        create = ctypes.WinDLL("dxgi").CreateDXGIFactory
+        create.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+        create.restype = ctypes.c_long
+        if create(ctypes.byref(iid), ctypes.byref(factory)) < 0 or not factory.value:
+            return []
+        enum_adapter = method(factory, 7, ctypes.c_long, ctypes.c_uint, ctypes.POINTER(ctypes.c_void_p))
+        adapters = []
+        vendors = {0x8086: "intel", 0x1002: "amd", 0x10DE: "nvidia", 0x5143: "qualcomm"}
+        for index in range(32):
+            adapter = ctypes.c_void_p()
+            result = enum_adapter(factory, index, ctypes.byref(adapter))
+            if result & 0xFFFFFFFF == 0x887A0002:  # DXGI_ERROR_NOT_FOUND
+                return adapters
+            if result < 0 or not adapter.value:
+                return []
+            try:
+                desc = AdapterDesc()
+                get_desc = method(adapter, 8, ctypes.c_long, ctypes.POINTER(AdapterDesc))
+                if get_desc(adapter, ctypes.byref(desc)) < 0:
+                    return []
+                vendor = vendors.get(desc.vendor_id)
+                if vendor and desc.description:
+                    adapters.append({"device_id": index, "vendor": vendor, "name": desc.description})
+            finally:
+                method(adapter, 2, ctypes.c_ulong)(adapter)
+        return []  # Truncated enumeration is not a complete physical mapping.
+    except (OSError, ValueError, TypeError):
+        return []
+    finally:
+        if factory.value:
+            method(factory, 2, ctypes.c_ulong)(factory)
 
-        hardware = detect_hardware("auto")
-    except Exception:
-        hardware = {}
-    npus = hardware.get("npus", []) if isinstance(hardware, dict) else []
-    gpus = hardware.get("gpus", []) if isinstance(hardware, dict) else []
+
+def _openvino_gpu_kind(runtime: dict[str, Any], device: str, gpus: list[Any]) -> str:
+    types = runtime.get("device_types", {})
+    kind = str(types.get(device, "")).lower().split(".")[-1] if isinstance(types, dict) else ""
+    if kind in {"integrated", "discrete"}:
+        return kind
+    names = runtime.get("device_names", {})
+    name = names.get(device, "") if isinstance(names, dict) else ""
+    return _gpu_kind("intel", name, gpus)
+
+
+def onnx_model_kwargs(device: str) -> dict[str, Any]:
+    """Pass the selected physical adapter index as ORT options, not a provider name."""
+    match = re.fullmatch(r"DmlExecutionProvider:(\d+)", str(device), re.IGNORECASE)
+    if not match:
+        return {"provider": str(device)}
+    import onnxruntime as ort
+
+    session_options = ort.SessionOptions()
+    session_options.enable_mem_pattern = False
+    session_options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+    return {
+        "provider": "DmlExecutionProvider",
+        "provider_options": {"device_id": match[1]},
+        "session_options": session_options,
+        "use_io_binding": False,
+    }
+
+
+def verify_pinned_onnx_device(transformer: Any, device: str) -> None:
+    """Reject silent CPU or wrong-index fallback from a physically pinned DML route."""
+    match = re.fullmatch(r"DmlExecutionProvider:(\d+)", str(device), re.IGNORECASE)
+    if not match:
+        return
+    session = getattr(transformer, "session", None)
+    if session is None:
+        session = getattr(transformer, "model", None)
+    get_providers = getattr(session, "get_providers", None)
+    if not callable(get_providers) or not get_providers() or get_providers()[0] != "DmlExecutionProvider":
+        raise RuntimeError("Pinned DirectML adapter could not be activated")
+    get_options = getattr(session, "get_provider_options", None)
+    options = get_options() if callable(get_options) else {}
+    selected = options.get("DmlExecutionProvider", {}).get("device_id")
+    if selected is not None and str(selected) != match[1]:
+        raise RuntimeError("DirectML activated a different physical adapter")
+
+
+def automatic_embedding_candidates(config: dict[str, Any]) -> list[tuple[str, str]]:
+    """NPU, proven integrated GPU, dedicated GPU, unknown provider, then caller CPU."""
+    hardware = config.get("_hardware") if isinstance(config, dict) else None
+    if not isinstance(hardware, dict) or not hardware:
+        try:
+            from .hardware import detect_hardware
+            hardware = detect_hardware("auto")
+        except Exception:
+            hardware = {}
+    npus = hardware.get("npus", [])
+    gpus = hardware.get("gpus", [])
+    if not isinstance(npus, list):
+        npus = []
+    if not isinstance(gpus, list):
+        gpus = []
     openvino_devices = openvino_device_candidates(config, "auto")
+    providers = _onnx_providers()
+    routes: dict[str, list[tuple[str, str]]] = {
+        "npu": [], "integrated": [], "discrete": [], "unknown": [],
+    }
 
-    # NPU routes always precede GPU routes. OpenVINO's NPU plugin is currently
-    # the native Intel path; Vitis AI is used only when its ORT provider exists.
-    if any(str(device).upper().startswith("NPU") for device in openvino_devices):
-        candidates.append(("openvino", next(device for device in openvino_devices if str(device).upper().startswith("NPU"))))
-    if any(isinstance(item, dict) and str(item.get("vendor", "")).lower() == "amd" for item in npus):
-        if "VitisAIExecutionProvider" in _onnx_providers():
-            candidates.append(("onnx-vitisai", "VitisAIExecutionProvider"))
+    for device in openvino_devices:
+        if str(device).upper().startswith("NPU"):
+            routes["npu"].append(("openvino", device))
+    if ("VitisAIExecutionProvider" in providers
+            and any(isinstance(item, dict) and str(item.get("vendor", "")).lower() == "amd" for item in npus)):
+        routes["npu"].append(("onnx-vitisai", "VitisAIExecutionProvider"))
 
-    # CUDA is the preferred dGPU path for NVIDIA and supported AMD ROCm builds.
     torch_route = _torch_gpu_route_for_hardware(gpus)
-    torch_gpu_candidate: tuple[str, str] | None = None
-    discrete: list[dict[str, Any]] = []
     if torch_route is not None:
         try:
             import torch
-
-            is_amd_rocm = bool(getattr(getattr(torch, "version", None), "hip", None))
-            torch_name = str(torch.cuda.get_device_name(0) or "")
+            vendor = "amd" if bool(getattr(getattr(torch, "version", None), "hip", None)) else "nvidia"
+            count = max(1, int(torch.cuda.device_count()))
+            for index in range(count):
+                try:
+                    kind = _gpu_kind(vendor, torch.cuda.get_device_name(index), gpus)
+                except Exception:
+                    kind = "unknown"
+                routes[kind].append(torch_route if index == 0 else ("sentence-transformers", f"cuda:{index}"))
         except Exception:
-            is_amd_rocm = False
-            torch_name = ""
-        vendor = "amd" if is_amd_rocm else "nvidia"
-        vendor_gpus = [item for item in gpus if isinstance(item, dict) and str(item.get("vendor", "")).lower() == vendor]
-        discrete = [item for item in vendor_gpus if not bool(item.get("integrated"))]
-        integrated = [item for item in vendor_gpus if bool(item.get("integrated"))]
-        if not vendor_gpus and torch_name:
-            try:
-                from .hardware import _is_integrated_gpu
+            routes["unknown"].append(torch_route)
 
-                is_integrated = _is_integrated_gpu(vendor, torch_name)
-            except Exception:
-                is_integrated = False
-            (integrated if is_integrated else discrete).append({"vendor": vendor, "name": torch_name})
-        target = discrete or integrated
-        torch_gpu_candidate = torch_route if target else None
-        if discrete and torch_gpu_candidate is not None:
-            candidates.append(torch_gpu_candidate)
-
-    # Classify OpenVINO GPU device names so Intel Arc dGPUs remain ahead of
-    # shared-memory iGPUs when both are present.
     runtime = openvino_runtime()
-    names = runtime.get("device_names", {}) if isinstance(runtime, dict) else {}
-    openvino_discrete: list[tuple[str, str]] = []
-    openvino_integrated: list[tuple[str, str]] = []
     for device in openvino_devices:
-        if not str(device).upper().startswith("GPU"):
-            continue
-        name = str(names.get(device, device)) if isinstance(names, dict) else str(device)
-        try:
-            from .hardware import _is_integrated_gpu
+        if str(device).upper().startswith("GPU"):
+            kind = _openvino_gpu_kind(runtime, device, gpus)
+            routes[kind].append(("openvino", device))
 
-            is_integrated = _is_integrated_gpu("intel", name)
-        except Exception:
-            is_integrated = False
-        (openvino_integrated if is_integrated else openvino_discrete).append(("openvino", device))
-    candidates.extend(openvino_discrete)
+    if "DmlExecutionProvider" in providers and gpus:
+        adapters = _dxgi_adapters()
+        if adapters:
+            for adapter in adapters:
+                kind = _gpu_kind(adapter["vendor"], adapter["name"], gpus)
+                routes[kind].append(("onnx-directml", f"DmlExecutionProvider:{adapter['device_id']}"))
+        else:
+            # Unknown default adapter: never label it integrated based on mere
+            # existence of an iGPU, or let it preempt a positively identified one.
+            routes["unknown"].append(("onnx-directml", "DmlExecutionProvider"))
 
-    # A DirectML device is ranked as dedicated if hardware inventory finds any
-    # dedicated adapter; otherwise it joins the integrated-GPU tier.
-    directml = "DmlExecutionProvider" in _onnx_providers() and bool(gpus)
-    has_dedicated_gpu = any(isinstance(item, dict) and not bool(item.get("integrated")) for item in gpus)
-    if directml and has_dedicated_gpu:
-        candidates.append(("onnx-directml", "DmlExecutionProvider"))
-
-    # A supported ROCm APU may expose only an integrated GPU. Place it after
-    # dedicated routes and alongside the integrated OpenVINO/DX12 choices.
-    if torch_gpu_candidate is not None and not discrete:
-        candidates.append(torch_gpu_candidate)
-
-    candidates.extend(openvino_integrated)
-    # DirectML is the broad Windows DX12 route for detected integrated adapters.
-    # ONNX Runtime chooses its default adapter; explicit device pinning remains
-    # available through vendor-native routes where the runtime exposes it.
-    if directml and not has_dedicated_gpu:
-        candidates.append(("onnx-directml", "DmlExecutionProvider"))
-
-    # Stable de-duplication; CPU is appended by EmbeddingModel under auto policy.
-    result: list[tuple[str, str]] = []
-    seen: set[tuple[str, str]] = set()
-    for backend, device in candidates:
-        key = (backend, str(device).upper())
-        if key not in seen:
-            seen.add(key)
-            result.append((backend, device))
-    return result
+    return list(dict.fromkeys(candidate for group in routes.values() for candidate in group))
 
 
 def openvino_cache_dir(config: dict[str, Any]) -> Path | None:
@@ -262,6 +373,8 @@ def _configured_candidates(
             return selected
         if requested.lower() in {"directml", "dml", "dmlexecutionprovider"}:
             return [("onnx-directml", "DmlExecutionProvider")]
+        if re.fullmatch(r"DmlExecutionProvider:\d+", requested, re.IGNORECASE):
+            return [("onnx-directml", requested)]
         if requested.lower() in {"vitisai", "vitisai-executionprovider"}:
             return [("onnx-vitisai", "VitisAIExecutionProvider")]
         return [(cpu_backend, requested)]

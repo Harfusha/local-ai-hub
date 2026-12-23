@@ -12,6 +12,7 @@ from contextvars import ContextVar
 import hashlib
 import importlib.metadata
 import json
+import sys
 from typing import Any, Iterator
 
 from .budget import estimate_tokens
@@ -231,10 +232,17 @@ independent tokenizer must provide its observed digest explicitly.
         package = {"torch": "torch", "sentence-transformers": "sentence-transformers",
                    "openvino": "openvino", "onnx-cpu": "onnxruntime",
                    "onnx-cuda": "onnxruntime-gpu", "onnx-directml": "onnxruntime-directml"}.get(provider)
-        try:
-            runtime_version = importlib.metadata.version(package) if package else None
-        except importlib.metadata.PackageNotFoundError:
-            runtime_version = None
+        # Vendor ORT distributions expose the same already-loaded runtime
+        # module, even when their distribution names differ (e.g. Vitis AI).
+        if str(provider).startswith("onnx-"):
+            version = getattr(sys.modules.get("onnxruntime"), "__version__", None)
+            if isinstance(version, str) and version.strip():
+                runtime_version = version
+        if runtime_version is None:
+            try:
+                runtime_version = importlib.metadata.version(package) if package else None
+            except importlib.metadata.PackageNotFoundError:
+                runtime_version = None
     identity = {
         "model_digest": model_digest, "provider": provider, "device": device,
         "runtime_version": runtime_version, "quantization": quantization,

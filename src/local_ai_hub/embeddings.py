@@ -23,7 +23,10 @@ from typing import Any
 
 from .cache import SQLiteCache, SingleFlightGroup, TieredCache, stable_hash
 from .priority_gate import CooperativePriorityGate
-from .accelerators import automatic_embedding_candidates, openvino_cache_dir, openvino_device_candidates
+from .accelerators import (
+    automatic_embedding_candidates, onnx_model_kwargs, openvino_cache_dir,
+    openvino_device_candidates, verify_pinned_onnx_device,
+)
 from .state_paths import configured_state_dir
 from .model_lifecycle import acquire_locks, load_model, release_model, uses_torch_cuda
 from .execution_admission import request_budgeted
@@ -951,6 +954,8 @@ class EmbeddingModel:
                     return selected
                 if requested.lower() in {"directml", "dml", "dmlexecutionprovider"}:
                     return [("onnx-directml", "DmlExecutionProvider")]
+                if re.fullmatch(r"DmlExecutionProvider:\d+", requested, re.IGNORECASE):
+                    return [("onnx-directml", requested)]
                 if requested.lower() in {"vitisai", "vitisai-executionprovider"}:
                     return [("onnx-vitisai", "VitisAIExecutionProvider")]
                 return [("sentence-transformers", requested)]
@@ -1071,7 +1076,7 @@ class EmbeddingModel:
                 # local_files_only below prevents fetching uncached model weights.
                 kwargs["device"] = "cpu"
                 kwargs["backend"] = "onnx"
-                kwargs["model_kwargs"] = {"provider": str(device)}
+                kwargs["model_kwargs"] = onnx_model_kwargs(str(device))
             def _load_st(name: str, kw: dict[str, Any]) -> Any:
                 from sentence_transformers import SentenceTransformer
                 try:
@@ -1142,6 +1147,8 @@ class EmbeddingModel:
                             raise RuntimeError("OpenVINO NPU model does not expose a reshapeable transformer")
                         ov_model.reshape(1, int(model.max_seq_length))
                         ov_model.compile()
+                if backend == "onnx-directml" and ":" in str(device):
+                    verify_pinned_onnx_device(getattr(model[0], "auto_model", None), str(device))
                 if backend == "openvino" and export_cache_path is not None and not loaded_from_export_cache:
                     _persist_openvino_export(model, export_cache_path)
                 return model
@@ -1386,9 +1393,10 @@ class EmbeddingModel:
                     return None, backend
                 # OpenVINO may discover an NPU but reject a particular model/shape
                 # at first inference. Advance to iGPU/CPU instead of poisoning RAG.
-                if self.backend == "openvino" and self.active_backend == "openvino":
+                if (self.backend in {"auto", "openvino"} and self.active_backend == "openvino"
+                        or self.backend == "auto" and str(self.active_backend or "").startswith("onnx-")):
                     failed = self.active_device or "openvino"
-                    self._load_error = f"openvino/{failed} inference failed: {exc}"
+                    self._load_error = f"{self.active_backend}/{failed} inference failed: {exc}"
                     self._model = None
                     self.active_backend = None
                     self.active_device = None
