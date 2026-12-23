@@ -100,6 +100,20 @@ def test_file_card_output_rejects_unbounded_model_fields():
             assert not valid({**card, field: ["x"] * (items_limit + 1)})
 
 
+def test_file_card_rejects_repeated_model_claims_but_not_quoted_source():
+    card = {
+        "purpose": "Reserve a slot after checking capacity",
+        "symbols": ["reserve_slot"], "dependencies": [], "side_effects": [],
+        "risks": [], "tests": [], "keywords": [],
+    }
+    valid = ProjectPreprocessor._valid_enriched_file_card
+    assert valid(card)
+    assert not valid({**card, "purpose": "as as as as as"})
+    assert not valid({**card, "business_rules": ["as from as from as from as from"]})
+    assert valid({**card, "evidence": [{"field": "purpose", "value": card["purpose"],
+                  "quote": "as as as as as"}]})
+
+
 def test_file_card_output_schema_does_not_require_model_generated_evidence():
     assert "evidence" not in CARD_SCHEMA["required"]
     assert "epistemic_class" not in FILE_CARD_GENERATION_SCHEMA["properties"]

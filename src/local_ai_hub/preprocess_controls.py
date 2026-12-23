@@ -153,6 +153,14 @@ class PreprocessControlsMixin:
         if (not isinstance(purpose, str) or len(purpose) > properties["purpose"]["maxLength"]
                 or not purpose.strip()):
             return False
+        # A complete, schema-valid JSON response can conceal a repetition loop
+        # between JSON delimiters. Reuse the generation watchdog per claim rather
+        # than accepting poisoned semantic cards or rejecting exact source quotes.
+        from .ollama import RepetitionWatchdog
+        def repeats(value: str) -> bool:
+            return RepetitionWatchdog(max_repeat=3).push(value)
+        if repeats(purpose):
+            return False
         populated = bool(purpose and purpose.strip())
         for field, rule in properties.items():
             if rule["type"] != "array" or field == "evidence":
@@ -165,7 +173,7 @@ class PreprocessControlsMixin:
             if not isinstance(values, list) or len(values) > rule["maxItems"]:
                 return False
             item_limit = rule["items"]["maxLength"]
-            if any(not isinstance(item, str) or not item.strip() or len(item) > item_limit for item in values):
+            if any(not isinstance(item, str) or not item.strip() or len(item) > item_limit or repeats(item) for item in values):
                 return False
             populated = populated or bool(values)
         epistemic = data.get("epistemic_class")
