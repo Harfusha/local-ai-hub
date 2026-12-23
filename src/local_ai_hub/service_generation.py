@@ -196,7 +196,7 @@ class ServiceGenerationMixin:
             prompt, system = compact_local_prompt(
                 prompt, system,
                 input_enabled=saving.get("compress_local_input") is True,
-                output_enabled=saving.get("concise_local_output") is True,
+                output_enabled=saving.get("concise_local_output") is True and (format is None or not source.startswith("preprocess:")),
                 structured=format is not None,
             )
         resilience = self.config.get("resilience", {})
@@ -261,6 +261,7 @@ class ServiceGenerationMixin:
         task_strategy = (
             "smart" if route_complexity == "heavy" else
             "fast" if route_complexity == "fast" else
+            self.model_policy.tier_for(model) if role in {"worker", "explorer"} and self.model_policy.tier_for(model) in {"fast", "smart", "opencode"} else
             task_strategy_for_role(role, background=source.startswith("preprocess:"))
         )
 

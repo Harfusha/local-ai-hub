@@ -42,19 +42,18 @@ def compact_local_prompt(
     structured: bool,
 ) -> tuple[str, str]:
     """Compact safe plain-text input and request concise natural-language output."""
-    if structured:
-        return prompt, system
-    if input_enabled is True and not re.search(
+    if not structured and input_enabled is True and not re.search(
         r"```|`|\t|(?m:^ {4})|(?m:^\s*[-*#>|+*-])|(?m:\S[ \t]{2,}\r?\n\S)|[{}\[\]]|^\s*\|", prompt
     ):
         prompt = re.sub(r"[ \t]+$", "", prompt, flags=re.MULTILINE)
         prompt = re.sub(r"\n{3,}", "\n\n", prompt)
         prompt = re.sub(r" {2,}", " ", prompt)
-    if output_enabled is True:
+    if output_enabled is True and "Caveman style (ultra):" not in system:
         system = system.rstrip() + (
             "\nCaveman style (ultra): answer directly; prefer fragments over prose. Payload only; grammar stripped. Omit filler, repetition and generic caveats. "
             "Preserve every relevant fact, technical detail, requirement, constraint, exception, uncertainty and requested structure. "
-            "Never invent details."
+            "Never invent details. Keep analysis and preparation concise but complete: ordered steps, each fact once, include necessary calculations and checks. "
+            "Preserve exact code, JSON schema, tool arguments, strings and values; explicit task, output format and style requirements override brevity."
         )
     return prompt, system
 

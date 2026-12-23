@@ -123,6 +123,7 @@ class ExecutionProfile:
     context_adjustment_reasons: tuple[str, ...] = ()
     vram_free_mb: int | None = None
     context_budget_factor: float = 1.0
+    reasoning_effort: str = "none"
 
     def __post_init__(self) -> None:
         clean_tier = _clean_str(self.tier).strip() or "generic"
@@ -183,6 +184,7 @@ class ExecutionProfile:
             "max_ctx": self.max_ctx,
             "parallel_limit": self.parallel_limit,
             "think": self.think,
+            "reasoning_effort": self.reasoning_effort,
             "prompt_budget_tokens": self.prompt_budget_tokens,
         }
 
@@ -234,7 +236,7 @@ class ModelExecutionPolicy:
     @staticmethod
     def _supports_thinking(model: str) -> bool:
         low = _clean_str(model).lower()
-        return "qwen3" in low or "deepseek-r1" in low or "deepseek-v3" in low or "gpt-oss" in low
+        return any(family in low for family in ("qwen3", "deepseek-r1", "deepseek-v3", "gpt-oss", "minicpm5", "gemma4", "gemma-4"))
 
     @staticmethod
     def _model_context_limit(model: str) -> int | None:
@@ -288,6 +290,8 @@ class ModelExecutionPolicy:
         explicit_strategy = _clean_str(task_strategy).strip().lower()
         if explicit_strategy:
             tier = explicit_strategy
+        elif role_l in {"worker", "explorer"} and not background and self.tier_for(model) in {"fast", "smart", "opencode"}:
+            tier = self.tier_for(model)
         elif role_l or background:
             tier = task_strategy_for_role(role_l, background=background)
         else:
@@ -314,8 +318,11 @@ class ModelExecutionPolicy:
             max_ctx = min(max_ctx, model_ctx_limit)
             background_ctx = min(background_ctx, model_ctx_limit)
         if max_ctx > 65536:
-            # Model/context config cannot prove KV-cache memory capacity above 64K.
-            max_ctx = 65536
+            # A larger already-resident cache is measured capacity, not a model-name guess.
+            # Cold loads remain bounded until the specific runner/context is proven.
+            resident_limit = resident_context_tokens if type(resident_context_tokens) is int else 0
+            max_ctx = min(max_ctx, max(65536, resident_limit))
+            default_ctx = min(default_ctx, max_ctx)
             large_ctx = min(large_ctx, max_ctx)
         parallel = _safe_int(cfg.get("parallel", 1), 1, minimum=1)
 
@@ -379,7 +386,11 @@ class ModelExecutionPolicy:
         if available_prompt < 1:
             raise ValueError("context cannot fit requested output, reserve and prompt")
 
-        default_think = bool(cfg.get("thinking", False))
+        raw_effort = _clean_str(cfg.get("reasoning_effort")).strip().lower()
+        effort = raw_effort if raw_effort in {"none", "low", "medium", "high", "max"} and not background and role_l != "complete_code" else ""
+        if effort not in ("", "none") and tier == "fast" and role_l == "classify" and safe_in <= 512 and safe_out <= 256:
+            effort = "low"
+        default_think = effort != "none" if effort else bool(cfg.get("thinking", False))
         raw_think_roles = cfg.get("thinking_roles", ["reasoning", "critic", "second-opinion"])
         if isinstance(raw_think_roles, str):
             think_roles = {_clean_str(raw_think_roles).strip().lower()}
@@ -387,7 +398,7 @@ class ModelExecutionPolicy:
             think_roles = {_clean_str(x).strip().lower() for x in raw_think_roles if _clean_str(x).strip()}
         else:
             think_roles = {"reasoning", "critic", "second-opinion"}
-        think = default_think or role_l in think_roles
+        think = default_think if effort else default_think or role_l in think_roles
         if force_think is not None:
             think = bool(force_think)
         # A short advisory response must leave room for visible output.
@@ -407,6 +418,7 @@ class ModelExecutionPolicy:
         return ExecutionProfile(
             tier, target, max_ctx, parallel, think, prompt_budget,
             pre_resource_target, tuple(dict.fromkeys(adjustment_reasons)), safe_vram, safe_context_factor,
+            effort if effort in {"low", "medium", "high", "max"} and force_think is not False else ("medium" if think else "none"),
         )
 
     def parallel_limit(self, model: str) -> int:
@@ -524,7 +536,43 @@ class ModelExecutionPolicy:
                     pass
         clean["options"] = options
         if self._supports_thinking(model) and ("think" not in clean or not preserve_explicit_think):
-            clean["think"] = profile.think
+            # GPT-OSS supports low/medium/high; high is its strongest native effort.
+            native_effort = "high" if profile.reasoning_effort == "max" else profile.reasoning_effort
+            clean["think"] = (native_effort if profile.think and "gpt-oss" in model.lower() else profile.think)
+        # Apply to semantic generation only, never raw completions or trained preprocessing.
+        has_generation = bool(clean.get("prompt") or clean.get("messages"))
+        if has_generation and not background and role != "complete_code" and clean.get("raw") is not True:
+            from .caveman_instructions import compact_local_prompt
+            effort = profile.reasoning_effort
+            tier_config = self._tier_cfg(profile.tier)
+            configured_effort = tier_config.get("reasoning_effort")
+            thinking_budget = tier_config.get("thinking_budget_tokens")
+            if profile.think and type(thinking_budget) is int and thinking_budget >= 0 and explicit_think is not False:
+                clean["thinking_budget_tokens"] = thinking_budget
+            effort_text = {
+                "low": "Use brief, focused reasoning; avoid unnecessary exploration.",
+                "medium": "Analyze relevant constraints, alternatives and checks before answering.",
+                "high": "Work through difficult dependencies, edge cases and verification thoroughly before answering.",
+                "max": "Use the deepest useful reasoning: decompose the task, examine competing explanations and verify all material constraints and edge cases. Stop when further reasoning adds no evidence.",
+            }.get(effort, "") if configured_effort and explicit_think is not False else ""
+            saving = self.config.get("token_saving", {})
+            enabled = isinstance(saving, Mapping) and saving.get("concise_local_output") is True
+            def instruction(system: str) -> str:
+                _, system = compact_local_prompt("", system, input_enabled=False, output_enabled=enabled, structured=True)
+                if effort_text and effort_text not in system:
+                    system = system.rstrip() + "\n" + effort_text
+                return system
+            if isinstance(clean.get("messages"), list):
+                messages = list(clean["messages"])
+                if messages and isinstance(messages[0], Mapping) and messages[0].get("role") == "system" and isinstance(messages[0].get("content"), str):
+                    messages[0] = {**messages[0], "content": instruction(messages[0]["content"])}
+                elif instruction(""):
+                    messages.insert(0, {"role": "system", "content": instruction("")})
+                clean["messages"] = messages
+            elif isinstance(clean.get("prompt"), str):
+                system = instruction(str(clean.get("system") or ""))
+                if system or "system" in clean:
+                    clean["system"] = system
         return clean, profile
 
     def apply_project_settings(

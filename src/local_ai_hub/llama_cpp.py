@@ -1477,6 +1477,11 @@ class LlamaCppRouter:
             # The pinned llama.cpp server uses OpenAI's reasoning_effort="none"
             # to disable reasoning for templates that support it.
             result["reasoning_effort"] = "none"
+        elif not raw and payload.get("think") in ("low", "medium", "high"):
+            result["reasoning_effort"] = payload["think"]
+        budget = payload.get("thinking_budget_tokens")
+        if not raw and type(budget) is int and budget >= 0 and payload.get("think") is not False:
+            result["thinking_budget_tokens"] = budget
         if isinstance(payload.get("tools"), list):
             result["tools"] = payload["tools"]
         if "tool_choice" in payload:

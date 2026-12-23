@@ -245,7 +245,9 @@ def test_local_prompt_compaction_is_defaultable_and_preserves_structured_payload
     assert compact_local_prompt(
         hard_break, "system", input_enabled=True, output_enabled=False, structured=False
     )[0] == hard_break
-    assert compact_local_prompt(text, "system", input_enabled=True, output_enabled=True, structured=True) == (text, "system")
+    structured_prompt, structured_system = compact_local_prompt(text, "system", input_enabled=True, output_enabled=True, structured=True)
+    assert structured_prompt == text and "Caveman style" in structured_system
+    assert "JSON schema" in structured_system
     assert compact_local_prompt(text, "system", input_enabled=False, output_enabled=False, structured=False) == (text, "system")
 
 

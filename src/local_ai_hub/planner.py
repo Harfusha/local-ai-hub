@@ -105,6 +105,7 @@ class AdaptivePlanner:
         if not isinstance(cfg, dict):
             cfg = {}
         self.critic_risk_score = _safe_int(cfg.get("critic_risk_score"), 4)
+        self.worker_min_complexity_score = _safe_int(cfg.get("worker_min_complexity_score"), 2, min_val=1)
         self.graph_weight = _safe_float(cfg.get("graph_weight"), 0.65)
         self.evidence_weight_per_item = _safe_float(cfg.get("evidence_weight_per_item"), 0.045, 0.0, 10.0)
         self.max_evidence_confidence = _safe_float(cfg.get("max_evidence_confidence"), 0.35)
@@ -160,7 +161,8 @@ class AdaptivePlanner:
                     "reason": "exact-requested-output-satisfied", "coverage_complete": True}
         # Evidence quantity is diagnostic only. It never certifies that a
         # semantic output is complete, and fast mode cannot lower task demands.
-        needs_worker = heavy or risk_int >= self.critic_risk_score
+        medium = _safe_int(route_dict.get("complexity_score"), 0) >= self.worker_min_complexity_score
+        needs_worker = heavy or medium or risk_int >= self.critic_risk_score
         # Complex work receives a preparation pass, not an automatic second opinion.
         return {"confidence": round(confidence, 4), "confidence_components": components,
                 "explorer": True, "worker": needs_worker, "critic": False,

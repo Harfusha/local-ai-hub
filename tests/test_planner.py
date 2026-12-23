@@ -77,3 +77,10 @@ def test_quality_mode_does_not_infer_completion_from_confidence():
     )
     assert any(plan[step] for step in ("explorer", "worker", "critic"))
     assert plan["reason"] != "exact-requested-output-satisfied"
+
+
+def test_medium_task_gets_preparation_without_critic():
+    from local_ai_hub.planner import AdaptivePlanner
+    planner = AdaptivePlanner()
+    result = planner.plan({"complexity": "fast", "complexity_score": 2}, 0, None, 0)
+    assert result["preparation"] and result["worker"] and not result["critic"]
