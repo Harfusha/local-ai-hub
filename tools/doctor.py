@@ -312,10 +312,7 @@ if openvino_requested and not openvino_installed:
     )
 
 hw_detected = status.get("hardware") or cfg.get("_hardware") or {}
-gpus = hw_detected.get("gpus", []) if isinstance(hw_detected, dict) else []
 npus = hw_detected.get("npus", []) if isinstance(hw_detected, dict) else []
-has_nvidia = any(str(g.get("vendor", "")).lower() == "nvidia" for g in gpus if isinstance(g, dict))
-has_igpu = any(bool(g.get("integrated")) or "intel" in str(g.get("name", "")).lower() or "radeon" in str(g.get("name", "")).lower() for g in gpus if isinstance(g, dict))
 
 if npus and openvino_requested and not openvino_installed:
     warnings.append(
@@ -324,9 +321,6 @@ if npus and openvino_requested and not openvino_installed:
         "Run: pip install -r requirements-openvino.txt && python tools/prefetch_openvino.py"
     )
 
-if ollama_enabled and os.name == "nt" and (has_igpu or cfg.get("hardware", {}).get("profile") == "integrated") and not has_nvidia:
-    if not os.environ.get("OLLAMA_VULKAN"):
-        warnings.append("Integrated GPU detected on Windows, but OLLAMA_VULKAN is not set in the environment. Ollama may run LLMs entirely on CPU. Run in PowerShell: [System.Environment]::SetEnvironmentVariable('OLLAMA_VULKAN', '1', 'User') and restart Ollama.")
 try:
     validate_network_security(cfg)
     network_security = "ok"

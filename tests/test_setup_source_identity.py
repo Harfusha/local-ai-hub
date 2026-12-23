@@ -6,21 +6,6 @@ import pytest
 from tools import setup
 
 
-@pytest.mark.parametrize("success", [False, True])
-def test_vulkan_setting_is_published_only_after_windows_accepts(monkeypatch, success):
-    monkeypatch.delenv("OLLAMA_VULKAN", raising=False)
-
-    def run(_command, **kwargs):
-        assert kwargs["check"] is True
-        if not success:
-            raise subprocess.CalledProcessError(1, "powershell")
-
-    monkeypatch.setattr(setup.subprocess, "run", run)
-    monkeypatch.setattr(setup, "log", lambda _message: None)
-    assert setup.configure_windows_ollama_vulkan() is success
-    assert setup.os.environ.get("OLLAMA_VULKAN") == ("1" if success else None)
-
-
 def git(root: Path, *args: str) -> str:
     return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True,
                           text=True).stdout.strip()

@@ -437,22 +437,6 @@ def install_persistent_service(python: Path, install_dir: Path) -> bool:
     return True
 
 
-def configure_windows_ollama_vulkan() -> bool:
-    """Publish the user setting to this process only after Windows accepts it."""
-    try:
-        subprocess.run(
-            ["powershell", "-NoProfile", "-Command",
-             "[System.Environment]::SetEnvironmentVariable('OLLAMA_VULKAN', '1', 'User')"],
-            check=True, timeout=10, capture_output=True, text=True,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        log(f"Notice: Could not set OLLAMA_VULKAN environment variable: {exc}")
-        return False
-    os.environ["OLLAMA_VULKAN"] = "1"
-    log("Configured OLLAMA_VULKAN=1 in Windows user environment for iGPU acceleration.")
-    return True
-
-
 PERSISTENT_MODES = {
     "windows-logon-task", "windows-user-startup", "existing-service", "launchd", "systemd-user",
 }
@@ -6373,8 +6357,6 @@ def install_managed_runtime(
     )
     hub_python = venv_python(install_dir / ".venv")
     previous_state_version = _state_migrations_module.read_state_version(state_dir)
-    hw_detected = cfg.get("_hardware", {})
-    detected_gpus = hw_detected.get("gpus", []) if isinstance(hw_detected, dict) else []
     previous_service_registered = (state_dir / "service.managed").is_file()
     resume_previous_service = (
         not args.skip_service and previous_service_registered
@@ -6555,30 +6537,6 @@ def install_managed_runtime(
         migrated, detail = migrate_state_after_swap()
         if not migrated:
             return False, detail
-
-        if os.name == "nt":
-            has_nvidia = any(
-                str(g.get("vendor", "")).lower() == "nvidia"
-                for g in detected_gpus if isinstance(g, dict)
-            )
-            has_igpu = any(
-                bool(g.get("integrated"))
-                or "intel" in str(g.get("name", "")).lower()
-                or "radeon" in str(g.get("name", "")).lower()
-                for g in detected_gpus if isinstance(g, dict)
-            )
-            is_integrated_profile = (
-                cfg.get("_hardware", {}).get("profile") == "integrated"
-                or cfg.get("hardware", {}).get("profile") == "integrated"
-            )
-            ollama_enabled = (
-                bool(cfg.get("ollama", {}).get("enabled", False))
-                if isinstance(cfg.get("ollama", {}), dict) else False
-            )
-            if ollama_enabled and (has_igpu or is_integrated_profile) and not has_nvidia:
-                if not os.environ.get("OLLAMA_VULKAN"):
-                    external_setup_started = True
-                    configure_windows_ollama_vulkan()
 
         install_phase(args, "Checking the inference backend and selected models")
         external_setup_started = True
