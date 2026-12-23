@@ -205,6 +205,13 @@ fn count(value: &Value, key: &str) -> Option<u64> {
     value.get(key)?.as_u64()
 }
 
+fn reported_count(locale: Locale, value: &Value, key: &str) -> String {
+    count(value, key).map_or_else(
+        || translations::text(locale, "unknown").into(),
+        |number| number.to_string(),
+    )
+}
+
 fn progress(value: &Value) -> Option<(u64, u64)> {
     let total = count(value, "total")?;
     let verified = count(value, "verified")?;
@@ -1055,7 +1062,7 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value, locale: Locale) -> Option<Exe
             "Status: {} · blocking findings: {}",
             &[
                 label(knowledge, "status"),
-                count(knowledge, "blocking_count").unwrap_or(0).to_string(),
+                reported_count(locale, knowledge, "blocking_count"),
             ],
         ));
         if let Some(findings) = knowledge["findings_preview"].as_array() {
@@ -1111,13 +1118,9 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value, locale: Locale) -> Option<Exe
             locale,
             "Deferred open: {} · verified rejections: {} · rejection awaiting evidence: {}",
             &[
-                count(problems, "deferred_open").unwrap_or(0).to_string(),
-                count(problems, "rejected_verified")
-                    .unwrap_or(0)
-                    .to_string(),
-                count(problems, "rejection_pending_evidence")
-                    .unwrap_or(0)
-                    .to_string(),
+                reported_count(locale, problems, "deferred_open"),
+                reported_count(locale, problems, "rejected_verified"),
+                reported_count(locale, problems, "rejection_pending_evidence"),
             ],
         ));
         if let Some(decisions) = problems["dispositions_preview"].as_array() {
@@ -1491,10 +1494,10 @@ pub fn render_plan(ui: &mut egui::Ui, snapshot: &Value, locale: Locale) {
                 "{} — {}/{} partitions, missing {}, duplicate {}",
                 &[
                     label(group, "manifest_sha256"),
-                    count(group, "present_partitions").unwrap_or(0).to_string(),
-                    count(group, "expected_partitions").unwrap_or(0).to_string(),
-                    count(group, "missing_count").unwrap_or(0).to_string(),
-                    count(group, "duplicate_count").unwrap_or(0).to_string(),
+                    reported_count(locale, group, "present_partitions"),
+                    reported_count(locale, group, "expected_partitions"),
+                    reported_count(locale, group, "missing_count"),
+                    reported_count(locale, group, "duplicate_count"),
                 ],
             ));
             if let Some(verified) = count(group, "verified_partitions") {
@@ -1503,7 +1506,7 @@ pub fn render_plan(ui: &mut egui::Ui, snapshot: &Value, locale: Locale) {
                     "Verified partitions: {verified}/{}",
                     &[
                         verified.to_string(),
-                        count(group, "expected_partitions").unwrap_or(0).to_string(),
+                        reported_count(locale, group, "expected_partitions"),
                     ],
                 ));
             }
@@ -1521,6 +1524,21 @@ fn omitted_dependency_notice(referenced: &Value) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn missing_execution_counts_are_unknown_not_zero() {
+        let values = json!({"zero": 0, "present": 7, "invalid": "0", "null": null});
+        for locale in [Locale::English, Locale::Czech] {
+            assert_eq!(reported_count(locale, &values, "zero"), "0");
+            assert_eq!(reported_count(locale, &values, "present"), "7");
+            for key in ["missing", "invalid", "null"] {
+                assert_eq!(
+                    reported_count(locale, &values, key),
+                    translations::text(locale, "unknown")
+                );
+            }
+        }
+    }
+
     #[test]
     fn progress_status_label_exposes_unmapped_server_states() {
         assert_eq!(
