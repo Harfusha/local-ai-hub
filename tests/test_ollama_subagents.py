@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 import tomllib
 from types import SimpleNamespace
+from local_ai_hub.model_policy import ModelExecutionPolicy
 
 import pytest
 
@@ -168,7 +169,7 @@ def test_rooted_profile_executes_multiple_bounded_model_steps(tmp_path) -> None:
     services = SimpleNamespace(config=config, runtime=SimpleNamespace(request=request,
         installed_models=lambda: ["fixture"]), repo_tools=SimpleNamespace(_root=lambda root: root),
         scheduler=SimpleNamespace(submit=lambda *_args, **kwargs: kwargs["execute"]()),
-        model_policy=SimpleNamespace(apply_payload=lambda _model, payload, **_kwargs: (payload, None)),
+        model_policy=SimpleNamespace(resolve_task_strategy=ModelExecutionPolicy(config).resolve_task_strategy, apply_payload=lambda _model, payload, **_kwargs: (payload, None)),
         _battery_context_budget_factor=lambda: 1.0, _available_vram_mb=lambda: None)
     preprocessor = SimpleNamespace(context_revision=lambda _root: "fixture", compact_context=lambda *_args: "")
     agent = ToolAwareLocalAgent(config, services, preprocessor, SimpleNamespace())

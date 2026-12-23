@@ -1,6 +1,7 @@
 import json
 import hashlib
 from types import SimpleNamespace
+from local_ai_hub.model_policy import ModelExecutionPolicy
 
 import pytest
 
@@ -79,7 +80,7 @@ def test_bounded_work_exploration_uses_configured_route_and_runtime_capability(t
     services = Services("--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n")
     services.runtime, services.tool_agent = runtime, Agent()
     cfg = base_config(tmp_path)
-    cfg["_hardware"] = {"profile": "low"}
+    cfg["_hardware"] = {"profile": "low" if scenario == "low_profile" else "high"}
     cfg["work_orchestrator"]["tool_exploration"] = {"enabled": True, "model": "local:model"}
     if scenario == "disabled":
         cfg["work_orchestrator"]["tool_exploration"]["enabled"] = False
@@ -93,6 +94,9 @@ def test_bounded_work_exploration_uses_configured_route_and_runtime_capability(t
                                "acceptance_criteria": ["a.txt contains new"], "allowed_paths": ["a.txt"],
                                "approved_commands": ["git diff --check"], "budget": budget,
                                "permissions": {"edit": True, "tests": True, "build": True}})
+        if scenario == "low_profile":
+            assert submitted["error_code"] == "bounded_work_disabled" and calls == []
+            return
         result = wait_terminal(wo, submitted["work_id"], timeout=30)
         assert result["status"] == "needs_agent", result
         assert len(calls) == (0 if scenario in {"unsupported", "disabled", "unconfigured"} else 1)
@@ -151,13 +155,13 @@ def test_bounded_work_calls_existing_tool_loop_without_qualification_artifact(tm
 
     root = init_repo(tmp_path)
     cfg = base_config(tmp_path)
-    cfg["_hardware"] = {"profile": "balanced"}
+    cfg["_hardware"] = {"profile": "high"}
     cfg["work_orchestrator"]["tool_exploration"] = {"enabled": True, "model": "local:model"}
     services = Services("--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n")
     execution = SimpleNamespace(cache_scope=lambda: {"num_ctx": 16384})
     services.config = cfg
     services.runtime = Runtime()
-    services.model_policy = SimpleNamespace(profile=lambda *a, **k: execution,
+    services.model_policy = SimpleNamespace(resolve_task_strategy=ModelExecutionPolicy({}).resolve_task_strategy, profile=lambda *a, **k: execution,
                                             apply_payload=lambda model, payload, **kwargs: (payload, execution))
     services.scheduler = SimpleNamespace(submit=lambda model, execute, **kwargs: execute())
     services.repo_tools = RepositoryTools(cfg)

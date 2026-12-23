@@ -255,24 +255,29 @@ class LocalAgentPipeline:
     ) -> str:
         """Keep ordinary repository workers on Qwen 2.5; escalate intentionally."""
         route_dict = route if isinstance(route, dict) else {}
-        laya_model_route = route_dict.get("laya_model_route")
-        if laya_model_route == "fast":
-            return fast_model
-        if laya_model_route == "smart":
-            smart_role = route_dict.get("laya_model_role", "reasoning" if route_dict.get("task_type") == "reasoning" else "heavy_code")
-            if smart_role == "reasoning" and isinstance(reasoning_model, str) and reasoning_model:
-                return reasoning_model
+        strategy = LocalAgentPipeline._select_worker_strategy(route_dict, mode, risk_score, direct_smart_risk_score, generic_model)
+        if strategy == "smart":
+            if route_dict.get("laya_model_route") == "smart":
+                smart_role = route_dict.get("laya_model_role", "reasoning" if route_dict.get("task_type") == "reasoning" else "heavy_code")
+                if smart_role == "reasoning" and isinstance(reasoning_model, str) and reasoning_model:
+                    return reasoning_model
             return heavy_model
-        if laya_model_route == "generic" and isinstance(generic_model, str) and generic_model:
+        if strategy == "generic":
             return generic_model
-        complexity_score = _safe_int(route_dict.get("complexity_score"), 0)
-        smart_required = (
-            mode == "quality"
-            or route_dict.get("complexity") == "heavy"
-            or complexity_score >= 3
+        return fast_model
+
+    @staticmethod
+    def _select_worker_strategy(route: dict[str, Any] | None, mode: str, risk_score: int,
+                                direct_smart_risk_score: int, generic_model: str | None = None) -> str:
+        route_dict = route if isinstance(route, dict) else {}
+        explicit = route_dict.get("laya_model_route")
+        if explicit in ("fast", "smart") or (explicit == "generic" and generic_model):
+            return explicit
+        return "smart" if (
+            mode == "quality" or route_dict.get("complexity") == "heavy"
+            or _safe_int(route_dict.get("complexity_score"), 0) >= 3
             or risk_score >= direct_smart_risk_score
-        )
-        return heavy_model if smart_required else fast_model
+        ) else "fast"
 
     @request_budgeted
     def solve_repo(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -807,6 +812,8 @@ class LocalAgentPipeline:
             # still uses ordinary provider, budget, cancellation and context admission.
             return self.tool_agent is not None
 
+        worker_strategy = self._select_worker_strategy(route, mode, risk_score, self.direct_smart_risk_score, generic_model)
+        explorer_strategy = (worker_strategy if plan.get("preparation") or route.get("laya_model_route") in {"fast", "smart", "generic"} else "fast")
         explorer_model = (
             self._select_worker_model(route, mode, risk_score, self.direct_smart_risk_score,
                                       fast_model, heavy_model, reasoning_model, generic_model)
@@ -825,12 +832,12 @@ class LocalAgentPipeline:
         if bool(plan.get("explorer")):
             checkpoint("explorer")
             explorer = self._stage(
-                {"app_version": __version__, "execution": self.execution_policy_fp, "role": "explorer", "task": task, "context": context_fp, "model": explorer_model, "preparation": preparation},
+                {"app_version": __version__, "execution": self.execution_policy_fp, "role": "explorer", "task_strategy": explorer_strategy, "task": task, "context": context_fp, "model": explorer_model, "preparation": preparation},
                 lambda: (
                     self.tool_agent.run(
                         explorer_model, "explorer", task, root,
                         max_tokens=explorer_tokens, priority=7, workspace=args.get("workspace"),
-                        preference=mode,
+                        preference=mode, task_strategy=explorer_strategy,
                         seed_context=str(packed.get("context", "")),
                         bootstrap={"deterministic": deterministic, "code_index": graph},
                         system_suffix=(preparation_prompt if preparation else "Return compact JSON when possible: hypotheses[{claim,confidence,evidence_ids}], candidate_files, missing_evidence. Identify only the minimum relevant surface."),
@@ -842,7 +849,7 @@ class LocalAgentPipeline:
                         explorer_prompt,
                         explorer_tokens, 0.05, source="pipeline:explorer", priority=7,
                         semantic_query=task, semantic_context_fingerprint=semantic_context_fp, internal=True,
-                        route={"preference": mode},
+                        route={"preference": mode, "task_strategy": explorer_strategy},
                     )
                 ),
             )
@@ -869,7 +876,7 @@ class LocalAgentPipeline:
                 explorer_prompt,
                 explorer_tokens, 0.05, source="pipeline:explorer-fallback", priority=7,
                 semantic_query=task, semantic_context_fingerprint=semantic_context_fp, internal=True,
-                route={"preference": mode},
+                route={"preference": mode, "task_strategy": explorer_strategy},
             )
         if cancelled():
             return cancelled_result(explorer)
@@ -929,7 +936,7 @@ class LocalAgentPipeline:
                     tool_result = self.tool_agent.run(
                         worker_model, "worker", task, root, max_tokens=self.max_worker_tokens, priority=6,
                         workspace=args.get("workspace"),
-                        preference=mode,
+                        preference=mode, task_strategy=worker_strategy,
                         seed_context=f"EXPLORER STATE:\n{json_dumps(explorer.get('structured') or {'summary': explorer.get('text','')}, ensure_ascii=False, separators=(',',':'))}\n\nEVIDENCE:\n{packed.get('context','')}",
                         bootstrap={"deterministic": deterministic, "code_index": graph},
                         system_suffix="Produce the smallest correct diagnosis/implementation plan, exact file/symbol actions, edge cases and validation. Return a concise flat list. Never nest bullet points or repeat section headers. Do not repeat evidence.",
@@ -948,11 +955,11 @@ class LocalAgentPipeline:
                     "You are the scoped implementation worker. Produce the smallest correct implementation/diagnosis plan, explicit file/symbol actions, edge cases and validation. Return a concise flat list. Never nest bullet points or repeat section headers. Do not repeat evidence. If evidence is insufficient, say exactly what is missing.",
                     self.max_worker_tokens, 0.08, source="pipeline:worker", priority=6,
                     semantic_query=task, semantic_context_fingerprint=semantic_context_fp, internal=True,
-                    route={"preference": mode},
+                    route={"preference": mode, "task_strategy": worker_strategy},
                 )
 
             worker = self._stage(
-                {"app_version": __version__, "execution": self.execution_policy_fp, "role": "worker", "task": task, "context": context_fp, "explorer": stable_hash(explorer.get("structured") or explorer.get("text", "")), "model": worker_model},
+                {"app_version": __version__, "execution": self.execution_policy_fp, "role": "worker", "task_strategy": worker_strategy, "task": task, "context": context_fp, "explorer": stable_hash(explorer.get("structured") or explorer.get("text", "")), "model": worker_model},
                 compute_worker,
             )
             if cancelled():
@@ -982,7 +989,7 @@ class LocalAgentPipeline:
                         refined = self.tool_agent.run(
                             worker_model, "worker", task, root, max_tokens=max(700, int(self.max_worker_tokens * 0.8)), priority=6,
                             workspace=args.get("workspace"),
-                            preference=mode,
+                            preference=mode, task_strategy=worker_strategy,
                             seed_context=f"FIRST PASS:\n{json_dumps(first_state, ensure_ascii=False, separators=(',',':'))}\n\nEVIDENCE:\n{packed.get('context','')}",
                             bootstrap={"deterministic": deterministic, "code_index": graph},
                             system_suffix="Refinement of the same model: recheck the first result, correct concrete mistakes, remove unsupported claims, and return only the improved final actions/risks/validation as a concise flat list without nested bullets or repeating headers.",
@@ -1000,10 +1007,10 @@ class LocalAgentPipeline:
                         "You are the second-pass verifier/refiner. Return a concise flat list. Never nest bullet points or repeat section headers. Correct concrete mistakes, remove unsupported claims and return only the improved final plan/actions/risks/validation. Do not restate evidence.",
                         max(700, int(self.max_worker_tokens * 0.8)), 0.03, source="pipeline:worker-refine", priority=6,
                         semantic_query=task, semantic_context_fingerprint=semantic_context_fp, internal=True,
-                        route={"preference": mode},
+                        route={"preference": mode, "task_strategy": worker_strategy},
                     )
                 refined = self._stage(
-                    {"app_version": __version__, "execution": self.execution_policy_fp, "role": "worker-refine", "task": task, "context": context_fp, "first": stable_hash(first_state), "model": worker_model},
+                    {"app_version": __version__, "execution": self.execution_policy_fp, "role": "worker-refine", "task_strategy": worker_strategy, "task": task, "context": context_fp, "first": stable_hash(first_state), "model": worker_model},
                     compute_refine,
                 )
                 if cancelled():
@@ -1038,7 +1045,7 @@ class LocalAgentPipeline:
                     tool_result = self.tool_agent.run(
                         critic_model, "critic", task, root, max_tokens=self.max_critic_tokens, priority=6,
                         workspace=args.get("workspace"),
-                        preference=mode,
+                        preference=mode, task_strategy=worker_strategy,
                         seed_context=f"CANDIDATE STATE:\n{json_dumps(worker.get('structured') or {'summary': worker.get('text','')}, ensure_ascii=False, separators=(',',':'))}\n\nEVIDENCE:\n{packed.get('context','')}",
                         bootstrap={"deterministic": deterministic, "code_index": graph},
                         system_suffix="Terse technical output only: zero conversational filler. Recheck only material correctness gaps, unsafe assumptions, missed edge cases or missing validation. Return a flat list without nested bullets. If none, say NO_MATERIAL_ISSUE. Do not praise or restate.",
@@ -1056,11 +1063,11 @@ class LocalAgentPipeline:
                     "You are a skeptical reviewer. This second pass is refinement, not independent verification. Terse technical output only: zero conversational filler, pleasantries, or preamble. Return only concrete correctness gaps, unsafe assumptions, missed edge cases or missing validation as a flat list without nested bullets. If no material issue is found, say NO_MATERIAL_ISSUE. Do not praise or restate.",
                     self.max_critic_tokens, 0.05, source="pipeline:critic", priority=6,
                     semantic_query=task, semantic_context_fingerprint=semantic_context_fp, internal=True,
-                    route={"preference": mode},
+                    route={"preference": mode, "task_strategy": worker_strategy},
                 )
 
             critic = self._stage(
-                {"app_version": __version__, "execution": self.execution_policy_fp, "role": "critic", "task": task, "context": context_fp, "candidate": stable_hash(worker.get("structured") or worker.get("text", "")), "model": critic_model},
+                {"app_version": __version__, "execution": self.execution_policy_fp, "role": "critic", "task_strategy": worker_strategy, "task": task, "context": context_fp, "candidate": stable_hash(worker.get("structured") or worker.get("text", "")), "model": critic_model},
                 compute_critic,
             )
             if cancelled():

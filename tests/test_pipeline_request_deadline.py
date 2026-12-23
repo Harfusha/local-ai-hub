@@ -592,3 +592,50 @@ def test_pipeline_impact_only_for_change_terms(tmp_path, clock, task, expected):
     result = pipeline.solve_repo({"root": str(tmp_path), "task": task, "mode": "quality"})
     assert result["success"] is True
     assert bool(impact_calls) is expected
+
+
+@pytest.mark.parametrize("with_tools", [False, True])
+def test_shared_model_pipeline_propagates_selected_stage_strategy(tmp_path, clock, with_tools):
+    pipeline, _calls = make_pipeline(tmp_path, clock, timeout=20)
+    pipeline.config["models"].update({"fast_code": "shared", "heavy_code": "shared", "reasoning": "shared", "opencode": "shared"})
+    pipeline.planner = SimpleNamespace(plan=lambda *_args: {"explorer": True, "worker": True, "critic": False, "preparation": True, "confidence": 0.0})
+    calls = []
+    def record(model, role, strategy):
+        calls.append((model, role, strategy))
+        return {"success": True, "text": "candidate", "model": model}
+    if with_tools:
+        pipeline.tool_agent = SimpleNamespace(run=lambda model, role, *_a, **k: record(model, role, k["task_strategy"]))
+    else:
+        pipeline.services._generate = lambda model, *_a, **k: record(model, k["source"].split(":")[-1], k["route"]["task_strategy"])
+    result = solve(pipeline, tmp_path)
+    assert result["success"] is True, result
+    assert calls == [("shared", "explorer", "smart"), ("shared", "worker", "smart")]
+
+
+def test_tool_agent_retains_explicit_strategy_at_metadata_scheduler_and_chat(tmp_path):
+    model = "minicpm5:15b"
+    calls = []
+    class Runtime:
+        supports_task_strategy_routing = True
+        def request(self, endpoint, payload, **kwargs):
+            calls.append((endpoint, payload, kwargs["task_strategy"]))
+            if endpoint == "/api/show":
+                return {"capabilities": []}
+            return {"message": {"content": "bounded answer"}, "done": True}
+    queue = []
+    def submit(requested, **kwargs):
+        queue.append((requested, kwargs["task_strategy"]))
+        return kwargs["execute"]()
+    cfg = {"models": {"fast_code": model, "heavy_code": model, "opencode": model}, "model_execution": {
+        "fast": {"context_tokens": 4096}, "smart": {"context_tokens": 8192},
+    }, "local_tools": {"bootstrap_deterministic_tools": False}}
+    services = SimpleNamespace(config=cfg, runtime=Runtime(), scheduler=SimpleNamespace(submit=submit),
+        _battery_context_budget_factor=lambda: 1.0, _available_vram_mb=lambda: 8192,
+        repo_tools=SimpleNamespace(_root=lambda root: root), _repo_cache_state=lambda _root: {})
+    preprocessor = SimpleNamespace(touch_if_registered=lambda _root: None, context_revision=lambda _root: "cold", compact_context=lambda *_args: "")
+    agent = ToolAwareLocalAgent(cfg, services, preprocessor, SimpleNamespace(workspace_id=lambda _root: "workspace"))
+    result = agent.run(model, "worker", "explain", str(tmp_path), 64, 5, task_strategy="smart")
+    assert result["success"] is True, result
+    assert queue == [(model, "smart")]
+    assert [(endpoint, strategy) for endpoint, _, strategy in calls] == [("/api/show", "smart"), ("/api/chat", "smart")]
+    assert calls[1][1]["options"]["num_ctx"] == 8192

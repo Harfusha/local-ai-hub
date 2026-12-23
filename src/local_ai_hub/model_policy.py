@@ -82,7 +82,7 @@ def task_strategy_for_role(role: str, *, background: bool = False) -> str:
         return "vision"
     if role_key == "opencode":
         return "opencode"
-    if role_key in {"fast", "fast_code", "worker", "complete_code", "delegate", "classify", "extract", "summarize"}:
+    if role_key in {"fast", "fast_code", "general", "worker", "worker-refine", "explorer", "explorer-fallback", "complete_code", "delegate", "classify", "extract", "summarize"}:
         return "fast"
     if role_key in {"smart", "heavy_code", "reasoning", "critic", "second-opinion"}:
         return "smart"
@@ -215,19 +215,47 @@ class ModelExecutionPolicy:
             ) if _clean_str(x).strip()
         }
 
-    def tier_for(self, model: str) -> str:
+    def identity_tiers(self, model: str) -> tuple[str, ...]:
         model = _clean_str(model).strip()
-        if self.opencode_model and model == self.opencode_model:
-            return "opencode"
-        if self.vision_model and model == self.vision_model:
-            return "vision"
-        if model in self.smart_models:
+        if not model:
+            return ()
+        return tuple(tier for tier, matches in (
+            ("opencode", model == self.opencode_model),
+            ("vision", model == self.vision_model),
+            ("smart", model in self.smart_models),
+            ("background", model == self.background_model),
+            ("fast", model in {self.fast_model, _clean_str(self.models.get("general", "")).strip()}),
+        ) if matches)
+
+    def tier_for(self, model: str) -> str:
+        """Identity fallback only; shared foreground names default to fast."""
+        tiers = self.identity_tiers(model)
+        return "fast" if "fast" in tiers else tiers[0] if tiers else "generic"
+
+    def resolve_task_strategy(
+        self, model: str, *, role: str = "", task_strategy: str | None = None,
+        complexity: str = "", background: bool = False,
+    ) -> str:
+        """Request intent wins over identity; only unique worker models imply a tier."""
+        explicit = _clean_str(task_strategy).strip().lower()
+        if explicit:
+            return explicit
+        role_key = _clean_str(role).strip().lower()
+        role_strategy = task_strategy_for_role(role_key, background=background)
+        if role_strategy in {"background", "vision", "opencode"}:
+            return role_strategy
+        complexity_key = _clean_str(complexity).strip().lower()
+        if complexity_key in {"heavy", "smart", "complex", "high"}:
             return "smart"
-        if self.background_model and model == self.background_model:
-            return "background"
-        if model == self.fast_model or model == _clean_str(self.models.get("general", "")).strip():
+        if complexity_key in {"fast", "simple", "low"}:
             return "fast"
-        return "generic"
+        if role_key in {"worker", "worker-refine", "explorer", "explorer-fallback"}:
+            tiers = self.identity_tiers(model)
+            if len(tiers) == 1 and tiers[0] in {"fast", "smart", "opencode"}:
+                return tiers[0]
+        if role_key:
+            return role_strategy
+        return self.tier_for(model)
 
     def _tier_cfg(self, tier: str) -> dict[str, Any]:
         raw = self.cfg.get(tier, {})
@@ -287,15 +315,7 @@ class ModelExecutionPolicy:
         resident_context_tokens: int | None = None,
     ) -> ExecutionProfile:
         role_l = _clean_str(role).strip().lower()
-        explicit_strategy = _clean_str(task_strategy).strip().lower()
-        if explicit_strategy:
-            tier = explicit_strategy
-        elif role_l in {"worker", "explorer"} and not background and self.tier_for(model) in {"fast", "smart", "opencode"}:
-            tier = self.tier_for(model)
-        elif role_l or background:
-            tier = task_strategy_for_role(role_l, background=background)
-        else:
-            tier = self.tier_for(model)
+        tier = self.resolve_task_strategy(model, role=role_l, task_strategy=task_strategy, background=background)
         cfg = self._tier_cfg(tier)
         default_hint = 32768 if tier in {"fast", "background"} else 49152
         default_ctx = _safe_int(cfg.get("context_tokens", default_hint), default_hint, minimum=4096)

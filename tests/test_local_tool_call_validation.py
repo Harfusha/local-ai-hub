@@ -7,6 +7,12 @@ from local_ai_hub.evidence import EvidenceStore
 
 
 class _ToolAgentServices(SimpleNamespace):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        if hasattr(self, "model_policy"):
+            from local_ai_hub.model_policy import ModelExecutionPolicy
+            self.model_policy.resolve_task_strategy = ModelExecutionPolicy(getattr(self, "config", {})).resolve_task_strategy
+
     def _battery_context_budget_factor(self):
         return 1.0
 

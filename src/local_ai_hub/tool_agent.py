@@ -246,10 +246,11 @@ class ToolAwareLocalAgent:
         return [t for t in TOOLS if t["function"]["name"] in allowed]
 
     @staticmethod
-    def _tool_capability(runtime: Any, model: str) -> bool | None:
+    def _tool_capability(runtime: Any, model: str, *, task_strategy: str | None = None) -> bool | None:
         """Use backend metadata, never the model name, to authorize tool schemas."""
         try:
-            result = runtime.request("/api/show", {"name": model}, timeout=1.0)
+            result = runtime.request("/api/show", {"name": model}, timeout=1.0,
+                                     **({"task_strategy": task_strategy} if task_strategy is not None else {}))
         except Exception:
             return None
         if not isinstance(result, dict) or result.get("error"):
@@ -558,7 +559,9 @@ class ToolAwareLocalAgent:
         tool_capability_observation: Any = ...,
         laya_tool_output_callback: Callable[[str, dict[str, Any]], None] | None = None,
         preference: str = "adaptive",
+        task_strategy: str | None = None,
     ) -> dict[str, Any]:
+        task_strategy = self.model_policy.resolve_task_strategy(model, role=role, task_strategy=task_strategy)
         deadline = current_deadline()
         if cancel_event is None:
             from .client import CURRENT_REQUEST_CANCEL_EVENT
@@ -590,13 +593,15 @@ class ToolAwareLocalAgent:
                     return error.result()
             with generation_boundary(self.config, f"pipeline:{role}",
                                      {"preference": preference, "recipe_version": "bounded-tool-loop-v1",
-                                      "model": model, "model_override": True, "local_only": True}):
+                                      "model": model, "model_override": True, "local_only": True, "task_strategy": task_strategy}):
                 runtime = self.services.runtime
                 attempt_callback = inference_attempt_callback(
                     runtime, getattr(self.services, "telemetry", None),
                     action=f"pipeline:{role}", model=model,
                 )
                 attempt_kwargs = {"on_request_attempt": attempt_callback} if attempt_callback is not None else {}
+                if (getattr(runtime, "supports_task_strategy_routing", False) is True or getattr(runtime, "supports_task_strategy_requests", False) is True):
+                    attempt_kwargs["task_strategy"] = task_strategy
                 if trace_observer is not None:
                     trace_observer.model_request(payload)
                     result = runtime.request_stream(
@@ -762,7 +767,8 @@ class ToolAwareLocalAgent:
             tools = [] if direct else selected_tools
             # Cached and direct-synthesis answers do not need tool metadata.
             tool_capability = (
-                self._tool_capability(self.services.runtime, model)
+                self._tool_capability(self.services.runtime, model, **({"task_strategy": task_strategy}
+                    if (getattr(self.services.runtime, "supports_task_strategy_routing", False) is True or getattr(self.services.runtime, "supports_task_strategy_requests", False) is True) else {}))
                 if tools and tool_capability_observation is ... else
                 tool_capability_observation if tools else None
             )
@@ -806,7 +812,7 @@ class ToolAwareLocalAgent:
                 if tools:
                     payload["tools"] = tools
                 request_payload, _profile = self.model_policy.apply_payload(
-                    model, payload, role=role,
+                    model, payload, role=role, task_strategy=task_strategy,
                     input_tokens=max(1, len(json_dumps(messages, ensure_ascii=False, default=str)) // 4),
                     output_tokens=int(max_tokens), preserve_explicit_think=False,
                     context_budget_factor=self.services._battery_context_budget_factor(),
@@ -929,7 +935,7 @@ class ToolAwareLocalAgent:
             request_payload, _profile = self.model_policy.apply_payload(
                 model,
                 {"model": model, "messages": final_messages, "stream": False, "keep_alive": self.config.get("ollama", {}).get("keep_alive", "-1"), "options": {"num_predict": int(max_tokens), "temperature": temperature}},
-                role=role, input_tokens=max(1, len(json_dumps(final_messages, ensure_ascii=False, default=str)) // 4), output_tokens=int(max_tokens), preserve_explicit_think=False,
+                role=role, task_strategy=task_strategy, input_tokens=max(1, len(json_dumps(final_messages, ensure_ascii=False, default=str)) // 4), output_tokens=int(max_tokens), preserve_explicit_think=False,
                 context_budget_factor=self.services._battery_context_budget_factor(),
                 vram_free_mb=self.services._available_vram_mb(),
                 resource_device=resource_device_for_model(self.services.runtime, model),
@@ -976,7 +982,7 @@ class ToolAwareLocalAgent:
                     wait_timeout = min(wait_timeout, deadline.remaining_seconds)
                 return self.services.scheduler.submit(
                     model, source=f"tool-agent:{role}", execute=compute, priority=priority,
-                    wait_timeout=wait_timeout,
+                    wait_timeout=wait_timeout, task_strategy=task_strategy,
                     **({"cancel_event": cancel_event} if cancel_event is not None else {}),
                 )
             except BudgetExceededError as exc:

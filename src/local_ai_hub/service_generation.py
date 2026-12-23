@@ -38,7 +38,7 @@ from .repository_scope import (
 from .scheduler import (
     SchedulerAdmissionTimeoutError, SchedulerCancelledError,
 )
-from .model_policy import resource_device_for_model, task_strategy_for_role
+from .model_policy import resource_device_for_model
 from .service_cancellation import (
     _LinkedCancelEvent,
     resolve_request_cancel_event,
@@ -269,12 +269,12 @@ class ServiceGenerationMixin:
             else None
         )
         context_budget_factor = 0.5 if resource_status.get("battery_saver") is True else 1.0
-        route_complexity = str(effective_route.get("complexity", "")).strip().lower()
-        task_strategy = (
-            "smart" if route_complexity == "heavy" else
-            "fast" if route_complexity == "fast" else
-            self.model_policy.tier_for(model) if role in {"worker", "explorer"} and self.model_policy.tier_for(model) in {"fast", "smart", "opencode"} else
-            task_strategy_for_role(role, background=source.startswith("preprocess:"))
+        route_strategy = effective_route.get("task_strategy")
+        task_strategy = self.model_policy.resolve_task_strategy(
+            model, role=role,
+            task_strategy=route_strategy if route_strategy in ("fast", "smart", "generic", "vision", "background", "opencode") else None,
+            complexity=effective_route.get("complexity", ""),
+            background=source.startswith("preprocess:"),
         )
 
         fixed_input_tokens = estimate_tokens(system)
@@ -701,7 +701,7 @@ class ServiceGenerationMixin:
                             }
                         strategy_kwargs = (
                             {"task_strategy": task_strategy}
-                            if getattr(self.runtime, "supports_task_strategy_routing", False) is True
+                            if (getattr(self.runtime, "supports_task_strategy_routing", False) is True or getattr(self.runtime, "supports_task_strategy_requests", False) is True)
                             else {}
                         )
                         stream = getattr(self.runtime, "request_stream", None)

@@ -91,6 +91,16 @@ class TieredOllamaRuntime:
     def _runtime_for_model(self, model: str, task_strategy: str | None = None) -> tuple[str, Any, Any]:
         strategy = str(task_strategy or "").strip().lower()
         if (strategy == "smart" if strategy else self.policy.tier_for(model) == "smart"):
+            # Keep one physical runner for shared foreground roles when its
+            # configured context covers both. Strategy still controls request
+            # reasoning and context; background remains independently routed.
+            tiers = self.policy.identity_tiers(model)
+            if "fast" in tiers and "smart" in tiers:
+                smart_model = self.config.get("smart_ollama", {}).get("model")
+                fast_profile = self.policy.profile(model, task_strategy="fast", resource_device="cpu")
+                smart_profile = self.policy.profile(model, task_strategy="smart", resource_device="cpu")
+                if (not smart_model or smart_model == model) and fast_profile.max_ctx >= smart_profile.max_ctx:
+                    return "fast", self.fast, self.smart
             return "smart", self.smart, self.fast
         return "fast", self.fast, self.smart
 

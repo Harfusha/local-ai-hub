@@ -284,3 +284,24 @@ def test_preprocessing_card_preserves_only_trusted_prompt_budget():
     assert "_input_prompt_budget" not in ProjectPreprocessor._generated_card_data({"data": forged})
     assert "_input_prompt_budget" not in ProjectPreprocessor._generated_card_data(
         {"data": forged, "prompt_budget": {**budget, "truncated": "false"}})
+
+
+@pytest.mark.parametrize("role,expected", [
+    ("worker", "fast"), ("explorer", "fast"), ("explorer-fallback", "fast"),
+    ("worker-refine", "fast"), ("general", "fast"), ("reasoning", "smart"),
+    ("opencode", "opencode"), ("background", "background"), ("vision", "vision"),
+])
+def test_shared_identity_strategy_follows_request_role(role, expected):
+    model = "minicpm5:15b"
+    policy = ModelExecutionPolicy({"models": {key: model for key in (
+        "fast_code", "general", "heavy_code", "reasoning", "opencode", "background_code", "vision")}})
+    assert policy.profile(model, role=role).tier == expected
+    assert policy.tier_for(model) == "fast"
+
+
+def test_explicit_worker_intent_and_unique_identity_remain_distinct():
+    policy = ModelExecutionPolicy({"models": {"fast_code": "shared", "general": "shared", "reasoning": "smart", "opencode": "shared"}})
+    assert policy.resolve_task_strategy("shared", role="worker", complexity="heavy") == "smart"
+    assert policy.resolve_task_strategy("shared", role="worker", complexity="heavy", task_strategy="fast") == "fast"
+    assert policy.resolve_task_strategy("smart", role="explorer") == "smart"
+    assert policy.resolve_task_strategy("smart", role="explorer", complexity="fast") == "fast"

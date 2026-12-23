@@ -7,6 +7,9 @@ class _Policy:
     def tier_for(self, model):
         return "smart" if model == "smart-model" else "fast"
 
+    def identity_tiers(self, model):
+        return (self.tier_for(model),)
+
 
 class _Runtime:
     def __init__(self, digest, capabilities):
@@ -312,3 +315,22 @@ def test_model_preparation_uses_task_strategy_context_for_shared_identity():
     assert runtime.prepare_model("shared-model", task_strategy="fast") == []
     assert requests[0][0] == "/api/generate"
     assert requests[0][1]["options"]["num_ctx"] == 8192
+
+
+@pytest.mark.parametrize("smart_context,expected", [(8192, "fast"), (32768, "smart")])
+def test_shared_foreground_runtime_does_not_reload_compatible_model(smart_context, expected):
+    from local_ai_hub.model_policy import ModelExecutionPolicy
+
+    model = "minicpm5:15b"
+    tiered = object.__new__(TieredOllamaRuntime)
+    tiered.config = {"models": {"fast_code": model, "general": model, "heavy_code": model,
+                        "reasoning": model, "opencode": model}, "model_execution": {
+        "fast": {"context_tokens": 8192, "max_context_tokens": 8192},
+        "smart": {"context_tokens": smart_context, "max_context_tokens": smart_context},
+    }}
+    tiered.policy = ModelExecutionPolicy(tiered.config)
+    tiered.fast, tiered.smart = object(), object()
+    assert tiered._runtime_for_model(model)[0] == "fast"
+    assert tiered._runtime_for_model(model, "fast")[0] == "fast"
+    assert tiered._runtime_for_model(model, "smart")[0] == expected
+    assert tiered._runtime_for_model(model, "opencode")[0] == "fast"

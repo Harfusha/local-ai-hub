@@ -316,6 +316,8 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
     # ServiceGenerationMixin may attach a private callback to record each Ollama
     # HTTP dispatch. Other runtimes do not inherit this contract implicitly.
     _supports_http_attempt_telemetry = True
+    # Request strategy informs recovery, without splitting model residency.
+    supports_task_strategy_requests = True
 
     def __init__(self, config: dict[str, Any], *, managed_name: str = "ollama"):
         self.config = config

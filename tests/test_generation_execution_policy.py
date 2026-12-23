@@ -1484,3 +1484,30 @@ def test_caveman_fallback_uses_its_own_policy_and_original_prompt(tmp_path):
     assert "Caveman style" in first["system"]
     assert second["model"] == fallback and "Caveman style" not in second["system"]
     assert second["prompt"] == prompt
+
+
+@pytest.mark.parametrize("source,route,expected", [
+    ("pipeline:worker", {}, "fast"), ("pipeline:explorer-fallback", {}, "fast"),
+    ("pipeline:worker-refine", {"task_strategy": "smart"}, "smart"),
+    ("pipeline:worker", {"complexity": "heavy"}, "smart"),
+    ("pipeline:worker", {"complexity": "heavy", "task_strategy": "fast"}, "fast"),
+])
+def test_shared_model_generation_uses_intent_without_switching(tmp_path, source, route, expected):
+    service, runtime, scheduler = _service(tmp_path)
+    service.config["models"].update({"general": MODEL, "reasoning": MODEL, "heavy_code": MODEL, "opencode": MODEL})
+    service.config["model_execution"].update({"smart": {"context_tokens": 8192}, "opencode": {"context_tokens": 16384}})
+    service.model_policy = ModelExecutionPolicy(service.config)
+    runtime.supports_task_strategy_requests = True
+    original_request = runtime.request_interruptible
+    dispatched = []
+    def request(endpoint, payload, *, task_strategy, **kwargs):
+        dispatched.append(task_strategy)
+        return original_request(endpoint, payload, **kwargs)
+    runtime.request_interruptible = request
+    result = service._generate(MODEL, PROMPT, SYSTEM, 64, 0.0, source=source, priority=5,
+                               route={**ROUTE, **route}, use_cache=False)
+    assert result["success"] is True, result
+    assert len(runtime.calls) == 1 and runtime.calls[0]["payload"]["model"] == MODEL
+    assert runtime.calls[0]["payload"]["options"]["num_ctx"] == (4096 if expected == "fast" else 8192)
+    assert scheduler.calls[0]["task_strategy"] == expected
+    assert dispatched == [expected]
