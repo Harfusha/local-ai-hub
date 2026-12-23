@@ -1079,6 +1079,7 @@ def test_async_admission_states_and_queued_result_are_explicit(tmp_path) -> None
         {
             "server": {"state_dir": str(tmp_path / "state")},
             "async_jobs": {"max_pending": 1},
+            "_hardware": {"profile": "high"},
         },
         scheduler=_NominalScheduler(),
         artifacts=None,
@@ -1109,6 +1110,7 @@ def test_async_admission_degrades_with_context_pressure(tmp_path) -> None:
         {
             "server": {"state_dir": str(tmp_path / "state")},
             "async_jobs": {"max_pending": 1},
+            "_hardware": {"profile": "high"},
         },
         scheduler=_PressureScheduler(),
         artifacts=None,
@@ -1125,7 +1127,7 @@ def test_async_admission_degrades_with_context_pressure(tmp_path) -> None:
 
 def test_async_cancel_terminates_registered_process(tmp_path) -> None:
     manager = AsyncJobManager(
-        {"server": {"state_dir": str(tmp_path / "state")}},
+        {"server": {"state_dir": str(tmp_path / "state")}, "_hardware": {"profile": "high"}},
         scheduler=None,
         artifacts=None,
         executor=lambda _action, _payload: {"success": True},
@@ -1148,7 +1150,7 @@ def test_async_cancel_terminates_registered_process(tmp_path) -> None:
 
 def test_async_cleanup_uses_managed_process_tree_owner(tmp_path, monkeypatch) -> None:
     manager = AsyncJobManager(
-        {"server": {"state_dir": str(tmp_path / "state")}},
+        {"server": {"state_dir": str(tmp_path / "state")}, "_hardware": {"profile": "high"}},
         scheduler=None,
         artifacts=None,
         executor=lambda _action, _payload: {"success": True},
@@ -1190,7 +1192,7 @@ def test_async_cleanup_uses_managed_process_tree_owner(tmp_path, monkeypatch) ->
 
 def test_async_cleanup_does_not_assume_exited_leader_means_tree_stopped(tmp_path, monkeypatch) -> None:
     manager = AsyncJobManager(
-        {"server": {"state_dir": str(tmp_path / "state")}},
+        {"server": {"state_dir": str(tmp_path / "state")}, "_hardware": {"profile": "high"}},
         scheduler=None,
         artifacts=None,
         executor=lambda _action, _payload: {"success": True},
@@ -1228,7 +1230,7 @@ def test_async_cleanup_does_not_assume_exited_leader_means_tree_stopped(tmp_path
 
 def test_async_cancel_reports_unknown_when_tree_cleanup_is_unconfirmed(tmp_path, monkeypatch) -> None:
     manager = AsyncJobManager(
-        {"server": {"state_dir": str(tmp_path / "state")}},
+        {"server": {"state_dir": str(tmp_path / "state")}, "_hardware": {"profile": "high"}},
         scheduler=None,
         artifacts=None,
         executor=lambda _action, _payload: {"success": True},
@@ -1291,7 +1293,7 @@ def test_async_worker_records_unknown_when_process_tree_cleanup_fails(tmp_path, 
         return {"success": True}
 
     manager = AsyncJobManager(
-        {"server": {"state_dir": str(tmp_path / "state")}},
+        {"server": {"state_dir": str(tmp_path / "state")}, "_hardware": {"profile": "high"}},
         scheduler=None,
         artifacts=None,
         executor=execute,
