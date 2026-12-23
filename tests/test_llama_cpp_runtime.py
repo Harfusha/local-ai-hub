@@ -1042,6 +1042,18 @@ class LlamaCppRuntimeTests(unittest.TestCase):
                 response = runtime.request_stream("/api/chat", {"model": "test"}, None, timeout=10)
             self.assertEqual(response["_lah_provider"], "llama.cpp-cuda")
 
+    def test_managed_version_label_reports_actual_device(self):
+        with tempfile.TemporaryDirectory() as temp:
+            runtime = OllamaRuntime({
+                "server": {"state_dir": temp, "ollama_url": "http://127.0.0.1:11434"},
+                "ollama": {"enabled": False}, "llama_cpp": {"mode": "on", "backend": "cuda"},
+            })
+            for mode, expected in (("Vulkan0", "llama.cpp Vulkan"), ("SYCL0", "llama.cpp SYCL"),
+                                   ("none", "llama.cpp CPU"), ("CUDA0", "llama.cpp CUDA"),
+                                   ("unknown", "llama.cpp"), ("", "llama.cpp")):
+                with self.subTest(mode=mode), patch.object(runtime.llama_cpp_managed, "status", return_value={"mode": mode}):
+                    self.assertEqual(runtime._llama_version_label(), expected)
+
     def test_custom_model_cannot_be_served_under_multiple_logical_model_names(self):
         with tempfile.TemporaryDirectory() as temp:
             runtime = LlamaCppManagedRuntime({

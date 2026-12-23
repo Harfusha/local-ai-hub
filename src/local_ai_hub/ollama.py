@@ -366,7 +366,11 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             mode = str(self.llama_cpp_managed.status().get("mode", ""))
             if mode.startswith("CUDA"):
                 return "llama.cpp CUDA"
-            return "llama.cpp CPU" if mode == "none" else "llama.cpp SYCL" if mode else "llama.cpp"
+            if mode.startswith("Vulkan"):
+                return "llama.cpp Vulkan"
+            if mode.startswith("SYCL"):
+                return "llama.cpp SYCL"
+            return "llama.cpp CPU" if mode == "none" else "llama.cpp"
         return "llama.cpp external"
 
     def request(
@@ -401,7 +405,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             if endpoint == "/api/tags":
                 models = self._online_llama_cpp_models()
                 if models is None:
-                    return {"error": "llama.cpp SYCL router unavailable"}
+                    return {"error": "llama.cpp router unavailable"}
                 return {"models": [{"name": model} for model in models]}
             if endpoint == "/api/ps":
                 try:
