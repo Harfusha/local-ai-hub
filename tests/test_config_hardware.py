@@ -7,6 +7,26 @@ from local_ai_hub.config import ConfigError, load_config, load_mcp_config, valid
 from local_ai_hub.hardware import PROFILE_OVERRIDES, choose_profile, profile_overrides
 
 
+def test_intel_driver_metadata_matches_only_exact_adapter(monkeypatch):
+    from local_ai_hub import hardware
+    monkeypatch.setattr(hardware, "_memory_bytes", lambda: (32 * 1024**3, 16 * 1024**3))
+    monkeypatch.setattr(hardware, "_nvidia", lambda: [])
+    monkeypatch.setattr(hardware, "_amd", lambda: [])
+    monkeypatch.setattr(hardware, "_intel", lambda: [
+        {"vendor": "intel", "name": "Intel Arc Graphics", "integrated": True, "vram_mb": 0},
+        {"vendor": "intel", "name": "Intel Arc Graphics Pro", "integrated": False, "vram_mb": 8192}])
+    monkeypatch.setattr(hardware, "_generic_windows", lambda: [
+        {"vendor": "intel", "name": "Intel Arc Graphics", "driver_version": "32.0.101.8991"}])
+    monkeypatch.setattr(hardware, "_windows_npus", lambda: [])
+    hardware.detect_hardware.cache_clear()
+    try:
+        rows = hardware.detect_hardware(include_openvino=False)["gpus"]
+        assert rows[0]["driver_version"] == "32.0.101.8991"
+        assert "driver_version" not in rows[1]
+    finally:
+        hardware.detect_hardware.cache_clear()
+
+
 @pytest.mark.parametrize("config", [{}, {"local_ai_hub": {}}])
 def test_config_validation_rejects_missing_schema_version(config):
     with pytest.raises(ConfigError, match="config_schema_version.*updater"):

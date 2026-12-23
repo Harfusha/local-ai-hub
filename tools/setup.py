@@ -513,6 +513,66 @@ def _laya_cuda_wheel_supported(cfg: dict[str, Any]) -> bool:
     return False
 
 
+def _laya_xpu_wheel_supported(cfg: dict[str, Any]) -> bool:
+    if (sysconfig.get_platform() != "win-amd64" or sys.implementation.name != "cpython"
+            or not (3, 11) <= sys.version_info[:2] <= (3, 13)):
+        return False
+    for gpu in cfg.get("_hardware", {}).get("gpus", []):
+        if not isinstance(gpu, dict) or gpu.get("vendor") != "intel" or gpu.get("integrated") is not True:
+            continue
+        name = re.sub(r"\((?:r|tm)\)", "", str(gpu.get("name", "")), flags=re.I).lower()
+        if "arc graphics" not in " ".join(name.split()):
+            continue
+        driver = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)\.(\d+)", str(gpu.get("driver_version", "")))
+        if driver and tuple(map(int, driver.groups())) >= (32, 0, 101, 8801):
+            return True
+    return False
+
+
+def _install_laya_xpu(python: Path, install_dir: Path, requirements: Path) -> tuple[bool, bool] | None:
+    """Use the verified official XPU wheel; preserve an already working GPU runtime."""
+    torch_version = "2.14.0+xpu"
+    gpu_classes = {"dgpu", "igpu"}
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("PIP_")}
+    env["PIP_CONFIG_FILE"] = os.devnull
+    try:
+        metadata = run([str(python), "-I", "-c", "from importlib.metadata import distributions; "
+                        "print(next((d.version for d in distributions(name='torch')), ''))"], timeout=15, capture=True)
+        if metadata is None or not isinstance(metadata.stdout, str):
+            return None
+        installed = metadata.stdout.strip()
+        if installed and installed != torch_version and not installed.endswith("+cpu"):
+            try:
+                existing = _laya_device_classes(python, install_dir)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                # The older isolated worker may lack psutil. Repair its declared
+                # dependencies before deciding that a GPU runtime is unusable.
+                if not install_requirements(python, requirements, optional=True):
+                    return False, False
+                existing = _laya_device_classes(python, install_dir)
+            if not gpu_classes.isdisjoint(existing):
+                if not install_requirements(python, requirements, optional=True):
+                    return False, False
+                return (True, True) if not gpu_classes.isdisjoint(_laya_device_classes(python, install_dir)) else (False, False)
+        if installed != torch_version:
+            run([str(python), "-I", "-m", "pip", "install", "--disable-pip-version-check",
+                 "--index-url", "https://download.pytorch.org/whl/xpu", f"torch=={torch_version}"],
+                timeout=1800, env=env)
+        with tempfile.TemporaryDirectory(prefix="lah-laya-xpu-") as temporary:
+            constraint = Path(temporary) / "torch.txt"
+            constraint.write_text(f"torch=={torch_version}\n", encoding="utf-8")
+            run([str(python), "-I", "-m", "pip", "install", "--disable-pip-version-check",
+                 "--index-url", "https://pypi.org/simple", "-c", str(constraint), "-r", str(requirements)],
+                timeout=1800, env=env)
+        run([str(python), "-I", "-m", "pip", "check"], timeout=60)
+        if "igpu" in _laya_device_classes(python, install_dir):
+            return True, True
+        log("WARNING: Laya XPU installation did not report a usable integrated GPU.")
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        log(f"WARNING: Laya XPU installation or device verification failed: {exc}")
+    return None
+
+
 def _laya_device_classes(python: Path, install_dir: Path) -> set[str]:
     result = run(
         [str(python), "-I", str(install_dir / "tools" / "laya_runtime_worker.py"), "--devices"],
@@ -542,8 +602,21 @@ def install_laya_requirements(
             log("WARNING: Laya requires a GPU but the selected hardware profile is CPU-only.")
             return False, False
         return install_requirements(python, requirements, optional=True), None
+    use_xpu_wheel = _laya_xpu_wheel_supported(cfg)
+    if use_xpu_wheel:
+        xpu_result = _install_laya_xpu(python, install_dir, requirements)
+        if xpu_result is not None:
+            return xpu_result
     use_cuda_wheel = _laya_cuda_wheel_supported(cfg)
     if not use_cuda_wheel and allow_cpu:
+        if use_xpu_wheel:
+            if not install_requirements(python, requirements, optional=True):
+                return False, False
+            try:
+                devices = _laya_device_classes(python, install_dir)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                return False, False
+            return (True, True) if devices & {"dgpu", "igpu"} else ("cpu" in devices, False)
         return install_requirements(python, requirements, optional=True), None
 
     installed_cuda = False

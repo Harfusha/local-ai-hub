@@ -371,12 +371,14 @@ def discover_torch_devices(
             try:
                 properties = xpu.get_device_properties(index)
                 name = str(getattr(properties, "name", xpu.get_device_name(index)))[:160]
-                integrated = getattr(properties, "is_integrated", None) is True
+                integrated_gpu = getattr(properties, "is_integrated_gpu", None)
+                integrated = integrated_gpu is True or (integrated_gpu is None and getattr(properties, "is_integrated", None) is True)
                 discrete = getattr(properties, "is_discrete", None) is True
                 raw_type = str(getattr(properties, "device_type", "")).lower()
-                if integrated or raw_type in {"igpu", "integrated"}:
+                gpu_type = str(getattr(properties, "type", "")).lower()
+                if integrated_gpu is True or (integrated_gpu is None and (integrated or raw_type in {"igpu", "integrated"})):
                     device_class = "igpu"
-                elif discrete or raw_type in {"dgpu", "discrete"}:
+                elif (integrated_gpu is False and gpu_type == "gpu") or (integrated_gpu is None and (discrete or raw_type in {"dgpu", "discrete"})):
                     device_class = "dgpu"
                 else:
                     # Device name alone is not enough to distinguish an Intel

@@ -305,7 +305,7 @@ def _apple(total_ram_bytes: int) -> list[dict[str, Any]]:
 def _generic_windows() -> list[dict[str, Any]]:
     if os.name != "nt" or not shutil.which("powershell"):
         return []
-    script = "Get-CimInstance Win32_VideoController | Select-Object Name,AdapterRAM | ConvertTo-Json -Compress"
+    script = "Get-CimInstance Win32_VideoController | Select-Object Name,AdapterRAM,DriverVersion | ConvertTo-Json -Compress"
     cp = _run(["powershell", "-NoProfile", "-Command", script], timeout=4.0)
     if not cp or cp.returncode != 0 or not cp.stdout.strip():
         return []
@@ -324,7 +324,11 @@ def _generic_windows() -> list[dict[str, Any]]:
         ram = int(item.get("AdapterRAM") or 0)
         vram_mb = ram // (1024 * 1024) if ram else 0
         integrated = _is_integrated_gpu(vendor, name, vram_mb)
-        out.append({"vendor": vendor, "name": name, "vram_mb": vram_mb, "backend": "windows", "integrated": integrated, "shared_memory": integrated})
+        driver = item.get("DriverVersion")
+        row = {"vendor": vendor, "name": name, "vram_mb": vram_mb, "backend": "windows", "integrated": integrated, "shared_memory": integrated}
+        if isinstance(driver, str) and re.fullmatch(r"\d+(?:\.\d+){3}", driver):
+            row["driver_version"] = driver
+        out.append(row)
     return out
 
 
@@ -394,6 +398,11 @@ def detect_hardware(requested_profile: str = "auto", *, include_openvino: bool =
     for generic in generic_gpus:
         vendor = str(generic.get("vendor", "")).lower()
         name = " ".join(str(generic.get("name", "")).lower().split())
+        if vendor == "intel" and generic.get("driver_version"):
+            exact = [item for item in gpus if item.get("vendor") == vendor
+                     and " ".join(str(item.get("name", "")).lower().split()) == name]
+            if len(exact) == 1:
+                exact[0]["driver_version"] = generic["driver_version"]
         if any(
             str(item.get("vendor", "")).lower() == vendor
             and (name == " ".join(str(item.get("name", "")).lower().split())

@@ -44,6 +44,19 @@ def test_context_source_evaluation_has_only_canonical_decision_entrypoint():
     assert not hasattr(LayaRuntimeAdapter, "evaluate_context_source")
 
 
+def test_torch_xpu_discovery_uses_actual_integrated_gpu_property():
+    from types import SimpleNamespace
+    from local_ai_hub.laya_runtime import discover_torch_devices
+    properties = [SimpleNamespace(name="Intel Arc Graphics", is_integrated_gpu=True, type="gpu"),
+                  SimpleNamespace(name="Intel Arc A770", is_integrated_gpu=False, type="gpu"),
+                  SimpleNamespace(name="Unclassified", is_integrated_gpu=False, type="unknown"),
+                  SimpleNamespace(name="Unknown GPU", type="gpu")]
+    xpu = SimpleNamespace(is_available=lambda: True, device_count=lambda: len(properties),
+                          get_device_properties=lambda i: properties[i], get_device_name=lambda i: properties[i].name)
+    candidates = discover_torch_devices(torch_module=SimpleNamespace(xpu=xpu, __version__="2.14.0+xpu"))
+    assert {(candidate.device, candidate.device_class) for candidate in candidates} == {("xpu:0", "igpu"), ("xpu:1", "dgpu"), ("cpu", "cpu")}
+
+
 def _patch_laya_runtime_imports(monkeypatch, fake_laya):
     runtime_module = importlib.import_module("local_ai_hub.laya_runtime")
     monkeypatch.setattr(runtime_module.importlib, "import_module", lambda _name: fake_laya)

@@ -94,6 +94,26 @@ def test_laya_installs_cuda_torch_before_resolving_optional_requirements(tmp_pat
     assert "--devices" in calls[-1][0]
 
 
+def test_laya_installs_qualified_intel_xpu_with_official_index(tmp_path, monkeypatch, laya_windows_cuda):
+    monkeypatch.setattr(sys, "version_info", (3, 13, 2))
+    laya_windows_cuda["_hardware"]["gpus"].append({"vendor": "intel", "integrated": True,
+        "name": "Intel(R) Arc(TM) Graphics", "driver_version": "32.0.101.8991"})
+    calls = []
+    def run(command, **kwargs):
+        calls.append(command)
+        if "-c" in command and "pip" in command:
+            assert Path(command[command.index("-c") + 1]).read_text() == "torch==2.14.0+xpu\n"
+        if "--devices" in command:
+            return subprocess.CompletedProcess(command, 0, stdout=json.dumps([{"device_class": "igpu", "available": True, "supports_laya": True}]))
+        return subprocess.CompletedProcess(command, 0, stdout="")
+    monkeypatch.setattr(setup, "run", run)
+    assert setup.install_laya_requirements(tmp_path / "python.exe", tmp_path, laya_windows_cuda, allow_cpu=False) == (True, True)
+    assert any("https://download.pytorch.org/whl/xpu" in command and "torch==2.14.0+xpu" in command for command in calls)
+    assert not any("torch==2.15.0+cu134" in command for command in calls)
+    laya_windows_cuda["_hardware"]["gpus"][1]["driver_version"] = "32.0.101.8800"
+    assert setup._laya_xpu_wheel_supported(laya_windows_cuda) is False
+
+
 def test_laya_keeps_preexisting_gpu_torch(tmp_path, monkeypatch, laya_windows_cuda):
     checks = []
 
