@@ -138,6 +138,12 @@ def _local_ai_repo_impl(
     secret_scan_path_supplied = path is not None
     if not services_module.FEATURES.repo:
         return {**services_module.contract_error("local_ai_repo is disabled in configuration", status_code=403), "unsupported": True}
+    if action not in services_module.operation_actions("local_ai_repo", services_module.FEATURES):
+        return {**services_module.contract_error("repository action is disabled in configuration", status_code=403),
+                "unsupported": True, "error_code": "capability_feature_disabled"}
+    if action == "search" and summarize_results and not services_module.FEATURES.search_summaries:
+        return {**services_module.contract_error("repository search summaries are disabled in configuration", status_code=403),
+                "unsupported": True, "error_code": "capability_feature_disabled"}
     from .agent_consistency import normalize_context_phase
     try:
         phase = normalize_context_phase(phase)

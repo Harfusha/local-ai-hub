@@ -152,6 +152,7 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
         cfg = raw_cfg if isinstance(raw_cfg, dict) else {}
         self.enabled = bool(cfg.get("enabled", True))
         feature_set = FeatureSet(config or {})
+        self._features = feature_set
         self.command_execution_enabled = feature_set.commands
         self.coordination_enabled = feature_set.coord
         self.max_active = _bounded_int(cfg.get("max_active_work_orders"), 1, 1, 32)
@@ -277,7 +278,7 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
         return row is not None
 
     def _ensure_workers(self) -> None:
-        if not self.enabled or self._stop.is_set():
+        if not self.enabled or not self._features.operation_enabled("local_ai_work", "submit") or self._stop.is_set():
             return
         with self._lock:
             self._workers = [worker for worker in self._workers if worker.is_alive()]
@@ -300,6 +301,9 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
             return {"success": False, "error": "retired work-order field: tenant", "terminal": True}
         if not self.enabled:
             return {"success": False, "unsupported": True, "error": "work orchestrator disabled"}
+        if not self._features.operation_enabled("local_ai_work", "submit"):
+            return {"success": False, "unsupported": True, "error_code": "bounded_work_disabled", "status_code": 403,
+                    "error": "bounded local work is disabled in configuration", "terminal": True, "retryable": False}
         raw_root = str(payload.get("root", "")).strip()
         if not raw_root or not is_rooted_path(raw_root):
             return {"success": False, "error": "root must be an explicit absolute repository directory", "terminal": True}
@@ -749,6 +753,9 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
         return {"success": True, "status": "cancelling", "work_id": work_id}
 
     def continue_work(self, work_id: str, answer: str) -> dict[str, Any]:
+        if not self._features.operation_enabled("local_ai_work", "continue"):
+            return {"success": False, "unsupported": True, "work_id": work_id, "error_code": "bounded_work_disabled",
+                    "status_code": 403, "error": "bounded local work is disabled in configuration", "terminal": True, "retryable": False}
         row = self._row(work_id)
         if not row:
             return {"success": False, "error": "work order not found", "work_id": work_id}
@@ -1053,6 +1060,8 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
 
     def _next(self) -> sqlite3.Row | None:
         """Atomically claim one queued order for a worker."""
+        if not self._features.operation_enabled("local_ai_work", "submit"):
+            return None
         with closing(self._connect()) as con:
             with write_transaction(
                 con,

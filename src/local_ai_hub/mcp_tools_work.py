@@ -34,7 +34,7 @@ def local_ai_work(
     from . import mcp_server as services_module
     if action == "submit" and mode != "bounded":
         return {"success": False, "unsupported": True, "terminal": True, "retryable": False, "error": "local_ai_work submit requires mode='bounded'"}
-    if isinstance(action, str) and action in {"submit", "continue"} and not getattr(services_module.FEATURES, "bounded_work_enabled", False):
+    if isinstance(action, str) and action in {"submit", "continue"} and not services_module.FEATURES.operation_enabled("local_ai_work", action):
         return {"success": False, "unsupported": True, "terminal": True, "retryable": False,
                 "error_code": "bounded_work_disabled", "error": "bounded local work is disabled in configuration"}
     valid_actions = tuple(services_module.WorkAction.__args__)

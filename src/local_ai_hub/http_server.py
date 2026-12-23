@@ -729,6 +729,8 @@ def _http_hardware_capability_error(
         "/api/assist": ("local_ai_task", "assist"),
         "/api/review": ("local_ai_task", "review"),
         "/api/second-opinion": ("local_ai_task", "second_opinion"),
+        "/api/compress": ("local_ai_task", "compress"),
+        "/api/route": ("local_ai_task", "route"),
         "/api/conversations/continue": ("local_ai_task", "continue"),
         "/api/delegate/batch": ("local_ai_task", "batch"),
         "/api/task/vision": ("local_ai_task", "vision"),
@@ -740,18 +742,36 @@ def _http_hardware_capability_error(
         "/api/task/scaffold": ("local_ai_task", "scaffold"),
         "/api/task/speculative_draft": ("local_ai_task", "speculative_draft"),
         "/api/task/automation": ("local_ai_task", "automation"),
+        "/api/task/eval_suite": ("local_ai_task", "eval_suite"),
+        "/api/task/eval_drift": ("local_ai_task", "eval_drift"),
     }
     capability = action_by_path.get(path)
+    if path == "/api/task/eval_drift" and isinstance(payload, Mapping) and "current" in payload:
+        # Comparing supplied observations is not model execution.
+        capability = None
+    if path in {"/api/delegate", "/api/delegate/repo"} and isinstance(payload, Mapping):
+        requested = payload.get("operation")
+        if isinstance(requested, str) and (requested == "explore" or (payload.get("profile") and requested in {"delegate", "reason", "review", "second_opinion"})):
+            capability = ("local_ai_task", requested)
     if path == "/api/async-jobs" and isinstance(payload, Mapping):
-        action = payload.get("action", "submit")
+        action = str(payload.get("action", "submit")).strip().lower()
         if action == "submit":
-            job_action = payload.get("job_action", "reason")
-            if job_action == "review_diff":
-                capability = ("local_ai_repo", "review_diff")
-            else:
-                capability = ("local_ai_task", job_action if isinstance(job_action, str) and job_action else "submit")
+            from .features import FeatureSet
+
+            raw_job_action = payload.get("job_action", "reason")
+            if not isinstance(raw_job_action, str) or not raw_job_action.strip():
+                return None  # The route reports malformed input as a validation error.
+            job_action = raw_job_action.strip().lower()
+            feature_set = FeatureSet(dict(config or {}))
+            submission = (feature_set.async_jobs if job_action in {"rag_index", "speculative_lint"}
+                          else feature_set.operation_enabled("local_ai_task", "submit"))
+            if submission and feature_set.async_job_action_enabled(job_action):
+                return None
+            return {"success": False, "unsupported": True, "status_code": 403,
+                    "error_code": "capability_feature_disabled", "terminal": True, "retryable": False,
+                    "error": f"async job action '{job_action}' is disabled in configuration"}
     if path == "/api/work-orders" and isinstance(payload, Mapping):
-        work_action = payload.get("action", "submit")
+        work_action = str(payload.get("action", "submit")).strip().lower()
         if work_action in ("submit", "continue"):
             mode = payload.get("mode", "bounded" if work_action == "continue" else None)
             if mode != "bounded":
@@ -784,7 +804,9 @@ def _http_hardware_capability_error(
 
     feature_set = FeatureSet(dict(config or {}))
     required_feature = capability_feature_gate(*capability)
-    if (capability == ("local_ai_repo", "generate_tests") and isinstance(payload, Mapping)
+    if path == "/api/assist" and isinstance(payload, Mapping) and payload.get("purpose") == "repository_search.v1":
+        enabled = feature_set.search_summaries and feature_set.operation_enabled("local_ai_task", "assist")
+    elif (capability == ("local_ai_repo", "generate_tests") and isinstance(payload, Mapping)
             and (payload.get("template_only") is True or payload.get("deterministic") is True)):
         enabled = feature_set.repo
     elif capability == ("local_ai_task", "speculative_lint"):

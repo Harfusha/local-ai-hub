@@ -304,6 +304,10 @@ def local_ai_task(
             "retryable": False,
             "error": "Async job lifecycle is disabled (async_jobs.enabled=false)",
         }
+    if action == "submit" and (not isinstance(job_action, str) or not services_module.FEATURES.async_job_action_enabled(job_action.strip().lower())):
+        return {"success": False, "unsupported": True, "status_code": 403,
+                "error_code": "capability_feature_disabled", "terminal": True, "retryable": False,
+                "error": "async job action is disabled in configuration"}
     if action == "retry":
         if not job_id.strip() or not services_module.is_rooted_path(root):
             return {"success": False, "error": "retry requires a job ID and absolute repository root", "terminal": True, "retryable": False}
