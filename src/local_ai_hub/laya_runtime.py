@@ -978,9 +978,12 @@ class LayaRuntimeAdapter:
             if time.monotonic() >= lock_deadline:
                 raise BudgetExceededError("deadline", current_execution_budget())
 
+        failed_device = None
         try:
             acquired = self._clock()
             check_auxiliary_budget("Laya session admission")
+            if self._capacity_provider_cleanup_unconfirmed:
+                raise _LayaCleanupUnconfirmed("previous Laya provider cleanup remains unconfirmed")
             if self.gpu_session_should_yield():
                 released = session_lifecycle.poll_idle_unload(force=True)
                 if released not in {"unloaded", "no_session"}:
@@ -1019,11 +1022,19 @@ class LayaRuntimeAdapter:
                     raise
                 except Exception as exc:
                     failure_signature = f"{type(exc).__name__} {exc}".casefold()
+                    fatal_gpu_failure = selected is not None and selected.device_class in {"igpu", "dgpu"} and any(
+                        marker in failure_signature for marker in (
+                            "device_lost", "device lost", "out_of_resources", "device removed",
+                        )
+                    )
+                    if fatal_gpu_failure:
+                        failed_device = (selected.provider, selected.device)
+                        self._failed_devices.add(failed_device)
                     capacity_failure = isinstance(exc, MemoryError) or any(
                         marker in failure_signature
                         for marker in ("out of memory", "outofmemory", "allocation failed", "resource exhausted")
                     )
-                    if capacity_failure:
+                    if capacity_failure or fatal_gpu_failure:
                         raise
                     inference_elapsed = max(0.0, (self._clock() - inference_started) * 1000.0)
                     if not math.isfinite(inference_elapsed):
@@ -1141,7 +1152,19 @@ class LayaRuntimeAdapter:
             )
             return LayaRuntimeOutcome(decision=failed, runtime=None)
         finally:
-            self._call_lock.release()
+            try:
+                if failed_device is not None:
+                    # The request ended and the inference context released its
+                    # slot. Retire only the failed provider after confirmed cleanup;
+                    # never repeat the uncertain decision on another device.
+                    try:
+                        released = session_lifecycle.poll_idle_unload(force=True)
+                    except Exception:
+                        released = "close_failed"
+                    if released not in {"unloaded", "no_session"}:
+                        self._capacity_provider_cleanup_unconfirmed = True
+            finally:
+                self._call_lock.release()
 
     @staticmethod
     def _decode(request: DecisionRequest, result: Any) -> DecisionResult:

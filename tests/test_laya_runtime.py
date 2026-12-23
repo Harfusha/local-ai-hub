@@ -694,6 +694,51 @@ def test_prediction_capacity_failure_does_not_capture_raw_example(tmp_path):
     assert calls == []
 
 
+def test_fatal_xpu_failure_retires_device_before_next_decision(tmp_path):
+    attempts = []
+    class FailingAgent(FakeAgent):
+        def predict(self, state, questions):
+            raise RuntimeError("UR_RESULT_ERROR_DEVICE_LOST / OUT_OF_RESOURCES")
+
+    def load(_path, *, device, expected_sha256):
+        attempts.append(device)
+        return FailingAgent(device) if device == "xpu:0" else FakeAgent(device)
+
+    model = adapter(tmp_path, load, devices=[candidate("xpu:0", "igpu"), candidate("cpu", "cpu")])
+    request, evidence = request_and_evidence()
+    shared = LayaSessionLifecycle(0)
+    first = model.evaluate_decision(request, evidence, session_lifecycle=shared)
+    assert first.decision.status is DecisionStatus.ERROR
+    assert attempts == ["xpu:0"]  # no retry of an uncertain decision
+    second = model.evaluate_decision(replace(request, decision_id="decision-2"), evidence, session_lifecycle=shared)
+    assert second.decision.suggestion == "artifact"
+    assert attempts == ["xpu:0", "cpu"]
+    assert second.runtime.device == "cpu"
+    assert second.runtime.fallback_reason == "EARLIER_DEVICE_UNAVAILABLE"
+
+
+def test_fatal_xpu_failure_never_falls_back_without_confirmed_cleanup(tmp_path):
+    attempts = []
+    class UnconfirmedAgent(FakeAgent):
+        def predict(self, state, questions):
+            raise RuntimeError("UR_RESULT_ERROR_DEVICE_LOST")
+        def close(self):
+            return False
+
+    def load(_path, *, device, expected_sha256):
+        attempts.append(device)
+        return UnconfirmedAgent(device)
+
+    model = adapter(tmp_path, load, devices=[candidate("xpu:0", "igpu"), candidate("cpu", "cpu")])
+    request, evidence = request_and_evidence()
+    shared = LayaSessionLifecycle(0)
+    first = model.evaluate_decision(request, evidence, session_lifecycle=shared)
+    assert first.decision.status is DecisionStatus.ERROR
+    second = model.evaluate_decision(replace(request, decision_id="decision-2"), evidence, session_lifecycle=shared)
+    assert second.decision.reason_codes == ("OUTCOME_UNKNOWN",)
+    assert attempts == ["xpu:0"]
+
+
 def test_provider_failure_falls_back_once_to_next_eligible_device(tmp_path):
     attempts = []
 
