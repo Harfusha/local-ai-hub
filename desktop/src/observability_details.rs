@@ -755,6 +755,217 @@ fn capability_color(ui: &egui::Ui, state: &str) -> egui::Color32 {
     }
 }
 
+/// Operational eligibility is a different API field from historical quality
+/// (green/amber/red/grey). Never turn old evaluation evidence into permission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum OperationalAvailability {
+    Available,
+    HardwareLimited,
+    Disabled,
+    RuntimeUnavailable,
+    Unknown,
+}
+
+impl OperationalAvailability {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Available => "Available to attempt",
+            Self::HardwareLimited => "Hardware limited",
+            Self::Disabled => "Disabled by settings",
+            Self::RuntimeUnavailable => "Runtime unavailable",
+            Self::Unknown => "Unknown",
+        }
+    }
+
+    fn color(self, ui: &egui::Ui) -> egui::Color32 {
+        match self {
+            Self::Available => theme::status_color(ui, Some(true)),
+            Self::HardwareLimited => ui.visuals().warn_fg_color,
+            Self::Disabled | Self::Unknown => theme::muted(ui),
+            Self::RuntimeUnavailable => ui.visuals().error_fg_color,
+        }
+    }
+}
+
+fn operational_availability(cell: &Value) -> OperationalAvailability {
+    use OperationalAvailability::*;
+    match (
+        cell["available"].as_bool(),
+        cell["operational_state"].as_str(),
+        cell["reason"].as_str(),
+    ) {
+        (Some(true), Some("available"), None) => Available,
+        (Some(false), Some("profile_blocked"), _)
+        | (Some(false), Some("feature_disabled"), Some("hardware_profile_below_minimum")) => {
+            HardwareLimited
+        }
+        (Some(false), Some("feature_disabled"), _) => Disabled,
+        (Some(false), Some("runtime_not_ready" | "backend_unavailable" | "model_unavailable"), _) => {
+            RuntimeUnavailable
+        }
+        _ => Unknown,
+    }
+}
+
+fn hardware_profile_key(value: &Value) -> Option<&str> {
+    value.as_str().filter(|value| {
+        matches!(*value, "cpu" | "integrated" | "low" | "balanced" | "medium" | "high" | "max")
+    })
+}
+
+fn operational_profile(data: &Value) -> Option<&str> {
+    let nested = hardware_profile_key(&data["hardware"]["profile"]);
+    let top = hardware_profile_key(&data["hardware_profile"]);
+    match (nested, top) {
+        (Some(a), Some(b)) if a != b => None,
+        (Some(profile), _) | (_, Some(profile)) => Some(profile),
+        _ => None,
+    }
+}
+
+fn profile_display(locale: crate::settings::Locale, profile: Option<&str>) -> &'static str {
+    translations::text(locale, match profile {
+        Some("cpu") => "CPU only",
+        Some("integrated") => "Integrated",
+        Some("low") => "Low",
+        Some("balanced") => "Balanced",
+        Some("medium") => "Medium",
+        Some("high") => "High",
+        Some("max") => "Maximum",
+        _ => "Not reported",
+    })
+}
+
+fn operational_reason(cell: &Value, locale: crate::settings::Locale) -> String {
+    use OperationalAvailability::*;
+    if operational_availability(cell) == Unknown {
+        return translations::text(locale, "Availability was not reported consistently. Refresh to check.").into();
+    }
+    let label = match cell["reason"].as_str() {
+        Some("hardware_profile_below_minimum") => "This action needs a higher hardware profile.",
+        Some("feature_disabled") => "The feature is switched off in configuration.",
+        Some("tasks_disabled" | "model_tasks_disabled") => "Local model tasks are disabled by configuration.",
+        Some("no_configured_local_model") => "No local model is configured for this action.",
+        Some("rag_disabled") => "Local knowledge retrieval is disabled.",
+        Some("local_models_disabled") => "Local models are disabled.",
+        Some("reranker_disabled") => "Result reranking is disabled.",
+        Some("reranker_backend_unavailable") => "The reranking runtime is unavailable.",
+        Some("embedding_model_unconfigured" | "reranker_model_unconfigured") => {
+            "The required retrieval model is not configured."
+        }
+        Some(_) => return format!(
+            "{}: {}",
+            translations::text(locale, "Reported reason"),
+            display_text(locale, &cell["reason"])
+        ),
+        None => match operational_availability(cell) {
+            HardwareLimited => "This action needs a higher hardware profile.",
+            Disabled => "The feature is switched off in configuration.",
+            RuntimeUnavailable => "The runtime or model is not ready.",
+            _ => "The source did not report an eligibility reason.",
+        },
+    };
+    translations::text(locale, label).into()
+}
+
+fn operational_action_label(locale: crate::settings::Locale, value: &Value) -> Option<String> {
+    let action = value.as_str().filter(|action| !action.trim().is_empty())?;
+    let label = match action {
+        "delegate" => "Advisory tasks",
+        "explore" => "Explore",
+        "reason" => "Reasoning",
+        "review" => "Review",
+        "second_opinion" => "Second opinion",
+        "continue" => "Continue",
+        "batch" => "Batch",
+        "complete_code" => "Complete code",
+        "scaffold" => "Scaffold",
+        "speculative_draft" => "Draft code changes",
+        "submit" => "Submit work order",
+        "classify" => "Classification",
+        "extract" => "Extraction",
+        "summarize" => "Summarization",
+        _ => return Some(display_text(locale, value)),
+    };
+    Some(translations::text(locale, label).into())
+}
+
+fn operational_capability_cards(ui: &mut egui::Ui, locale: crate::settings::Locale, data: &Value) {
+    use OperationalAvailability::*;
+    let Some(capabilities) = data["capabilities"].as_object().filter(|rows| !rows.is_empty()) else {
+        ui.small(translations::text(locale, "Current capability availability was not reported. Refresh to check."));
+        return;
+    };
+
+    ui.add_space(8.0);
+    theme::section_heading(
+        ui,
+        translations::text(locale, "What this device can do"),
+        translations::text(locale, "The current hardware profile and feature settings determine availability. Model readiness and resources are checked for each request."),
+    );
+    ui.horizontal_wrapped(|ui| {
+        theme::badge(
+            ui,
+            &format!(
+                "{} {}",
+                translations::text(locale, "Active profile:"),
+                profile_display(locale, operational_profile(data)),
+            ),
+            theme::accent(ui),
+        );
+        for availability in [Available, HardwareLimited, Disabled, RuntimeUnavailable, Unknown] {
+            let count = capabilities.values().filter(|cell| operational_availability(cell) == availability).count();
+            if count > 0 {
+                theme::badge(ui, &format!("{count} {}", translations::text(locale, availability.label())), availability.color(ui));
+            }
+        }
+    });
+    let mut rows: Vec<_> = capabilities.iter().collect();
+    rows.sort_by_key(|(id, cell)| (operational_availability(cell), *id));
+    theme::card(ui).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        for (index, (id, cell)) in rows.into_iter().enumerate() {
+            if index != 0 {
+                ui.separator();
+            }
+            let availability = operational_availability(cell);
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(translations::capability_task_label(locale, id)).on_hover_text(id.as_str());
+                theme::badge(ui, translations::text(locale, availability.label()), availability.color(ui));
+                ui.small(format!(
+                    "{} {}",
+                    translations::text(locale, "Minimum profile:"),
+                    profile_display(locale, hardware_profile_key(&cell["minimum_profile"])),
+                ));
+                match cell["provider_readiness"].as_str() {
+                    Some("loaded" | "verified_loaded") => {
+                        ui.small(translations::text(locale, "Provider loaded"));
+                    }
+                    Some("warming") => {
+                        ui.small(translations::text(locale, "Provider starting"));
+                    }
+                    _ => {}
+                }
+            });
+            if availability != Available {
+                ui.add(egui::Label::new(operational_reason(cell, locale)).wrap());
+            } else {
+                let actions = ["eligible_actions", "eligible_kinds"].into_iter()
+                    .filter_map(|key| cell[key].as_array()).flatten()
+                    .filter_map(|value| operational_action_label(locale, value)).collect::<Vec<_>>();
+                if !actions.is_empty() {
+                    ui.add(egui::Label::new(egui::RichText::new(format!(
+                        "{} {}",
+                        translations::text(locale, "Enabled actions:"),
+                        actions.join(", ")
+                    )).small()).wrap());
+                }
+            }
+        }
+    });
+    ui.add_space(8.0);
+}
+
 fn capability_reason(cell: &Value, locale: crate::settings::Locale) -> String {
     if cell["state"] == "green" && capability_state(cell).0 == "grey" {
         return translations::text(
@@ -1271,7 +1482,7 @@ impl Desktop {
             .iter()
             .any(|key| data["features"][*key].as_bool() == Some(true));
         ui.horizontal_wrapped(|ui| {
-            ui.small(translations::text(self.locale, "Switches control access. Missing qualification evidence does not block actions; requests check model and resources."));
+            ui.small(translations::text(self.locale, "Hardware profile and feature switches control access. Historical qualification is informational."));
             if task_access_configured {
                 if let Some(target) = feature_destination("tasks") {
                     if ui
@@ -1290,6 +1501,7 @@ impl Desktop {
                 }
             }
         });
+        operational_capability_cards(ui, self.locale, data);
         if let Some(tasks) = tasks {
             ui.horizontal_wrapped(|ui| {
                 ui.strong(translations::text(self.locale, "Model qualification evidence"));
@@ -2325,6 +2537,113 @@ mod tests {
     }
 
     #[test]
+    fn operational_availability_does_not_infer_access_from_historical_evidence() {
+        use OperationalAvailability::*;
+        assert_eq!(
+            operational_availability(&json!({"state":"green","available":false,
+                "operational_state":"feature_disabled","reason":"hardware_profile_below_minimum"})),
+            HardwareLimited
+        );
+        assert_eq!(
+            operational_availability(&json!({"state":"red","available":true,
+                "operational_state":"available","evidence_reason":"old_failure"})),
+            Available
+        );
+        assert_eq!(
+            operational_availability(&json!({"available":false,"operational_state":"profile_blocked"})),
+            HardwareLimited
+        );
+        assert_eq!(
+            operational_availability(&json!({"available":false,"operational_state":"feature_disabled"})),
+            Disabled
+        );
+        assert_eq!(
+            operational_availability(&json!({"available":false,"operational_state":"model_unavailable"})),
+            RuntimeUnavailable
+        );
+        for malformed in [
+            json!({"state":"green"}),
+            json!({"available":"true","operational_state":"available"}),
+            json!({"available":false,"operational_state":"available"}),
+            json!({"available":true,"operational_state":"feature_disabled"}),
+            json!({"available":true,"operational_state":"available","reason":"hardware_profile_below_minimum"}),
+        ] {
+            assert_eq!(operational_availability(&malformed), Unknown);
+        }
+    }
+
+    #[test]
+    fn operational_profile_never_uses_historical_model_manifest() {
+        assert_eq!(
+            operational_profile(&json!({"hardware":{"profile":"balanced"},
+                "execution_capabilities":{"profile":"max"}})),
+            Some("balanced")
+        );
+        assert_eq!(operational_profile(&json!({"hardware_profile":"low"})), Some("low"));
+        assert_eq!(
+            operational_profile(&json!({"hardware_profile":"max","hardware":{"profile":"low"}})),
+            None
+        );
+        assert_eq!(
+            operational_profile(&json!({"execution_capabilities":{"profile":"max"}})),
+            None
+        );
+    }
+
+    #[test]
+    fn operational_capability_cards_show_current_gates_actions_and_minimum_in_both_languages() {
+        let data = json!({
+            "hardware":{"profile":"balanced"},
+            "execution_capabilities":{"profile":"max"},
+            "capabilities":{
+                "bounded_assistance":{"available":true,"operational_state":"available","minimum_profile":"cpu",
+                    "state":"red","evidence_reason":"old_failure_should_not_render",
+                    "eligible_kinds":["classify","extract","summarize"]},
+                "advisory_text":{"available":true,"operational_state":"available","minimum_profile":"balanced",
+                    "eligible_actions":["explore","review"],"provider_readiness":"loaded"},
+                "bounded_local_work":{"available":false,"operational_state":"feature_disabled","minimum_profile":"high",
+                    "state":"green","reason":"hardware_profile_below_minimum","eligible_actions":[]},
+                "automation":{"available":false,"operational_state":"feature_disabled","minimum_profile":"cpu",
+                    "reason":"feature_disabled"},
+                "vision":{"available":false,"operational_state":"model_unavailable","minimum_profile":"balanced",
+                    "reason":"no_configured_local_model"},
+                "future_capability":{"available":"true","operational_state":"available","state":"green"}
+            }
+        });
+        for (locale, expected) in [
+            (crate::settings::Locale::English, [
+                "What this device can do", "Active profile: Balanced", "Available to attempt",
+                "Hardware limited", "Disabled by settings", "Runtime unavailable",
+                "Minimum profile: High", "This action needs a higher hardware profile.",
+                "Enabled actions: Classification, Extraction, Summarization",
+                "Enabled actions: Explore, Review", "Provider loaded",
+                "Availability was not reported consistently",
+            ]),
+            (crate::settings::Locale::Czech, [
+                "Co toto zařízení zvládne", "Aktivní profil: Vyvážený", "Povoleno k použití",
+                "Omezeno hardwarem", "Vypnuto nastavením", "Běhové prostředí není dostupné",
+                "Minimální profil: Vysoký", "Tato akce vyžaduje vyšší hardwarový profil.",
+                "Povolené akce: Klasifikace, Extrakce, Shrnutí",
+                "Povolené akce: Průzkum, Revize", "Poskytovatel načten",
+                "Údaje o dostupnosti nejsou úplné nebo si odporují",
+            ]),
+        ] {
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let output = crate::run_ui_frame(&ctx, input(egui::vec2(1000.0, 1300.0), vec![]), |ui| {
+                operational_capability_cards(ui, locale, &data);
+            });
+            let rendered = painted(&output);
+            for expected in expected {
+                assert!(rendered.contains(expected), "missing {expected}: {rendered}");
+            }
+            assert!(!rendered.contains("old_failure_should_not_render"));
+            assert!(!rendered.contains("Active profile: Maximum"));
+            assert!(!rendered.contains("Aktivní profil: Maximální"));
+        }
+    }
+
+    #[test]
     fn task_capability_snapshot_requires_one_current_generation() {
         let mut data = json!({
             "features":{"tasks":true},
@@ -2810,7 +3129,7 @@ mod tests {
                 "Capabilities",
                 json!({"features":{"tasks":true},"version":"test"}),
                 Some("Open Tasks"),
-                "Switches control access",
+                "Hardware profile and feature switches",
             ),
             (
                 "Workflow usage",
