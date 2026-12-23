@@ -102,7 +102,7 @@ default_max_output_tokens = 1200
 # max_replans = 2
 
 [token_saving]
-# Global default: terse Caveman Ultra output on all local model calls.
+# Global default: terse normal Caveman output on all local model calls.
 concise_local_output = true
 # Safe plain-text prompt compaction (collapses excessive blank lines and spaces).
 compress_local_input = true

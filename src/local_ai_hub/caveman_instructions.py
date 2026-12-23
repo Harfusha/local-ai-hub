@@ -719,13 +719,13 @@ def compress_with_caveman(text: str, *, skill_dir: Path | None = None, model: st
     if orig_headings:
         headings_hint = "\nRequired headings to preserve verbatim in exact order:\n" + "\n".join(orig_headings)
     system_prompt = (
-        "Respond like a terse, smart caveman in ultra mode. "
-        "Task: Compress the provided agent instructions / markdown document to minimum token count.\n"
+        "Respond like a concise, smart caveman in full mode. "
+        "Task: Compress the provided agent instructions / markdown document to remove unnecessary tokens without diminishing meaning.\n"
         "Strict preservation rules:\n"
         "1. ALL technical substance, commands, paths, parameters, code blocks, URLs, version numbers, options, flags, and error strings MUST stay verbatim.\n"
         "2. CRITICAL: Every backticked term (`...`), reference file, XML tag (e.g. <TAG>, </TAG>), inline code, command, tool name, and path MUST appear verbatim in the output. Never omit or rephrase any backticked text.\n"
-        "3. Strip all conversational filler, hedges, greetings, recap, and decorative grammar.\n"
-        "4. Use fragments and compact bullet points. One idea per line. Drop unnecessary articles and copulas where meaning stays unambiguous.\n"
+        "3. Remove conversational filler, greetings and redundant recap; retain meaningful uncertainty and clarity.\n"
+        "4. Use compact sentences or bullet points. One idea per line. Prefer clear wording over fragments when needed.\n"
         "5. NEVER drop or alter negations (not/never/no/only/except).\n"
         "6. CRITICAL HEADINGS: Keep EVERY markdown heading (lines starting with #, ##, ###) EXACTLY as in the original text, in the EXACT same order. Do NOT rename, merge, translate, or omit any headings.\n"
         f"{headings_hint}\n"

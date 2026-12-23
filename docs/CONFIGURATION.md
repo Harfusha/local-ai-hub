@@ -297,19 +297,19 @@ switching execution backends does not require downloading them again.
 
 ---
 
-## Token Economy & Caveman Ultra Configuration
+## Token Economy & Caveman Configuration
 
 Local AI Hub enables global token-saving optimizations by default across all devices and profiles:
 
 ```toml
 [token_saving]
-concise_local_output = true    # Default: true — injects Caveman style (ultra) into all local LLM generations
+concise_local_output = true    # Default: true — injects Caveman style (full) into all local LLM generations
 compress_local_input = true    # Default: true — compacts excessive whitespace in safe plain-text prompts
 ```
 
 ### Instruction & Skill Compression (`compress-instructions`)
 
-To automatically compress agent instructions (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `rules.md`, `*.mdc`, `SKILL.md`) using local models in Caveman Ultra mode:
+To automatically compress agent instructions (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `rules.md`, `*.mdc`, `SKILL.md`) using local models in normal Caveman mode:
 
 ```bash
 # Stage a candidate with byte-verified backup and semantic review; source files stay unchanged:
