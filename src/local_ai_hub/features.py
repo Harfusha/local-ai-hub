@@ -17,6 +17,7 @@ from local_ai_hub.operation_contracts import (
     OPERATION_CONTRACTS,
     capability_definition,
     capability_minimum_profile,
+    capability_profile_available,
     operation_actions,
     operation_enabled,
 )
@@ -159,7 +160,9 @@ class FeatureSet:
         self.hardware_profile: str = profile if type(profile) is str and profile in HARDWARE_PROFILE_ORDER else "low"
         self.semantic_capability: dict[str, Any] = {"state": "grey", "routes": []}
         self.semantic_qualified_actions: tuple[str, ...] = ()
-        self.code_generation_enabled: bool = self.tasks
+        self.code_generation_enabled: bool = self.tasks and capability_profile_available(
+            self.hardware_profile, capability_minimum_profile("local_ai_task", "complete_code")
+        )
         self.code_generation_actions: tuple[str, ...] = (
             ("complete_code", "scaffold", "speculative_draft") if self.code_generation_enabled else ()
         )
@@ -199,7 +202,9 @@ class FeatureSet:
         # per-request scope/permissions still apply when the flag is absent.
         self.bounded_work_allowed: bool = feature_allowed(clean_cfg, "bounded_local_work")
         self.bounded_work_enabled: bool = False
-        self.search_summaries: bool = self.repo and self.tasks
+        self.search_summaries: bool = self.repo and self.tasks and capability_profile_available(
+            self.hardware_profile, capability_minimum_profile("local_ai_repo", "search_summaries")
+        )
 
         # Explicit requests can use these features unless the operator disabled
         # them. Mutation authorization is still checked by the write service.
@@ -230,6 +235,7 @@ class FeatureSet:
         )
         self.bounded_work_enabled = bool(
             self.work_orchestrator and self.tasks and self.bounded_work_allowed
+            and capability_profile_available(self.hardware_profile, capability_minimum_profile("local_ai_work", "submit"))
         )
         self.capability_generation = (
             str(self.execution_manifest.get("generation_id", ""))
@@ -329,6 +335,8 @@ class FeatureSet:
         return self.tasks
 
     def operation_enabled(self, tool: str, action: str) -> bool:
+        if not capability_profile_available(self.hardware_profile, capability_minimum_profile(tool, action)):
+            return False
         if tool == "local_ai_task" and action == "automation":
             # The broker enforces operator enablement and the concrete target,
             # session and action policy; model evaluation is not authorization.
@@ -441,8 +449,9 @@ class FeatureSet:
             }.get(capability_id)
             # Evaluation describes prior output quality; feature availability is
             # configuration, and actual provider/resources are checked at dispatch.
-            usable = bool(enabled)
-            reason = None if usable else "feature_disabled"
+            profile_allowed = capability_profile_available(self.hardware_profile, minimum)
+            usable = bool(enabled) and profile_allowed
+            reason = None if usable else "hardware_profile_below_minimum" if not profile_allowed else "feature_disabled"
             evidence_reason: str | None = None
             if semantic_capability:
                 cell_state = _state_from_cell(self.semantic_capability)
@@ -519,7 +528,7 @@ class FeatureSet:
             eligible_actions=list(self.code_generation_actions),
             feature_gate=None,
             provider_readiness="not_checked",
-            reason=None if self.code_generation_enabled else "tasks_disabled",
+            reason=None if self.code_generation_enabled else codegen["reason"],
         )
         advisory_text = result["advisory_text"]
         advisory_actions = [
@@ -529,16 +538,17 @@ class FeatureSet:
         advisory_text.update(
             available=self.tasks and bool(advisory_actions),
             state="grey",
-            operational_state="available" if self.tasks else "feature_disabled",
+            operational_state="available" if advisory_actions and self.tasks else "feature_disabled",
+            minimum_profile="balanced",
             eligible_actions=advisory_actions,
             feature_gate=None,
             provider_readiness="not_checked",
-            reason=None if self.tasks else "tasks_disabled",
+            reason=None if self.tasks and advisory_actions else "hardware_profile_below_minimum" if self.tasks and not capability_profile_available(self.hardware_profile, "balanced") else "tasks_disabled",
         )
         bounded = result["bounded_local_work"]
         bounded.update(
             eligible_actions=["submit", "continue"] if self.bounded_work_enabled else [],
-            reason=None if self.bounded_work_enabled else "bounded_local_work_disabled",
+            reason=None if self.bounded_work_enabled else bounded["reason"],
         )
         assist_available = bool(self.tasks and self.has_any_model())
         assist_operational_state = (

@@ -2,6 +2,8 @@ from pathlib import Path
 import sys
 import inspect
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
@@ -126,6 +128,51 @@ def test_codex_and_antigravity_surfaces_follow_profile_gated_semantic_actions():
         for action in disabled_actions:
             assert f'local_ai_task(action="{action}")' not in output
     assert "local-ai-orchestrator" in policy
+
+
+@pytest.mark.parametrize("profile", ["cpu", "integrated", "low", "balanced", "medium", "high", "max"])
+def test_profile_contract_matches_generated_action_surfaces(profile):
+    cfg = _config(work_orchestrator=True)
+    cfg["hardware"] = {"profile": profile}
+    features = FeatureSet(cfg)
+    policy = generate_global_policy(cfg)
+    skill = generate_skill_markdown(cfg)
+    tools = generate_skill_references(cfg)["tools.md"]
+    schemas = generate_mcp_tool_schemas(cfg)
+    task = set(_actions(schemas["local_ai_task"]))
+    repo = set(_actions(schemas["local_ai_repo"]))
+    work = set(_actions(schemas["local_ai_work"]))
+    assert task == set(features.supported_task_actions())
+    jobs = schemas["local_ai_task"]["parameters"]["properties"]["job_action"]
+    assert set(jobs["enum"]) == {action for action in (
+        "delegate", "reason", "review", "review_diff", "second_opinion", "compress",
+        "route", "batch", "speculative_lint", "rag_index",
+    ) if features.async_job_action_enabled(action)}
+    assert ("default" in jobs) == features.async_job_action_enabled("reason")
+    assert repo == set(features.supported_repo_actions())
+    assert work == set(features.supported_work_actions())
+
+    review = profile in {"balanced", "medium", "high", "max"}
+    complex_tasks = profile in {"medium", "high", "max"}
+    whole_work = profile in {"high", "max"}
+    for action in ("review", "explore"):
+        assert (action in task) == review
+    for action in ("delegate", "reason", "second_opinion", "complete_code", "scaffold"):
+        assert (action in task) == complex_tasks
+    for action in ("delegate", "solve"):
+        assert (action in repo) == complex_tasks
+    assert ("review_diff" in repo) == review
+    assert {"transcribe", "browser", "status", "cancel", "compress"}.issubset(task)
+    assert {"search", "context", "deterministic"}.issubset(repo)
+    assert {"status", "wait", "get", "cancel"}.issubset(work)
+    assert ("submit" in work) == whole_work
+    assert ('local_ai_work(action="submit"' in policy) == whole_work
+    assert ('local_ai_work(action="submit"' in skill) == whole_work
+    assert ('local_ai_task(action="review"' in skill) == review
+    assert ('local_ai_task(action="reason"' in skill) == complex_tasks
+    assert ("complete_code" in tools) == complex_tasks
+    assert ("summarize_results" in policy) == review
+    assert ("summarize_results" in skill) == review
 
 
 def test_whole_task_tool_obeys_its_feature_gate():

@@ -242,29 +242,29 @@ HARDWARE_PROFILE_ORDER = ("cpu", "integrated", "low", "balanced", "medium", "hig
 _HARDWARE_PROFILE_RANK = {name: rank for rank, name in enumerate(HARDWARE_PROFILE_ORDER)}
 CAPABILITY_REGISTRY = {
     "repo.search_summary": {
-        "operations": (("local_ai_repo", "search_summaries"),), "minimum_profile": "cpu",
+        "operations": (("local_ai_repo", "search_summaries"),), "minimum_profile": "balanced",
         "backend": "local_model", "authority": "advisory",
         "unavailable_reason": "tasks_disabled",
     },
     "repo.diff_review": {
-        "operations": (("local_ai_repo", "review_diff"), ("local_ai_task", "review_diff")), "minimum_profile": "cpu",
+        "operations": (("local_ai_repo", "review_diff"), ("local_ai_task", "review_diff")), "minimum_profile": "balanced",
         "backend": "local_model", "authority": "advisory",
         "unavailable_reason": "tasks_disabled",
     },
     "repo.solve": {
-        "operations": (("local_ai_repo", "solve"),), "minimum_profile": "cpu",
+        "operations": (("local_ai_repo", "solve"),), "minimum_profile": "medium",
         "backend": "local_model", "authority": "advisory",
         "unavailable_reason": "tasks_disabled",
     },
     "task.semantic_analysis": {
-        "operations": (("local_ai_repo", "delegate"),), "minimum_profile": "cpu",
+        "operations": (("local_ai_repo", "delegate"),), "minimum_profile": "medium",
         "backend": "local_model", "authority": "advisory",
         "unavailable_reason": "tasks_disabled",
     },
     "task.advisory_text": {
         "operations": tuple(("local_ai_task", action) for action in (
             "delegate", "explore", "reason", "review", "second_opinion", "continue", "batch"
-        )), "minimum_profile": "cpu", "backend": "local_model", "authority": "advisory",
+        )), "minimum_profile": "medium", "backend": "local_model", "authority": "advisory",
         "advisory_only": True, "unavailable_reason": "tasks_disabled",
     },
     "task.async_submission": {
@@ -279,7 +279,7 @@ CAPABILITY_REGISTRY = {
         "unavailable_reason": "tasks_disabled",
     },
     "task.vision": {
-        "operations": (("local_ai_task", "vision"),), "minimum_profile": "cpu",
+        "operations": (("local_ai_task", "vision"),), "minimum_profile": "balanced",
         "backend": "vision_model", "authority": "advisory", "advisory_only": True,
         "unavailable_reason": "tasks_disabled",
     },
@@ -291,7 +291,7 @@ CAPABILITY_REGISTRY = {
     "task.code_generation": {
         "operations": tuple(("local_ai_task", action) for action in (
             "complete_code", "scaffold", "speculative_draft"
-        )), "minimum_profile": "cpu", "backend": "local_model", "authority": "proposal",
+        )) + (("local_ai_repo", "generate_tests"), ("local_ai_repo", "generate_tests_for_diff")), "minimum_profile": "medium", "backend": "local_model", "authority": "proposal",
         "unavailable_reason": "tasks_disabled",
     },
     "task.speculative_lint": {
@@ -313,7 +313,7 @@ CAPABILITY_REGISTRY = {
         "unavailable_reason": "rag_disabled",
     },
     "work.bounded_submission": {
-        "operations": (("local_ai_work", "submit"), ("local_ai_work", "continue")), "minimum_profile": "cpu",
+        "operations": (("local_ai_work", "submit"), ("local_ai_work", "continue")), "minimum_profile": "high",
         "backend": "local_model", "authority": "bounded_mutation",
         "feature_gate": "bounded_local_work",
         "unavailable_reason": "bounded_local_work_disabled",
@@ -330,13 +330,13 @@ _TASK_LOW_TIER_ACTIONS = frozenset({
     "browser", "candidate_create", "candidate_advance", "candidate_promote", "eval_suite", "prompt_eval", "eval_drift",
 })
 _TASK_BALANCED_TIER_ACTIONS = frozenset({
-    # Text-only advisory tasks rely on runtime resource admission, not a
-    # declared hardware tier. Keep this set for future evidence-backed limits.
+    # Bounded advisory review and exploration are distinct from complex solving.
+    "explore", "review",
 })
 
 
 def capability_minimum_profile(tool: str, action: str) -> str:
-    """Return the advisory profile label for one operation action."""
+    """Return the minimum effective hardware profile for an operation action."""
     if tool == "local_ai_task":
         if action in _TASK_LOW_TIER_ACTIONS:
             return "cpu"
@@ -2654,6 +2654,12 @@ def _schema_cache_inputs(tool: str, features: Any) -> tuple[tuple[str, ...], tup
     }
     if has_profile_gates:
         enabled.add(f"__hardware_profile__:{getattr(features, 'hardware_profile', 'cpu')}")
+    if tool == "local_ai_task":
+        checker = getattr(features, "async_job_action_enabled", None)
+        for action in ("delegate", "reason", "review", "review_diff", "second_opinion",
+                       "compress", "route", "batch", "speculative_lint", "rag_index"):
+            if features is None or not callable(checker) or checker(action):
+                enabled.add(f"__async_job_action__:{action}")
     return operation_actions(tool, features), tuple(sorted(enabled))
 
 
@@ -2682,6 +2688,16 @@ def _cached_operation_parameters_schema(
     for requirements, conditional_properties in contract.get("conditional_properties", {}).items():
         if str(requirements) in enabled_requirements:
             properties.update(deepcopy(conditional_properties))
+
+    if tool == "local_ai_task" and "job_action" in properties:
+        job_actions = [value.split(":", 1)[1] for value in enabled_requirements
+                       if value.startswith("__async_job_action__:")]
+        if "submit" in available_actions and job_actions:
+            properties["job_action"]["enum"] = job_actions
+            if "reason" not in job_actions:
+                properties["job_action"].pop("default", None)
+        else:
+            properties.pop("job_action", None)
 
     if tool == "local_ai_repo":
         if "search_summaries" not in enabled_requirements:

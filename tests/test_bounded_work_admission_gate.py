@@ -22,7 +22,7 @@ def _config(profile="high", *, qualified=False):
 
 
 def test_submit_is_available_without_benchmark_qualification():
-    config = _config("low")
+    config = _config("high")
     features = FeatureSet(config)
     schema = generate_mcp_tool_schemas(config)["local_ai_work"]["parameters"]
 
@@ -48,10 +48,12 @@ def test_current_bounded_work_route_keeps_bounded_mode_schema():
     assert submit["properties"]["mode"] == {"type": "string", "const": "bounded"}
 
 
-def test_bounded_work_actions_do_not_depend_on_hardware_profile_or_manifest():
+def test_bounded_work_actions_follow_hardware_profile_not_manifest():
     actions = [FeatureSet(_config(profile)).supported_work_actions() for profile in ("low", "balanced", "medium", "high", "max")]
-    assert all(value == actions[0] for value in actions)
-    assert "submit" in actions[0]
+    assert all("submit" not in value for value in actions[:3])
+    assert all("submit" in value for value in actions[3:])
+    assert all({"status", "wait", "get", "cancel"}.issubset(value) for value in actions)
+    assert FeatureSet(_config("high", qualified=True)).supported_work_actions() == actions[-1]
 
 
 def test_explicit_feature_opt_out_disables_submit_without_dispatch(monkeypatch):
@@ -73,7 +75,7 @@ def test_explicit_feature_opt_out_disables_submit_without_dispatch(monkeypatch):
 def test_local_submit_dispatches_without_benchmark_manifest(monkeypatch):
     from local_ai_hub import mcp_server, mcp_tools_work
 
-    monkeypatch.setattr(mcp_server, "FEATURES", FeatureSet(_config("low")))
+    monkeypatch.setattr(mcp_server, "FEATURES", FeatureSet(_config("high")))
     captured = {}
 
     def post(path, payload, **kwargs):
@@ -91,7 +93,7 @@ def test_local_submit_dispatches_without_benchmark_manifest(monkeypatch):
 
 def test_bounded_submit_uses_task_and_safe_budget_defaults(tmp_path, monkeypatch):
     orchestrator = WorkOrchestrator(
-        {"work_orchestrator": {"enabled": True}}, tmp_path / "state",
+        {"hardware": {"profile": "high"}, "work_orchestrator": {"enabled": True}}, tmp_path / "state",
         object(), None, object(), object(),
     )
     monkeypatch.setattr(orchestrator, "_ensure_workers", lambda: None)
@@ -106,7 +108,7 @@ def test_bounded_submit_uses_task_and_safe_budget_defaults(tmp_path, monkeypatch
         assert result["success"] is True
         schema = generate_mcp_tool_schemas({
             "features": {"bounded_local_work": True},
-            "hardware": {"profile": "low"},
+            "hardware": {"profile": "high"},
             "work_orchestrator": {"enabled": True},
         })["local_ai_work"]["parameters"]
         assert "minItems" not in schema["properties"]["approved_commands"]
@@ -133,7 +135,7 @@ def test_unrun_bounded_validation_is_not_reported_as_passed():
 
 def test_bounded_command_allowlist_does_not_need_duplicate_test_build_flags(tmp_path, monkeypatch):
     orchestrator = WorkOrchestrator(
-        {"work_orchestrator": {"enabled": True}}, tmp_path / "state",
+        {"hardware": {"profile": "high"}, "work_orchestrator": {"enabled": True}}, tmp_path / "state",
         object(), None, object(), object(),
     )
     monkeypatch.setattr(orchestrator, "_ensure_workers", lambda: None)
@@ -169,13 +171,14 @@ def test_bounded_command_allowlist_does_not_need_duplicate_test_build_flags(tmp_
 
 
 @pytest.mark.parametrize("action", ["submit", "continue"])
-def test_http_work_route_does_not_require_profile_or_qualification(action):
+def test_http_work_route_requires_high_profile_not_qualification(action):
     from local_ai_hub.http_server import _http_hardware_capability_error
 
-    config = _config("low")
+    config = _config("high")
     request = {"action": action}
     if action == "submit":
         request["mode"] = "bounded"
     assert _http_hardware_capability_error("/api/work-orders", request, config) is None
+    assert _http_hardware_capability_error("/api/work-orders", request, _config("low")) is not None
     assert _http_hardware_capability_error("/api/work-orders", request, {**config, "hardware": {"profile": "max"}}) is None
     assert _http_hardware_capability_error("/api/work-orders", {"action": "get"}, config) is None
