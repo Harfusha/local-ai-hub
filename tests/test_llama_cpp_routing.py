@@ -1334,72 +1334,25 @@ class LlamaCppRoutingTests(unittest.TestCase):
         self.assertEqual(_loopback_url("http://example.com:12438"), "")
         self.assertEqual(_loopback_url("http://localhost:12438/prefix"), "")
 
-    def test_intel_integrated_profile_disables_ollama_vulkan_but_amd_keeps_it(self):
+    def test_integrated_profiles_never_enable_ollama_vulkan_automatically(self):
         intel = profile_overrides("integrated", {"gpus": [{"vendor": "intel", "integrated": True}], "ram": {"total_gb": 32}})
         amd = profile_overrides("integrated", {"gpus": [{"vendor": "amd", "integrated": True}], "ram": {"total_gb": 32}})
         self.assertFalse(intel["ollama"]["allow_integrated_gpu"])
         self.assertFalse(intel["ollama"]["enable_vulkan"])
-        self.assertTrue(amd["ollama"]["allow_integrated_gpu"])
-        self.assertTrue(amd["ollama"]["enable_vulkan"])
+        self.assertFalse(amd["ollama"]["allow_integrated_gpu"])
+        self.assertFalse(amd["ollama"]["enable_vulkan"])
 
-    def test_hardware_profiles_select_model_roles(self):
-        expected_background = {
-            "cpu": "qwen2.5-coder:3b",
-            "integrated": "qwen2.5-coder:3b",
-            "low": "qwen2.5-coder:3b",
-            "balanced": "qwen2.5-coder:3b",
-            "high": "qwen2.5-coder:3b-instruct-q4_K_M",
-            "max": "qwen2.5-coder:7b-instruct-q4_K_M",
-        }
-        expected_fast = {
-            "cpu": "qwen2.5-coder:3b",
-            "integrated": "qwen2.5-coder:3b",
-            "low": "qwen2.5-coder:3b",
-            "balanced": "qwen2.5-coder:3b",
-            "high": "qwen2.5-coder:7b-instruct-q4_K_M",
-            "max": "qwen2.5-coder:7b-instruct-q4_K_M",
-        }
-        expected_reasoning = {
-            "cpu": "mimo-v2.6:9b-q4_K_M",
-            "integrated": "mimo-v2.6:9b-q4_K_M",
-            "low": "mimo-v2.6:9b-q4_K_M",
-            "balanced": "mimo-v2.6:9b-q4_K_M",
-            "high": "mimo-v2.6:9b-q4_K_M",
-            "max": "mimo-v2.6:9b-q4_K_M",
-        }
-        expected_heavy = {
-            "cpu": "qwen2.5-coder:7b",
-            "integrated": "qwen2.5-coder:7b",
-            "low": "qwen2.5-coder:7b",
-            "balanced": "qwen2.5-coder:7b",
-            "high": "qwen2.5-coder:14b-instruct-q4_K_M",
-            "max": "qwen2.5-coder:14b-instruct-q4_K_M",
-        }
-        expected_vision = {
-            "cpu": "qwen3-vl:4b",
-            "integrated": "qwen3-vl:4b",
-            "low": "qwen3-vl:4b",
-            "balanced": "mimo-v2.6:9b-q4_K_M",
-            "high": "mimo-v2.6:9b-q4_K_M",
-            "max": "mimo-v2.6:9b-q4_K_M",
-        }
-        expected_general = {
-            "cpu": "qwen2.5-coder:7b",
-            "integrated": "qwen2.5-coder:7b",
-            "low": "qwen2.5-coder:7b",
-            "balanced": "qwen2.5-coder:7b",
-            "high": "mimo-v2.6:9b-q4_K_M",
-            "max": "mimo-v2.6:9b-q4_K_M",
-        }
-        for name in ("cpu", "integrated", "low", "balanced", "high", "max"):
+    def test_forced_workstation_profile_without_gpu_does_not_provision_large_models(self):
+        for name in ("cpu", "integrated", "low", "balanced", "medium", "high", "max"):
             with self.subTest(profile=name):
                 profile = profile_overrides(name, {"gpus": [], "ram": {"total_gb": 32}})
-                self.assertEqual(profile["models"]["background_code"], expected_background[name])
-                self.assertEqual(profile["models"]["fast_code"], expected_fast[name])
-                self.assertEqual(profile["models"]["reasoning"], expected_reasoning[name])
-                self.assertEqual(profile["models"]["heavy_code"], expected_heavy[name])
-                self.assertEqual(profile["models"]["general"], expected_general[name])
-                self.assertEqual(profile["models"]["vision"], expected_vision[name])
+                simple = "qwen3.5:4b-q4_K_M" if name == "integrated" else "qwen3.5:2b-q4_K_M"
+                for key in ("background_code", "fast_code", "general"):
+                    self.assertEqual(profile["models"][key], simple)
+                for key in ("heavy_code", "reasoning", "opencode", "vision"):
+                    self.assertEqual(profile["models"][key], "")
+                self.assertFalse(profile["features"]["vision"])
+                self.assertEqual(profile["scheduler"]["max_loaded_models"], 1)
 
 
 if __name__ == "__main__":

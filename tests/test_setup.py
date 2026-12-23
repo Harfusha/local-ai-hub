@@ -3100,6 +3100,7 @@ def test_managed_llama_setup_runs_only_when_selected(monkeypatch, capsys):
 
 def test_mixed_setup_only_provisions_native_and_pulls_ollama_roles(monkeypatch):
     cfg = {"ollama": {"enabled": True}, "features": {"pull_models_during_setup": True},
+           "_hardware": {"profile": "high"},
            "llama_cpp": {"mode": "on", "backend": "cuda", "managed_with_ollama": True,
                          "managed_model_logicals": ["native-a", "native-b"]},
            "models": {"fast_code": "native-a", "opencode": "native-b", "vision": "vision-model"},
@@ -3143,6 +3144,7 @@ def test_pull_ollama_models_includes_vision_when_enabled(monkeypatch):
         {
             "ollama": {"enabled": True},
             "features": {"pull_models_during_setup": True, "vision": True},
+            "_hardware": {"profile": "high"},
             "server": {"auto_start_ollama": True},
             "llama_cpp": {"fallback_to_ollama": True},
             "models": {"general": "qwen2.5-coder:7b", "vision": "qwen3-vl:4b"},
@@ -3162,6 +3164,7 @@ def test_pull_ollama_models_skips_vision_when_disabled(monkeypatch):
         {
             "ollama": {"enabled": True},
             "features": {"pull_models_during_setup": True, "vision": False},
+            "_hardware": {"profile": "high"},
             "server": {"auto_start_ollama": True},
             "llama_cpp": {"fallback_to_ollama": True},
             "models": {"general": "qwen2.5-coder:7b", "vision": "qwen3-vl:4b"},
@@ -4079,3 +4082,17 @@ def test_skip_service_does_not_restart_hubctl_without_managed_service(tmp_path: 
         len(command) >= 2 and Path(command[-2]).name == "service.py" and command[-1] == "install"
         for command in commands
     )
+
+def test_disabled_profile_roles_are_not_provisioned():
+    from local_ai_hub.hardware import profile_overrides
+    from local_ai_hub.config import deep_merge
+    for name in ("cpu", "integrated", "low"):
+        cfg = deep_merge({"ollama": {"enabled": True}, "_hardware": {"profile": name},
+                          "features": {"pull_models_during_setup": True}}, profile_overrides(name))
+        selected = setup.configured_ollama_models(cfg)
+        assert selected == [cfg["models"]["fast_code"], cfg["preprocessing"]["model"]]
+        cfg["models"].update({"heavy_code": "unused-heavy", "reasoning": "unused-reasoning",
+                              "vision": "unused-vision", "draft_code": "unused-draft", "opencode": "unused-opencode"})
+        assert setup.configured_ollama_models(cfg) == selected
+        cfg["features"]["tasks"] = False
+        assert setup.configured_ollama_models(cfg) == [cfg["preprocessing"]["model"]]

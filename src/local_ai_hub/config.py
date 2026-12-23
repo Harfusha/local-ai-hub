@@ -807,15 +807,45 @@ def load_config(
                 # Explicit user/provider and per-role model settings always win.
                 # Mixed native defaults are selected only on a compatible host
                 # whose operator selected Ollama, without overriding its roles.
-                text_roles = {"background_code", "draft_code", "fast_code", "heavy_code", "general", "reasoning", "opencode"}
                 explicit_provider = {"mode", "backend", "managed_with_ollama", "managed_model_logical", "managed_model_logicals", "managed_model_filename", "managed_model_sha256", "models"}
                 configured = deep_merge(user, runtime)
+                chosen_provider = str(configured.get("models", {}).get("provider", "") or "").strip().casefold()
                 if (effective.get("ollama", {}).get("enabled") is True
                         and effective.get("smart_ollama", {}).get("enabled") is not True
-                        and not explicit_provider.intersection(configured.get("llama_cpp", {}))
-                        and not text_roles.intersection(configured.get("models", {}))):
+                        and effective.get("features", {}).get("tasks", True) is True
+                        and effective.get("features", {}).get("local_models", True) is True
+                        and chosen_provider in {"", "auto", "configured"}
+                        and not explicit_provider.intersection(configured.get("llama_cpp", {}))):
                     from .hardware import native_text_profile
-                    hardware_overlay = deep_merge(hardware_overlay, native_text_profile(detected))
+                    native = native_text_profile(detected)
+                    if native:
+                        # User/runtime overrides win per role. Drop native
+                        # artifacts that no selected role or advisory worker uses.
+                        selected = deep_merge(native.get("models", {}), configured.get("models", {}))
+                        if "context_relevance_model" not in configured.get("models", {}):
+                            native["models"]["context_relevance_model"] = selected.get("fast_code", "")
+                            selected["context_relevance_model"] = native["models"]["context_relevance_model"]
+                        used = {value for value in selected.values() if isinstance(value, str) and value}
+                        profiles = native.get("ollama_subagents", {}).get("profiles", {})
+                        for name, role in (("qwen-explorer", "fast_code"), ("qwen-drafter", "heavy_code"),
+                                           ("qwen-critic", "reasoning")):
+                            if name in profiles:
+                                profiles[name]["model"] = selected.get(role, "")
+                        subagents = deep_merge(native.get("ollama_subagents", {}), configured.get("ollama_subagents", {}))
+                        if (subagents.get("enabled", True) is True
+                                and effective.get("features", {}).get("subagents", True) is True):
+                            used.update(profile.get("model") for profile in subagents.get("profiles", {}).values()
+                                        if isinstance(profile, dict) and isinstance(profile.get("model"), str))
+                        llama = native["llama_cpp"]
+                        routes = {name: route for name, route in llama["models"].items() if name in used}
+                        if routes:
+                            llama["models"] = routes
+                            llama["managed_model_logicals"] = list(routes)
+                            hardware_overlay = deep_merge(hardware_overlay, native)
+                        else:
+                            # No managed model remains; avoid implicit provisioning
+                            # while retaining the operator's explicit model choices.
+                            hardware_overlay = deep_merge(hardware_overlay, {"models": selected})
                 defaults = deep_merge(defaults, hardware_overlay)
     except Exception as exc:
         detected = {"profile": requested_profile, "detection_error": type(exc).__name__}

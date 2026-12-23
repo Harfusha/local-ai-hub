@@ -43,6 +43,39 @@ _CAPABILITIES = {
         ("security_decision", "apply_changes", "final_verification"),
     ),
     # Intended advisory scope only; this does not attest installed-model quality.
+    "qwen3.5:2b-q4_k_m": ModelCapability(
+        "qwen3.5:2b-q4_k_m", "fast", ("extract", "classify", "compress"),
+        ("bounded_review", "root_cause", "cross_file_reasoning", "architecture", "security_decision", "apply_changes", "final_verification"),
+    ),
+    "qwen3.5:4b-q4_k_m": ModelCapability(
+        "qwen3.5:4b-q4_k_m", "smart",
+        ("extract", "classify", "compress", "single_file_explain", "bounded_review", "test_plan", "compare"),
+        ("root_cause", "cross_file_reasoning", "architecture", "security_decision", "high_risk_migration", "apply_changes", "final_verification"),
+    ),
+    "minicpm5:15b-a2.5b-q4-k-m": ModelCapability(
+        "minicpm5:15b-a2.5b-q4-k-m", "smart",
+        ("extract", "classify", "compress", "single_file_explain", "bounded_review", "test_plan",
+         "root_cause", "cross_file_reasoning", "patch_plan", "compare"),
+        ("architecture", "security_decision", "apply_changes", "final_verification"),
+    ),
+    "gemma4:12b-it-q4_k_m": ModelCapability(
+        "gemma4:12b-it-q4_k_m", "smart",
+        ("extract", "classify", "compress", "single_file_explain", "bounded_review", "test_plan",
+         "root_cause", "cross_file_reasoning", "patch_plan", "compare"),
+        ("architecture", "security_decision", "apply_changes", "final_verification"),
+    ),
+    "qwen3.8:27b-iq3-s": ModelCapability(
+        "qwen3.8:27b-iq3-s", "heavy",
+        ("extract", "classify", "compress", "single_file_explain", "bounded_review", "test_plan",
+         "root_cause", "cross_file_reasoning", "patch_plan", "compare", "tool_use"),
+        ("security_decision", "apply_changes", "final_verification"),
+    ),
+    "qwen3.8:27b-q4_k_m": ModelCapability(
+        "qwen3.8:27b-q4_k_m", "heavy",
+        ("extract", "classify", "compress", "single_file_explain", "bounded_review", "test_plan",
+         "root_cause", "cross_file_reasoning", "patch_plan", "compare", "tool_use", "visual_review"),
+        ("security_decision", "apply_changes", "final_verification"),
+    ),
     "qwen3.5:4b-nvfp4": ModelCapability(
         "qwen3.5:4b-nvfp4", "smart", ("single_file_explain", "bounded_review", "test_plan", "simple_patch_plan", "compare"),
         ("architecture", "security_decision", "high_risk_migration", "apply_changes", "final_verification"),
@@ -88,6 +121,8 @@ _CAPABILITY_ALIASES = {
     "qwen2.5-coder:14b-instruct-q4_K_M": "qwen2.5-coder:14b",
     "qwen2.5-coder:32b-instruct-q4_K_M": "qwen2.5-coder:32b",
     "qwen3.5:9b-q4_K_M": "qwen3.5:9b",
+    "minicpm5:15b-a2.5b-iq3-m": "minicpm5:15b-a2.5b-q4-k-m",
+    "qwen3.8:27b-ud-q4-k-m": "qwen3.8:27b-iq3-s",
     "qwen3.5:9b-nvfp4": "qwen3.5:9b",
     "mimo-v2.6:9b-q4_k_m": "mimo-v2.6:9b-q4_K_M",
 }

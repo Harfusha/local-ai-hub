@@ -212,10 +212,11 @@ def _config(tmp_path: Path, extra: str = "", server_bind: str | None = None):
 
 
 @pytest.mark.parametrize("profile,vram,mini,smart,context", [
-    ("medium", 10240, "minicpm5:15b-a2.5b-iq3-m", "gemma4:12b-it-q4_K_M", 16384),
+    ("medium", 10240, "minicpm5:15b-a2.5b-iq3-m", "minicpm5:15b-a2.5b-iq3-m", 16384),
     ("medium", 12288, "minicpm5:15b-a2.5b-q4-k-m", "gemma4:12b-it-q4_K_M", 32768),
     ("high", 16384, "minicpm5:15b-a2.5b-q4-k-m", "qwen3.8:27b-iq3-s", 131072),
-    ("max", 24576, "minicpm5:15b-a2.5b-q4-k-m", "qwen3.8:27b-iq3-s", 131072),
+    ("max", 20480, "minicpm5:15b-a2.5b-q4-k-m", "qwen3.8:27b-iq3-s", 131072),
+    ("max", 24576, "minicpm5:15b-a2.5b-q4-k-m", "qwen3.8:27b-ud-q4-k-m", 131072),
 ])
 def test_native_cuda_profile_is_selected_without_overwriting_explicit_models(tmp_path, monkeypatch, profile, vram, mini, smart, context):
     import local_ai_hub.hardware as hw
@@ -227,40 +228,54 @@ def test_native_cuda_profile_is_selected_without_overwriting_explicit_models(tmp
     path.write_text(base, encoding="utf-8")
     cfg = load_config(str(path))
     assert cfg["models"]["general"] == cfg["models"]["heavy_code"] == mini
-    assert cfg["models"]["opencode"] == smart
+    assert cfg["models"]["reasoning"] == smart
+    assert cfg["models"]["opencode"] == (smart if profile in {"high", "max"} else "")
     assert cfg["llama_cpp"]["managed_with_ollama"] is True
     assert cfg["llama_cpp"]["models"][mini]["context_length"] == context
     assert cfg["llama_cpp"]["managed_model_logicals"] == ([mini, smart] if smart.startswith("qwen3.8") else [mini])
     assert cfg["models"]["vision"] == PROFILE_OVERRIDES[profile]["models"]["vision"]
     assert cfg["preprocessing"]["model"] == PROFILE_OVERRIDES[profile]["preprocessing"]["model"]
-    for override in ('[models]\nfast_code = "custom:7b"\n', '[llama_cpp]\nmode = "auto"\n'):
-        path.write_text(base + override, encoding="utf-8")
-        explicit = load_config(str(path))
-        assert explicit["llama_cpp"].get("managed_with_ollama") is not True
+    path.write_text(base + '[models]\nfast_code = "custom:7b"\n', encoding="utf-8")
+    explicit = load_config(str(path))
+    assert explicit["models"]["fast_code"] == "custom:7b"
+    assert explicit["models"]["general"] == mini
+    assert explicit["models"]["context_relevance_model"] == "custom:7b"
+    assert explicit["ollama_subagents"]["profiles"]["qwen-explorer"]["model"] == "custom:7b"
+    assert explicit["llama_cpp"]["managed_with_ollama"] is True
+    path.write_text(base + '[llama_cpp]\nmode = "auto"\n', encoding="utf-8")
+    explicit = load_config(str(path))
+    assert explicit["llama_cpp"].get("managed_with_ollama") is not True
 
 
 def test_cpu_profile_respects_supported_model_roles(tmp_path: Path):
     cfg = _config(tmp_path)
     assert cfg["_hardware"]["profile"] == "cpu"
-    expected = "qwen3.5:4b-q4_K_M" if cfg["_hardware"]["ram"]["total_gb"] >= 16 else "qwen3.5:2b-q4_K_M"
-    for role in ("background_code", "fast_code", "heavy_code", "reasoning", "general", "opencode"):
+    expected = "qwen3.5:2b-q4_K_M" if cfg["_hardware"]["ram"]["total_gb"] >= 8 else ""
+    for role in ("background_code", "fast_code", "general"):
         assert cfg["models"][role] == expected
+    for role in ("heavy_code", "reasoning", "draft_code", "opencode", "vision"):
+        assert cfg["models"][role] == ""
     assert cfg["background_gpu"]["enabled"] is False
     assert cfg["features"]["reranker"] is True
 
 
 @pytest.mark.parametrize("profile,vram,ram,model", [
     ("cpu", 0, 8, "qwen3.5:2b-q4_K_M"),
-    ("cpu", 0, 32, "qwen3.5:4b-q4_K_M"),
+    ("cpu", 0, 32, "qwen3.5:2b-q4_K_M"),
+    ("cpu", 0, 4, ""),
+    ("low", 2048, 16, ""),
     ("low", 4096, 16, "qwen3.5:2b-q4_K_M"),
     ("low", 5120, 16, "qwen3.5:4b-q4_K_M"),
     ("balanced", 6144, 16, "qwen3.5:4b-q4_K_M"),
-    ("balanced", 8192, 32, "qwen3.5:9b-q4_K_M"),
+    ("balanced", 8192, 32, "qwen3.5:4b-q4_K_M"),
+    ("balanced", 9216, 32, "qwen3.5:9b-q4_K_M"),
 ])
 def test_small_hardware_profiles_select_single_sized_text_model(profile, vram, ram, model):
     detected = {"gpus": [{"vendor": "nvidia", "vram_mb": vram}] if vram else [], "ram": {"total_gb": ram}}
     effective = profile_overrides(profile, detected)
-    assert effective["models"]["general"] == effective["models"]["reasoning"] == effective["models"]["opencode"] == model
+    assert effective["models"]["general"] == effective["models"]["fast_code"] == model
+    assert effective["models"]["reasoning"] == effective["models"]["opencode"] == effective["models"]["vision"] == ""
+    assert effective["models"]["heavy_code"] == (model if profile == "balanced" else "")
     assert effective["scheduler"]["max_loaded_models"] == 1
     assert effective["models"]["vision"] == PROFILE_OVERRIDES[profile]["models"]["vision"]
     assert effective["preprocessing"]["model"] == PROFILE_OVERRIDES[profile]["preprocessing"]["model"]
@@ -332,8 +347,9 @@ def test_16gb_nvidia_profiles_bound_parallelism_and_keep_auto_retrieval(profile:
         {"gpus": [{"vendor": "nvidia", "vram_mb": 16_303}], "ram": {"total_gb": 32}},
     )
 
-    assert overrides["scheduler"]["max_parallel"] == 2
-    assert overrides["ollama"]["num_parallel"] == 2
+    assert overrides["scheduler"]["max_parallel"] == 1
+    assert overrides["scheduler"]["max_loaded_models"] == 1
+    assert overrides["ollama"]["num_parallel"] == 1
     assert overrides["ollama"]["kv_cache_type"] == "q4_0"
     assert overrides["llama_cpp"]["cache_type_k"] == "q4_0"
     assert overrides["llama_cpp"]["cache_type_v"] == "q4_0"
@@ -341,7 +357,7 @@ def test_16gb_nvidia_profiles_bound_parallelism_and_keep_auto_retrieval(profile:
     assert overrides["models"].get("reranker_device", "auto") == "auto"
     assert overrides["model_execution"]["smart"]["context_tokens"] == 65_536
     assert overrides["model_execution"]["smart"]["parallel"] == 1
-    retired_models = {"qwen3.5:4b-q4_K_M", "gemma4:12b"}
+    retired_models = {"qwen2.5-coder:3b", "qwen2.5-coder:7b", "mimo-v2.6:9b-q4_K_M"}
     assert retired_models.isdisjoint(overrides["models"].values())
 
 
@@ -450,7 +466,8 @@ def test_model_routes_match_install_update_prompts_and_capability_matrix():
     capability_doc = (root / "docs" / "MODEL_CAPABILITIES.md").read_text(encoding="utf-8")
     for profile in PROFILE_OVERRIDES:
         row = "| `" + profile + "` | " + " | ".join(
-            f"`{PROFILE_OVERRIDES[profile]['models'][role]}`" for role in roles
+            (f"`{PROFILE_OVERRIDES[profile]['models'][role]}`" if PROFILE_OVERRIDES[profile]['models'][role] else "—")
+            for role in roles
         ) + " |"
         assert row in capability_doc
         preprocess_model = PROFILE_OVERRIDES[profile].get("preprocessing", {}).get("model", "<default>")
@@ -496,3 +513,16 @@ def test_presets_do_not_advertise_unused_capability_switches():
     retired = {"search_summaries", "cross_file_design", "code_generation", "automation"}
     assert all(not (retired & set(profile.get("features", {})))
                for profile in PROFILE_OVERRIDES.values())
+
+@pytest.mark.parametrize("vram,model,context", [
+    (10240, "qwen3.5:9b-q4_K_M", 16384),
+    (12288, "gemma4:12b-it-q4_K_M", 32768),
+])
+def test_medium_portable_provider_reserves_context_capacity(vram, model, context):
+    cfg = profile_overrides("medium", {"gpus": [{"vendor": "amd", "vram_mb": vram}],
+                                      "ram": {"total_gb": 16}})
+    assert cfg["models"]["fast_code"] == model
+    assert cfg["models"]["opencode"] == ""
+    assert cfg["model_execution"]["fast"]["context_tokens"] == context
+    assert cfg["model_execution"]["smart"]["max_context_tokens"] <= 32768
+    assert cfg["ollama"]["enable_vulkan"] is False

@@ -84,6 +84,6 @@ def test_generated_policy_routes_match_each_supported_hardware_profile():
         assert "not task qualifications" not in generated, profile
         for model in {models[role] for role in (
             "background_code", "fast_code", "general", "heavy_code", "reasoning", "vision"
-        )}:
+        ) if models[role]}:
             assert f"`{model}` (configured for " in generated, profile
         assert "task competence and host readiness unverified" in generated, profile

@@ -126,7 +126,7 @@ def test_every_shipped_foreground_and_preprocessing_route_has_declared_scope():
     for config in routes:
         models = config.get("models", {})
         for role in ("background_code", "draft_code", "fast_code", "heavy_code", "reasoning", "general", "vision"):
-            if role in models:
+            if models.get(role):
                 capability = capability_for(models[role])
                 assert capability.tier != "unknown", (role, models[role])
                 assert capability.model == models[role]

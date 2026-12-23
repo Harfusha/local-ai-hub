@@ -102,18 +102,46 @@ for pinned artifacts and [configuration](CONFIGURATION.md) for overrides.
 
 | Profile | `background_code` | `fast_code` | `heavy_code` | `reasoning` | `general` | `vision` |
 | --- | --- | --- | --- | --- | --- | --- |
-| `cpu` | `qwen2.5-coder:3b` | `qwen2.5-coder:3b` | `qwen2.5-coder:7b` | `mimo-v2.6:9b-q4_K_M` | `qwen2.5-coder:7b` | `qwen3-vl:4b` |
-| `integrated` | `qwen2.5-coder:3b` | `qwen2.5-coder:3b` | `qwen2.5-coder:7b` | `mimo-v2.6:9b-q4_K_M` | `qwen2.5-coder:7b` | `qwen3-vl:4b` |
-| `low` | `qwen2.5-coder:3b` | `qwen2.5-coder:3b` | `qwen2.5-coder:7b` | `mimo-v2.6:9b-q4_K_M` | `qwen2.5-coder:7b` | `qwen3-vl:4b` |
-| `balanced` | `qwen2.5-coder:3b` | `qwen2.5-coder:3b` | `qwen2.5-coder:7b` | `mimo-v2.6:9b-q4_K_M` | `qwen2.5-coder:7b` | `mimo-v2.6:9b-q4_K_M` |
-| `medium` | `qwen2.5-coder:3b` | `qwen2.5-coder:7b` | `qwen2.5-coder:7b` | `mimo-v2.6:9b-q4_K_M` | `mimo-v2.6:9b-q4_K_M` | `mimo-v2.6:9b-q4_K_M` |
-| `high` | `qwen2.5-coder:3b-instruct-q4_K_M` | `qwen2.5-coder:7b-instruct-q4_K_M` | `qwen2.5-coder:14b-instruct-q4_K_M` | `mimo-v2.6:9b-q4_K_M` | `mimo-v2.6:9b-q4_K_M` | `mimo-v2.6:9b-q4_K_M` |
-| `max` | `qwen2.5-coder:7b-instruct-q4_K_M` | `qwen2.5-coder:7b-instruct-q4_K_M` | `qwen2.5-coder:14b-instruct-q4_K_M` | `mimo-v2.6:9b-q4_K_M` | `mimo-v2.6:9b-q4_K_M` | `mimo-v2.6:9b-q4_K_M` |
+| `cpu` | `qwen3.5:2b-q4_K_M` | `qwen3.5:2b-q4_K_M` | — | — | `qwen3.5:2b-q4_K_M` | — |
+| `integrated` | `qwen3.5:2b-q4_K_M` | `qwen3.5:2b-q4_K_M` | — | — | `qwen3.5:2b-q4_K_M` | — |
+| `low` | `qwen3.5:2b-q4_K_M` | `qwen3.5:2b-q4_K_M` | — | — | `qwen3.5:2b-q4_K_M` | — |
+| `balanced` | `qwen3.5:4b-q4_K_M` | `qwen3.5:4b-q4_K_M` | `qwen3.5:4b-q4_K_M` | — | `qwen3.5:4b-q4_K_M` | — |
+| `medium` | `qwen3.5:9b-q4_K_M` | `qwen3.5:9b-q4_K_M` | `qwen3.5:9b-q4_K_M` | `qwen3.5:9b-q4_K_M` | `qwen3.5:9b-q4_K_M` | `qwen3.5:9b-q4_K_M` |
+| `high` | `gemma4:12b-it-q4_K_M` | `gemma4:12b-it-q4_K_M` | `gemma4:12b-it-q4_K_M` | `gemma4:12b-it-q4_K_M` | `gemma4:12b-it-q4_K_M` | `qwen3.5:9b-q4_K_M` |
+| `max` | `gemma4:12b-it-q4_K_M` | `gemma4:12b-it-q4_K_M` | `gemma4:12b-it-q4_K_M` | `gemma4:12b-it-q4_K_M` | `gemma4:12b-it-q4_K_M` | `qwen3.5:9b-q4_K_M` |
 
-These model maps come from `hardware.PROFILE_OVERRIDES`. The `max` heavy-code
-route upgrades to `qwen2.5-coder:32b-instruct-q4_K_M` only when one detected GPU
-reports at least 32 GiB VRAM. The baseline stays 14B without that evidence.
-Explicit model overrides and the FP4 catalog may alter effective tags.
+These are conservative portable defaults from `hardware.PROFILE_OVERRIDES`
+before physical inventory and provider selection. Empty roles are intentionally
+unconfigured: CPU/integrated/low do not provision heavy, reasoning, vision,
+draft or OpenCode models. Balanced uses one bounded model (4B, or 9B if at least
+9 GiB dedicated VRAM and 16 GiB RAM are detected). Integrated uses 4B only with
+at least 24 GiB shared RAM; CPU stays 2B if at least 8 GiB is available to the
+host. A manually selected workstation profile without an adequate GPU does not
+pull workstation weights. These are capacity projections, not measured CPU/iGPU
+latency.
+
+For a compatible Windows x64 NVIDIA host using automatic mixed native CUDA
+and Ollama routing, the existing pinned native installer selects:
+- Medium 10–<12 GiB: MiniCPM5 IQ3 with 16k Q4 KV; no standalone OpenCode.
+- Medium 12–<15 GiB, at least 16 GiB RAM: MiniCPM5 Q4 (32k) and Gemma 12B Q4
+  for harder advisory reasoning; no standalone OpenCode.
+- High ≥15 GiB with at least 24 GiB RAM: measured MiniCPM5 Q4 and Qwen3.8 27B
+  IQ3 (64k Q4 KV for Qwen, 128k route cap for MiniCPM). Qwen owns the hardest
+  reasoning and OpenCode, MiniCPM handles ordinary/advisory work.
+- Max ≥24 GiB with at least 24 GiB RAM: the exact Qwen3.8 27B UD-Q4_K_M
+  GGUF (15.43 GiB weights) is a conservative capacity projection at 64k Q4 KV;
+  20–<24 GiB retains IQ3. No claim is made that Q4 is fully resident or faster
+  until runtime admission and measurement confirm it.
+
+Other provider/platform combinations use compatible portable Qwen/Gemma tags,
+rather than pretending a managed Windows CUDA GGUF alias is pullable everywhere.
+Max may select the official Ollama Qwen3.8 27B Q4 tag on sufficiently large
+dedicated or Apple unified memory; its projector and context need additional
+space. Vision remains a separately declared Qwen3.5 9B route when enabled.
+Only actual healthy provider routes and available resources permit dispatch.
+Explicit model/provider overrides retain precedence per role. One model is
+scheduled resident at a time; no automatic Vulkan. The separately trained
+embedding, reranker, preprocessing and Laya checkpoints are not substituted.
 
 For delegation, reasoning and review, an explicit configured model takes
 precedence over the project's `model_profile`, even if the selected tag

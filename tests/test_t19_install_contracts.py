@@ -185,7 +185,8 @@ def test_dry_install_copy_keeps_portable_toml_version_models_policy_and_schemas(
     for profile in ("integrated", "balanced", "high", "max"):
         models = profile_overrides(profile)["models"]
         for key in ("background_code", "fast_code", "general", "heavy_code", "reasoning", "vision"):
-            assert f"`{models[key]}`" in model_docs, f"{profile}.{key} missing from model docs"
+            if models[key]:
+                assert f"`{models[key]}`" in model_docs, f"{profile}.{key} missing from model docs"
 
     effective = deep_merge(defaults, config)
     setup.write_generated_agent_manifests(install_dir, Path(sys.executable), None, effective)

@@ -173,8 +173,8 @@ def test_hardware_integrated_profile_enables_openvino_with_npu():
         "npus": [{"vendor": "intel", "name": "Intel AI Boost NPU"}],
     }
     overrides = profile_overrides("integrated", detected)
-    assert overrides["models"]["embedding_backend"] == "openvino"
-    assert overrides["models"]["reranker_backend"] == "openvino"
+    assert overrides["models"]["embedding_backend"] == "auto"
+    assert overrides["models"]["reranker_backend"] == "auto"
     assert overrides["openvino"]["enabled"] is True
 
 
@@ -280,8 +280,8 @@ def test_profile_overrides_cpu_profile_with_npu():
         "npus": [{"vendor": "intel", "name": "Intel AI Boost NPU"}],
     }
     overrides = profile_overrides("cpu", detected)
-    assert overrides["models"]["embedding_backend"] == "openvino"
-    assert overrides["models"]["reranker_backend"] == "openvino"
+    assert overrides["models"]["embedding_backend"] == "auto"
+    assert overrides["models"]["reranker_backend"] == "auto"
     assert overrides["openvino"]["enabled"] is True
 
 

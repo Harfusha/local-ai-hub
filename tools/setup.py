@@ -4926,32 +4926,46 @@ def needs_onnx_reranker_for_setup(cfg: dict[str, Any]) -> bool:
 
 
 def _configured_ollama_model_candidates(cfg: dict[str, Any]) -> list[str]:
+    from local_ai_hub.features import FeatureSet
+    from local_ai_hub.operation_contracts import capability_minimum_profile, capability_profile_available
+
+    features = FeatureSet(cfg)
     models: list[str] = []
     model_cfg = cfg.get("models", {})
-    for key in ["background_code", "fast_code", "heavy_code", "reasoning", "general", "opencode"]:
-        model = str(model_cfg.get(key, "") or "")
-        if model and model not in models:
+    def append(model: Any) -> None:
+        if isinstance(model, str) and model.strip() and model not in models:
             models.append(model)
-    if bool(cfg.get("features", {}).get("vision", True)):
-        model = str(model_cfg.get("vision", "") or "")
-        if model and model not in models:
-            models.append(model)
-    if bool(cfg.get("ollama_subagents", {}).get("enabled", True)):
-        profiles = cfg.get("ollama_subagents", {}).get("profiles", {})
-        if isinstance(profiles, dict):
-            for profile in profiles.values():
-                if not isinstance(profile, dict):
-                    continue
-                model = str(profile.get("model", "") or "")
-                if model and model not in models:
-                    models.append(model)
-    if model_cfg.get("embedding_backend") == "ollama":
-        model = str(model_cfg.get("embedding", "") or "")
-        if model and model not in models:
-            models.append(model)
-    prep_model = str(cfg.get("preprocessing", {}).get("model", "") or "")
-    if prep_model and prep_model not in models:
-        models.append(prep_model)
+
+    if features.tasks:
+        for key in ("background_code", "fast_code", "general"):
+            append(model_cfg.get(key))
+        if any(features.operation_enabled(tool, action) for tool, action in (
+            ("local_ai_task", "review"), ("local_ai_repo", "review_diff"),
+            ("local_ai_task", "reason"), ("local_ai_repo", "solve"),
+            ("local_ai_task", "complete_code"),
+        )):
+            append(model_cfg.get("heavy_code"))
+        if any(features.operation_enabled(tool, action) for tool, action in (
+            ("local_ai_task", "reason"), ("local_ai_repo", "solve"), ("local_ai_task", "second_opinion"),
+        )):
+            append(model_cfg.get("reasoning"))
+        if features.operation_enabled("local_ai_task", "speculative_draft"):
+            append(model_cfg.get("draft_code"))
+        if (cfg.get("agents", {}).get("opencode", True) is True
+                and capability_profile_available(features.hardware_profile,
+                                                 capability_minimum_profile("local_ai_work", "submit"))):
+            append(model_cfg.get("opencode"))
+        if features.operation_enabled("local_ai_task", "vision"):
+            append(model_cfg.get("vision"))
+        if features.subagents and any(features.operation_enabled("local_ai_task", action)
+                                       for action in ("explore", "review", "delegate")):
+            for profile in cfg.get("ollama_subagents", {}).get("profiles", {}).values():
+                if isinstance(profile, dict):
+                    append(profile.get("model"))
+    if features.embedding_retrieval_enabled and model_cfg.get("embedding_backend") == "ollama":
+        append(model_cfg.get("embedding"))
+    if features.preprocessing:
+        append(cfg.get("preprocessing", {}).get("model"))
     from local_ai_hub.managed_routes import managed_model_names
     llama = cfg.get("llama_cpp", {})
     if (llama.get("mode") == "on" and llama.get("backend") == "cuda"

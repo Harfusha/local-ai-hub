@@ -443,18 +443,44 @@ def detect_hardware(requested_profile: str = "auto", *, include_openvino: bool =
     }
 
 
+# Foreground text defaults are separate from the pinned retrieval, preprocessing
+# and Laya checkpoints. Empty text roles are intentionally unconfigured.
+_QWEN_2 = "qwen3.5:2b-q4_K_M"
+_QWEN_4 = "qwen3.5:4b-q4_K_M"
+_QWEN_9 = "qwen3.5:9b-q4_K_M"
+_GEMMA_12 = "gemma4:12b-it-q4_K_M"
+_QWEN_27 = "qwen3.8:27b-q4_K_M"
+_MINI_Q4 = "minicpm5:15b-a2.5b-q4-k-m"
+_MINI_IQ3 = "minicpm5:15b-a2.5b-iq3-m"
+_QWEN_27_IQ3 = "qwen3.8:27b-iq3-s"
+_QWEN_27_NATIVE_Q4 = "qwen3.8:27b-ud-q4-k-m"
+
+
+def _text_roles(fast: str, review: str = "", reasoning: str = "", *,
+                draft: str = "", vision: str = "", opencode: str = "") -> dict[str, str]:
+    return {
+        "background_code": fast, "fast_code": fast, "general": fast,
+        "heavy_code": review, "reasoning": reasoning, "draft_code": draft,
+        "vision": vision, "opencode": opencode,
+        "compression_fallback": "", "context_relevance_model": fast,
+    }
+
+
+def _advisory_profiles(fast: str, review: str = "", reasoning: str = "") -> dict[str, Any]:
+    return {
+        "enabled": bool(review or reasoning),
+        "profiles": {
+            "qwen-explorer": {"model": fast if review else ""},
+            "qwen-drafter": {"model": review if reasoning else ""},
+            "qwen-critic": {"model": reasoning or review},
+        },
+    }
+
+
 PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
     "cpu": {
-        "models": {
-            "background_code": "qwen2.5-coder:3b",
-            "draft_code": "qwen2.5-coder:0.5b",
-            "fast_code": "qwen2.5-coder:3b",
-            "heavy_code": "qwen2.5-coder:7b",
-            "reasoning": "mimo-v2.6:9b-q4_K_M",
-            "general": "qwen2.5-coder:7b",
-            "vision": "qwen3-vl:4b",
-        },
-        "features": {"reranker": True, "vision": True},
+        "models": _text_roles(_QWEN_2),
+        "features": {"reranker": True, "vision": False},
         "scheduler": {"max_parallel": 1, "max_loaded_models": 1},
         "ollama": {
             "num_parallel": 1,
@@ -492,23 +518,15 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
         }},
     },
     "integrated": {
-        "models": {
-            "background_code": "qwen2.5-coder:3b",
-            "draft_code": "qwen2.5-coder:0.5b",
-            "fast_code": "qwen2.5-coder:3b",
-            "heavy_code": "qwen2.5-coder:7b",
-            "reasoning": "mimo-v2.6:9b-q4_K_M",
-            "general": "qwen2.5-coder:7b",
-            "vision": "qwen3-vl:4b",
-        },
+        "models": _text_roles(_QWEN_2),
         "scheduler": {"max_parallel": 1, "max_loaded_models": 1, "max_queue": 32},
-        # Keep shared-memory systems serial. Intel inference is routed to the
-        # optional llama.cpp SYCL server; no Ollama fallback is implied. AMD
-        # integrated GPUs retain the existing Vulkan path when explicitly used.
+        # Shared-memory text inference needs an explicitly supported GPU
+        # provider (such as the optional llama.cpp SYCL server). Do not enable
+        # Vulkan automatically: it produced unreliable output on this setup.
         "ollama": {
             "num_parallel": 1,
-            "allow_integrated_gpu": True,
-            "enable_vulkan": True,
+            "allow_integrated_gpu": False,
+            "enable_vulkan": False,
             "gpu_overhead_bytes": 1073741824,
             "kv_cache_type": "q4_0",
             "keep_alive": "5m",
@@ -536,7 +554,7 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
                 "qwen-critic": {"model": "qwen2.5-coder:7b"},
             }
         },
-        "features": {"reranker": True, "vision": True},
+        "features": {"reranker": True, "vision": False},
         "preprocessing": {
             "model": "qwen2.5-coder-prep-v3:1.5b",
             "draft_model": "",
@@ -560,17 +578,9 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
         },
     },
     "low": {
-        "features": {"reranker": True, "vision": True},
+        "features": {"reranker": True, "vision": False},
         "preprocessing": {"model": "qwen2.5-coder-prep-v4:3b", "draft_model": "", "refiner_model": "qwen2.5-coder-prep-v3:1.5b", "cascade_enabled": True},
-        "models": {
-            "background_code": "qwen2.5-coder:3b",
-            "draft_code": "qwen2.5-coder:0.5b",
-            "fast_code": "qwen2.5-coder:3b",
-            "heavy_code": "qwen2.5-coder:7b",
-            "reasoning": "mimo-v2.6:9b-q4_K_M",
-            "general": "qwen2.5-coder:7b",
-            "vision": "qwen3-vl:4b",
-        },
+        "models": _text_roles(_QWEN_2),
         "scheduler": {"max_parallel": 1},
         "ollama": {"num_parallel": 1, "kv_cache_type": "q4_0"},
         "llama_cpp": {"cache_type_k": "q4_0", "cache_type_v": "q4_0"},
@@ -588,17 +598,9 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
         }},
     },
     "balanced": {
-        "features": {"reranker": True, "vision": True},
+        "features": {"reranker": True, "vision": False},
         "preprocessing": {"model": "qwen2.5-coder-prep-v4:3b", "draft_model": "", "refiner_model": "qwen2.5-coder-prep-v3:1.5b", "cascade_enabled": True},
-        "models": {
-            "background_code": "qwen2.5-coder:3b",
-            "draft_code": "qwen2.5-coder:0.5b",
-            "fast_code": "qwen2.5-coder:3b",
-            "heavy_code": "qwen2.5-coder:7b",
-            "reasoning": "mimo-v2.6:9b-q4_K_M",
-            "general": "qwen2.5-coder:7b",
-            "vision": "mimo-v2.6:9b-q4_K_M",
-        },
+        "models": _text_roles(_QWEN_4, _QWEN_4),
         "scheduler": {"max_parallel": 2},
         "ollama": {"num_parallel": 2, "kv_cache_type": "q4_0"},
         "llama_cpp": {"cache_type_k": "q4_0", "cache_type_v": "q4_0"},
@@ -611,15 +613,7 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
         }},
     },
     "medium": {
-        "models": {
-            "background_code": "qwen2.5-coder:3b",
-            "draft_code": "qwen2.5-coder:0.5b",
-            "fast_code": "qwen2.5-coder:7b",
-            "heavy_code": "qwen2.5-coder:7b",
-            "reasoning": "mimo-v2.6:9b-q4_K_M",
-            "general": "mimo-v2.6:9b-q4_K_M",
-            "vision": "mimo-v2.6:9b-q4_K_M",
-        },
+        "models": _text_roles(_QWEN_9, _QWEN_9, _QWEN_9, draft=_QWEN_9, vision=_QWEN_9),
         "features": {
             "reranker": True,
             "vision": True,
@@ -664,15 +658,7 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
         },
     },
     "high": {
-        "models": {
-            "background_code": "qwen2.5-coder:3b-instruct-q4_K_M",
-            "draft_code": "qwen2.5-coder:0.5b",
-            "fast_code": "qwen2.5-coder:7b-instruct-q4_K_M",
-            "heavy_code": "qwen2.5-coder:14b-instruct-q4_K_M",
-            "reasoning": "mimo-v2.6:9b-q4_K_M",
-            "general": "mimo-v2.6:9b-q4_K_M",
-            "vision": "mimo-v2.6:9b-q4_K_M",
-        },
+        "models": _text_roles(_GEMMA_12, _GEMMA_12, _GEMMA_12, draft=_GEMMA_12, vision=_QWEN_9, opencode=_GEMMA_12),
         "features": {
             "reranker": True,
             "vision": True,
@@ -717,15 +703,7 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
         },
     },
     "max": {
-        "models": {
-            "background_code": "qwen2.5-coder:7b-instruct-q4_K_M",
-            "draft_code": "qwen2.5-coder:0.5b",
-            "fast_code": "qwen2.5-coder:7b-instruct-q4_K_M",
-            "heavy_code": "qwen2.5-coder:14b-instruct-q4_K_M",
-            "reasoning": "mimo-v2.6:9b-q4_K_M",
-            "general": "mimo-v2.6:9b-q4_K_M",
-            "vision": "mimo-v2.6:9b-q4_K_M",
-        },
+        "models": _text_roles(_GEMMA_12, _GEMMA_12, _GEMMA_12, draft=_GEMMA_12, vision=_QWEN_9, opencode=_GEMMA_12),
         "features": {
             "reranker": True,
             "vision": True,
@@ -766,7 +744,8 @@ EXCLUSIVE_PREPROCESSING_LIMITS: dict[str, dict[str, int]] = {
 
 def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None) -> dict[str, Any]:
     import copy
-    result = copy.deepcopy(PROFILE_OVERRIDES.get(profile_name, PROFILE_OVERRIDES["balanced"]))
+    profile_name = profile_name if profile_name in PROFILE_OVERRIDES else "balanced"
+    result = copy.deepcopy(PROFILE_OVERRIDES[profile_name])
     result.setdefault("preprocessing", {})["exclusive"] = dict(
         EXCLUSIVE_PREPROCESSING_LIMITS.get(profile_name, EXCLUSIVE_PREPROCESSING_LIMITS["balanced"])
     )
@@ -782,76 +761,100 @@ def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None)
         ram_gb = 0.0
     gpus_list = detected.get("gpus")
     gpus = [g for g in gpus_list if isinstance(g, dict)] if isinstance(gpus_list, list) else []
-    # Lower-end profiles use one affordable text model rather than loading
-    # separate weak legacy coding models. These are conservative theoretical
-    # selections, based on the dedicated-GPU comparison, not CPU benchmarks.
-    dedicated_mb = max((_safe_vram(gpu.get("vram_mb", 0)) for gpu in gpus if not gpu.get("integrated")), default=0)
-    if profile_name in {"cpu", "low", "balanced"} and ram_gb > 0:
+    # Hardware inventory and provider selection are separate. The portable
+    # fallback uses real Ollama model tags; exact pinned MiniCPM/Qwen GGUF routes
+    # are installed only by native_text_profile on a compatible CUDA host.
+    dedicated_mb = max((_safe_vram(gpu.get("vram_mb", 0)) for gpu in gpus
+                        if not gpu.get("integrated")), default=0)
+    unified_mb = max((_safe_vram(gpu.get("unified_memory_mb", 0)) for gpu in gpus
+                      if gpu.get("vendor") == "apple"), default=0)
+    observed = ram_gb > 0
+    models = result["models"]
+    if observed:
+        affordable = _QWEN_2 if ram_gb >= 8 else ""
         if profile_name == "cpu":
-            model = "qwen3.5:4b-q4_K_M" if ram_gb >= 16 else "qwen3.5:2b-q4_K_M"
-        elif any(gpu.get("vendor") == "apple" for gpu in gpus):
-            model = "qwen3.5:4b-q4_K_M" if ram_gb >= 16 else "qwen3.5:2b-q4_K_M"
+            models = _text_roles(affordable)
+        elif profile_name == "integrated":
+            models = _text_roles(_QWEN_4 if ram_gb >= 24 else affordable)
+        elif profile_name == "low":
+            model = _QWEN_4 if dedicated_mb >= 5 * 1024 and ram_gb >= 12 else affordable
+            if unified_mb >= 12 * 1024 and ram_gb >= 12:
+                model = _QWEN_4
+            if 0 < dedicated_mb < 4 * 1024 and not unified_mb:
+                model = ""  # Cannot budget Q4 weights + context + desktop reserve.
+            models = _text_roles(model)
+        elif profile_name == "balanced":
+            model = (_QWEN_9 if dedicated_mb >= 9 * 1024 and ram_gb >= 16
+                     else _QWEN_4 if (dedicated_mb >= 6 * 1024 or unified_mb >= 16 * 1024) and ram_gb >= 12
+                     else affordable)
+            # If the operator forced a profile with no capable GPU, do not
+            # invent a complex role or pull the default workstation model.
+            models = _text_roles(model, model if model in {_QWEN_4, _QWEN_9} else "")
         else:
-            model = ("qwen3.5:9b-q4_K_M" if dedicated_mb >= 8192 else
-                     "qwen3.5:4b-q4_K_M" if dedicated_mb >= 5120 else "qwen3.5:2b-q4_K_M")
-        roles = ("background_code", "draft_code", "fast_code", "heavy_code", "general", "reasoning", "opencode")
-        # Leave space for the desktop and Q4 KV cache; reject oversized
-        # requests rather than assuming the advertised model context fits.
-        large = model == "qwen3.5:9b-q4_K_M"
-        estimate_gib = 6.5 if large else 4.0 if "4b-" in model else 2.5
-        context = 16384 if large else 8192
-        execution = {"parallel": 1, "context_tokens": context,
-                     "large_context_tokens": context * 2, "max_context_tokens": context * 2,
-                     "max_prompt_tokens": context * 2 - 4096}
-        result = _deep_merge_dict(result, {
-            "models": dict.fromkeys(roles, model),
-            "scheduler": {"max_parallel": 1, "max_loaded_models": 1,
-                          "model_vram_estimates_bytes": {model: int(estimate_gib * 1024**3)}},
-            "model_execution": {name: execution for name in ("background", "fast", "smart", "generic", "opencode")},
-            "ollama": {"num_parallel": 1},
-            "ollama_subagents": {"profiles": {name: {"model": model} for name in
-                ("qwen-explorer", "qwen-drafter", "qwen-critic")}},
-        })
-    if profile_name == "max":
-        max_dedicated_vram_mb = 0
-        for gpu in gpus:
-            raw_vram_mb = gpu.get("vram_mb", 0)
-            if isinstance(raw_vram_mb, bool) or gpu.get("integrated"):
-                continue
-            try:
-                max_dedicated_vram_mb = max(max_dedicated_vram_mb, int(raw_vram_mb))
-            except (TypeError, ValueError, OverflowError):
-                continue
-        if max_dedicated_vram_mb >= 32 * 1024:
-            result = _deep_merge_dict(result, {
-                "models": {"heavy_code": "qwen2.5-coder:32b-instruct-q4_K_M"}
-            })
+            if (dedicated_mb >= 10 * 1024 or unified_mb >= 24 * 1024) and ram_gb >= 12:
+                fast = (_GEMMA_12 if dedicated_mb >= 12 * 1024 or unified_mb >= 24 * 1024
+                        else _QWEN_9)
+                smart = (_QWEN_27 if profile_name == "max" and ram_gb >= 24
+                         and (dedicated_mb >= 24 * 1024 or unified_mb >= 64 * 1024) else fast)
+                advanced = profile_name in {"high", "max"} and (
+                    dedicated_mb >= 15 * 1024 or unified_mb >= 32 * 1024)
+                models = _text_roles(fast, fast, smart, draft=fast, vision=_QWEN_9,
+                                     opencode=smart if advanced else "")
+            else:
+                models = _text_roles(affordable)
+    result["models"] = models
+    result["features"]["vision"] = bool(models["vision"])
+    # Do not keep named legacy subagent models in the provisioning list.
+    result["ollama_subagents"] = _deep_merge_dict(
+        result.get("ollama_subagents", {}),
+        _advisory_profiles(models["fast_code"], models["heavy_code"], models["reasoning"]),
+    )
+    # One resident model at a time; the profile capability ceiling is NOT a
+    # promise that it is possible to hold all role artifacts concurrently.
+    estimates = {
+        _QWEN_2: 2.5, _QWEN_4: 4.0, _QWEN_9: 6.5,
+        _GEMMA_12: 8.5, _QWEN_27: 20.0,
+    }
+    selected = set(models.values()) & estimates.keys()
+    result["scheduler"] = _deep_merge_dict(result.get("scheduler", {}), {
+        "max_parallel": 1, "max_loaded_models": 1,
+        "model_vram_estimates_bytes": {model: int(estimates[model] * 1024**3) for model in selected},
+    })
+    result["ollama"]["num_parallel"] = 1
+    # An explicit user setting may still select its own Vulkan configuration;
+    # automatic hardware tuning never turns it on.
+    result["ollama"]["enable_vulkan"] = False
     if profile_name == "integrated":
-        has_intel_gpu = any(
-            str(gpu.get("vendor", "")).lower() == "intel"
-            or "intel" in str(gpu.get("name", "")).lower()
-            for gpu in gpus
-        )
-        if has_intel_gpu:
-            result = _deep_merge_dict(result, {"ollama": {"allow_integrated_gpu": False, "enable_vulkan": False}})
-        if ram_gb >= 24:
-            # 32 GB shared-memory laptops support all four configured model tiers.
-            result = _deep_merge_dict(result, {
-                "model_execution": {
-                    "fast": {"context_tokens": 32768, "max_context_tokens": 32768, "max_prompt_tokens": 24000},
-                    "smart": {"context_tokens": 32768, "max_context_tokens": 32768, "max_prompt_tokens": 24000},
-                    "generic": {"context_tokens": 32768, "max_context_tokens": 32768, "max_prompt_tokens": 24000},
-                }
-            })
-        elif ram_gb >= 16:
-            # 16 GB shared memory laptops scale comfortably to 16k context
-            result = _deep_merge_dict(result, {
-                "model_execution": {
-                    "fast": {"context_tokens": 16384, "max_context_tokens": 24576, "max_prompt_tokens": 14000},
-                    "smart": {"context_tokens": 16384, "max_context_tokens": 24576, "max_prompt_tokens": 14000},
-                    "generic": {"context_tokens": 16384, "max_context_tokens": 24576, "max_prompt_tokens": 14000},
-                }
-            })
+        result["ollama"]["allow_integrated_gpu"] = False
+    if profile_name in {"cpu", "integrated", "low", "balanced"}:
+        if profile_name == "integrated":
+            context = 32768 if ram_gb >= 24 else 16384 if ram_gb >= 16 else 8192
+            max_context = context if ram_gb >= 24 else 24576 if ram_gb >= 16 else 12288
+            max_prompt = 24000 if ram_gb >= 24 else 14000 if ram_gb >= 16 else 7000
+        else:
+            context = 16384 if models["fast_code"] == _QWEN_9 else 8192
+            max_context = context * 2
+            max_prompt = max_context - 4096
+        execution = {"parallel": 1, "context_tokens": context,
+                     "large_context_tokens": max_context, "max_context_tokens": max_context,
+                     "max_prompt_tokens": max_prompt}
+        result["model_execution"] = _deep_merge_dict(result.get("model_execution", {}),
+            {role: execution for role in ("background", "fast", "smart", "generic", "opencode")})
+    else:
+        # Portable providers also need realistic context limits; a profile
+        # minimum does not imply the workstation's 128k cache is affordable.
+        if models["fast_code"] in {_QWEN_2, ""}:
+            context, max_context = 8192, 8192
+        elif models["fast_code"] == _QWEN_9:
+            context, max_context = 16384, 32768
+        elif observed and dedicated_mb < 15 * 1024 and unified_mb < 64 * 1024:
+            context, max_context = 32768, 32768
+        else:
+            context, max_context = 65536, 65536
+        execution = {"parallel": 1, "context_tokens": context, "large_context_tokens": max_context,
+                     "max_context_tokens": max_context, "max_prompt_tokens": max_context - 4096}
+        result["model_execution"] = _deep_merge_dict(result.get("model_execution", {}),
+            {role: execution for role in ("background", "fast", "smart", "generic", "opencode")})
     has_integrated = any(bool(gpu.get("integrated")) for gpu in gpus)
     has_npu = bool(detected.get("npus"))
     # Auxiliary role device policies must not replace the pinned trained model
@@ -876,7 +879,7 @@ def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None)
                 return [apply_variant(item) for item in value]
             if isinstance(value, str):
                 # The low-memory picks have Q4-specific capacity estimates.
-                if profile_name in {"cpu", "low", "balanced"} and value == result["models"].get("general"):
+                if profile_name in {"cpu", "integrated", "low", "balanced"} and value in result["models"].values():
                     return value
                 variant = fp4_routes.get(value)
                 return variant if isinstance(variant, str) and variant else value
@@ -900,12 +903,14 @@ def native_text_profile(detected: dict[str, Any]) -> dict[str, Any]:
     vram = max((_safe_vram(gpu.get("vram_mb", 0)) for gpu in detected.get("gpus", [])
                 if isinstance(gpu, dict) and gpu.get("vendor") == "nvidia" and not gpu.get("integrated")), default=0)
     ram = detected.get("ram", {}).get("total_gb", 0)
-    if vram < 10 * 1024 or type(ram) not in (int, float) or ram < 12:
+    if vram < 10 * 1024 or type(ram) not in (int, float) or not math.isfinite(ram) or ram < 12:
         return {}
     compact = vram < 12 * 1024 or ram < 16
     full = vram >= 15 * 1024 and ram >= 24 and profile in {"high", "max"}
-    mini = "minicpm5:15b-a2.5b-iq3-m" if compact else "minicpm5:15b-a2.5b-q4-k-m"
-    smart = "qwen3.8:27b-iq3-s" if full else "gemma4:12b-it-q4_K_M"
+    max_q4 = full and profile == "max" and vram >= 24 * 1024
+    mini = _MINI_IQ3 if compact else _MINI_Q4
+    smart = (_QWEN_27_NATIVE_Q4 if max_q4 else _QWEN_27_IQ3 if full
+             else mini if compact else _GEMMA_12)
     mini_ctx = 131072 if full else 16384 if compact else 32768
     mini_file = "MiniCPM5-15B-A2.5B.i1-IQ3_M.gguf" if compact else "MiniCPM5-15B-A2.5B-Q4_K_M.gguf"
     def route(filename: str, alias: str, context: int) -> dict[str, Any]:
@@ -915,13 +920,23 @@ def native_text_profile(detected: dict[str, Any]) -> dict[str, Any]:
                 "batch_size": 128, "ubatch_size": 32, "load_mode": "dio", "no_host": True, "fit": "off"}
     routes = {mini: route(mini_file, "hub-minicpm5-15b", mini_ctx)}
     if full:
-        routes[smart] = route("Qwen3.8-27B-UD-IQ3_S.gguf", "hub-qwen38-27b", 65536)
-    text = dict.fromkeys(("background_code", "draft_code", "fast_code", "heavy_code", "general"), mini)
-    text.update({"reasoning": smart, "opencode": smart})
-    estimate = {mini: int((11 if full else 8 if compact else 10) * 1024**3), smart: int((12.5 if full else 8.5) * 1024**3)}
+        filename = "Qwen3.8-27B-UD-Q4_K_M.gguf" if max_q4 else "Qwen3.8-27B-UD-IQ3_S.gguf"
+        routes[smart] = route(filename, "hub-qwen38-27b", 65536)
+    # MiniCPM handles ordinary/advisory requests. Qwen owns the hardest
+    # reasoning and OpenCode only on the reference-compatible profiles.
+    variants = detected.get("fp4_model_routes", {})
+    vision = variants.get(_QWEN_9, _QWEN_9) if isinstance(variants, dict) else _QWEN_9
+    text = _text_roles(mini, mini, smart, draft=mini, vision=vision,
+                       opencode=smart if full else "")
+    estimate = {mini: int((11 if full else 8 if compact else 10) * 1024**3),
+                vision: int(6.5 * 1024**3)}
+    if smart != mini:
+        estimate[smart] = int((20 if max_q4 else 12.5 if full else 8.5) * 1024**3)
     ctx = 65536 if full else 16384
+    # Individual routes still own their actual context limits.
     model_execution = {name: {"parallel": 1, "context_tokens": ctx, "large_context_tokens": ctx,
-                              "max_context_tokens": mini_ctx if full else ctx, "max_prompt_tokens": (mini_ctx if full else ctx) - 4096}
+                              "max_context_tokens": mini_ctx if name in {"background", "fast", "generic"} else ctx,
+                              "max_prompt_tokens": (mini_ctx if name in {"background", "fast", "generic"} else ctx) - 4096}
                        for name in ("background", "fast", "smart", "generic", "opencode")}
     return {"models": text,
             "llama_cpp": {"mode": "on", "backend": "cuda", "managed_with_ollama": True,
@@ -930,7 +945,7 @@ def native_text_profile(detected: dict[str, Any]) -> dict[str, Any]:
             "scheduler": {"max_parallel": 1, "max_loaded_models": 1, "model_vram_estimates_bytes": estimate},
             "ollama": {"num_parallel": 1}, "model_execution": model_execution,
             "token_saving": {"caveman_by_model": {"minicpm*": True, "hub-minicpm*": True, "qwen3.8*": False, "hub-qwen38*": False}},
-            "ollama_subagents": {"profiles": {"qwen-explorer": {"model": mini}, "qwen-drafter": {"model": mini}, "qwen-critic": {"model": smart}}}}
+            "ollama_subagents": _advisory_profiles(mini, mini, smart)}
 
 
 def _deep_merge_dict(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:

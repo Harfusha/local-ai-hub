@@ -111,9 +111,10 @@ def test_amd_discrete_names_remain_discrete(name):
 
 def test_integrated_profile_is_conservative_and_accelerates_retrieval() -> None:
     cfg = profile_overrides("integrated", _integrated_hw())
-    assert cfg["models"]["background_code"] == "qwen2.5-coder:3b"
-    assert cfg["models"]["fast_code"] == "qwen2.5-coder:3b"
-    assert cfg["models"]["heavy_code"] == "qwen2.5-coder:7b"
+    assert cfg["models"]["background_code"] == "qwen3.5:4b-q4_K_M"
+    assert cfg["models"]["fast_code"] == "qwen3.5:4b-q4_K_M"
+    assert cfg["models"]["heavy_code"] == ""
+    assert cfg["models"]["reasoning"] == cfg["models"]["vision"] == cfg["models"]["opencode"] == ""
     assert cfg["scheduler"]["max_parallel"] == 1
     assert cfg["scheduler"]["max_loaded_models"] == 1
     assert cfg["background_gpu"]["enabled"] is False
@@ -145,13 +146,10 @@ def test_high_nvidia_profile_keeps_embedding_and_reranker_on_auto_routes() -> No
     assert models.get("reranker_device", "auto") == "auto"
 
 
-def test_balanced_profile_uses_1_5b_background_and_3b_fast_tiers() -> None:
+def test_balanced_profile_uses_one_bounded_4b_model() -> None:
     cfg = profile_overrides("balanced")
-    assert cfg["models"]["background_code"] == "qwen2.5-coder:3b"
-    assert cfg["models"]["fast_code"] == "qwen2.5-coder:3b"
-    assert cfg["models"]["heavy_code"] == "qwen2.5-coder:7b"
-    assert cfg["models"]["reasoning"] == "mimo-v2.6:9b-q4_K_M"
-    assert cfg["models"]["vision"] == "mimo-v2.6:9b-q4_K_M"
+    assert cfg["models"]["background_code"] == cfg["models"]["fast_code"] == cfg["models"]["heavy_code"] == "qwen3.5:4b-q4_K_M"
+    assert cfg["models"]["reasoning"] == cfg["models"]["vision"] == cfg["models"]["opencode"] == ""
 
 
 def test_openvino_auto_candidates_prioritize_npu_then_gpu_then_cpu(monkeypatch: pytest.MonkeyPatch) -> None:

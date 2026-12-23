@@ -154,7 +154,7 @@ def test_explicit_configured_background_model_is_allowed_as_foreground_override(
     assert selected["model_override"] is True
 
 
-@pytest.mark.parametrize("profile", ["integrated", "balanced", "high", "max"])
+@pytest.mark.parametrize("profile", ["balanced", "medium", "high", "max"])
 def test_hardware_profiles_allow_explicit_fast_model_for_heavy_review(profile):
     from local_ai_hub.hardware import PROFILE_OVERRIDES
     from local_ai_hub.router import ModelRouter
@@ -170,12 +170,14 @@ def test_hardware_profiles_allow_explicit_fast_model_for_heavy_review(profile):
     assert overridden["model_override"] is True
 
 
-@pytest.mark.parametrize("profile", ["integrated", "balanced", "high", "max"])
-def test_reasoning_profiles_allow_explicit_heavy_model_override(profile):
-    from local_ai_hub.hardware import PROFILE_OVERRIDES
+@pytest.mark.parametrize("profile,vram", [("medium", 12288), ("high", 16384), ("max", 24576)])
+def test_reasoning_profiles_allow_explicit_heavy_model_override(profile, vram):
+    from local_ai_hub.hardware import native_text_profile
     from local_ai_hub.router import ModelRouter
 
-    models = PROFILE_OVERRIDES[profile]["models"]
+    models = native_text_profile({"platform": "win32", "arch": "AMD64", "profile": profile,
+                                  "gpus": [{"vendor": "nvidia", "vram_mb": vram}],
+                                  "ram": {"total_gb": 32}})["models"]
     router = ModelRouter({"models": models})
     route = router.classify("Analyze root cause", task_type="reasoning", complexity="heavy")
 
@@ -190,11 +192,11 @@ def test_reasoning_profiles_allow_explicit_heavy_model_override(profile):
 @pytest.mark.parametrize(
     ("profile", "gpus", "ram_gb", "expected_heavy", "expected_reasoning"),
     [
-        ("integrated", [{"integrated": True, "vendor": "intel"}], 16, "qwen2.5-coder:7b", "mimo-v2.6:9b-q4_K_M"),
-        ("balanced", [{"integrated": False, "vram_mb": 8 * 1024}], 16, "qwen2.5-coder:7b", "mimo-v2.6:9b-q4_K_M"),
-        ("medium", [{"integrated": False, "vram_mb": 12 * 1024}], 16, "qwen2.5-coder:7b", "mimo-v2.6:9b-q4_K_M"),
-        ("high", [{"integrated": False, "vram_mb": 16 * 1024}], 16, "qwen2.5-coder:14b-instruct-q4_K_M", "mimo-v2.6:9b-q4_K_M"),
-        ("max", [{"integrated": False, "vram_mb": 20 * 1024}], 16, "qwen2.5-coder:14b-instruct-q4_K_M", "mimo-v2.6:9b-q4_K_M"),
+        ("integrated", [{"integrated": True, "vendor": "intel"}], 16, "", ""),
+        ("balanced", [{"integrated": False, "vram_mb": 8 * 1024}], 16, "qwen3.5:4b-q4_K_M", ""),
+        ("medium", [{"integrated": False, "vram_mb": 12 * 1024}], 16, "gemma4:12b-it-q4_K_M", "gemma4:12b-it-q4_K_M"),
+        ("high", [{"integrated": False, "vram_mb": 16 * 1024}], 16, "gemma4:12b-it-q4_K_M", "gemma4:12b-it-q4_K_M"),
+        ("max", [{"integrated": False, "vram_mb": 20 * 1024}], 16, "gemma4:12b-it-q4_K_M", "gemma4:12b-it-q4_K_M"),
     ],
 )
 def test_detected_hardware_profile_feeds_profile_models_to_router(
@@ -204,7 +206,7 @@ def test_detected_hardware_profile_feeds_profile_models_to_router(
     from local_ai_hub.router import ModelRouter
 
     selected = choose_profile(gpus, ram_gb)
-    models = profile_overrides(selected)["models"]
+    models = profile_overrides(selected, {"gpus": gpus, "ram": {"total_gb": ram_gb}})["models"]
     router = ModelRouter({"models": models})
 
     assert selected == profile
@@ -212,8 +214,8 @@ def test_detected_hardware_profile_feeds_profile_models_to_router(
     reasoning = router.classify("analyze root cause", task_type="reasoning", complexity="heavy")
     assert models["heavy_code"] == expected_heavy
     assert models["reasoning"] == expected_reasoning
-    assert review["model"] == expected_heavy
-    assert reasoning["model"] == expected_reasoning
+    assert review["model"] == (expected_heavy or models["fast_code"])
+    assert reasoning["model"] == (expected_reasoning or expected_heavy or models["fast_code"])
 
 
 def test_second_opinion_uses_basic_qwen_by_default():

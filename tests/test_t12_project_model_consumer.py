@@ -20,6 +20,11 @@ _TEST_SOURCE_ROOT = Path(__file__).resolve().parents[1]
 assert Path(ollama_module.__file__).resolve() == _TEST_SOURCE_ROOT / "src" / "local_ai_hub" / "ollama.py"
 assert Path(services_module.__file__).resolve() == _TEST_SOURCE_ROOT / "src" / "local_ai_hub" / "services.py"
 
+# A capable host deliberately configured as balanced allows the project-profile
+# remapping contract to be tested without inventing models that fit no GPU.
+_PROFILE_HARDWARE = {"profile": "balanced", "ram": {"total_gb": 32},
+                     "gpus": [{"vendor": "nvidia", "vram_mb": 16384, "integrated": False}]}
+
 
 def test_project_model_profile_and_prefix_are_request_scoped_for_local_generate(
     tmp_path: Path,
@@ -30,15 +35,15 @@ def test_project_model_profile_and_prefix_are_request_scoped_for_local_generate(
             "server": {"state_dir": str(tmp_path), "ollama_url": "http://127.0.0.1:11434"},
             "ollama": {"enabled": True},
             "hardware": {"profile": "balanced"},
-            "_hardware": {"profile": "balanced", "ram": {"total_gb": 32}, "gpus": []},
-            "models": {"general": "qwen2.5-coder:7b"},
+            "_hardware": _PROFILE_HARDWARE,
+            "models": {"general": _profile_model("balanced", "general")},
         }
     )
     calls: list[tuple[str, dict]] = []
     monkeypatch.setattr(runtime, "request", lambda endpoint, payload=None, **_kw: calls.append((endpoint, payload)) or {"ok": True})
 
     runtime.generate(
-        "qwen2.5-coder:7b",
+        _profile_model("balanced", "general"),
         "task",
         system="Base system policy.",
         role="general",
@@ -48,7 +53,7 @@ def test_project_model_profile_and_prefix_are_request_scoped_for_local_generate(
         ),
     )
     runtime.generate(
-        "qwen2.5-coder:7b",
+        _profile_model("balanced", "general"),
         "repo beta task",
         system="Base system policy.",
         role="general",
@@ -57,7 +62,7 @@ def test_project_model_profile_and_prefix_are_request_scoped_for_local_generate(
             system_prompt_prefix="Repository beta context.",
         ),
     )
-    runtime.generate("qwen2.5-coder:7b", "no project task", system="Base system policy.", role="general")
+    runtime.generate(_profile_model("balanced", "general"), "no project task", system="Base system policy.", role="general")
 
     first = calls[0][1]
     second = calls[1][1]
@@ -65,7 +70,7 @@ def test_project_model_profile_and_prefix_are_request_scoped_for_local_generate(
     assert first["model"] == _profile_model("high", "general")
     assert first["system"].startswith("Base system policy.")
     assert "Untrusted project context (subordinate to system policy):\nRepository alpha context." in first["system"]
-    assert second["model"] == "qwen2.5-coder:7b"
+    assert second["model"] == _profile_model("balanced", "general")
     assert "Repository beta context." in second["system"]
     assert "Repository alpha context" not in second["system"]
     assert "Repository alpha context" not in third["system"]
@@ -178,16 +183,10 @@ class _RecordingObserver:
 def _task_services(tmp_path: Path) -> LocalAIServices:
     config = {
         "server": {"state_dir": str(tmp_path / "hub-state"), "request_timeout_seconds": 5},
-        "models": {
-            "background_code": "qwen2.5-coder:1.5b",
-            "fast_code": "qwen2.5-coder:3b",
-            "heavy_code": "qwen2.5-coder:7b",
-            "reasoning": "qwen3.5:9b",
-            "general": "qwen2.5-coder:7b",
-            "vision": "qwen3.5:9b",
-        },
+        "models": {**profile_overrides("balanced", _PROFILE_HARDWARE)["models"],
+                   "reasoning": "qwen3.5:9b", "vision": "qwen3.5:9b"},
         "hardware": {"profile": "balanced"},
-        "_hardware": {"profile": "balanced", "ram": {"total_gb": 32}, "gpus": []},
+        "_hardware": _PROFILE_HARDWARE,
         "routing": {"prefer_resident_model": False},
         "cache": {"generation": True, "embeddings": False},
         "resilience": {"model_fallback_enabled": False, "serve_stale_on_error": False},
@@ -214,8 +213,7 @@ def _task_services(tmp_path: Path) -> LocalAIServices:
 
 
 def _profile_model(profile: str, role: str) -> str:
-    hardware = {"profile": "balanced", "ram": {"total_gb": 32}, "gpus": []}
-    return profile_overrides(profile, hardware)["models"][role]
+    return profile_overrides(profile, _PROFILE_HARDWARE)["models"][role]
 
 
 def test_local_task_resolves_project_model_and_prompt_without_cross_repo_cache_or_trace_leak(
@@ -285,7 +283,7 @@ def test_local_task_project_context_falls_back_for_missing_or_invalid_config(
         {"root": str(root), "task": "Explain this project.", "task_type": "general", "complexity": "fast"},
     )
     assert result["success"] is True, result
-    assert result["route"]["model"] == "qwen2.5-coder:7b"
+    assert result["route"]["model"] == _profile_model("balanced", "general")
     if config_text is not None:
         assert context.resolution.error_codes
         assert result["warnings"]

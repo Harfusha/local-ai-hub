@@ -12,7 +12,7 @@ def test_prompt_role_matrix_matches_hardware_profiles() -> None:
     for profile in ("cpu", "integrated", "low", "balanced", "medium", "high", "max"):
         configured = profile_overrides(profile)["models"]
         values = (profile, *(configured[role] for role in roles))
-        row = "| " + " | ".join(f"`{value}`" for value in values) + " |"
+        row = "| " + " | ".join(f"`{value}`" if value else "—" for value in values) + " |"
         assert row in model_doc, profile
     for name in ("INSTALL_PROMPT.md", "UPDATE_PROMPT.md"):
         prompt = (ROOT / "docs" / name).read_text(encoding="utf-8")
