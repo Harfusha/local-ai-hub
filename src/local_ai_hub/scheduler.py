@@ -4074,37 +4074,44 @@ class AffinityScheduler:
         if store is None:
             return {"success": False, "error": "GPU reservation store unavailable"}
         if action == "status":
-            with self._cond:
-                # Status is observational; scheduler_snapshot owns lifecycle reaping.
-                reaped = False
-                digest = self._internal_gpu_digest
-                record, present, reason_code, capacity_leases, internal_digest = store.status_snapshot()
-                target_generation = (
-                    (f"internal:{record['token_digest']}" if store._is_internal_record(record)
-                     else record["generation"]) if record is not None
-                    else f"internal:{digest}" if (present and digest and not self._internal_gpu_uncertain
-                                                    and internal_digest == digest)
-                    else None
-                )
-                blocking_leases = (
-                    None if capacity_leases is None or (present and target_generation is None)
-                    else [item for item in capacity_leases
-                          if item["reservation_generation"] == target_generation]
-                )
-                ordered_leases = sorted(blocking_leases or (), key=lambda item: (item["created_at"], item["lease_id"]))
-                lease_identity_fields = ("lease_id", "owner", "generation", "requested_bytes", "created_at")
-                lease_status = {
-                    "blocking_capacity_leases": [
-                        {key: item[key] for key in lease_identity_fields} for item in ordered_leases[:8]
-                    ] if blocking_leases is not None else None,
-                    "blocking_capacity_leases_count": len(blocking_leases) if blocking_leases is not None else None,
-                    "blocking_capacity_leases_truncated": len(ordered_leases) > 8,
-                }
-                if (record is None and present and digest and not self._internal_gpu_uncertain
-                        and internal_digest == digest):
-                    return {"success": True, "reservation_present": True,
-                            "state": "internal", "manual_intervention_required": False,
-                            "reaped": reaped, **lease_status}
+            # Status is observational; scheduler_snapshot owns lifecycle reaping.
+            # Durable external ownership and capacity are atomic in the store;
+            # external clients must not wait on unrelated scheduler work.
+            reaped = False
+            record, present, reason_code, capacity_leases, internal_digest = store.status_snapshot()
+            digest = None
+            internal_owned = False
+            if record is None and present and internal_digest is not None:
+                # Only an ownerless internal fence requires matching live memory.
+                # Re-read under the scheduler condition, after releasing the prior store lock.
+                with self._cond:
+                    record, present, reason_code, capacity_leases, internal_digest = store.status_snapshot()
+                    digest = self._internal_gpu_digest
+                    internal_owned = (record is None and present and digest is not None
+                                      and not self._internal_gpu_uncertain and internal_digest == digest)
+            target_generation = (
+                (f"internal:{record['token_digest']}" if store._is_internal_record(record)
+                 else record["generation"]) if record is not None
+                else f"internal:{digest}" if internal_owned else None
+            )
+            blocking_leases = (
+                None if capacity_leases is None or (present and target_generation is None)
+                else [item for item in capacity_leases
+                      if item["reservation_generation"] == target_generation]
+            )
+            ordered_leases = sorted(blocking_leases or (), key=lambda item: (item["created_at"], item["lease_id"]))
+            lease_identity_fields = ("lease_id", "owner", "generation", "requested_bytes", "created_at")
+            lease_status = {
+                "blocking_capacity_leases": [
+                    {key: item[key] for key in lease_identity_fields} for item in ordered_leases[:8]
+                ] if blocking_leases is not None else None,
+                "blocking_capacity_leases_count": len(blocking_leases) if blocking_leases is not None else None,
+                "blocking_capacity_leases_truncated": len(ordered_leases) > 8,
+            }
+            if internal_owned:
+                return {"success": True, "reservation_present": True,
+                        "state": "internal", "manual_intervention_required": False,
+                        "reaped": reaped, **lease_status}
             if record is None:
                 result = {
                     "success": True, "reservation_present": present,

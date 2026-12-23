@@ -32,6 +32,20 @@ def test_status_does_not_mix_absent_record_with_a_new_owner(tmp_path, monkeypatc
     assert result.get('manual_intervention_required') is not True
 
 
+def test_external_status_does_not_wait_for_busy_scheduler_condition(tmp_path):
+    store = ExternalGpuReservationStore(tmp_path / "gpu")
+    reservation = store.reserve("a" * 64, owner_vram_budget_bytes=16 * 1024**3, owner="resident-host")
+    assert reservation is not None
+    scheduler = _scheduler(store)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with scheduler._cond:
+            status = pool.submit(scheduler.gpu_reservation_operation, action="status").result(timeout=2)
+        assert status["generation"] == reservation["generation"]
+        assert status["owner"] == "resident-host"
+        assert status["blocking_capacity_leases_count"] == 0
+        assert status["reaped"] is False
+
+
 def test_status_keeps_malformed_reservation_fail_closed(tmp_path):
     store = ExternalGpuReservationStore(tmp_path / 'gpu')
     store.path.write_text('invalid', encoding='utf-8')
